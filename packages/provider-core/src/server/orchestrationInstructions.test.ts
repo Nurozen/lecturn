@@ -8,9 +8,25 @@ import {
   lecturnAcpPromptWithInstructions,
   lecturnOrchestrationPrompt,
   lecturnOrchestrationSystemPrompt,
+  redactLecturnAcpInstructions,
 } from "./orchestrationInstructions.ts";
 
 describe("Lecturn orchestration provider instructions", () => {
+  it("lets replay recorders redact the instructions block an ACP prompt carries", () => {
+    const prompt = lecturnAcpPromptWithInstructions({
+      prompt: "Fly the rocket.",
+      state: lecturnAcpInstructionState({
+        interactionMode: "default",
+        hasLecturnMcp: true,
+        hasDeviceTools: true,
+      }),
+    });
+    assert.equal(
+      redactLecturnAcpInstructions(prompt),
+      "<lecturn_instructions>\n<any>\n</lecturn_instructions>\n\n<user_request>\nFly the rocket.\n</user_request>",
+    );
+  });
+
   it("sends a connected app's instructions once, and again when they change", () => {
     const prompt = "Fly the rocket.";
     const appInstructions = "Use rw_ tools for rocket edits.";

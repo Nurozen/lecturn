@@ -22,6 +22,7 @@ import type * as EffectAcpProtocol from "effect-acp/protocol";
 import { ACP_PROTOCOL } from "@lecturn/provider-acp/server/adapter";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
+import { redactLecturnAcpInstructions } from "@lecturn/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@lecturn/provider-core/server/runtimeInstructions";
 import * as TestProviderHost from "@lecturn/provider-testing/TestProviderHost";
 import { checkpointWorkspace } from "@lecturn/provider-testing/replayWorkspace";
@@ -37,8 +38,6 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const HOME_PLACEHOLDER = "/home/fx-replay";
 const FX_INSTANCE_ID = ProviderInstanceId.make("fx");
-const LECTURN_INSTRUCTIONS_BODY =
-  /<lecturn_code_instructions>\n[\s\S]*?\n<\/lecturn_code_instructions>/u;
 const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/giu;
 const TOKEN = /\b(?:sk-|gho_|ghp_|xai-|vercel_)[A-Za-z0-9_-]{8,}\b/gu;
 
@@ -209,10 +208,7 @@ function normalizeOutboundFrame(frame: Record<string, unknown>, runtimeInstructi
             isRecord(part) && typeof part.text === "string"
               ? {
                   ...part,
-                  text: part.text.replace(
-                    LECTURN_INSTRUCTIONS_BODY,
-                    "<lecturn_code_instructions>\n<any>\n</lecturn_code_instructions>",
-                  ),
+                  text: redactLecturnAcpInstructions(part.text),
                 }
               : part,
           ),

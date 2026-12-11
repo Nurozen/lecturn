@@ -132,6 +132,11 @@ export function lecturnAcpInstructionState(input: {
   };
 }
 
+const LECTURN_ACP_INSTRUCTIONS_TAG = "lecturn_instructions";
+const lecturnAcpInstructionsBlock = (body: string) =>
+  `<${LECTURN_ACP_INSTRUCTIONS_TAG}>\n${body}\n</${LECTURN_ACP_INSTRUCTIONS_TAG}>`;
+const LECTURN_ACP_INSTRUCTIONS_BLOCK = new RegExp(lecturnAcpInstructionsBlock("[\\s\\S]*?"), "u");
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function lecturnAcpPromptWithInstructions(input: {
   readonly prompt: string;
@@ -177,7 +182,12 @@ export function lecturnAcpPromptWithInstructions(input: {
         : []),
     ...(appSection === undefined ? [] : [appSection]),
   ];
-  return `<lecturn_instructions>\n${instructions.join("\n\n")}\n</lecturn_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return `${lecturnAcpInstructionsBlock(instructions.join("\n\n"))}\n\n<user_request>\n${input.prompt}\n</user_request>`;
+}
+
+/** Replay recorders keep the block's position but not its machine-specific body. */
+export function redactLecturnAcpInstructions(text: string): string {
+  return text.replace(LECTURN_ACP_INSTRUCTIONS_BLOCK, lecturnAcpInstructionsBlock("<any>"));
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean) =>
