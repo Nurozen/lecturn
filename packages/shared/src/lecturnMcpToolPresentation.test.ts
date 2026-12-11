@@ -19,6 +19,8 @@ describe("resolveLecturnMcpToolPresentation", () => {
         "mcp_lecturn_",
         "Lecturn ",
         "lecturn · ",
+        "lecturn-direct.",
+        "mcp__lecturn_direct__",
       ]) {
         expect(resolveLecturnMcpToolPresentation(`${prefix}${tool} completed`), tool).toEqual(
           presentation,

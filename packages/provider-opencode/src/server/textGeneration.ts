@@ -1,6 +1,5 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, TextGenerationError } from "@lecturn/contracts";
@@ -12,7 +11,7 @@ import * as TextGenerationOperations from "@lecturn/provider-core/server/textGen
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
 
-const WORKFLOW_INFERENCE_TIMEOUT_MS = 180_000;
+const GENERATION_TIMEOUT = "3 minutes";
 const SESSION_ABORT_TIMEOUT_MS = 5_000;
 
 const OpenCodeTextGenerationOperation = Schema.Literals([
@@ -235,6 +234,11 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
             cwd: input.cwd,
           });
         }
+        yield* Effect.addFinalizer(() =>
+          OpenCodeRuntime.runOpenCodeSdk("session.delete", (signal) =>
+            client.session.delete({ sessionID: session.data.id }, { signal }),
+          ).pipe(Effect.timeout("5 seconds"), Effect.ignore({ log: "Warn" })),
+        );
         const selectedAgent = inference
           ? undefined
           : getModelSelectionStringOptionValue(input.modelSelection, "agent");
@@ -308,6 +312,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
         }
         return rawText;
       },
+      Effect.scoped,
       Effect.catchTags({
         OpenCodeTextGenerationSessionRequestError: (cause) =>
           Effect.fail(
@@ -365,24 +370,17 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
             })
             .pipe(Effect.flatMap(runAgainstServer), Effect.scoped)
         : serverOwner.withServer(runAgainstServer);
-    const boundedServerOutput = inference
-      ? serverOutput.pipe(
-          Effect.timeoutOption(WORKFLOW_INFERENCE_TIMEOUT_MS),
-          Effect.flatMap(
-            Option.match({
-              onNone: () =>
-                Effect.fail(
-                  new TextGenerationError({
-                    operation: input.operation,
-                    detail: "OpenCode workflow inference timed out.",
-                  }),
-                ),
-              onSome: Effect.succeed,
+    const rawOutput = yield* serverOutput.pipe(
+      Effect.timeoutOrElse({
+        duration: GENERATION_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new TextGenerationError({
+              operation: input.operation,
+              detail: "OpenCode did not finish generating in time.",
             }),
           ),
-        )
-      : serverOutput;
-    const rawOutput = yield* boundedServerOutput.pipe(
+      }),
       Effect.catchTags({
         OpenCodeRuntimeError: (cause) =>
           Effect.fail(

@@ -643,6 +643,7 @@
     "@lecturn/provider-cursor": "workspace:*",
     "@lecturn/provider-fx": "workspace:*",
     "@lecturn/provider-grok": "workspace:*",
+    "@lecturn/provider-kiro": "workspace:*",
     "@lecturn/provider-muse": "workspace:*",
     "@lecturn/provider-opencode": "workspace:*",
     "@lecturn/provider-pi": "workspace:*",

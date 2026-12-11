@@ -21,7 +21,7 @@ import {
   type StaveSpaceConfirmation,
 } from "./stave/staveSpaceLifecycle";
 import { liveShellEnvironmentIdsAtom } from "../state/shell";
-import { attachSidebarTree, SIDEBAR_TREE_PROPS } from "../lib/sidebarTree";
+import { attachSidebarTree } from "../lib/sidebarTree";
 import type { EnvironmentServerConfig } from "@lecturn/client-runtime/connection";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
@@ -403,14 +403,6 @@ function ProjectScopeRowIcon(props: { isSelected: boolean; children: ReactNode }
       ) : null}
     </span>
   );
-}
-
-// The one list has no label of its own; account lists are labelled by their bar.
-function attachThreadTreeRef(node: HTMLUListElement | null) {
-  if (node && !node.hasAttribute("aria-labelledby") && !node.hasAttribute("aria-label")) {
-    node.setAttribute("aria-label", SIDEBAR_TREE_PROPS["aria-label"]);
-  }
-  return attachSidebarTree(node);
 }
 
 // Pointer travel before a press on a row's action button starts a sweep, the
@@ -3090,10 +3082,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 view={sidebarSegments}
                 orderedThreads={orderedThreads}
                 orderedPinnedThreads={orderedPinnedThreads}
-                // Each list is a tree with a roving focus: arrows move between rows and
-                // Tab leaves the list. Account lists keep their bar as the label.
-                ref={attachThreadTreeRef}
-                role={SIDEBAR_TREE_PROPS.role}
+                // Arrows move between rows and Tab reaches every row. Presentation flattens
+                // VoiceOver's list boundary; account lists keep their bar as the label.
+                ref={attachSidebarTree}
+                role="presentation"
                 className={cn(
                   "flex flex-col gap-px",
                   actionSweep !== null && "**:pointer-events-none",
@@ -3869,8 +3861,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             >
                               <button
                                 type="button"
-                                role="treeitem"
-                                tabIndex={-1}
                                 data-sidebar-row="shelf:working"
                                 onClick={toggleWorkingShelf}
                                 aria-expanded={workingShelfExpanded}
@@ -3910,8 +3900,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             >
                               <button
                                 type="button"
-                                role="treeitem"
-                                tabIndex={-1}
                                 data-sidebar-row="shelf:snoozed"
                                 onClick={toggleSnoozedShelf}
                                 aria-expanded={snoozedShelfExpanded}
@@ -3951,8 +3939,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             >
                               <button
                                 type="button"
-                                role="treeitem"
-                                tabIndex={-1}
                                 data-sidebar-row="shelf:settled"
                                 onClick={toggleSettledShelf}
                                 aria-expanded={settledShelfExpanded}
@@ -4012,8 +3998,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   <li className="list-none">
                     <button
                       type="button"
-                      role="treeitem"
-                      tabIndex={-1}
                       data-sidebar-row="settled:more"
                       data-sidebar-parent="shelf:settled"
                       disabled={olderSettledShelf.loading}

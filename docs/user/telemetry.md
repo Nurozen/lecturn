@@ -4,11 +4,12 @@ The Lecturn server sends product usage events to PostHog, associated with a hash
 installation identifier. To count how many installations one person uses, the server also sends
 hashed account identifiers: your Lecturn Connect account, your OpenAI and Claude accounts when you
 are signed in, and a random identifier for each device that connects. Events include the provider,
-model, reasoning effort, permission mode, turn result, duration, release channel, and main-agent
-token totals when available.
+model, reasoning effort, permission mode, turn and request results, duration, release channel, and
+token counts when available. Child-agent token counts are reported separately from the main
+agent's. Model names are sent only when they appear in a provider's public model list.
 
 Events do not include prompts, responses, file contents, authentication tokens, conversation IDs,
-raw provider events, or child-agent output. Child-agent token use is excluded from the totals.
+raw provider events, or child-agent output.
 
 Lecturn also sends relay connection traces to Axiom to diagnose Lecturn Connect connectivity.
 

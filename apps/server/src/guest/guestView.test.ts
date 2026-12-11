@@ -10,8 +10,8 @@ import {
 } from "./guestView.ts";
 
 // Lecturn: what the fork adds to the thread record. Sharing one more needs a decision here.
-// Upstream's link fields name the owner's other machines and link sessions, so guests
-// do not get them either.
+// Upstream's link fields name the owner's other machines and link sessions, and tags are
+// the owner's private labels, so guests do not get them either.
 const FORK_THREAD_FIELDS = [
   "appData",
   "appOrigin",
@@ -24,6 +24,7 @@ const FORK_THREAD_FIELDS = [
   "linkOrigin",
   "opens",
   "squire",
+  "tags",
 ];
 
 describe("guestThread", () => {

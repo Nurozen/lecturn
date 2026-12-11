@@ -340,13 +340,14 @@ describe("CodexAdapterV2 process spawning", () => {
     const lecturnServer = (
       session: Parameters<typeof CodexAdapterV2.codexThreadRuntimeParams>[0]["mcpSession"],
     ) =>
-      CodexAdapterV2.codexThreadRuntimeParams({ mcpSession: session }).config[
+      CodexAdapterV2.codexThreadRuntimeParams({ threadId: null, mcpSession: session }).config[
         "mcp_servers.lecturn"
       ];
     assert.deepEqual(lecturnServer(mcpSession), {
       url: "http://127.0.0.1:43123/mcp",
       tool_timeout_sec: 3_900,
       http_headers: { Authorization: "Bearer secret-codex-token" },
+      disabled_tools: ["lecturn_thread_wait"],
       // Per tool, never `default_tools_approval_mode`: Lecturn's own tools keep Codex's policy.
       tools: {
         rw_simulate: { approval_mode: "approve" },
@@ -358,7 +359,21 @@ describe("CodexAdapterV2 process spawning", () => {
       url: "http://127.0.0.1:43123/mcp",
       tool_timeout_sec: 3_900,
       http_headers: { Authorization: "Bearer secret-codex-token" },
+      disabled_tools: ["lecturn_thread_wait"],
     });
+    // The direct-only registration exposes the wait alone, never an app tool.
+    assert.deepEqual(
+      CodexAdapterV2.codexThreadRuntimeParams({ threadId: null, mcpSession }).config[
+        "mcp_servers.lecturn-direct"
+      ],
+      {
+        url: "http://127.0.0.1:43123/mcp",
+        tool_timeout_sec: 3_900,
+        http_headers: { Authorization: "Bearer secret-codex-token" },
+        enabled_tools: ["lecturn_thread_wait"],
+        omit_tools_from: ["code_mode", "deferred"],
+      },
+    );
     // A fresh registration has no cached names yet; nothing changes until it does.
     assert.notProperty(
       lecturnServer({ ...mcpSession, app: { ...mcpSession.app, toolNames: [] } }) as object,
@@ -808,6 +823,12 @@ const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy
   interactionMode: "default",
   cwd: "/workspace",
 });
+const LECTURN_THREAD_ENV_KEY = "shell_environment_policy.set.LECTURN_THREAD_ID";
+const threadEnvOf = (params: unknown) =>
+  Predicate.hasProperty(params, "config") &&
+  Predicate.hasProperty(params.config, LECTURN_THREAD_ENV_KEY)
+    ? params.config[LECTURN_THREAD_ENV_KEY]
+    : undefined;
 
 function makeCodexTestAppThread(input: {
   readonly threadId: ThreadId;
@@ -1747,6 +1768,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                         onRequest(method, params).pipe(
                           Effect.andThen(client.request(method, params)),
                         ),
+                      raw: {
+                        ...client.raw,
+                        request: (method, params) =>
+                          onRequest(method, params).pipe(
+                            Effect.andThen(client.raw.request(method, params)),
+                          ),
+                      },
                     }) satisfies CodexClient.CodexAppServerClient["Service"],
                 ),
                 Effect.provide(context),
@@ -2080,10 +2108,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           config: {
             "tools.update_plan.enabled": true,
             mcp_optional_startup_grace_ms: 10_000,
+            "shell_environment_policy.set.LECTURN_THREAD_ID": `thread-${scenario}`,
             "mcp_servers.lecturn": {
               url: "http://127.0.0.1:43123/mcp",
               tool_timeout_sec: 3_900,
               http_headers: { Authorization: "Bearer secret-codex-token" },
+              disabled_tools: ["lecturn_thread_wait"],
+            },
+            "mcp_servers.lecturn-direct": {
+              url: "http://127.0.0.1:43123/mcp",
+              tool_timeout_sec: 3_900,
+              http_headers: { Authorization: "Bearer secret-codex-token" },
+              enabled_tools: ["lecturn_thread_wait"],
+              omit_tools_from: ["code_mode", "deferred"],
             },
           },
         },
@@ -2933,6 +2970,116 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  it.effect.each([
+    { hook: "stopped", status: "interrupted", expected: true },
+    { hook: "completed", status: "interrupted", expected: false },
+    { hook: "warning", status: "interrupted", expected: false },
+    { hook: "empty", status: "interrupted", expected: false },
+    { hook: "wrong-turn", status: "interrupted", expected: false },
+    { hook: "wrong-thread", status: "interrupted", expected: false },
+    { hook: "unscoped", status: "interrupted", expected: false },
+    { hook: "stopped", status: "completed", expected: false },
+    { hook: "stopped", status: "failed", expected: false },
+  ] as const)(
+    "correlates $hook hook output with a $status turn only",
+    ({ hook, status, expected }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "hook-thread";
+        const stopReason = "Save a current task checkpoint before compaction.";
+        const hookCompleted = (turnId: string | null) => ({
+          type: "emit_inbound" as const,
+          label: "hook/completed",
+          frame: {
+            method: "hook/completed",
+            params: {
+              threadId: hook === "wrong-thread" ? "other-thread" : nativeThreadId,
+              turnId: hook === "unscoped" ? null : hook === "wrong-turn" ? "other-turn" : turnId,
+              run: {
+                id: "checkpoint-hook",
+                eventName: "preCompact",
+                source: "project",
+                sourcePath: "/workspace/.codex/hooks.json",
+                scope: "turn",
+                executionMode: "sync",
+                handlerType: "command",
+                displayOrder: 1,
+                startedAt: 1782622440,
+                status: hook === "completed" ? "completed" : "stopped",
+                entries: [
+                  { kind: "warning", text: "Unrelated hook diagnostic" },
+                  {
+                    kind: hook === "warning" ? "warning" : "stop",
+                    text: hook === "empty" ? "  " : stopReason,
+                  },
+                ],
+              },
+            },
+          },
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: `hook-stop-${hook}-${status}`,
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId: "hook-turn", prompt: "work" }),
+            hookCompleted("hook-turn"),
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: "hook-turn", status }),
+                },
+              },
+            },
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId: "next-turn", prompt: "work" })
+              .slice(-3)
+              .map((entry, index) => (index < 2 ? withReplayRequestId(entry, 4) : entry)),
+            hookCompleted("hook-turn"),
+            {
+              type: "emit_inbound",
+              label: "turn/completed/next",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: "next-turn", status: "interrupted" }),
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        for (const turn of ["hook-turn", "next-turn"]) {
+          yield* harness.runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(turn),
+              text: "work",
+            }),
+          );
+          yield* harness.awaitTerminal(turn === "hook-turn" ? 1 : 2);
+        }
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => ({
+            status: event.status,
+            reason: event.status === "failed" ? undefined : event.reason,
+          })),
+          [
+            { status, reason: expected ? `preCompact hook (project): ${stopReason}` : undefined },
+            { status: "interrupted", reason: undefined },
+          ],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer),
+        ),
+      ),
+  );
+
   it.effect("resumes a provider thread without requesting or decoding its history", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2965,10 +3112,66 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               label: "thread/resume",
               frame: { id: 3, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
             },
+            {
+              type: "expect_outbound",
+              label: "thread/resume without an app thread",
+              frame: {
+                id: 4,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/resume without an app thread",
+              frame: { id: 4, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+            },
+            {
+              type: "expect_outbound",
+              label: "thread/resume with an explicit app thread",
+              frame: {
+                id: 5,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/resume with an explicit app thread",
+              frame: { id: 5, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+            },
           ],
         });
-        const harness = yield* makeCodexReplayHarness(transcript);
+        const resumeThreadEnvs: Array<unknown> = [];
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/resume") resumeThreadEnvs.push(threadEnvOf(params));
+            }),
+        );
         const resumed = yield* harness.runtime.resumeThread({
+          providerThread: harness.providerThread,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+        yield* harness.runtime.resumeThread({
+          providerThread: { ...harness.providerThread, appThreadId: null },
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+        const explicitThreadId = ThreadId.make(`thread-${scenario}-explicit`);
+        yield* harness.runtime.resumeThread({
+          threadId: explicitThreadId,
           providerThread: harness.providerThread,
           modelSelection: CODEX_TEST_MODEL_SELECTION,
           runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -2977,6 +3180,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.equal(resumed.nativeThreadRef?.nativeId, nativeThreadId);
         assert.equal(resumed.status, "idle");
         assert.equal(DateTime.toEpochMillis(resumed.updatedAt), 1782622450000);
+        assert.deepEqual(resumeThreadEnvs, [harness.threadId, undefined, explicitThreadId]);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer),
@@ -7946,12 +8150,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ],
         });
         const outbound: Array<string> = [];
+        const forkThreadEnvs: Array<unknown> = [];
         const harness = yield* makeCodexReplayHarness(
           transcript,
           () => Effect.void,
-          (method) =>
+          (method, params) =>
             Effect.sync(() => {
               outbound.push(method);
+              if (method === "thread/fork") forkThreadEnvs.push(threadEnvOf(params));
             }),
         );
         const now = yield* DateTime.now;
@@ -7981,6 +8187,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.notEqual(forkedProviderThread.id, harness.providerThread.id);
         assert.equal(forkedProviderThread.forkedFrom?.providerTurnId, firstTurn.id);
         assert.deepEqual(outbound.slice(-2), ["thread/turns/list", "thread/revert"]);
+        assert.deepEqual(forkThreadEnvs, ["thread-fork-paginated-fallback-target"]);
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -9061,6 +9268,7 @@ describe("CodexAdapterV2 Squire isolation", () => {
     const threadId = ThreadId.make("thread-codex-ordinary");
     assert.deepEqual(
       CodexAdapterV2.codexThreadRuntimeParams({
+        threadId,
         mcpSession: mcpSessionFor(threadId),
         extraMcpServers: STAVE_MEMORY,
         configuredMcpServerNames: ["github"],
@@ -9069,7 +9277,13 @@ describe("CodexAdapterV2 Squire isolation", () => {
       {
         ...CodexAdapterV2.CODEX_THREAD_CONFIG,
         "mcp_servers.stave_memory": STAVE_MEMORY.stave_memory,
-        "mcp_servers.lecturn": LECTURN,
+        "shell_environment_policy.set.LECTURN_THREAD_ID": threadId,
+        "mcp_servers.lecturn": { ...LECTURN, disabled_tools: ["lecturn_thread_wait"] },
+        "mcp_servers.lecturn-direct": {
+          ...LECTURN,
+          enabled_tools: ["lecturn_thread_wait"],
+          omit_tools_from: ["code_mode", "deferred"],
+        },
       },
     );
   });
@@ -9079,6 +9293,7 @@ describe("CodexAdapterV2 Squire isolation", () => {
     "turns off goals, memories, sub-agents, skills, and user hooks for a %s",
     (role) => {
       const { config } = CodexAdapterV2.codexThreadRuntimeParams({
+        threadId: null,
         mcpSession: mcpSessionFor(ThreadId.make(`thread-codex-squire-${role}-tools`)),
         runtimePolicy: squirePolicy(role),
       });
@@ -9109,6 +9324,7 @@ describe("CodexAdapterV2 Squire isolation", () => {
 
   it("leaves an ordinary thread's native tools and user context alone", () => {
     const { config } = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: null,
       mcpSession: undefined,
       runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
     });
@@ -9535,6 +9751,7 @@ describe("CodexAdapterV2 Squire isolation", () => {
 
   it("sends a probe with no configured server no mcp_servers at all", () => {
     const params = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: null,
       mcpSession: mcpSessionFor(ThreadId.make("thread-codex-probe-empty")),
       extraMcpServers: STAVE_MEMORY,
       configuredMcpServerNames: [],

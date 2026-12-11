@@ -249,7 +249,11 @@ describe("sending with approvals pending", () => {
 
     await composer.onSendMessage();
 
-    expect(onSendMessage).toHaveBeenCalledWith(undefined, expect.any(Function));
+    expect(onSendMessage).toHaveBeenCalledWith(
+      undefined,
+      expect.any(Function),
+      expect.any(Function),
+    );
     expect(onRespondToApproval).toHaveBeenCalledWith(providerApproval.requestId, "decline");
   });
 
@@ -264,7 +268,7 @@ describe("sending with approvals pending", () => {
 
     await composer.onSendMessage();
 
-    expect(onSendMessage).toHaveBeenCalledWith(undefined, undefined);
+    expect(onSendMessage).toHaveBeenCalledWith(undefined, undefined, expect.any(Function));
     expect(onRespondToApproval).not.toHaveBeenCalled();
   });
 });

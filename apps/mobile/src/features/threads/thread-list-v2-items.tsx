@@ -341,9 +341,20 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
   readonly simultaneousSwipeGesture?: ComponentProps<typeof ThreadSwipeable>["simultaneousWith"];
 }) {
   const { pendingTask, onSelectPendingTask, onDeletePendingTask } = props;
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const titleTypography = useScaledTextRole("body");
+  const metadataTypography = useScaledTextRole("label");
+  const projectIconSize = titleTypography.fontSize * 1.25 * fontScale;
+  const machineIconSize = metadataTypography.fontSize * fontScale;
+  // Android's nonlinear system text scaling can differ from the fontScale estimate.
+  const [androidTitleLineHeight, setTitleLineHeight] = useState(
+    titleTypography.lineHeight * fontScale,
+  );
+  const titleLineHeight =
+    Platform.OS === "android" ? androidTitleLineHeight : titleTypography.lineHeight * fontScale;
   const dormant = useSwipeRowDormant(props.activationKey);
   const sidebarPane = props.pane === "sidebar";
+  const selected = props.selected ?? false;
   const isDraft = pendingTask.kind === "draft";
   const deleteLabel = isDraft ? "Discard" : "Delete";
   const handleDelete = useCallback(
@@ -392,44 +403,74 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
     [onDeletePendingTask, pendingTask],
   );
 
+  const titleTextInset = props.project ? projectIconSize + 8 : 0;
   const rowContent = (
     <>
-      <View className="flex-row items-center gap-1.5">
+      <View className="flex-row items-start gap-2">
         {props.project ? (
-          <ProjectFavicon
-            environmentId={pendingTask.environmentId}
-            faviconPath={props.project.faviconPath}
-            projectIcon={props.project.projectIcon}
-            size={15}
-            projectTitle={props.project.title}
-            workspaceRoot={props.project.workspaceRoot}
-          />
+          <View className="justify-center" style={{ height: titleLineHeight }}>
+            <ProjectFavicon
+              environmentId={pendingTask.environmentId}
+              faviconPath={props.project.faviconPath}
+              projectIcon={props.project.projectIcon}
+              size={projectIconSize}
+              projectTitle={projectTitle}
+              workspaceRoot={props.project.workspaceRoot}
+            />
+          </View>
         ) : null}
         <Text
-          className="flex-1 text-sm font-lecturn-medium text-foreground-muted"
-          numberOfLines={1}
+          className="flex-1 text-base font-lecturn-medium text-foreground"
+          numberOfLines={2}
+          onTextLayout={
+            Platform.OS === "android"
+              ? ({ nativeEvent }) => {
+                  const firstLine = nativeEvent.lines[0];
+                  if (firstLine && Math.abs(firstLine.height - titleLineHeight) > 0.5) {
+                    setTitleLineHeight(firstLine.height);
+                  }
+                }
+              : undefined
+          }
         >
-          {projectTitle}
+          {pendingTask.title}
         </Text>
         {isDraft ? (
-          <View className="flex-row items-center gap-1">
+          <View className="flex-row items-center gap-1" style={{ minHeight: titleLineHeight }}>
             <SymbolView
               name="square.and.pencil"
-              size={10}
+              size={13}
               tintColorClassName="accent-adaptive-amber-700-300"
               type="monochrome"
+              weight="semibold"
             />
-            <Text className="text-xs text-adaptive-amber-700-300">Draft</Text>
+            <Text className="text-xs font-lecturn-bold text-adaptive-amber-700-300">Draft</Text>
           </View>
-        ) : (
-          <Text className="text-xs text-foreground-tertiary">Sends on reconnect</Text>
-        )}
+        ) : null}
       </View>
-      <Text className="mt-1 text-base font-lecturn-medium text-foreground" numberOfLines={1}>
-        {pendingTask.title}
-      </Text>
+      {!isDraft ? (
+        <View className="mt-1" style={{ paddingLeft: titleTextInset }}>
+          <Text
+            className={cn(
+              "text-xs",
+              selected ? "text-foreground-muted" : "text-foreground-tertiary",
+            )}
+          >
+            Sends on reconnect
+          </Text>
+        </View>
+      ) : null}
       {branch || props.environmentLabel ? (
-        <View className="mt-1 flex-row items-center gap-1">
+        <View className="mt-1 flex-row items-center gap-1" style={{ paddingLeft: titleTextInset }}>
+          {props.environmentLabel && props.environmentMachine ? (
+            <EnvironmentMachineSymbol
+              kind={props.environmentMachine}
+              size={machineIconSize}
+              tintColorClassName={
+                selected ? "accent-foreground-muted" : "accent-foreground-tertiary"
+              }
+            />
+          ) : null}
           <Text className="shrink text-xs text-foreground-muted" numberOfLines={1}>
             {branch ? (
               <Text className="text-xs text-foreground-muted" style={{ fontFamily: MONO_FONT }}>
@@ -438,16 +479,16 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
             ) : null}
             {branch && props.environmentLabel ? "  ·  " : null}
             {props.environmentLabel ? (
-              <Text className="text-xs text-foreground-tertiary">{props.environmentLabel}</Text>
+              <Text
+                className={cn(
+                  "text-xs",
+                  selected ? "text-foreground-muted" : "text-foreground-tertiary",
+                )}
+              >
+                {props.environmentLabel}
+              </Text>
             ) : null}
           </Text>
-          {props.environmentLabel && props.environmentMachine ? (
-            <EnvironmentMachineSymbol
-              kind={props.environmentMachine}
-              size={11}
-              tintColorClassName="accent-foreground-tertiary"
-            />
-          ) : null}
         </View>
       ) : null}
     </>
@@ -494,13 +535,13 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
               }
               accessibilityLabel={pendingTask.title}
               accessibilityRole="button"
-              accessibilityState={{ selected: props.selected ?? false }}
+              accessibilityState={{ selected }}
               key={pendingTask.key}
               onPress={() => onSelectPendingTask(pendingTask)}
               style={{ borderRadius: SIDEBAR_V2_ROW_RADIUS, borderCurve: "continuous" }}
             >
               <GlassCard
-                tone={props.selected ? "accent" : "default"}
+                tone={selected ? "accent" : "default"}
                 radius={SIDEBAR_V2_ROW_RADIUS}
                 style={{ paddingHorizontal: sidebarPane ? 12 : 16, paddingVertical: 14 }}
               >

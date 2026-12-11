@@ -108,7 +108,7 @@ const makeHarness = Effect.fn("ThreadDecisions.testHarness")(function* (
   const session: RpcSession = {
     client,
     initialConfig: Effect.never,
-    subscribeServerConfig: (payload) => client.subscribeServerConfig(payload),
+    subscribeServerConfig: (payload = {}) => client.subscribeServerConfig(payload),
     ready: Effect.void,
     probe: Effect.void,
     inboundFrames: Effect.succeed(0),

@@ -66,7 +66,11 @@ import {
 } from "../../state/use-composer-drafts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import type { ComposerDocumentAttachment } from "../../lib/composerContext";
-import { useProject, useThreadListingCapabilities, useThreadShells } from "../../state/entities";
+import {
+  useProject,
+  useThreadListingCapabilities,
+  useVisibleThreadShells,
+} from "../../state/entities";
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { scopeProjectRef } from "@lecturn/client-runtime/environment";
@@ -566,7 +570,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
     environmentId: props.environmentId,
-    threadShells: useThreadShells(),
+    threadShells: useVisibleThreadShells(),
     threadListing: useThreadListingCapabilities(),
     environments: offersLinkedEnvironments(props.serverConfig)
       ? mentionableEnvironments

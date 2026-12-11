@@ -257,6 +257,8 @@ const APP_RPC_RULES: AppRpcTable = {
   [O.subscribeThread]: { resolve: "threadId", ...embed },
   [O.getThreadProjection]: { resolve: "threadId", ...embed },
   [O.getTurnItem]: { resolve: "threadId", ...embed },
+  // A provider-native subagent's own children, read through its parent in the same project.
+  [O.getNativeChildWork]: { resolve: "threadId", ...embed },
   [O.getTurnDiff]: { resolve: "threadId", ...embed },
   [O.searchThread]: { resolve: "threadId", ...embed },
   // Only an existing thread: any create from an embed goes through apps.createEmbedThread.

@@ -158,6 +158,7 @@ const THREAD_RECORD_EVENTS: Record<ThreadRecordEvent["type"], true> = {
   "thread.snoozed": true,
   "thread.unsnoozed": true,
   "thread.pinned": true,
+  "thread.tags-updated": true,
   "thread.auto-settle-set": true,
   "thread.unpinned": true,
   "thread.pin-reordered": true,

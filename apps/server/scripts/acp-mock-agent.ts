@@ -569,7 +569,10 @@ const program = Effect.gen(function* () {
         protocolVersion: 2,
         info: copilotProfile
           ? { name: "Copilot", version: "mock" }
-          : { name: "lecturn-acp-mock-agent", version: "0.0.0" },
+          : {
+              name: "lecturn-acp-mock-agent",
+              version: process.env.LECTURN_ACP_AGENT_VERSION ?? "0.0.0",
+            },
         ...(copilotProfile || omitInitializeModelState
           ? {}
           : { _meta: { modelState: modelState() } }),

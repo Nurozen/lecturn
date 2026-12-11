@@ -13,7 +13,7 @@ layer("055_OrchestrationV2", (it) => {
     Effect.sync(() => {
       assert.deepStrictEqual(
         migrationEntries.map(([id]) => id),
-        Array.from({ length: 95 }, (_, index) => index + 1),
+        Array.from({ length: 96 }, (_, index) => index + 1),
       );
     }),
   );
@@ -52,6 +52,7 @@ layer("055_OrchestrationV2", (it) => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
 
@@ -93,6 +94,7 @@ layer("055_OrchestrationV2", (it) => {
         { migration_id: 93, name: "ExcludeAttachmentPlaceholdersFromSearch" },
         { migration_id: 94, name: "SubagentDeliveryState" },
         { migration_id: 95, name: "ProjectionProjectsPinArchive" },
+        { migration_id: 96, name: "RepairBooleanSettledOverride" },
       ]);
 
       const tables = yield* sql<{ readonly name: string }>`

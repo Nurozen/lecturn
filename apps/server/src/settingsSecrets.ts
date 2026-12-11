@@ -12,6 +12,7 @@ import {
 import { acpRegistryClient } from "@lecturn/provider-acp-registry/client";
 import { cursorClient } from "@lecturn/provider-cursor/client";
 import { grokClient } from "@lecturn/provider-grok/client";
+import { kiroClient } from "@lecturn/provider-kiro/client";
 import { museClient } from "@lecturn/provider-muse/client";
 import { openCodeClient } from "@lecturn/provider-opencode/client";
 import { piClient } from "@lecturn/provider-pi/client";
@@ -28,7 +29,15 @@ const providerSecretFields = new Map([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[cursorClient, grokClient, museClient, openCodeClient, piClient, acpRegistryClient].map(
+  ...[
+    cursorClient,
+    grokClient,
+    kiroClient,
+    museClient,
+    openCodeClient,
+    piClient,
+    acpRegistryClient,
+  ].map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),

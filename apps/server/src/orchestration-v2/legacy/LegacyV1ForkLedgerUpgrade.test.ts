@@ -289,6 +289,7 @@ describe("Lecturn fork ledger upgrade to orchestration V2", () => {
           [93, "ExcludeAttachmentPlaceholdersFromSearch"],
           [94, "SubagentDeliveryState"],
           [95, "ProjectionProjectsPinArchive"],
+          [96, "RepairBooleanSettledOverride"],
         ]);
         for (const table of [
           "orchestration_v2_events",

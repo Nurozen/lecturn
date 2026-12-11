@@ -66,3 +66,38 @@ describe("Codex MCP results that are not Lecturn app results", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
+
+describe("Codex MCP results from Lecturn's servers", () => {
+  it.effect("restores a stamped result under either name Codex runs Lecturn's server as", () =>
+    Effect.gen(function* () {
+      const meta = { "lecturn/summary": "Waited" };
+      const result = {
+        content: [{ type: "text", text: "done" }],
+        structuredContent: { status: "completed" },
+        _meta: meta,
+      };
+      for (const server of ["lecturn", "lecturn-direct"]) {
+        const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+          ...call(server, {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+          }),
+          tool: "lecturn_thread_wait",
+        });
+        assert.deepEqual(projection.output, result);
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps the direct server's unstamped thread wait text whole", () =>
+    Effect.gen(function* () {
+      const content = [
+        { type: "text", text: '{"content":[{"type":"text","text":"done"}],"status":"x"}' },
+      ];
+      const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        ...call("lecturn-direct", { content }),
+        tool: "lecturn_thread_wait",
+      });
+      assert.deepEqual(projection.output, content);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

@@ -41,7 +41,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import {
   useThreadShell,
-  useThreadShells,
+  useVisibleThreadShells,
   useProjects,
   useEnvironmentServerConfig,
 } from "../../state/entities";
@@ -215,7 +215,7 @@ function PullRequestWatchControls({
   const [viewport, setViewport] = useState({ y: 0, height: 0 });
   const [cardLayouts, setCardLayouts] = useState<Record<string, { y: number; height: number }>>({});
   const sagaIndex = useMobileSagaIndex(projects, true);
-  const threads = useThreadShells();
+  const threads = useVisibleThreadShells();
   const runtime = useRemoteEnvironmentRuntime(environmentId);
   const access = useEnvironmentQuery(environmentSession.sessionStateAtom(environmentId));
   const connected = runtime?.connectionState === "connected";

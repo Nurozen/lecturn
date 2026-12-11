@@ -1185,6 +1185,13 @@ export const DesktopActivitySnapshotSchema = Schema.Struct({
 });
 export type DesktopActivitySnapshot = typeof DesktopActivitySnapshotSchema.Type;
 
+export const DesktopMediaReadSchema = Schema.Struct({
+  status: Schema.Number,
+  mimeType: Schema.String,
+  data: Schema.Uint8Array,
+});
+export type DesktopMediaRead = typeof DesktopMediaReadSchema.Type;
+
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
@@ -1293,6 +1300,8 @@ export interface DesktopBridge {
    * Optional while older desktop shells can host a newer web client.
    */
   openAppUrl?: (input: DesktopOpenAppUrlInput) => Promise<boolean>;
+  /** Reads http(s) media in the main process, outside renderer CORS and CSP; null on network failure. */
+  readMedia: (url: string) => Promise<DesktopMediaRead | null>;
   openSystemSettings: (pane: SystemSettingsPane) => Promise<boolean>;
   checkSystemPermission: (pane: SystemSettingsPane) => Promise<boolean>;
   probeRemoteEditors: () => Promise<readonly EditorId[]>;

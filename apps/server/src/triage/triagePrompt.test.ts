@@ -74,6 +74,7 @@ const contextInput = {
     logsDir: "/home/u/.lecturn/userdata/logs",
     serviceLogPath: "/home/u/.lecturn/userdata/logs/boot-service.log",
     desktopBackendLogGlob: "/home/u/.lecturn/userdata/logs/server-child*.log*",
+    relayClientLogPath: "/home/u/.lecturn/userdata/logs/relay-client.ndjson",
     serverTracePath: "/home/u/.lecturn/userdata/logs/server.trace.ndjson",
     providerEventLogPath: "/home/u/.lecturn/userdata/logs/provider/events.log",
     terminalLogsDir: "/home/u/.lecturn/userdata/logs/terminals",

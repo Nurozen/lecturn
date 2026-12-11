@@ -64,6 +64,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
       catalogValueAtom,
       snapshotAtom,
       serverConfigAtom,
+      hiddenThreadTagsAtom: () => Atom.make(null),
     }),
   };
 }

@@ -88,7 +88,8 @@ function tool(
   return { displayName, labels, icon, summaryAction };
 }
 
-const LECTURN_MCP_SERVER_ALIASES = new Set(["lecturn"]);
+// Codex registers "lecturn-direct" for Lecturn tools kept out of Code Mode.
+const LECTURN_MCP_SERVER_ALIASES = new Set(["lecturn", "lecturn-direct", "lecturn_direct"]);
 
 const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
   link_pull_request: tool(
@@ -430,7 +431,9 @@ function resolveLecturnMcpToolName(value: string): string | null {
       : null;
   }
 
-  const namespaceMatch = /^(?<server>lecturn)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(label);
+  const namespaceMatch = /^(?<server>lecturn[-_]direct|lecturn)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
+    label,
+  );
   if (namespaceMatch?.groups) {
     return namespaceMatch.groups.tool ?? null;
   }

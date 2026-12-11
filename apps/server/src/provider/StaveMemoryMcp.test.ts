@@ -150,13 +150,18 @@ describe("adapter MCP registration with Stave memory", () => {
       Object.fromEntries(Object.entries(config).filter(([key]) => key.startsWith("mcp_servers.")));
     assert.deepStrictEqual(
       mcpServerEntries(
-        codexThreadRuntimeParams({ mcpSession: undefined, extraMcpServers: memoryForCodex }).config,
+        codexThreadRuntimeParams({
+          threadId: null,
+          mcpSession: undefined,
+          extraMcpServers: memoryForCodex,
+        }).config,
       ),
       Object.fromEntries(
         Object.entries(memoryForCodex).map(([name, server]) => [`mcp_servers.${name}`, server]),
       ),
     );
     const { config } = codexThreadRuntimeParams({
+      threadId: null,
       mcpSession: {
         environmentId: EnvironmentId.make("environment-stave-memory"),
         threadId: ThreadId.make("thread-stave-memory"),
@@ -170,6 +175,7 @@ describe("adapter MCP registration with Stave memory", () => {
     });
     assert.deepStrictEqual(Object.keys(mcpServerEntries(config)).toSorted(), [
       "mcp_servers.lecturn",
+      "mcp_servers.lecturn-direct",
       "mcp_servers.sm_abc",
     ]);
   });

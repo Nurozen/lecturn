@@ -41,7 +41,6 @@ import {
 } from "@lecturn/provider-core/server/driver";
 import type { ServerProviderDraft } from "@lecturn/provider-core/server/snapshotProbe";
 import { withInstanceIdentity } from "@lecturn/provider-core/server/instanceIdentity";
-import { mergeProviderInstanceEnvironment } from "@lecturn/provider-core/server/instanceEnvironment";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   makeCachedProviderMaintenanceResolution,
@@ -62,6 +61,7 @@ import {
 import {
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
+  mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
 import { makeClaudeCapabilitiesCache } from "./ClaudeCapabilitiesCache.ts";
@@ -133,7 +133,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const manifestCatalog = catalogService
       .current(DRIVER_KIND)
       .pipe(Effect.map(resolveClaudeModelCatalog));
-    const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const processEnv = yield* mergeClaudeProcessEnvironment(config, environment, process.env);
     const fallbackContinuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -270,10 +270,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       discovery: {
         waitForShell: !/[\\/]/.test(effectiveConfig.binaryPath?.trim() ?? ""),
         refreshEnvironment: () =>
-          mergeProviderInstanceEnvironment(environment).pipe(
+          mergeClaudeProcessEnvironment(config, environment, process.env).pipe(
             Effect.map((next) => {
               Object.assign(processEnv, next);
             }),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
           ),
       },
       getSettings: snapshotSettings.getSettings,

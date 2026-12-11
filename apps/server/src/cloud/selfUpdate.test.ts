@@ -4,6 +4,7 @@ import { cliArchiveFileName } from "@lecturn/shared/cliRelease";
 import type { ManagedPolicyDocument } from "@lecturn/contracts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
@@ -28,6 +29,8 @@ interface HarnessOptions {
   readonly mode?: "web" | "desktop";
   readonly managed?: boolean;
   readonly preflight?: "ready" | "blocked";
+  readonly preflightDuration?: Duration.Input;
+  readonly preflightStarted?: Deferred.Deferred<void>;
   readonly beforeDownload?: Effect.Effect<void>;
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
@@ -81,6 +84,21 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
             stdoutInvalidUtf8: false,
             stderrInvalidUtf8: false,
           };
+        }
+        if (options.preflightStarted) yield* Deferred.succeed(options.preflightStarted, undefined);
+        if (options.preflightDuration !== undefined) {
+          // Like the real runner, fail once the caller's timeout elapses.
+          const timeout = Duration.fromInputUnsafe(input.timeout ?? "60 seconds");
+          const finished = yield* Effect.sleep(options.preflightDuration).pipe(
+            Effect.timeoutOption(timeout),
+          );
+          if (finished._tag === "None") {
+            return yield* new ProcessRunner.ProcessTimeoutError({
+              command: input.command,
+              argumentCount: input.args.length,
+              timeoutMs: Duration.toMillis(timeout),
+            });
+          }
         }
         order.push("preflight");
         const result =
@@ -245,6 +263,27 @@ it.layer(Layer.merge(NodeServices.layer, Layer.succeed(RuntimeReleaseArchivesPub
         ).toBe("A server update is already in progress.");
         yield* Deferred.succeed(accepted, "launcher-id");
         expect((yield* Fiber.join(first)).updateId).toBe("launcher-id");
+      }),
+    );
+
+    // A slow staged preflight on a loaded host must not fail the update.
+    it.effect("waits for a staged preflight that takes a minute on a loaded host", () =>
+      Effect.gen(function* () {
+        const preflightStarted = yield* Deferred.make<void>();
+        const { selfUpdate, order } = yield* makeHarness({
+          preflightDuration: "60 seconds",
+          preflightStarted,
+        });
+        const update = yield* Effect.forkChild(selfUpdate.update({ targetVersion: "1.1.0" }), {
+          startImmediately: true,
+        });
+        yield* Deferred.await(preflightStarted);
+        yield* TestClock.adjust("60 seconds");
+        const exit = yield* Fiber.await(update);
+        expect(exit._tag === "Failure" ? String(exit.cause) : "launcher handoff").toBe(
+          "launcher handoff",
+        );
+        expect(order).toEqual(["download", "extract", "preflight", "accept"]);
       }),
     );
 

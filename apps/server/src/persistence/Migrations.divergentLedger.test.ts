@@ -68,6 +68,7 @@ describe("connected-app migrations on a divergent ledger", () => {
           [93, "ExcludeAttachmentPlaceholdersFromSearch"],
           [94, "SubagentDeliveryState"],
           [95, "ProjectionProjectsPinArchive"],
+          [96, "RepairBooleanSettledOverride"],
           [79, "AppRegistrations"],
           [80, "ProjectionProjectsAppBinding"],
         ]);
@@ -90,6 +91,7 @@ describe("connected-app migrations on a divergent ledger", () => {
           { migration_id: 93, name: "ExcludeAttachmentPlaceholdersFromSearch" },
           { migration_id: 94, name: "SubagentDeliveryState" },
           { migration_id: 95, name: "ProjectionProjectsPinArchive" },
+          { migration_id: 96, name: "RepairBooleanSettledOverride" },
         ]);
         // Every later start repairs again; the SQL is idempotent, so that is a no-op.
         yield* runMigrations();
@@ -143,6 +145,7 @@ describe("connected-app migrations on a divergent ledger", () => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
         [79, "AppRegistrations"],
       ]);
       yield* assertAppSchema;

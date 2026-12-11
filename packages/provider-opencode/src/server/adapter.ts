@@ -291,6 +291,9 @@ interface ActiveOpenCodeTurn {
   readonly parts: Map<string, Exclude<OpenCodePart, ToolPart>>;
   readonly partIdsByMessage: Map<string, Set<string>>;
   readonly toolNamesByCallId: Map<string, string>;
+  /** Lecturn: the root turn's instructions, repeated in every prompt's system text, steers included. */
+  readonly squireInstructions?: ReadonlyArray<string> | undefined;
+  readonly appInstructions?: string | undefined;
   mcpServerNames?: ReadonlyArray<string>;
   readonly providerTurn: OrchestrationV2ProviderTurn;
   nextItemOrdinal: number;
@@ -3120,6 +3123,34 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           };
         });
 
+        // OpenCode runs each step with the agent and system prompt of the latest
+        // user message, so every prompt in a turn, steers included, repeats them.
+        const turnPromptOptions = (turn: ActiveOpenCodeTurn) => {
+          // Lecturn: a Squire runs the default agent; a chosen one brings
+          // its own prompt and rules.
+          const agent =
+            squireIsolation !== undefined
+              ? undefined
+              : (getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
+                (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined));
+          const variant = getModelSelectionStringOptionValue(turn.modelSelection, "variant");
+          return {
+            ...(agent === undefined ? {} : { agent }),
+            ...(variant === undefined ? {} : { variant }),
+            system: [
+              lecturnOrchestrationSystemPrompt(
+                hasLecturnMcp,
+                hasDeviceTools,
+                turn.squireInstructions,
+              ),
+              buildRuntimeInstructions({ harness: "OpenCode", model: turn.modelSelection.model }),
+              connectedAppInstructionsSection(turn.appInstructions),
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+          };
+        };
+
         // Native commands await generation; user-message receipts admit their background requests.
         const submitPrompt = Effect.fn("OpenCode.submitPrompt")(function* (
           state: OpenCodeThreadState,
@@ -3391,6 +3422,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 appThread: turnInput.appThread,
                 modelSelection: turnInput.modelSelection,
                 runtimePolicy: turnInput.runtimePolicy,
+                squireInstructions: turnInput.squireInstructions,
+                appInstructions: turnInput.appInstructions,
                 providerTurnId,
                 providerThreadId: turnInput.providerThread.id,
                 runOrdinal: turnInput.runOrdinal,
@@ -3458,31 +3491,6 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 );
                 return;
               }
-              const systemPrompt = [
-                lecturnOrchestrationSystemPrompt(
-                  hasLecturnMcp,
-                  hasDeviceTools,
-                  turnInput.squireInstructions,
-                ),
-                buildRuntimeInstructions({
-                  harness: "OpenCode",
-                  model: turnInput.modelSelection.model,
-                }),
-                connectedAppInstructionsSection(turnInput.appInstructions),
-              ]
-                .filter(Boolean)
-                .join("\n\n");
-              // Lecturn: a Squire runs the default agent; a chosen one brings
-              // its own prompt and rules.
-              const agent =
-                squireIsolation !== undefined
-                  ? undefined
-                  : (getModelSelectionStringOptionValue(turnInput.modelSelection, "agent") ??
-                    (turnInput.runtimePolicy.interactionMode === "plan" ? "plan" : undefined));
-              const variant = getModelSelectionStringOptionValue(
-                turnInput.modelSelection,
-                "variant",
-              );
               yield* submitPrompt(
                 state,
                 turn,
@@ -3490,9 +3498,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   sessionID: sessionId,
                   messageID: turn.admissionMessageId!,
                   model: parsedModel,
-                  ...(agent === undefined ? {} : { agent }),
-                  ...(variant === undefined ? {} : { variant }),
-                  system: systemPrompt,
+                  ...turnPromptOptions(turn),
                   parts,
                 },
                 admissionAbortController!,
@@ -3603,6 +3609,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   sessionID: sessionId,
                   messageID: turn.admissionMessageId,
                   model: parsedModel,
+                  ...turnPromptOptions(turn),
                   parts,
                 },
                 admissionAbortController!,

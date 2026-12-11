@@ -20,6 +20,7 @@ import { acpRegistryClient } from "@lecturn/provider-acp-registry/client";
 import { cursorClient } from "@lecturn/provider-cursor/client";
 import { fxClient } from "@lecturn/provider-fx/client";
 import { grokClient } from "@lecturn/provider-grok/client";
+import { kiroClient } from "@lecturn/provider-kiro/client";
 import { museClient } from "@lecturn/provider-muse/client";
 import { openCodeClient } from "@lecturn/provider-opencode/client";
 import { piClient } from "@lecturn/provider-pi/client";
@@ -46,6 +47,7 @@ const PACKAGED_CLIENTS: ReadonlyArray<ProviderClientDefinition> = [
   cursorClient,
   grokClient,
   fxClient,
+  kiroClient,
   museClient,
   openCodeClient,
   piClient,

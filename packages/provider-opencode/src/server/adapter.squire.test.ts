@@ -379,6 +379,26 @@ describe("OpenCode Squire isolation", () => {
       // A user's own agent would carry its own prompt and rules.
       assert.notProperty(prompt, "agent");
       assert.notProperty(prompt, "tools");
+
+      // A steer repeats the same instructions once, still without an agent.
+      const snapshot = yield* session.readThreadSnapshot({ providerThread: thread });
+      yield* session.steerTurn({
+        threadId: harness.threadId,
+        runId: RunId.make("run-squire"),
+        providerThread: thread,
+        providerTurnId: snapshot.providerTurns.at(-1)!.id,
+        message: {
+          messageId: MessageId.make("message-squire-steer"),
+          text: "One more event.",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const steer = harness.prompts[1] ?? {};
+      assert.equal(steer.system, prompt.system);
+      assert.equal(String(steer.system).split("You are a Squire.").length, 2);
+      assert.notProperty(steer, "agent");
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 

@@ -238,7 +238,7 @@ export function useThreadListingCapabilities(): ThreadListingCapabilitiesByEnvir
   return useAtomValue(environmentThreadShells.listingCapabilitiesAtom);
 }
 
-/** Shells offered to the user: Squire threads their environment hides are left out. */
+/** Shells offered to the user: hidden Squire threads and tag-filtered threads are left out. */
 export function useVisibleThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.visibleThreadShellsAtom);
 }
