@@ -1,5 +1,6 @@
 // Lecturn-only CloudLink behavior: managed endpoint origin sync, the device
 // relay reservation, and manual linking over an authenticated client socket.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -161,7 +162,7 @@ const provideHarness =
       Effect.provide(
         Layer.merge(
           ServerConfigModule.layerTest("/", { prefix: "lecturn-cloud-link-fork-test-" }).pipe(
-            Layer.provideMerge(NodeServices.layer),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
           ManagedPolicy.layerTest(),
         ),

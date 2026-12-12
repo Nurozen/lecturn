@@ -4,6 +4,7 @@
  * thread holding its queue, the fork hook call sites, the checkpoint revert
  * preview and the worktree removal guard.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -155,7 +156,7 @@ const TestLayer = Layer.mergeAll(
   Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
   Layer.provideMerge(
     Layer.merge(
-      NodeServices.layer,
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
       Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
         resolveLink: () => Effect.die("unused"),
       }),

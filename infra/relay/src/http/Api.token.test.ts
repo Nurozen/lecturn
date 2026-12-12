@@ -1,5 +1,6 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
+import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import { createClerkClient, verifyToken } from "@clerk/backend";
@@ -99,6 +100,7 @@ function fixture(failure?: DpopProofs.DpopProofFailureCode) {
         configLayer,
         tokensLayer,
         NodeServices.layer,
+        NodeCryptoLayer.layer,
         NodeHttpPlatform.layer,
         Etag.layerWeak,
         Layer.succeed(DpopProofs.DpopProofReplay, {

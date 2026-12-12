@@ -11,6 +11,7 @@ import type * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -408,15 +409,15 @@ const withStack = <A, E>(body: (stack: Stack) => Effect.Effect<A, E>) =>
         providerInstanceId,
         app: { appId, projectId },
       });
-      const serverLayer = McpHttpServer.toolkitRegistration(
-        ProbeToolkit,
-        McpToolAccess.toLayer(ProbeToolkit, {
-          probe: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
-        }),
-      ).pipe(
-        Layer.provideMerge(
-          McpHttpServer.layerMcpTransport.pipe(Layer.provide(ServerSettings.layerTest())),
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            probe: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+          }),
         ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
         Layer.provide(Layer.succeedContext(apps)),
       );
@@ -459,7 +460,7 @@ const withStack = <A, E>(body: (stack: Stack) => Effect.Effect<A, E>) =>
         attachmentsDir: Context.get(apps, ServerConfig.ServerConfig).attachmentsDir,
       });
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest));
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer)));
 
 /** The card reference a client renders, after checking its captured document is on disk. */
 const cardOf = (stack: Stack, result: CallResult) => {

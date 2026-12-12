@@ -6,6 +6,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ProviderInstance } from "@lecturn/provider-core/server/driver";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
@@ -201,7 +202,7 @@ const scriptedRegistry = (
     Layer.provide(
       Layer.mergeAll(IdAllocator.layer, TestProviderHost.layer(), SquireFakeScripts.layer),
     ),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
 // Run summaries pick the thread's provider as the summary model when it can
@@ -333,7 +334,9 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
   ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)));
   const dbPath = NodePath.join(baseDir, "userdata", "state.sqlite");
   NodeFS.mkdirSync(NodePath.dirname(dbPath), { recursive: true });
-  const database = SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer));
+  const database = SqlitePersistence.layerFromPath(dbPath).pipe(
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
   // `SquireRepository.layer` is the instance the server shares (memoized),
   // so the hook, the tests, and the Squire services see one change stream.
   const stores = Layer.mergeAll(
@@ -360,7 +363,7 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
     { name: "squire-phase4" },
     scriptedRegistry(options.deliveryGate, options.extraAdapters).pipe(
       Layer.provide(config),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
     {
       databaseLayer: database,
@@ -451,7 +454,7 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
     Layer.provideMerge(McpProviderSessions.layer),
     Layer.provideMerge(config),
     Layer.provideMerge(database),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 };
 

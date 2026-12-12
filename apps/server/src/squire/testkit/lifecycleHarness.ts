@@ -10,6 +10,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
@@ -105,16 +106,18 @@ const scriptedRegistry = ProviderAdapterRegistry.layerFromAdaptersEffect(
   }),
 ).pipe(
   Layer.provide(Layer.mergeAll(IdAllocator.layer, TestProviderHost.layer())),
-  Layer.provide(NodeServices.layer),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 export const serverLayer = (baseDir: string, options: HarnessOptions = {}) => {
   const config = ServerConfig.layerTest(process.cwd(), baseDir).pipe(
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const dbPath = NodePath.join(baseDir, "userdata", "state.sqlite");
   NodeFS.mkdirSync(NodePath.dirname(dbPath), { recursive: true });
-  const database = SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer));
+  const database = SqlitePersistence.layerFromPath(dbPath).pipe(
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
   const projections = ProjectionStore.layer.pipe(Layer.provide(database));
   const projectStore = ProjectStore.layer.pipe(Layer.provide(database));
   const repository = SquireRepository.layer.pipe(Layer.provide(database));
@@ -130,7 +133,7 @@ export const serverLayer = (baseDir: string, options: HarnessOptions = {}) => {
   const workspace = SquireWorkspace.layer.pipe(
     Layer.provide(config),
     Layer.provide(VcsProcess.layer),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const secrets = Layer.mock(ServerSecretStore.ServerSecretStore)({ remove: () => Effect.void });
   const lifecycle = SquireLifecycle.layer.pipe(
@@ -170,7 +173,7 @@ export const serverLayer = (baseDir: string, options: HarnessOptions = {}) => {
           })
         : fs,
     ),
-  ).pipe(Layer.provide(NodeServices.layer));
+  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
   const service = SquireService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -192,7 +195,7 @@ export const serverLayer = (baseDir: string, options: HarnessOptions = {}) => {
         ),
       ),
     ),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   return Layer.mergeAll(
     database,
@@ -207,7 +210,7 @@ export const serverLayer = (baseDir: string, options: HarnessOptions = {}) => {
     rules,
     // On, for the Squire services a test builds over this server.
     SquireSwitch.layerTest(true),
-  ).pipe(Layer.provideMerge(NodeServices.layer));
+  ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 };
 
 // Test repos commit with -c identity so no global Git config is read or written.

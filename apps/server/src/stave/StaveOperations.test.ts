@@ -14,6 +14,7 @@ import {
 } from "../persistence/StaveLifecycleRepository.ts";
 import { TerminalManager } from "../terminal/Manager.ts";
 import * as StaveSpaceLock from "./StaveSpaceLock.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -426,7 +427,7 @@ const makeHarness = (roots: Roots, options: HarnessOptions) =>
           StaveAdmission.layerNoop,
         ),
       ),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Layer.orDie,
     );
 
@@ -464,7 +465,7 @@ const scenario = <Options extends HarnessOptions, A, E>(
       resolved,
     );
     return yield* body(harness, resolved).pipe(Effect.provide(harness.layer));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 // ── Event helpers ─────────────────────────────────────────────
 
@@ -1769,11 +1770,11 @@ describe("StaveOperations lifecycle and edits", () => {
             );
             const configReaderLayer = StaveConfigReader.layer.pipe(
               Layer.provide(Layer.mergeAll(binaryLayer, settingsLayer, cliLayer)),
-              Layer.provide(NodeServices.layer),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             );
             const executionLayer = StaveExecution.layer.pipe(
               Layer.provide(Layer.mergeAll(binaryLayer, settingsLayer)),
-              Layer.provide(NodeServices.layer),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             );
             const fixture = lifecycleFixture(root);
             return {

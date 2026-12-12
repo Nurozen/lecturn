@@ -5,7 +5,7 @@ import {
   TextGenerationError,
   type CodexSettings,
 } from "@lecturn/contracts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -247,7 +247,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   // Launch settings bind the refresh command to the signed-in profile. The registry
   // already wraps openSession in withAccess, so resolve without re-entering it.
   const staveMemoryWiring = yield* StaveMemoryWiring;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const memoryProcessRunner = yield* ProcessRunner.make().pipe(
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
   );
@@ -257,7 +257,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     resolveExtraMcpServers: makeCodexStaveMemoryMcpResolver({
       resolve: staveMemoryWiring.resolve,
       runner: memoryProcessRunner,
-      randomUuid: crypto.randomUUIDv4().pipe(Effect.orDie),
+      randomUuid: random.uuidV4(),
     }),
   }).pipe(
     Effect.mapError(

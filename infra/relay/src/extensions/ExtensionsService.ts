@@ -1,5 +1,6 @@
 import { RelayDb } from "../db.ts";
-import { Clock, Context, Crypto, DateTime, Effect, Exit, Layer, Schema } from "effect";
+import { Clock, Context, DateTime, Effect, Exit, Layer, Schema } from "effect";
+import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import {
   ContextualEvaluationRequest,
@@ -112,7 +113,7 @@ export const makeExtensionsService = Effect.fn("Extensions.makeExtensionsService
   approvalOrigin: string,
   binding: Effect.Effect<ExtensionEvaluatorBinding | undefined>,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const digest = yield* Digest.Digest;
   const { $client: sql } = yield* RelayDb;
   const funding = yield* makeExtensionsFundingStore(config, approvalOrigin);
   const evaluator = makeExtensionsEvaluatorClient(binding, config.shared.requestTimeoutMs);
@@ -134,9 +135,9 @@ export const makeExtensionsService = Effect.fn("Extensions.makeExtensionsService
     }),
   };
   const fingerprint = Effect.fn("Extensions.fingerprint")(function* (request: unknown) {
-    return yield* crypto
-      .digest("SHA-256", new TextEncoder().encode(extensionCanonicalJson(request)))
-      .pipe(Effect.map(Hex.encode), Effect.mapError(invalid));
+    return yield* digest
+      .digest(Digest.sha256, new TextEncoder().encode(extensionCanonicalJson(request)))
+      .pipe(Effect.map(Hex.encode));
   });
   const status = Effect.fn("Extensions.status")(function* (
     payerId: string,

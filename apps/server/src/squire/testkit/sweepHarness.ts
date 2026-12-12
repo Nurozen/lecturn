@@ -3,6 +3,7 @@
  * over in-memory SQLite, with thread shells (the orchestrator's projection,
  * an external dependency here) held in a Ref the test edits.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type OrchestrationV2ThreadShell,
@@ -64,7 +65,7 @@ const projectionsLayer = Layer.unwrap(
 const configLayer = Layer.merge(
   ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-sweep-" }),
   SquireSwitch.layerTest(true),
-).pipe(Layer.provide(NodeServices.layer));
+).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 /** A fresh store and shell list per test. */
 export const sweepLayer = () =>

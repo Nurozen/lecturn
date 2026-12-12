@@ -12,7 +12,7 @@ import { causeErrorTag } from "@lecturn/shared/observability";
 import { createModelCapabilities } from "@lecturn/shared/model";
 import { fromLenientJson } from "@lecturn/shared/schemaJson";
 import { resolveSpawnCommand } from "@lecturn/shared/shell";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -156,7 +156,10 @@ export const resolveCopilotAuth = Effect.fn("resolveCopilotAuth")(function* (
 ): Effect.fn.Return<
   ServerProviderAuth,
   never,
-  ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto | FileSystem.FileSystem | Path.Path
+  | ChildProcessSpawner.ChildProcessSpawner
+  | SecureRandom.SecureRandom
+  | FileSystem.FileSystem
+  | Path.Path
 > {
   const handshake = yield* Effect.gen(function* () {
     const acp = yield* makeCopilotAcpRuntime({
@@ -236,7 +239,10 @@ export const checkCopilotProviderStatus = Effect.fn("checkCopilotProviderStatus"
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
-  ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto | FileSystem.FileSystem | Path.Path
+  | ChildProcessSpawner.ChildProcessSpawner
+  | SecureRandom.SecureRandom
+  | FileSystem.FileSystem
+  | Path.Path
 > {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const fallbackModels = copilotModels(settings.customModels);

@@ -1,4 +1,5 @@
 import type { SdkLoginOptions, StoredSdkCredentials } from "@cursor/sdk";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId, ProviderSetupError, type ProviderAuthState } from "@lecturn/contracts";
@@ -79,220 +80,231 @@ const phase = (auth: Auth, phase: ProviderAuthState["phase"], session = owner) =
     Effect.map(Option.getOrThrow),
   );
 
-it.layer(Layer.merge(NodeServices.layer, CursorSdk.layer))("CursorAuth", (it) => {
-  it.effect("closes SDK sessions and interrupts in-flight credential work before signing out", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      yield* Effect.promise(() => harness.store.save(harness.credentials));
-      const acquired = yield* Deferred.make<void>();
-      let closedSession = false;
-      let closedRequest = false;
-      yield* harness.auth.withAccess(
-        Effect.acquireRelease(Effect.succeed("session"), () =>
-          Effect.sync(() => {
-            closedSession = true;
-          }),
-        ),
-      );
-      const request = yield* harness.auth
-        .withAccess(
-          Effect.gen(function* () {
-            yield* Effect.addFinalizer(() =>
-              Effect.sync(() => {
-                closedRequest = true;
-              }),
-            );
-            yield* Deferred.succeed(acquired, undefined);
-            return yield* Effect.never;
-          }),
-        )
-        .pipe(Effect.forkScoped);
-      yield* Deferred.await(acquired);
-      yield* harness.auth.controller.logout(Effect.void);
-      expect(closedSession).toBe(true);
-      expect(closedRequest).toBe(true);
-      expect(Exit.isFailure(yield* Fiber.await(request))).toBe(true);
-      expect(yield* harness.auth.readApiKey).toBeUndefined();
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("completes a remote browser login, saves its key and refreshes provider status", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      let stopped = false;
-      expect(yield* harness.auth.readApiKey).toBeUndefined();
-      const starting = yield* harness.auth.controller.start(
-        owner,
-        Effect.sync(() => {
-          stopped = true;
-        }),
-      );
-      const waiting = yield* phase(harness.auth, "waiting");
-      expect(stopped).toBe(true);
-      expect(waiting.authorizationUrl).toBe(authorizationUrl);
-      expect(waiting.flowId).toBe(starting.flowId);
-      expect(harness.loginOptions()?.openBrowser).toBe(false);
-      expect((yield* harness.auth.controller.start(owner)).flowId).toBe(starting.flowId);
-      expect(Exit.isFailure(yield* Effect.exit(harness.auth.requireApiKey))).toBe(true);
-      yield* Effect.sync(() => harness.complete.resolve());
-      const succeeded = yield* phase(harness.auth, "succeeded");
-      expect(succeeded.authorizationUrl).toBeNull();
-      expect(yield* harness.auth.requireApiKey).toBe("browser-key");
-      expect(harness.changes).toEqual([true]);
-      expect(Object.values(succeeded)).not.toContain("browser-key");
-      expect(yield* Effect.promise(() => harness.store.load())).toEqual(harness.credentials);
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("keeps the login link private to its owner and rejects other clients' mutations", () =>
-    Effect.gen(function* () {
-      const { auth } = yield* makeHarness();
-      yield* auth.controller.start(owner);
-      const waiting = yield* phase(auth, "waiting");
-      const foreign = yield* phase(auth, "waiting", otherOwner);
-      expect(foreign).toMatchObject({ flowId: null, authorizationUrl: null, expiresAt: null });
-      expect(Exit.isFailure(yield* Effect.exit(auth.controller.start(otherOwner)))).toBe(true);
-      expect(
-        Exit.isFailure(yield* Effect.exit(auth.controller.cancel(otherOwner, waiting.flowId!))),
-      ).toBe(true);
-      expect(
-        Exit.isFailure(
-          yield* Effect.exit(
-            auth.controller.complete(owner, {
-              flowId: waiting.flowId!,
-              callbackUrl: "http://localhost/callback",
-            }),
-          ),
-        ),
-      ).toBe(true);
-      expect((yield* phase(auth, "waiting")).authorizationUrl).toBe(authorizationUrl);
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("aborts cancellation and ignores a late successful SDK login", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      yield* harness.auth.controller.start(owner);
-      const waiting = yield* phase(harness.auth, "waiting");
-      const cancelled = yield* harness.auth.controller.cancel(owner, waiting.flowId!);
-      expect(cancelled.phase).toBe("cancelled");
-      expect(cancelled.authorizationUrl).toBeNull();
-      expect(harness.loginOptions()?.signal?.aborted).toBe(true);
-      yield* Effect.sync(() => harness.complete.resolve());
-      yield* Effect.promise(() => harness.returned.promise);
-      expect(yield* harness.auth.readApiKey).toBeUndefined();
-      expect(harness.changes).toEqual([]);
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("discards a credential rejected by verification and permits a fresh login", () =>
-    Effect.gen(function* () {
-      const rejectionMessage =
-        "Cursor needs a paid plan to run in Lecturn. Upgrade this account or sign in with a different one.";
-      let rejected = true;
-      const harness = yield* makeHarness({
-        onChanged: (signedIn) =>
-          signedIn && rejected
-            ? Effect.fail(
-                new ProviderSetupError({
-                  instanceId,
-                  operation: "start",
-                  detail: rejectionMessage,
-                }),
-              )
-            : Effect.void,
-      });
-      yield* harness.auth.controller.start(owner);
-      yield* phase(harness.auth, "waiting");
-      yield* Effect.sync(() => harness.complete.resolve());
-      const failed = yield* phase(harness.auth, "failed");
-      expect(failed.message).toBe(rejectionMessage);
-      expect(yield* Effect.promise(() => harness.store.load())).toBeUndefined();
-      expect(yield* harness.auth.readApiKey).toBeUndefined();
-      expect(Exit.isFailure(yield* Effect.exit(harness.auth.requireApiKey))).toBe(true);
-      rejected = false;
-      yield* harness.auth.controller.start(owner);
-      yield* phase(harness.auth, "succeeded");
-      expect(yield* harness.auth.requireApiKey).toBe("browser-key");
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("clears only this instance's credential after its sessions stop", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      const other = yield* makeHarness({ instanceId: ProviderInstanceId.make("cursor-work") });
-      yield* Effect.promise(() => harness.store.save(harness.credentials));
-      yield* Effect.promise(() => other.store.save({ ...other.credentials, apiKey: "other-key" }));
-      const state = yield* harness.auth.controller.logout(
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, CursorSdk.layer))(
+  "CursorAuth",
+  (it) => {
+    it.effect(
+      "closes SDK sessions and interrupts in-flight credential work before signing out",
+      () =>
         Effect.gen(function* () {
-          expect(yield* harness.auth.readApiKey).toBe("browser-key");
-          expect(Exit.isFailure(yield* Effect.exit(harness.auth.requireApiKey))).toBe(true);
-        }),
-      );
-      expect(state.message).toBe("Signed out of Cursor.");
-      expect(yield* harness.auth.readApiKey).toBeUndefined();
-      expect(yield* other.auth.requireApiKey).toBe("other-key");
-      expect(harness.changes).toEqual([false]);
-    }).pipe(Effect.scoped),
-  );
+          const harness = yield* makeHarness();
+          yield* Effect.promise(() => harness.store.save(harness.credentials));
+          const acquired = yield* Deferred.make<void>();
+          let closedSession = false;
+          let closedRequest = false;
+          yield* harness.auth.withAccess(
+            Effect.acquireRelease(Effect.succeed("session"), () =>
+              Effect.sync(() => {
+                closedSession = true;
+              }),
+            ),
+          );
+          const request = yield* harness.auth
+            .withAccess(
+              Effect.gen(function* () {
+                yield* Effect.addFinalizer(() =>
+                  Effect.sync(() => {
+                    closedRequest = true;
+                  }),
+                );
+                yield* Deferred.succeed(acquired, undefined);
+                return yield* Effect.never;
+              }),
+            )
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(acquired);
+          yield* harness.auth.controller.logout(Effect.void);
+          expect(closedSession).toBe(true);
+          expect(closedRequest).toBe(true);
+          expect(Exit.isFailure(yield* Fiber.await(request))).toBe(true);
+          expect(yield* harness.auth.readApiKey).toBeUndefined();
+        }).pipe(Effect.scoped),
+    );
 
-  it.effect("cancels a pending sign-in on logout without saving its eventual key", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      yield* harness.auth.controller.start(owner);
-      yield* phase(harness.auth, "waiting");
-      yield* harness.auth.controller.logout(Effect.void);
-      expect(harness.loginOptions()?.signal?.aborted).toBe(true);
-      yield* Effect.sync(() => harness.complete.resolve());
-      yield* Effect.promise(() => harness.returned.promise);
-      expect(yield* harness.auth.readApiKey).toBeUndefined();
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("retains credentials if sessions cannot be stopped for logout", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      yield* Effect.promise(() => harness.store.save(harness.credentials));
-      const result = yield* Effect.exit(
-        harness.auth.controller.logout(
-          Effect.fail(
-            new ProviderSetupError({
-              instanceId,
-              operation: "stop",
-              detail: "Unable to stop sessions",
-            }),
-          ),
-        ),
-      );
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(yield* harness.auth.requireApiKey).toBe("browser-key");
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect(
-    "prefers explicit API keys and prevents browser login from silently overriding them",
-    () =>
+    it.effect("completes a remote browser login, saves its key and refreshes provider status", () =>
       Effect.gen(function* () {
-        const harness = yield* makeHarness({ apiKey: " explicit-key " });
-        yield* Effect.promise(() => harness.store.save(harness.credentials));
-        expect(yield* harness.auth.requireApiKey).toBe("explicit-key");
-        expect(Exit.isFailure(yield* Effect.exit(harness.auth.controller.start(owner)))).toBe(true);
-        expect(
-          Exit.isFailure(yield* Effect.exit(harness.auth.controller.logout(Effect.void))),
-        ).toBe(true);
-        expect(harness.loginOptions()).toBeUndefined();
-        expect((yield* Effect.promise(() => harness.store.load()))?.apiKey).toBe("browser-key");
+        const harness = yield* makeHarness();
+        let stopped = false;
+        expect(yield* harness.auth.readApiKey).toBeUndefined();
+        const starting = yield* harness.auth.controller.start(
+          owner,
+          Effect.sync(() => {
+            stopped = true;
+          }),
+        );
+        const waiting = yield* phase(harness.auth, "waiting");
+        expect(stopped).toBe(true);
+        expect(waiting.authorizationUrl).toBe(authorizationUrl);
+        expect(waiting.flowId).toBe(starting.flowId);
+        expect(harness.loginOptions()?.openBrowser).toBe(false);
+        expect((yield* harness.auth.controller.start(owner)).flowId).toBe(starting.flowId);
+        expect(Exit.isFailure(yield* Effect.exit(harness.auth.requireApiKey))).toBe(true);
+        yield* Effect.sync(() => harness.complete.resolve());
+        const succeeded = yield* phase(harness.auth, "succeeded");
+        expect(succeeded.authorizationUrl).toBeNull();
+        expect(yield* harness.auth.requireApiKey).toBe("browser-key");
+        expect(harness.changes).toEqual([true]);
+        expect(Object.values(succeeded)).not.toContain("browser-key");
+        expect(yield* Effect.promise(() => harness.store.load())).toEqual(harness.credentials);
       }).pipe(Effect.scoped),
-  );
+    );
 
-  it.effect("ignores expired browser credentials and rejects disabled sign-in", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness({ enabled: false });
-      yield* Effect.promise(() =>
-        harness.store.save({ ...harness.credentials, apiKeyExpiresAtMs: 0 }),
-      );
-      expect(yield* harness.auth.readApiKey).toBeUndefined();
-      expect(Exit.isFailure(yield* Effect.exit(harness.auth.controller.start(owner)))).toBe(true);
-    }).pipe(Effect.scoped),
-  );
-});
+    it.effect(
+      "keeps the login link private to its owner and rejects other clients' mutations",
+      () =>
+        Effect.gen(function* () {
+          const { auth } = yield* makeHarness();
+          yield* auth.controller.start(owner);
+          const waiting = yield* phase(auth, "waiting");
+          const foreign = yield* phase(auth, "waiting", otherOwner);
+          expect(foreign).toMatchObject({ flowId: null, authorizationUrl: null, expiresAt: null });
+          expect(Exit.isFailure(yield* Effect.exit(auth.controller.start(otherOwner)))).toBe(true);
+          expect(
+            Exit.isFailure(yield* Effect.exit(auth.controller.cancel(otherOwner, waiting.flowId!))),
+          ).toBe(true);
+          expect(
+            Exit.isFailure(
+              yield* Effect.exit(
+                auth.controller.complete(owner, {
+                  flowId: waiting.flowId!,
+                  callbackUrl: "http://localhost/callback",
+                }),
+              ),
+            ),
+          ).toBe(true);
+          expect((yield* phase(auth, "waiting")).authorizationUrl).toBe(authorizationUrl);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect("aborts cancellation and ignores a late successful SDK login", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* harness.auth.controller.start(owner);
+        const waiting = yield* phase(harness.auth, "waiting");
+        const cancelled = yield* harness.auth.controller.cancel(owner, waiting.flowId!);
+        expect(cancelled.phase).toBe("cancelled");
+        expect(cancelled.authorizationUrl).toBeNull();
+        expect(harness.loginOptions()?.signal?.aborted).toBe(true);
+        yield* Effect.sync(() => harness.complete.resolve());
+        yield* Effect.promise(() => harness.returned.promise);
+        expect(yield* harness.auth.readApiKey).toBeUndefined();
+        expect(harness.changes).toEqual([]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("discards a credential rejected by verification and permits a fresh login", () =>
+      Effect.gen(function* () {
+        const rejectionMessage =
+          "Cursor needs a paid plan to run in Lecturn. Upgrade this account or sign in with a different one.";
+        let rejected = true;
+        const harness = yield* makeHarness({
+          onChanged: (signedIn) =>
+            signedIn && rejected
+              ? Effect.fail(
+                  new ProviderSetupError({
+                    instanceId,
+                    operation: "start",
+                    detail: rejectionMessage,
+                  }),
+                )
+              : Effect.void,
+        });
+        yield* harness.auth.controller.start(owner);
+        yield* phase(harness.auth, "waiting");
+        yield* Effect.sync(() => harness.complete.resolve());
+        const failed = yield* phase(harness.auth, "failed");
+        expect(failed.message).toBe(rejectionMessage);
+        expect(yield* Effect.promise(() => harness.store.load())).toBeUndefined();
+        expect(yield* harness.auth.readApiKey).toBeUndefined();
+        expect(Exit.isFailure(yield* Effect.exit(harness.auth.requireApiKey))).toBe(true);
+        rejected = false;
+        yield* harness.auth.controller.start(owner);
+        yield* phase(harness.auth, "succeeded");
+        expect(yield* harness.auth.requireApiKey).toBe("browser-key");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("clears only this instance's credential after its sessions stop", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        const other = yield* makeHarness({ instanceId: ProviderInstanceId.make("cursor-work") });
+        yield* Effect.promise(() => harness.store.save(harness.credentials));
+        yield* Effect.promise(() =>
+          other.store.save({ ...other.credentials, apiKey: "other-key" }),
+        );
+        const state = yield* harness.auth.controller.logout(
+          Effect.gen(function* () {
+            expect(yield* harness.auth.readApiKey).toBe("browser-key");
+            expect(Exit.isFailure(yield* Effect.exit(harness.auth.requireApiKey))).toBe(true);
+          }),
+        );
+        expect(state.message).toBe("Signed out of Cursor.");
+        expect(yield* harness.auth.readApiKey).toBeUndefined();
+        expect(yield* other.auth.requireApiKey).toBe("other-key");
+        expect(harness.changes).toEqual([false]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("cancels a pending sign-in on logout without saving its eventual key", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* harness.auth.controller.start(owner);
+        yield* phase(harness.auth, "waiting");
+        yield* harness.auth.controller.logout(Effect.void);
+        expect(harness.loginOptions()?.signal?.aborted).toBe(true);
+        yield* Effect.sync(() => harness.complete.resolve());
+        yield* Effect.promise(() => harness.returned.promise);
+        expect(yield* harness.auth.readApiKey).toBeUndefined();
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("retains credentials if sessions cannot be stopped for logout", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* Effect.promise(() => harness.store.save(harness.credentials));
+        const result = yield* Effect.exit(
+          harness.auth.controller.logout(
+            Effect.fail(
+              new ProviderSetupError({
+                instanceId,
+                operation: "stop",
+                detail: "Unable to stop sessions",
+              }),
+            ),
+          ),
+        );
+        expect(Exit.isFailure(result)).toBe(true);
+        expect(yield* harness.auth.requireApiKey).toBe("browser-key");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "prefers explicit API keys and prevents browser login from silently overriding them",
+      () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({ apiKey: " explicit-key " });
+          yield* Effect.promise(() => harness.store.save(harness.credentials));
+          expect(yield* harness.auth.requireApiKey).toBe("explicit-key");
+          expect(Exit.isFailure(yield* Effect.exit(harness.auth.controller.start(owner)))).toBe(
+            true,
+          );
+          expect(
+            Exit.isFailure(yield* Effect.exit(harness.auth.controller.logout(Effect.void))),
+          ).toBe(true);
+          expect(harness.loginOptions()).toBeUndefined();
+          expect((yield* Effect.promise(() => harness.store.load()))?.apiKey).toBe("browser-key");
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect("ignores expired browser credentials and rejects disabled sign-in", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ enabled: false });
+        yield* Effect.promise(() =>
+          harness.store.save({ ...harness.credentials, apiKeyExpiresAtMs: 0 }),
+        );
+        expect(yield* harness.auth.readApiKey).toBeUndefined();
+        expect(Exit.isFailure(yield* Effect.exit(harness.auth.controller.start(owner)))).toBe(true);
+      }).pipe(Effect.scoped),
+    );
+  },
+);

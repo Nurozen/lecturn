@@ -82,8 +82,12 @@ const make = Effect.gen(function* () {
     return true;
   });
 
+  // Signal first: closing the scope alone ends stdin before the spawner's SIGTERM.
   const kill = (key: HeadlessProcessKey, slot: Slot) =>
-    forget(key, slot).pipe(Effect.andThen(Scope.close(slot.scope, Exit.void)));
+    forget(key, slot).pipe(
+      Effect.andThen(slot.connection.kill),
+      Effect.andThen(Scope.close(slot.scope, Exit.void)),
+    );
 
   /** Under the key lock, so a call that started meanwhile keeps its process. */
   const closeIfIdle = (key: HeadlessProcessKey, slot: Slot) =>
