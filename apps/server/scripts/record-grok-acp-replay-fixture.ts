@@ -31,6 +31,7 @@ import { runOrchestratorV2Scenario } from "../src/orchestration-v2/testkit/Orche
 import * as ProviderReplayHarness from "../src/orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@lecturn/provider-testing/replayWorkspace";
 import { makeGrokAcpRuntime } from "@lecturn/provider-grok/testing";
+import { redactLecturnAcpInstructions } from "@lecturn/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@lecturn/provider-core/server/runtimeInstructions";
 
 const wallClock = Clock.Clock.defaultValue();
@@ -201,8 +202,6 @@ function wireToEntries(wire: ReadonlyArray<WireMessage>): {
   return { entries, droppedFrames };
 }
 
-const LECTURN_INSTRUCTIONS_BODY = /<lecturn_instructions>\n[\s\S]*?\n<\/lecturn_instructions>/u;
-
 function normalizeOutboundFrame(frame: Record<string, unknown>, runtimeInstructions: string) {
   const params = isRecord(frame.params) ? frame.params : undefined;
   if (params === undefined) return frame;
@@ -236,10 +235,7 @@ function normalizeOutboundFrame(frame: Record<string, unknown>, runtimeInstructi
             isRecord(part) && typeof part.text === "string"
               ? {
                   ...part,
-                  text: part.text.replace(
-                    LECTURN_INSTRUCTIONS_BODY,
-                    "<lecturn_instructions>\n<any>\n</lecturn_instructions>",
-                  ),
+                  text: redactLecturnAcpInstructions(part.text),
                 }
               : part,
           ),
