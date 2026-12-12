@@ -16,6 +16,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -131,9 +132,9 @@ export interface HeadlessMcpConnection {
   readonly pid: number;
   /** Fails with `AppsError` on a JSON-RPC error or when the process goes away. */
   readonly request: (method: string, params: unknown) => Effect.Effect<unknown, AppsError>;
-  /** Ends stdin and waits for the process to exit on its own. */
-  readonly closeStdin: Effect.Effect<void>;
-  /** SIGTERM to the process group; revoke and shutdown only. */
+  /** Ends stdin and gives the process `KILL_GRACE` to exit on its own, then kills it. */
+  readonly close: Effect.Effect<void>;
+  /** SIGTERM to the process group, SIGKILL after `KILL_GRACE`; bounded even if trapped. */
   readonly kill: Effect.Effect<void>;
   /** Resolves once the process's stdout has ended. */
   readonly exited: Effect.Effect<void>;
@@ -238,11 +239,16 @@ export const connect = Effect.fn("headlessMcpProcess.connect")(function* (
       );
     });
 
+  // Without forceKillAfter the handle's kill waits for the exit with no limit.
+  const kill = handle.kill({ forceKillAfter: KILL_GRACE }).pipe(Effect.ignore);
   const connection: HeadlessMcpConnection = {
     pid: handle.pid,
     request,
-    closeStdin: Queue.end(input).pipe(Effect.andThen(Deferred.await(exited))),
-    kill: handle.kill().pipe(Effect.ignore),
+    close: Queue.end(input).pipe(
+      Effect.andThen(Effect.timeoutOption(Deferred.await(exited), KILL_GRACE)),
+      Effect.flatMap((ended) => (Option.isSome(ended) ? Effect.void : kill)),
+    ),
+    kill,
     exited: Deferred.await(exited),
   };
 

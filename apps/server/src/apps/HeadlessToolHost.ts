@@ -82,7 +82,9 @@ const make = Effect.gen(function* () {
     return true;
   });
 
-  // Signal first: closing the scope alone ends stdin before the spawner's SIGTERM.
+  // Signal first, not stdin EOF: closing the scope ends stdin before the spawner's
+  // SIGTERM. The connection's kill escalates to SIGKILL after its grace, so one
+  // process that traps SIGTERM cannot hold up revokes that follow.
   const kill = (key: HeadlessProcessKey, slot: Slot) =>
     forget(key, slot).pipe(
       Effect.andThen(slot.connection.kill),
@@ -103,7 +105,7 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.flatMap((closing) =>
           closing
-            ? slot.connection.closeStdin.pipe(Effect.andThen(Scope.close(slot.scope, Exit.void)))
+            ? slot.connection.close.pipe(Effect.andThen(Scope.close(slot.scope, Exit.void)))
             : Effect.void,
         ),
       );
@@ -259,7 +261,7 @@ const make = Effect.gen(function* () {
         Effect.forEach(
           [...entries.values()].filter((entry) => entry.appId === appId),
           (entry) => entry.kill,
-          { discard: true },
+          { concurrency: "unbounded", discard: true },
         ),
       ),
     );

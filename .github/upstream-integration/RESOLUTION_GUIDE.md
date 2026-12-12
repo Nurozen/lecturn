@@ -1689,6 +1689,51 @@ from upstream's side.
   capture. Sidebars (#26690) drop roving tabindex: lists `role=presentation`, rows
   `role=button tabIndex=0`; `SIDEBAR_TREE_PROPS` is gone (LegacySidebar too).
 
+**Upstream changes taken in a Lecturn shape (sync to upstream 07846fca, Effect 4.1.2, alchemy
+beta.85).** Checkpoint scope: 47 first-parent commits, #26833 (Effect 4.0.5 -> 4.1.2, alchemy
+beta.84 -> beta.85, distilled rc.17 -> rc.18) plus its follow-up #29780 (idx 45) and 45 small
+fixes. Fork-only code follows the same migration rules from now on:
+
+- **Crypto.** `effect/Crypto` is gone: randomness is `effect/crypto/SecureRandom` (`uuidV4`,
+  `uuidV7`, `ulid`, `randomBytes`), hashing `effect/crypto/Digest` (`digest(Digest.sha256, d)`).
+  Ops are infallible, so drop `orDie`/`mapError`/`catchTags({ PlatformError })` around them; a
+  bad size is a defect. `NodeServices.layer` no longer provides crypto: add `NodeCrypto.layer`
+  (`@effect/platform-node/NodeCrypto`) beside it in every entry point and test layer that needs
+  it. Typecheck finds the gap only where `R` is not cast away. Relay tests that also import
+  `node:crypto` as `NodeCrypto` name the layer `NodeCryptoLayer`; Workers use
+  `SecureRandom.layerWebCrypto` + `Digest.layerWebCrypto`.
+- **Request URLs.** `HttpServerRequest.toURL` ignores `X-Forwarded-Proto`. Server code uses
+  `apps/server/src/requestUrl.ts` (OAuth issuer, DPoP `htu`, pairing URLs behind Tailscale Serve
+  or tunnels). The relay keeps `toURL`: on Workers `originalUrl` is the absolute public URL.
+- **MCP.** Tool services are per request: the transport is `layerMcpTransport(registrations)`,
+  and tests that call tools in process use `McpHttpServer.layerInProcessMcpServer` (with
+  `McpInvocationContext` around the call) instead of `McpServer.McpServer.layer`.
+- **Child processes.** `args` and `env` values are `CommandLine.Word` (`string | Redacted`):
+  mocks compare `args.map(String)` and unwrap secrets with `Redacted.value`. Closing a
+  ChildProcess scope ends stdin before the release SIGTERM, so fork code that needs the
+  signal (`HeadlessToolHost` revoke) kills the handle explicitly, bounded by `forceKillAfter`.
+- **Run-time semantics.** `Semaphore` is FIFO (4.0.5 let a running fiber barge), so fibers
+  sharing the fork sqlite writer interleave per statement: a test that keeps a started worker
+  alive across fixtures on one DB scopes each fixture (`DecisionWorker.test.ts`). Persisted
+  KV entries gain a `<storeId>:` prefix; the only Effect KVS user is the rebuildable PR read
+  cache. Upstream TestClock refresh tests need ~10% headroom for the fork's refresh jitter and
+  a `shellEnvironment` stub in `ProviderHost` mocks.
+- **Desktop bytecode (#29780).** `prepare-server-compile-cache.cjs` runs a runner file, never
+  `electron -e`: `@effect/platform-node` passes `__filename` (`[eval]` under `-e`) to
+  `createRequire`. The fork keeps its generic afterPack and upstream's Linux
+  `linux-after-pack.ts`.
+- **Carried #30513 (D16).** The beta.85 patches for `alchemy` (Artifacts.cached settles on
+  failure) and `@alchemy.run/drizzle` (relative `out`) are carried ahead of their range
+  position; without them the first relay deploy hangs at "Computing plan". Byte-identical to
+  87f3d93dea, so the later merge of #30513 is clean.
+- **Lockfile (D20).** Seed from main's lock as before, then make alchemy's transitive deps
+  resolve exactly as upstream's lock (here `@effect/sql-d1` 4.1.1 and
+  `@cloudflare/workers-types` 5.20261026.1, the versions upstream deployed with): the relay
+  deploy path cannot be planned locally, so it must not pick newer transitive versions.
+- **Alchemy state store (D19).** The first beta.85 deploy upgrades the account's
+  `alchemy-state-store` v7 -> v8 in place, one way. Afterwards beta.84 checkouts cannot deploy
+  any relay stage (`dev-nurozen`, `stripe-sandbox` included; 409); never revert to beta.84.
+
 ## Recurring mechanical conflicts
 
 **Published migration identities are persistent data.** The fork's

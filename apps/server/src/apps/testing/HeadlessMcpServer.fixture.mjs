@@ -1,12 +1,12 @@
-// A headless app tool server for HeadlessToolHost and AppToolkit tests. It
-// speaks MCP over newline-delimited stdio, answers initialize only at
-// 2025-11-25 (as RocketWright does), and appends one JSON line per lifecycle
-// event to the file named by FIXTURE_LOG so tests can see spawns and exits.
+// A headless app tool server for HeadlessToolHost and AppToolkit tests: MCP over stdio, initialize
+// only at 2025-11-25 (as RocketWright), one JSON line per lifecycle event in FIXTURE_LOG.
+// FIXTURE_STUBBORN=1 ignores SIGTERM and stdin EOF, so only SIGKILL stops it.
 import * as NodeFS from "node:fs";
 import * as NodeReadline from "node:readline";
 
 const PROTOCOL_VERSION = "2025-11-25";
 const listMode = process.argv.includes("--list-tools");
+const stubborn = process.env.FIXTURE_STUBBORN === "1";
 
 const log = (event) => {
   if (!process.env.FIXTURE_LOG) return;
@@ -73,8 +73,9 @@ if (listMode) {
 
 process.on("SIGTERM", () => {
   log({ event: "sigterm" });
-  process.exit(143);
+  if (!stubborn) process.exit(143);
 });
+if (stubborn) setInterval(() => {}, 60_000);
 
 const send = (message) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -82,7 +83,7 @@ const send = (message) =>
 let inFlight = 0;
 let stdinClosed = false;
 const maybeExit = () => {
-  if (stdinClosed && inFlight === 0) {
+  if (stdinClosed && inFlight === 0 && !stubborn) {
     log({ event: "exit", mode: "serve" });
     process.exit(0);
   }
