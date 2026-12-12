@@ -17,6 +17,7 @@ import UpstreamWaitingLinkRequestIndex from "./Migrations/072_WaitingLinkRequest
 import UpstreamExcludeAttachmentPlaceholdersFromSearch from "./Migrations/074_ExcludeAttachmentPlaceholdersFromSearch.ts";
 import UpstreamSubagentDeliveryState from "./Migrations/075_SubagentDeliveryState.ts";
 import UpstreamProjectionProjectsPinArchive from "./Migrations/076_ProjectionProjectsPinArchive.ts";
+import UpstreamRepairBooleanSettledOverride from "./Migrations/077_RepairBooleanSettledOverride.ts";
 import Squire from "./Migrations/082_Squire.ts";
 
 // Lecturn's ledger runs upstream's V2 migrations (published from 55) from 70.
@@ -212,6 +213,7 @@ describe("runMigrations", () => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -244,6 +246,7 @@ describe("runMigrations", () => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT delivery_id FROM scheduled_task_webhook_pending`, [
         { delivery_id: "delivery-1" },
@@ -269,6 +272,7 @@ describe("runMigrations", () => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
       ]);
       yield* insertSearchMessage("after-upgrade");
 
@@ -303,6 +307,7 @@ describe("runMigrations", () => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
       ]);
 
       assert.deepStrictEqual(yield* searchedMessageIds, ["under-upstream-id"]);
@@ -327,6 +332,7 @@ describe("runMigrations", () => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -343,6 +349,7 @@ describe("runMigrations", () => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -355,12 +362,26 @@ describe("runMigrations", () => {
       // Upstream published this as migration 76.
       yield* UpstreamProjectionProjectsPinArchive;
 
-      assert.deepStrictEqual(yield* runMigrations(), [[95, "ProjectionProjectsPinArchive"]]);
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+      ]);
       const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
       assert.deepStrictEqual(
         columns.map((column) => column.name).filter((name) => /^(pinned|archived)_at$/.test(name)),
         ["pinned_at", "archived_at"],
       );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("runs the settled override repair again on a database built under upstream's id", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 95 });
+      // Upstream published this as migration 77.
+      yield* UpstreamRepairBooleanSettledOverride;
+
+      assert.deepStrictEqual(yield* runMigrations(), [[96, "RepairBooleanSettledOverride"]]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -404,6 +425,7 @@ describe("runMigrations", () => {
         [93, "ExcludeAttachmentPlaceholdersFromSearch"],
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
         [82, "Squire"],
       ]);
       assert.equal(yield* squireTableCount, 13);

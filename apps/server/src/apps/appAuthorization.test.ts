@@ -227,6 +227,15 @@ describe("app RPC allowlist", () => {
         false,
       );
       expect(yield* allowed(embedSession, O.searchThread, { threadId: missingThread })).toBe(false);
+      expect(yield* allowed(embedSession, O.getNativeChildWork, { threadId: rocketThread })).toBe(
+        true,
+      );
+      expect(yield* allowed(embedSession, O.getNativeChildWork, { threadId: normalThread })).toBe(
+        false,
+      );
+      expect(yield* allowed(appSession, O.getNativeChildWork, { threadId: rocketThread })).toBe(
+        false,
+      );
       expect(
         yield* allowed(embedSession, A.appsCreateEmbedThread, { projectId: rocketProject }),
       ).toBe(true);
@@ -281,6 +290,10 @@ describe("app RPC allowlist", () => {
       expect(yield* dispatch({ type: "thread.stop", threadId: normalThread })).toBe(false);
       expect(yield* dispatch({ type: "thread.create", threadId: rocketThread })).toBe(false);
       expect(yield* dispatch({ type: "thread.delete", threadId: rocketThread })).toBe(false);
+      // Tags are the owner's private labels, as for guests.
+      expect(
+        yield* dispatch({ type: "thread.tag.set", threadId: rocketThread, tag: "x", tagged: true }),
+      ).toBe(false);
       expect(
         yield* dispatch({ type: "thread.metadata.update", threadId: rocketThread, title: "Fins" }),
       ).toBe(true);

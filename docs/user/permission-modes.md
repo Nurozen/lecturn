@@ -61,4 +61,8 @@ mode control. See [GitHub Copilot](./providers-copilot.md).
 Antigravity's native `/plan` command requests a plan. It does not change the permission mode.
 Lecturn's separate Plan mode control is not available for Antigravity. See
 [Antigravity](./providers-antigravity.md) for setup and thread limits.
+
+Kiro offers only **Supervised** and **Full access**. In **Supervised** Kiro also asks you to
+review a turn's file changes. See [Kiro permissions](./providers-kiro.md#permission-modes).
+
 See the [provider guides](./install.md#providers) for setup and provider-specific limits.

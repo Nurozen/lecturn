@@ -197,9 +197,11 @@ vi.mock("../../state/session", () => {
 });
 vi.mock("../../state/server", () => {
   const providers = Atom.make(null);
+  const modelFilter = Atom.make(undefined);
   return {
     serverEnvironment: {
       providersValueAtom: () => providers,
+      usageModelFilterAtom: () => modelFilter,
       usageSummary: ({ environmentId }: { environmentId: EnvironmentId }) =>
         backend.getQuery!(environmentId),
       refreshUsageRates: { label: "test refresh rates", run: async () => AsyncResult.success({}) },

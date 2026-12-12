@@ -259,9 +259,12 @@ export interface AcpLecturnAppTools {
 const LECTURN_QUALIFIED_TOOL = [
   /^(?:mcp[-_]{1,2})?lecturn[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*)(?::.*)?$/i,
   /^(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*) \(lecturn MCP Server\)(?::.*)?$/i,
+  // Kiro titles an MCP call "@<server>/<tool>".
+  /^@lecturn\/(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*)$/i,
 ];
 
-function acpLecturnToolNames(toolCall: EffectAcpSchema.RequestPermissionRequest["toolCall"]) {
+function acpLecturnToolNames(request: EffectAcpSchema.RequestPermissionRequest) {
+  const { toolCall } = request;
   const rawInput = unknownRecord(toolCall.rawInput);
   const meta = unknownRecord(toolCall._meta);
   const names: Array<string> = [];
@@ -272,10 +275,19 @@ function acpLecturnToolNames(toolCall: EffectAcpSchema.RequestPermissionRequest[
   if (typeof meta?.serverId === "string" && /^lecturn$/i.test(meta.serverId.trim())) {
     if (typeof meta.toolName === "string") names.push(meta.toolName.trim());
   }
+  // Kiro: `_meta.kiro.serverName` plus `rawInput.tool_id` "<server>::<tool>".
+  const kiroServer = unknownRecord(meta?.kiro)?.serverName;
+  if (typeof kiroServer === "string" && /^lecturn$/i.test(kiroServer.trim())) {
+    const toolId = typeof rawInput?.tool_id === "string" ? rawInput.tool_id.trim() : "";
+    const tool = /^lecturn::(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*)$/i.exec(toolId)?.groups?.tool;
+    if (tool !== undefined) names.push(tool);
+  }
   // A command's title is free text the agent wrote, so it never names an app tool.
   if (toolCall.kind === "execute") return names;
   const claudeCode = unknownRecord(meta?.claudeCode);
-  for (const candidate of [meta?.toolName, claudeCode?.toolName, toolCall.title]) {
+  // Kiro's permission request names the tool in `_meta.kiro.toolId` beside the call.
+  const kiroToolId = unknownRecord(unknownRecord(request._meta)?.kiro)?.toolId;
+  for (const candidate of [meta?.toolName, claudeCode?.toolName, toolCall.title, kiroToolId]) {
     if (typeof candidate !== "string") continue;
     for (const pattern of LECTURN_QUALIFIED_TOOL) {
       const tool = pattern.exec(candidate.trim())?.groups?.tool;
@@ -283,6 +295,33 @@ function acpLecturnToolNames(toolCall: EffectAcpSchema.RequestPermissionRequest[
     }
   }
   return names;
+}
+
+/**
+ * Kiro's permission request carries only the call's id, title and status; its
+ * kind, input and metadata arrived on the `tool_call` under the same id. Fill
+ * what the request leaves out, so identity and the mutation check see them.
+ */
+export function acpPermissionWithKnownToolCall(
+  request: EffectAcpSchema.RequestPermissionRequest,
+  known: { readonly kind?: string; readonly data: Record<string, unknown> } | undefined,
+): EffectAcpSchema.RequestPermissionRequest {
+  if (known === undefined) return request;
+  const { toolCall } = request;
+  const knownMeta = unknownRecord(known.data.meta) as
+    | NonNullable<EffectAcpSchema.RequestPermissionRequest["toolCall"]["_meta"]>
+    | undefined;
+  return {
+    ...request,
+    toolCall: {
+      ...toolCall,
+      ...(toolCall.kind == null && known.kind !== undefined ? { kind: known.kind } : {}),
+      ...(toolCall.rawInput == null && known.data.rawInput !== undefined
+        ? { rawInput: known.data.rawInput }
+        : {}),
+      ...(toolCall._meta == null && knownMeta !== undefined ? { _meta: knownMeta } : {}),
+    },
+  };
 }
 
 /**
@@ -298,7 +337,7 @@ export function acpLecturnAppToolDisposition(
   if (app === undefined || isAcpMutationKind(request.toolCall.kind ?? "other")) return undefined;
   if ((request.toolCall.locations?.length ?? 0) > 0) return undefined;
   const prefix = `${app.toolPrefix}_`;
-  return acpLecturnToolNames(request.toolCall).some(
+  return acpLecturnToolNames(request).some(
     (tool) => tool.length > prefix.length && tool.startsWith(prefix),
   )
     ? "allow"

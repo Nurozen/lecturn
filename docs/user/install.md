@@ -150,6 +150,7 @@ computer.
 | Cursor         | Install [Cursor CLI](https://cursor.com/cli), then run `agent login`.                                                                                     |
 | Grok Build     | Install [Grok Build CLI](https://x.ai/cli), then run `grok login`.                                                                                        |
 | GitHub Copilot | Install [GitHub Copilot CLI](https://github.com/features/copilot/cli), then run `copilot login`.                                                          |
+| Kiro           | Install [Kiro CLI](https://kiro.dev/docs/cli/), then run `kiro-cli login`.                                                                                |
 | OpenCode       | Install [OpenCode](https://opencode.ai), then run `opencode auth login`.                                                                                  |
 | Antigravity    | Install and sign in with Google from Lecturn's provider settings.                                                                                         |
 | Pi             | Install [Pi](./providers-pi.md#set-up-pi) with Node.js 22.19 or newer, then run `pi` and `/login`.                                                        |
@@ -203,7 +204,8 @@ their original values.
 For provider-specific setup and accounts, see [Codex](./providers-codex.md),
 [Claude](./providers-claude.md), [OpenCode](./providers-opencode.md),
 [GitHub Copilot](./providers-copilot.md), [Antigravity](./providers-antigravity.md),
-[Pi](./providers-pi.md), [Muse Code](./providers-muse.md), and [fx](./providers-fx.md).
+[Kiro](./providers-kiro.md), [Pi](./providers-pi.md), [Muse Code](./providers-muse.md), and
+[fx](./providers-fx.md).
 
 ## Next steps
 

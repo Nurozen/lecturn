@@ -1,5 +1,4 @@
 import { threadsForProjectsMode } from "@lecturn/client-runtime/state/app-projects";
-import { WORKING_EXIT_GRACE_MS } from "@lecturn/client-runtime/state/thread-inbox";
 import { AppId, EnvironmentId, ProjectId, ThreadId } from "@lecturn/contracts";
 import type { ClientSettings } from "@lecturn/contracts/settings";
 import type { AnyRouter } from "@tanstack/react-router";
@@ -287,12 +286,12 @@ function setup() {
   };
   return {
     render: renderCoordinator,
-    // A completion notifies once the Working shelf's exit grace passes.
+    // A completion notifies as soon as the shell reports it.
     complete: async () => {
       using _timers = fakeTimers();
       state.completedAt = "2026-09-13T10:00:00.000Z";
       await renderCoordinator();
-      await vi.advanceTimersByTimeAsync(WORKING_EXIT_GRACE_MS);
+      await vi.advanceTimersByTimeAsync(0);
     },
     [Symbol.asyncDispose]: () => stack.disposeAsync(),
   };
@@ -359,7 +358,7 @@ describe("app thread notifications", () => {
       if (event === "approval") state.approval = true;
       else state.completedAt = "2026-09-13T10:00:00.000Z";
       await app.render();
-      await vi.advanceTimersByTimeAsync(WORKING_EXIT_GRACE_MS);
+      await vi.advanceTimersByTimeAsync(0);
       expect(state.add).toHaveBeenCalledTimes(1);
       const toast = state.add.mock.calls[0]?.[0];
       expect(toast?.title).toBe(title);
@@ -384,7 +383,7 @@ describe("app thread notifications", () => {
       if (event === "approval") state.approval = true;
       else state.completedAt = "2026-09-13T10:00:00.000Z";
       await app.render();
-      await vi.advanceTimersByTimeAsync(WORKING_EXIT_GRACE_MS);
+      await vi.advanceTimersByTimeAsync(0);
       expect(state.notification).toHaveBeenCalledWith(
         title,
         expect.objectContaining({

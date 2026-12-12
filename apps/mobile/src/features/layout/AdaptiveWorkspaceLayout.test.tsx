@@ -44,6 +44,15 @@ function Passthrough(props: { readonly children?: React.ReactNode }) {
   return <>{props.children}</>;
 }
 
+let animatedViewClassNames: string[] = [];
+function AnimatedViewStub(props: {
+  readonly className?: string;
+  readonly children?: React.ReactNode;
+}) {
+  if (props.className !== undefined) animatedViewClassNames.push(props.className);
+  return <>{props.children}</>;
+}
+
 let shownInspector: string | null = null;
 function InspectorPaneStub(props: {
   readonly active: boolean;
@@ -106,7 +115,7 @@ const stubModules: Record<string, unknown> = {
   },
   "react-native-reanimated": {
     __esModule: true,
-    default: { View: Passthrough },
+    default: { View: AnimatedViewStub },
     runOnJS: (fn: unknown) => fn,
     useAnimatedStyle: () => ({}),
     useDerivedValue: () => React.useRef({ value: 0 }).current,
@@ -370,5 +379,22 @@ describe("adaptive workspace tabs", () => {
     expect(navigation.dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: "RESET", target: "root" }),
     );
+  });
+});
+
+describe("adaptive workspace content slot", () => {
+  beforeEach(() => {
+    animatedViewClassNames = [];
+  });
+
+  // Its animated width reaches layout a frame after React commits a workspace page, so the slot
+  // has to take the room the page frees by itself or the page first lays out at the old width.
+  it("lets the Android content slot grow into the room a workspace page frees", async () => {
+    await renderWorkspace(null);
+
+    const slot = animatedViewClassNames.findLast(
+      (className) => className.includes("overflow-hidden") && className.includes("bg-header"),
+    );
+    expect(slot?.split(" ")).toEqual(expect.arrayContaining(["max-w-full", "shrink-0", "grow"]));
   });
 });

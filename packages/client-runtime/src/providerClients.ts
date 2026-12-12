@@ -12,6 +12,7 @@ import { modelShortName } from "@lecturn/provider-core/modelShortName";
 import { cursorClient } from "@lecturn/provider-cursor/client";
 import { fxClient } from "@lecturn/provider-fx/client";
 import { grokClient } from "@lecturn/provider-grok/client";
+import { kiroClient } from "@lecturn/provider-kiro/client";
 import { museClient } from "@lecturn/provider-muse/client";
 import { openCodeClient } from "@lecturn/provider-opencode/client";
 import { piClient } from "@lecturn/provider-pi/client";
@@ -49,6 +50,7 @@ export const providerClients = makeProviderClientRegistry([
     acpRegistryAgentIds: ["antigravity-acp"],
     settingsSchema: AntigravitySettings,
   },
+  kiroClient,
   museClient,
   piClient,
   acpRegistryClient,

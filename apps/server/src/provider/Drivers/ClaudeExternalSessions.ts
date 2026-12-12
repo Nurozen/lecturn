@@ -12,6 +12,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { LECTURN_CLAUDE_ENTRYPOINT } from "./ClaudeHome.ts";
+
 import type {
   ExternalSessionListing,
   ProviderInstance,
@@ -71,8 +73,12 @@ async function indexTranscripts(configDir: string): Promise<Map<string, string>>
   return index;
 }
 
-async function readOrigin(transcriptPath: string | undefined): Promise<ExternalSessionOrigin> {
-  if (transcriptPath === undefined) return "unknown";
+function originOf(entrypoint: string | undefined): ExternalSessionOrigin {
+  return (entrypoint && ORIGIN_BY_ENTRYPOINT[entrypoint]) || "unknown";
+}
+
+async function readEntrypoint(transcriptPath: string | undefined): Promise<string | undefined> {
+  if (transcriptPath === undefined) return undefined;
   try {
     const handle = await NodeFSP.open(transcriptPath, "r");
     try {
@@ -82,13 +88,12 @@ async function readOrigin(transcriptPath: string | undefined): Promise<ExternalS
         ORIGIN_PREFIX_BYTES,
         0,
       );
-      const entrypoint = ENTRYPOINT_PATTERN.exec(buffer.toString("utf8", 0, bytesRead))?.[1];
-      return (entrypoint && ORIGIN_BY_ENTRYPOINT[entrypoint]) || "unknown";
+      return ENTRYPOINT_PATTERN.exec(buffer.toString("utf8", 0, bytesRead))?.[1];
     } finally {
       await handle.close();
     }
   } catch {
-    return "unknown";
+    return undefined;
   }
 }
 
@@ -144,36 +149,52 @@ export function makeClaudeExternalSessionsLister(options: {
           (!needle || matchesSearch(session, needle)),
       )
       .toSorted((left, right) => right.lastModified - left.lastModified);
-    const page = matched.slice(0, input.limit);
 
     const transcripts =
-      page.length === 0
+      matched.length === 0
         ? new Map<string, string>()
         : yield* Effect.promise(() => indexTranscripts(options.configDir));
-    const sessions = yield* Effect.forEach(
-      page,
-      (session) =>
-        Effect.promise(() => readOrigin(transcripts.get(session.sessionId))).pipe(
-          Effect.map((origin): ExternalSessionListing => ({
-            sessionId: session.sessionId,
-            title: (session.customTitle || session.summary).trim(),
-            ...(session.firstPrompt ? { firstPrompt: session.firstPrompt.trim() } : {}),
-            cwd: session.cwd.trim(),
-            ...(session.gitBranch?.trim() ? { gitBranch: session.gitBranch.trim() } : {}),
-            ...(session.createdAt !== undefined
-              ? { createdAt: DateTime.formatIso(DateTime.makeUnsafe(session.createdAt)) }
-              : {}),
-            updatedAt: DateTime.formatIso(DateTime.makeUnsafe(session.lastModified)),
-            ...(session.fileSize !== undefined ? { sizeBytes: session.fileSize } : {}),
-            origin,
-          })),
-        ),
-      { concurrency: ORIGIN_READ_CONCURRENCY },
-    );
+    // Sessions Lecturn started record its entrypoint, so they are programmatic here as the
+    // SDK's own `sdk-*` ones are. Read one past the limit to know whether more remain.
+    const kept: Array<{
+      readonly session: (typeof matched)[number];
+      readonly entrypoint: string | undefined;
+    }> = [];
+    let next = 0;
+    while (kept.length <= input.limit && next < matched.length) {
+      const batch = matched.slice(next, next + input.limit + 1 - kept.length);
+      next += batch.length;
+      const entrypoints = yield* Effect.forEach(
+        batch,
+        (session) => Effect.promise(() => readEntrypoint(transcripts.get(session.sessionId))),
+        { concurrency: ORIGIN_READ_CONCURRENCY },
+      );
+      batch.forEach((session, index) => {
+        const entrypoint = entrypoints[index];
+        if (entrypoint !== LECTURN_CLAUDE_ENTRYPOINT) {
+          kept.push({ session, entrypoint });
+        }
+      });
+    }
+    const sessions = kept
+      .slice(0, input.limit)
+      .map(({ session, entrypoint }): ExternalSessionListing => ({
+        sessionId: session.sessionId,
+        title: (session.customTitle || session.summary).trim(),
+        ...(session.firstPrompt ? { firstPrompt: session.firstPrompt.trim() } : {}),
+        cwd: session.cwd.trim(),
+        ...(session.gitBranch?.trim() ? { gitBranch: session.gitBranch.trim() } : {}),
+        ...(session.createdAt !== undefined
+          ? { createdAt: DateTime.formatIso(DateTime.makeUnsafe(session.createdAt)) }
+          : {}),
+        updatedAt: DateTime.formatIso(DateTime.makeUnsafe(session.lastModified)),
+        ...(session.fileSize !== undefined ? { sizeBytes: session.fileSize } : {}),
+        origin: originOf(entrypoint),
+      }));
 
     return {
       sessions,
-      truncated: matched.length > input.limit || listed.length >= SDK_SESSION_CAP,
+      truncated: kept.length > input.limit || listed.length >= SDK_SESSION_CAP,
     };
   });
 }

@@ -1,4 +1,5 @@
 import { resolveThreadPullRequestRef } from "@lecturn/client-runtime/state/threadPullRequests";
+import { threadKey as entityThreadKey } from "@lecturn/client-runtime/state/entities";
 import { accountByEnvironmentIdAtom } from "../cloud/connectAccounts";
 import { useRevealActiveThread } from "./sidebar/useRevealActiveThread";
 import { useSidebarAccountStyle } from "./sidebar/useSidebarAccountStyle";
@@ -6,7 +7,7 @@ import { SidebarHierarchyPanel } from "./sidebar/SidebarHierarchyPanel";
 import { StaveLifecycleBadge } from "./stave/StaveLifecycleBadge";
 import { useSagaSidebarTree } from "./stave/useSagaSidebarTree";
 import { projectsForProjectsMode } from "@lecturn/client-runtime/state/app-projects";
-import { attachSidebarTree, SIDEBAR_TREE_PROPS } from "../lib/sidebarTree";
+import { attachSidebarTree } from "../lib/sidebarTree";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { resolveThreadCurrentPullRequestLink } from "@lecturn/client-runtime/thread-pull-requests";
 import { Spinner } from "~/components/ui/spinner";
@@ -128,6 +129,7 @@ import {
   useProject,
   useProjects,
   useDelegatedUnderParent,
+  useHiddenThreadKeys,
   useThreadShellsForProjectRefs,
   useVisibleThreadShells,
   waitForProjectRemoval,
@@ -766,8 +768,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     >
       <div
         ref={isActive ? (node) => revealActiveRow(node, threadKey) : undefined}
-        role="treeitem"
-        tabIndex={-1}
+        role="button"
+        tabIndex={0}
         data-sidebar-row={threadKey}
         data-sidebar-parent={props.navigationParent}
         aria-current={isActive ? "page" : undefined}
@@ -1159,8 +1161,6 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
           <SidebarMenuSubItem className="w-full">
             <SidebarMenuSubButton
               render={showMoreButtonRender}
-              role="treeitem"
-              tabIndex={-1}
               data-sidebar-row={`project:${projectKey}:more`}
               data-sidebar-parent={`project:${projectKey}`}
               data-thread-selection-safe
@@ -1180,8 +1180,6 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
           <SidebarMenuSubItem className="w-full">
             <SidebarMenuSubButton
               render={showLessButtonRender}
-              role="treeitem"
-              tabIndex={-1}
               data-sidebar-row={`project:${projectKey}:less`}
               data-sidebar-parent={`project:${projectKey}`}
               data-thread-selection-safe
@@ -1240,7 +1238,9 @@ function useProjectThreads(project: SidebarProjectSnapshot) {
   const threadSortOrder = useClientSettings<SidebarThreadSortOrder>(
     (settings) => settings.sidebarThreadSortOrder,
   );
+  // Complete, so removal counts and draft cleanup see tag-hidden threads; rows skip them.
   const sidebarThreads = useThreadShellsForProjectRefs(project.memberProjectRefs);
+  const hiddenThreadKeys = useHiddenThreadKeys();
   const delegatedUnderParent = useDelegatedUnderParent();
   const threadLastVisitedAts = useUiStateStore(
     useShallow((state) =>
@@ -1285,8 +1285,17 @@ function useProjectThreads(project: SidebarProjectSnapshot) {
       resolveThreadLastVisitedAt(thread.lastVisitedAt, threadLastVisitedAts[index] ?? undefined),
     ]),
   );
+  const shownThreads =
+    hiddenThreadKeys.size === 0
+      ? sidebarThreads
+      : sidebarThreads.filter(
+          (thread) =>
+            !hiddenThreadKeys.has(
+              entityThreadKey({ environmentId: thread.environmentId, threadId: thread.id }),
+            ),
+        );
   const visibleProjectThreads = sortThreads(
-    filterSidebarV2VisibleThreads(sidebarThreads, null, delegatedUnderParent),
+    filterSidebarV2VisibleThreads(shownThreads, null, delegatedUnderParent),
     threadSortOrder,
   );
   const projectStatus = resolveProjectStatusIndicator(
@@ -2554,8 +2563,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
             ) : null}
             <button
               type="button"
-              role="treeitem"
-              tabIndex={-1}
               data-sidebar-row={`project:${project.projectKey}`}
               data-lecturn-hover
               className="rounded p-1 text-muted-foreground hover:bg-accent"
@@ -2618,8 +2625,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
               className={isManualProjectSorting ? "cursor-grab active:cursor-grabbing" : undefined}
               {...(isManualProjectSorting && dragHandleProps ? dragHandleProps.attributes : {})}
               {...(isManualProjectSorting && dragHandleProps ? dragHandleProps.listeners : {})}
-              role="treeitem"
-              tabIndex={-1}
               data-sidebar-row={`project:${project.projectKey}`}
               aria-expanded={projectExpanded}
               aria-label={project.displayName}
@@ -3361,7 +3366,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
             onDragEnd={handleProjectDragEnd}
             onDragCancel={handleProjectDragCancel}
           >
-            <SidebarMenu {...SIDEBAR_TREE_PROPS} ref={attachTreeRef} variant="enclosure">
+            <SidebarMenu role="presentation" ref={attachTreeRef} variant="enclosure">
               <SortableContext items={sortedProjectKeys} strategy={verticalListSortingStrategy}>
                 {sortedProjects.map((project) =>
                   nestedProjectKeys.has(project.projectKey) ? (
@@ -3378,7 +3383,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
             </SidebarMenu>
           </DndContext>
         ) : (
-          <SidebarMenu {...SIDEBAR_TREE_PROPS} ref={attachTreeRef} variant="enclosure">
+          <SidebarMenu role="presentation" ref={attachTreeRef} variant="enclosure">
             {sortedProjects.map((project) => (
               <SidebarMenuItem key={project.projectKey}>
                 {renderProject(project, null)}

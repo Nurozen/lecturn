@@ -104,6 +104,7 @@ it.effect("re-sends the config snapshot when a switch change alters the descript
         resolveFileManagerRevealKind: () => Effect.undefined,
       },
       { resolveTargets: () => Effect.succeed([]) },
+      { resolve: () => Effect.succeed([]) },
       // The switch replays its value on subscribe, then each change.
       Stream.make(off, on, on),
     ).pipe(Stream.runCollect);

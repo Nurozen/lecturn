@@ -191,6 +191,32 @@ describe("makeClaudeExternalSessionsLister", () => {
     }),
   );
 
+  it.effect("leaves out sessions Lecturn started and still fills the page", () =>
+    Effect.gen(function* () {
+      const home = yield* makeHome;
+      const sessions = [4, 3, 2, 1, 0].map((day) => session(day));
+      const user = (entrypoint: string) => ({ type: "user", entrypoint, cwd: "/synthetic" });
+      for (const [index, entrypoint] of ["lecturn", "cli", "lecturn", "cli", "lecturn"].entries()) {
+        yield* writeTranscript(home, sessions[index]!.sessionId, [user(entrypoint)]);
+      }
+      const page = yield* list(home, sessions, { limit: 2 });
+      assert.deepStrictEqual(
+        page.sessions.map((entry) => [entry.title, entry.origin]),
+        [
+          ["Session 3", "cli"],
+          ["Session 1", "cli"],
+        ],
+      );
+      assert.isFalse(page.truncated);
+      const first = yield* list(home, sessions, { limit: 1 });
+      assert.deepStrictEqual(
+        first.sessions.map((entry) => entry.title),
+        ["Session 3"],
+      );
+      assert.isTrue(first.truncated);
+    }),
+  );
+
   it.effect("lists without origins when the home has no projects directory", () =>
     Effect.gen(function* () {
       const home = yield* makeHome;

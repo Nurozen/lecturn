@@ -448,12 +448,18 @@ export function squireScopeThreadChoices<
     readonly lineage: Parameters<typeof isListedThreadLineage>[0];
     readonly updatedAt: string;
   },
->(shells: ReadonlyArray<Shell>, limit: number): ReadonlyArray<Shell> {
+>(
+  shells: ReadonlyArray<Shell>,
+  limit: number,
+  /** Threads the tag filter hides; they never take one of the `limit` rows. */
+  isHidden: (shell: Shell) => boolean = () => false,
+): ReadonlyArray<Shell> {
   return shells
     .filter(
       (shell) =>
         (shell.squire === undefined || shell.squire === null) &&
-        isListedThreadLineage(shell.lineage),
+        isListedThreadLineage(shell.lineage) &&
+        !isHidden(shell),
     )
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, limit);

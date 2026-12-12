@@ -2,8 +2,11 @@ import { lecturnResultMeta } from "@lecturn/shared/appToolPresentation";
 import { MCP_APP_OUTPUT_KEY } from "@lecturn/shared/mcpApp";
 import * as Predicate from "effect/Predicate";
 
-/** The name Codex runs Lecturn's MCP server under (see `codexThreadRuntimeParams`). */
-const CODEX_LECTURN_MCP_SERVER = "lecturn";
+/**
+ * The names Codex runs Lecturn's MCP server under: the main one and the direct-only
+ * `lecturn_thread_wait` one (see `codexThreadRuntimeParams`).
+ */
+const CODEX_LECTURN_MCP_SERVERS: ReadonlySet<string> = new Set(["lecturn", "lecturn-direct"]);
 
 const MCP_CONTENT_BLOCK_TYPES = new Set(["text", "image", "audio", "resource", "resource_link"]);
 // Codex serializes a result's members as content, structuredContent, isError,
@@ -103,7 +106,7 @@ export function codexMcpToolResult(call: {
 }): unknown {
   const { result } = call;
   if (
-    call.server !== CODEX_LECTURN_MCP_SERVER ||
+    !CODEX_LECTURN_MCP_SERVERS.has(call.server) ||
     !Predicate.isObject(result) ||
     result.structuredContent != null
   ) {

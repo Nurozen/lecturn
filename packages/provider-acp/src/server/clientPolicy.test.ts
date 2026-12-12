@@ -12,6 +12,7 @@ import { lecturnGatedToolPrefix } from "@lecturn/provider-core/server/mcpSession
 import {
   acpClientExecuteDisposition,
   acpLecturnAppToolDisposition,
+  acpPermissionWithKnownToolCall,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
   makeAcpClientPolicyGrants,
@@ -392,6 +393,71 @@ describe("acpLecturnAppToolDisposition", () => {
       undefined,
     );
   });
+  // Shapes from the Kiro MCP probe (KiroAdapterV2.test.ts) and the recorded
+  // kiro_permission_modes request, which carries only id, title and status.
+  it("allows the thread's app tools in the forms Kiro reports Lecturn's server", () => {
+    const kiroToolCall = {
+      kind: "other",
+      title: "@lecturn/rw_simulate",
+      rawInput: { tool_id: "lecturn::rw_simulate", arguments: { duration: 120 } },
+      _meta: { kiro: { serverName: "lecturn", toolOrigin: "default" } },
+    } as const;
+    for (const permission of [
+      request({ status: "pending", title: "@lecturn/rw_simulate" }),
+      {
+        ...request({ status: "pending", title: "Simulate" }),
+        _meta: { kiro: { toolId: "lecturn::rw_simulate" } },
+      },
+      request({ status: "pending", rawInput: kiroToolCall.rawInput, _meta: kiroToolCall._meta }),
+      acpPermissionWithKnownToolCall(request({ status: "pending", title: "Simulate" }), {
+        kind: kiroToolCall.kind,
+        data: { rawInput: kiroToolCall.rawInput, meta: kiroToolCall._meta },
+      }),
+    ]) {
+      assert.equal(acpLecturnAppToolDisposition(permission, app), "allow");
+    }
+  });
+
+  it("leaves Kiro's other servers, Lecturn's own tools and known edits to the runtime policy", () => {
+    const weather = {
+      rawInput: { tool_id: "weather::rw_simulate" },
+      _meta: { kiro: { serverName: "weather" } },
+    };
+    for (const permission of [
+      request({ status: "pending", title: "@weather/rw_simulate" }),
+      request({ status: "pending", title: "@lecturn/lecturn_thread_list" }),
+      request({ status: "pending", ...weather }),
+      request({
+        status: "pending",
+        rawInput: { tool_id: "weather::rw_simulate" },
+        _meta: { kiro: { serverName: "lecturn" } },
+      }),
+      {
+        ...request({ status: "pending", title: "Write File" }),
+        _meta: { kiro: { toolId: "fs_write" } },
+      },
+      acpPermissionWithKnownToolCall(
+        request({ status: "pending", title: "@lecturn/rw_simulate" }),
+        {
+          kind: "edit",
+          data: {},
+        },
+      ),
+    ]) {
+      assert.equal(acpLecturnAppToolDisposition(permission, app), undefined);
+    }
+  });
+
+  it("fills only what Kiro's permission request leaves out from the known call", () => {
+    const own = request({ kind: "read", rawInput: { a: 1 }, _meta: { b: 2 } });
+    const filled = acpPermissionWithKnownToolCall(own, {
+      kind: "edit",
+      data: { rawInput: { a: 9 }, meta: { b: 9 } },
+    });
+    assert.deepEqual(filled.toolCall, own.toolCall);
+    assert.strictEqual(acpPermissionWithKnownToolCall(own, undefined), own);
+  });
+
   it("allows a Squire home's role tools, which its credential alone lists", () => {
     const toolPrefix = lecturnGatedToolPrefix({
       capabilities: new Set(["squire"]),

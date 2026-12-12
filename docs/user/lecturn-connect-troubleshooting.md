@@ -99,7 +99,8 @@ Fix:
 
 ## Sign-in, account, or link problems
 
-Lecturn Connect does not have an active link between your account and the host.
+This device's Lecturn Connect sign-in is not ready yet, or Lecturn Connect does not have
+an active link between your account and the host.
 
 - **The host is linked to a different account.** Sign in to the same Lecturn Connect
   account on this device and on the host. On the host, run `lecturn connect logout`,
@@ -111,6 +112,9 @@ Lecturn Connect does not have an active link between your account and the host.
   `lecturn service restart` on the host, or restart `lecturn serve`.
 - **This device's sign-in expired, or the host no longer accepts this
   device.** Sign out of Lecturn Connect and sign in again.
+- **This device is still loading its Lecturn Connect sign-in.** Wait a moment;
+  Lecturn retries on its own. If it keeps waiting, reload or restart Lecturn on
+  this device.
 - **Your account reached its tunnel limit.** Remove an environment you do not
   use from your account menu's **Lecturn Connect** page, then restart Lecturn on the host.
 
@@ -149,3 +153,7 @@ If none of this helps, open an issue on
 - The text from **Copy diagnostics** in the environment's **Details**.
 - The output of `lecturn connect status` on the host.
 - The trace ID, if one is shown.
+- If the tunnel dropped earlier, the host's tunnel log, `relay-client.ndjson`
+  in the logs folder (`~/.lecturn/userdata/logs` by default). It records when the
+  tunnel connected, warned, exited, and restarted, with the tunnel token
+  removed.

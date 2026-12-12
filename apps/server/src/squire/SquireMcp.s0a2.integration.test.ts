@@ -452,6 +452,7 @@ describe.runIf(enabled)(`S0a2 MCP surface live on ${provider} (${model})`, () =>
                   threadId: controlNative,
                   model,
                   config: CodexAdapterV2.codexThreadRuntimeParams({
+                    threadId: null,
                     mcpSession: undefined,
                     configuredMcpServerNames: [],
                     runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({

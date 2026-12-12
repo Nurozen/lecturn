@@ -4,6 +4,7 @@ import { SagaWorkbenchInferenceResult } from "@lecturn/contracts";
 import {
   normalizeCliError,
   sanitizeCommitSubject,
+  sanitizeThreadTitle,
   toCodexJsonSchemaObject,
 } from "./textGenerationUtils.ts";
 
@@ -67,5 +68,18 @@ describe("sanitizeCommitSubject", () => {
     const prefix = "a".repeat(prefixLength);
 
     expect(sanitizeCommitSubject(`${prefix}${character} more`)).toBe(prefix);
+  });
+});
+
+describe("sanitizeThreadTitle", () => {
+  it.each([
+    { name: "a split surrogate pair", prefixLength: 116, character: "🚀", retained: "" },
+    { name: "a complete surrogate pair", prefixLength: 115, character: "🚀", retained: "🚀" },
+    { name: "a BMP character", prefixLength: 116, character: "界", retained: "界" },
+  ])("truncates without splitting $name", ({ prefixLength, character, retained }) => {
+    const prefix = "a".repeat(prefixLength);
+    const title = `${prefix}${character} more`;
+
+    expect(sanitizeThreadTitle(title)).toBe(`${prefix}${retained}...`);
   });
 });

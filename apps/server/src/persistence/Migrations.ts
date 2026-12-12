@@ -129,6 +129,9 @@ import Migration0094 from "./Migrations/075_SubagentDeliveryState.ts";
 // Upstream published this as 76, which Lecturn's ledger already used
 // (PullRequestReviewGuides), so it runs here as 95.
 import Migration0095 from "./Migrations/076_ProjectionProjectsPinArchive.ts";
+// Upstream published this as 77, which Lecturn's ledger already used
+// (ThreadFailureLookupIndex), so it runs here as 96.
+import Migration0096 from "./Migrations/077_RepairBooleanSettledOverride.ts";
 
 // Upstream published a different migration 49. Its ledger skips Lecturn's
 // lifecycle schema, which must exist before pending migration 50 can run.
@@ -400,6 +403,9 @@ const migrationEntries = [
   [94, "SubagentDeliveryState", SubagentDeliveryStateCompatibility],
   // Upstream 76.
   [95, "ProjectionProjectsPinArchive", ProjectionProjectsPinArchiveCompatibility],
+  // Upstream 77. It only rewrites boolean overrides, so a database that already
+  // ran it under upstream's id is safe to run again here.
+  [96, "RepairBooleanSettledOverride", Migration0096],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -1638,6 +1638,57 @@ from upstream's side.
   wait one interval wait 330 seconds. `Sidebar.logic.test.ts` keeps the suites #26920 deleted
   for helpers the fork still uses (R5). `knip.jsonc` keeps one `scripts` workspace block.
 
+**Upstream changes taken in a Lecturn shape (sync to upstream 5b9731ce).**
+
+- **Server migrations.** Upstream 77 (`RepairBooleanSettledOverride`) runs as fork 96; the file
+  keeps upstream's number. It only rewrites boolean `settledOverride`, so a database that ran
+  it under upstream's id runs it again safely (`Migrations.test.ts` covers 95 -> 96).
+- **Release and marketing.** `release.yml` stays the fork's (no #27828 preview channel, no
+  `relay_public_config` job; 0.0.x versions, finalize bumps `packages/embed`).
+  `release-desktop.yml` stays deleted; the #29484 Rosetta step is unneeded while mac x64 builds
+  on `macos-26-intel`. `apps/marketing/src/lib/site.ts` stays the fork's: no build-time star
+  fetch and no star count (#29555/#29362).
+- **Codex MCP servers (#29068).** Codex registers Lecturn's server twice: `lecturn`
+  (`lecturn_thread_wait` disabled, app tool approvals) and direct-only `lecturn-direct`
+  (`enabled_tools: [lecturn_thread_wait]`). App tools are gated by Lecturn's server either way.
+  `codexMcpToolResult.ts` and the shared presentation (`lecturn_direct` too) accept both
+  names; Squire home/probe isolation keeps the single `lecturn` server.
+- **Claude entrypoint (#28410).** Lecturn's Claude processes run with
+  `CLAUDE_CODE_ENTRYPOINT=lecturn` (`LECTURN_CLAUDE_ENTRYPOINT`; a settings `env` value wins).
+  The SDK treats only `sdk-*` as programmatic, so `ClaudeExternalSessions.ts` drops
+  `lecturn` transcripts itself, as the Codex lister drops Lecturn's originator.
+  Per-thread `LECTURN_THREAD_ID` (#28604) goes in Codex `shell_environment_policy`.
+- **Kiro (#14693).** Registered in `BUILT_IN_DRIVERS`, `managedProviders.ts`
+  `PACKAGED_CLIENTS` (Copilot kept) and the model manifest (`lecturnRange` from 0.0.51); the
+  fork `ProviderTextGeneration` gets a `generateWorkflowSummary` stub. Deliberately unsupported:
+  Squire `DRIVER_SUPPORT`, Contextual capabilities, Stave memory wiring.
+- **Thread tags (#29053).** `visibleThreadShellsAtom` drops tag-hidden threads and the
+  Squire threads their environment hides; quiet/navigation shells drop tag-hidden ones. Fork
+  lists read those (sidebar groups and Stave rows, LegacySidebar, Apps sidebar, palette,
+  mobile PR watch); children and side chats follow their parent. Guests never receive tags;
+  embeds cannot dispatch `thread.tag.set`; on a Squire thread it is Squire-only. Hidden threads
+  raise no local notifications (upstream); approvals stay reachable by push and with the
+  filter off. Per-project lists that read `useThreadShellsForProjectRefs` (complete on
+  purpose: BranchToolbar worktree lookup, project-removal counts) filter rows with
+  `useHiddenThreadKeys()`: LegacySidebar project rows and Squire scope setup. A tag-hidden
+  Squire home thread redirects home, not to its Squire view.
+- **Lockfile.** Regenerate `pnpm-lock.yaml` from main's lock (`git show <main>:pnpm-lock.yaml`,
+  then `pnpm install --no-frozen-lockfile`), never from upstream's stage: upstream's lock
+  reverts versions main already moved (here native `expo-app-metrics`, which changes the
+  mobile fingerprint). Diff resolved versions against main's lock before committing.
+- **Kiro app tools.** `acpLecturnAppToolDisposition` reads Kiro's MCP naming (`@lecturn/<tool>`
+  title, `lecturn::<tool>` `tool_id` with `_meta.kiro.serverName`, request `_meta.kiro.toolId`)
+  and fills a bare permission request from the `tool_call` under the same id.
+- **Native child work (#28629).** `getNativeChildWork` is allowed for embeds on their own
+  threads (`resolve: "threadId"`, like `getTurnItem`); app credentials stay denied.
+- **OpenCode.** Steers repeat the fork system prompt, Squire and app instructions once each
+  (`ActiveOpenCodeTurn` keeps them); Squire turns run without an agent on steers too. Text
+  generation times out each operation at 3 minutes (upstream).
+- **Clients.** Mobile #28789 draft rows take upstream's card layout inside the fork
+  `GlassCard`; `ThreadFeed` keeps the fork tail-disclosure early return before #29545's motion
+  capture. Sidebars (#26690) drop roving tabindex: lists `role=presentation`, rows
+  `role=button tabIndex=0`; `SIDEBAR_TREE_PROPS` is gone (LegacySidebar too).
+
 ## Recurring mechanical conflicts
 
 **Published migration identities are persistent data.** The fork's

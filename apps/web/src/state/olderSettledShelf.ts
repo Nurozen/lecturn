@@ -3,6 +3,7 @@ import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/model
 import {
   isListedSettledThread,
   settledShelfFrontier,
+  sortOlderSettledScopes,
   unloadedOlderSettledCount,
   wantedOlderSettledPages,
   type OlderSettledScope,
@@ -30,11 +31,12 @@ export function useOlderSettledShelf(input: {
   /** Segment or nested project shelves page instead, so read pages stay mounted. */
   readonly partShelves?: boolean;
 }) {
-  const scopeKey = JSON.stringify(input.scopes);
+  const scopes = sortOlderSettledScopes(input.scopes);
+  const scopeKey = JSON.stringify(scopes);
   const [requested, setRequested] = useState({ scopeKey, pages: NO_PAGES });
   const keepPages = input.expanded || input.partShelves === true;
   const pages = requested.scopeKey === scopeKey && keepPages ? requested.pages : NO_PAGES;
-  const shelfScopes = input.scopes.map((scope) => ({
+  const shelfScopes = scopes.map((scope) => ({
     scope,
     pages: pages.get(scope.environmentId) ?? 0,
   }));
@@ -71,12 +73,12 @@ export function useOlderSettledShelf(input: {
     isListed: (thread: EnvironmentThreadShell) => isListedSettledThread(thread.source, frontier),
     /** Older settled threads in scope that are not local; add it to the local Settled rows. */
     unloadedCount: (threads: ReadonlyArray<EnvironmentThreadShell>) =>
-      unloadedOlderSettledCount({ olderSettled: olderOf, scopes: input.scopes, threads }),
+      unloadedOlderSettledCount({ olderSettled: olderOf, scopes, threads }),
     /** The same count for part of the scope: an account segment or a nested project's shelf. */
     unloadedCountIn: (
-      scopes: ReadonlyArray<OlderSettledScope>,
+      partScopes: ReadonlyArray<OlderSettledScope>,
       threads: ReadonlyArray<EnvironmentThreadShell>,
-    ) => unloadedOlderSettledCount({ olderSettled: olderOf, scopes, threads }),
+    ) => unloadedOlderSettledCount({ olderSettled: olderOf, scopes: partScopes, threads }),
     loading: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "pending"),
     failed: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "failed"),
     retry: () => {
