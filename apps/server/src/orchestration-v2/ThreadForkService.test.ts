@@ -193,6 +193,45 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
   }),
 );
 
+it("resets a run-less fork's pin, settle and delegation state like a run fork", () => {
+  const sourceThread: OrchestrationV2AppThread = {
+    ...makeSourceThread(),
+    lastSnoozeWakeAt: snoozedAt,
+    pinnedAt: snoozedAt,
+    pinOrderKey: "a0",
+    activeOrderKey: "a1",
+    autoSettleDisabledAt: snoozedAt,
+    delegatedFrom: {
+      environmentId: EnvironmentId.make("linked-environment"),
+      threadId: ThreadId.make("linked-parent"),
+      title: "Linked parent",
+    },
+    historyOrigin: "v1_import",
+    tags: ["private"],
+    titleRegeneration: { requestId: CommandId.make("command:runless-title"), startedAt: snoozedAt },
+  };
+  const { targetThread } = ThreadForkService.planRunlessThreadFork({
+    sourceThread,
+    lastSourceItemId: TurnItemId.make("turn-item:runless-last"),
+    transferId: ContextTransferId.make("context-transfer:runless-pinned"),
+    targetThreadId,
+    createdBy: "user",
+    creationSource: "web",
+    createdAt: forkCreatedAt,
+  });
+
+  assert.isNull(targetThread.lastSnoozeWakeAt);
+  assert.isNull(targetThread.pinnedAt);
+  assert.isNull(targetThread.pinOrderKey);
+  assert.isNull(targetThread.activeOrderKey);
+  assert.isNull(targetThread.autoSettleDisabledAt);
+  assert.isNull(targetThread.titleRegeneration);
+  assert.isFalse("delegatedFrom" in targetThread);
+  assert.equal(targetThread.historyOrigin, "v1_import");
+  assert.deepEqual(targetThread.tags, ["private"]);
+  assert.isNotNull(sourceThread.pinnedAt);
+});
+
 it.effect("starts a fork without the source thread's pending title regeneration", () =>
   Effect.gen(function* () {
     const sourceRun = makeSourceRun("completed");

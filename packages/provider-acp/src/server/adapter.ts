@@ -95,6 +95,7 @@ import {
 import {
   acpClientExecuteDisposition,
   acpLecturnAppToolDisposition,
+  acpPermissionWithKnownToolCall,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
   type AcpPermissionDisposition,
@@ -6553,7 +6554,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // off the permission request for that call; take it from the
                   // tool already seen under the same id so policy can tell a
                   // read from a write.
-                  const knownKind = context?.tools.get(params.toolCall.toolCallId)?.kind;
+                  const knownTool = context?.tools.get(params.toolCall.toolCallId);
+                  const knownKind = knownTool?.kind;
                   const policyRequest =
                     params.toolCall.kind == null && knownKind !== undefined
                       ? { ...params, toolCall: { ...params.toolCall, kind: knownKind } }
@@ -6567,7 +6569,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     squireIsolation === "probe"
                       ? undefined
                       : acpLecturnAppToolDisposition(
-                          params,
+                          acpPermissionWithKnownToolCall(params, knownTool),
                           gatedToolPrefix === undefined
                             ? undefined
                             : { toolPrefix: gatedToolPrefix },

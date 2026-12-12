@@ -274,6 +274,21 @@ describe("scope tree", () => {
     expect(squireScopeThreadChoices(shells, 1).map((entry) => entry.id)).toEqual(["new"]);
   });
 
+  it("leaves out tag-hidden threads before taking the row limit", () => {
+    const shell = (id: string, updatedAt: string) => ({
+      id,
+      updatedAt,
+      squire: null,
+      lineage: { relationshipToParent: null },
+    });
+    const shells = [
+      shell("old", "2026-10-25T00:00:00.000Z"),
+      shell("tagged", "2026-10-25T02:00:00.000Z"),
+    ];
+    const hidden = (entry: { readonly id: string }) => entry.id === "tagged";
+    expect(squireScopeThreadChoices(shells, 1, hidden).map((entry) => entry.id)).toEqual(["old"]);
+  });
+
   it("records an exclusion when a thread inside a granted project is unchecked", () => {
     const excluded = squireScopeToggleThread(project, threadA, inProject);
     expect(excluded).toContainEqual({ kind: "exclusion", targetId: threadA });

@@ -1,4 +1,5 @@
 import { resolveThreadPullRequestRef } from "@lecturn/client-runtime/state/threadPullRequests";
+import { threadKey as entityThreadKey } from "@lecturn/client-runtime/state/entities";
 import { accountByEnvironmentIdAtom } from "../cloud/connectAccounts";
 import { useRevealActiveThread } from "./sidebar/useRevealActiveThread";
 import { useSidebarAccountStyle } from "./sidebar/useSidebarAccountStyle";
@@ -128,6 +129,7 @@ import {
   useProject,
   useProjects,
   useDelegatedUnderParent,
+  useHiddenThreadKeys,
   useThreadShellsForProjectRefs,
   useVisibleThreadShells,
   waitForProjectRemoval,
@@ -1236,7 +1238,9 @@ function useProjectThreads(project: SidebarProjectSnapshot) {
   const threadSortOrder = useClientSettings<SidebarThreadSortOrder>(
     (settings) => settings.sidebarThreadSortOrder,
   );
+  // Complete, so removal counts and draft cleanup see tag-hidden threads; rows skip them.
   const sidebarThreads = useThreadShellsForProjectRefs(project.memberProjectRefs);
+  const hiddenThreadKeys = useHiddenThreadKeys();
   const delegatedUnderParent = useDelegatedUnderParent();
   const threadLastVisitedAts = useUiStateStore(
     useShallow((state) =>
@@ -1281,8 +1285,17 @@ function useProjectThreads(project: SidebarProjectSnapshot) {
       resolveThreadLastVisitedAt(thread.lastVisitedAt, threadLastVisitedAts[index] ?? undefined),
     ]),
   );
+  const shownThreads =
+    hiddenThreadKeys.size === 0
+      ? sidebarThreads
+      : sidebarThreads.filter(
+          (thread) =>
+            !hiddenThreadKeys.has(
+              entityThreadKey({ environmentId: thread.environmentId, threadId: thread.id }),
+            ),
+        );
   const visibleProjectThreads = sortThreads(
-    filterSidebarV2VisibleThreads(sidebarThreads, null, delegatedUnderParent),
+    filterSidebarV2VisibleThreads(shownThreads, null, delegatedUnderParent),
     threadSortOrder,
   );
   const projectStatus = resolveProjectStatusIndicator(

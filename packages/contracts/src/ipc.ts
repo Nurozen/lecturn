@@ -1300,8 +1300,11 @@ export interface DesktopBridge {
    * Optional while older desktop shells can host a newer web client.
    */
   openAppUrl?: (input: DesktopOpenAppUrlInput) => Promise<boolean>;
-  /** Reads http(s) media in the main process, outside renderer CORS and CSP; null on network failure. */
-  readMedia: (url: string) => Promise<DesktopMediaRead | null>;
+  /**
+   * Reads http(s) media in the main process, outside renderer CORS and CSP; null on network failure.
+   * Optional while older desktop shells can host a newer web client.
+   */
+  readMedia?: (url: string) => Promise<DesktopMediaRead | null>;
   openSystemSettings: (pane: SystemSettingsPane) => Promise<boolean>;
   checkSystemPermission: (pane: SystemSettingsPane) => Promise<boolean>;
   probeRemoteEditors: () => Promise<readonly EditorId[]>;

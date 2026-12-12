@@ -156,8 +156,10 @@ export function ThreadRouteView({
   }, [background, bootstrapComplete, environmentHasAnyThreads, navigate, renderState, target]);
 
   // Lecturn: replace, so Back skips the thread route that only redirects.
-  const squireViewEnvironmentId = squireView?.environmentId ?? null;
-  const squireViewSquireId = squireView?.squireId ?? null;
+  // A tag-hidden home thread redirects home like any hidden thread, not to its Squire view.
+  const squireViewTarget = hiddenByTagFilter ? null : squireView;
+  const squireViewEnvironmentId = squireViewTarget?.environmentId ?? null;
+  const squireViewSquireId = squireViewTarget?.squireId ?? null;
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- replaces the router location with the squire route when this thread belongs to a squire
   useEffect(() => {
     if (background || squireViewEnvironmentId === null || squireViewSquireId === null) return;
@@ -242,10 +244,10 @@ export function ThreadRouteView({
     } else {
       redirect = <Navigate to="/" replace />;
     }
-  } else if (squireView !== null) {
-    // Lecturn: a home thread redirecting to its Squire view never mounts ChatView here.
   } else if (hiddenByTagFilter) {
     redirect = <Navigate to="/" replace />;
+  } else if (squireView !== null) {
+    // Lecturn: a home thread redirecting to its Squire view never mounts ChatView here.
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;

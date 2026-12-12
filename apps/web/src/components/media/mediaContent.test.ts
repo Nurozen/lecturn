@@ -74,3 +74,15 @@ it("reads media the renderer cannot fetch through the desktop main process", asy
     vi.unstubAllGlobals();
   }
 });
+
+it("gives the desktop error on a shell older than readMedia", async () => {
+  using _fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+  vi.stubGlobal("window", { desktopBridge: {} });
+  try {
+    await expect(readMediaPng("https://example.com/image.png")).rejects.toThrow(
+      "The file could not be fetched. Check the connection and try again.",
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

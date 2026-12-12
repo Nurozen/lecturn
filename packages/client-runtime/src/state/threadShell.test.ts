@@ -55,16 +55,20 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
       readonly environment: { readonly capabilities: { readonly squire?: boolean } };
     } | null>(null),
   );
+  const hiddenThreadTagsAtom = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make<ReadonlyArray<string> | null>(null),
+  );
   return {
     registry: AtomRegistry.make(),
     snapshotAtom,
     catalogValueAtom,
     serverConfigAtom,
+    hiddenThreadTagsAtom,
     threads: createEnvironmentThreadShellAtoms({
       catalogValueAtom,
       snapshotAtom,
       serverConfigAtom,
-      hiddenThreadTagsAtom: () => Atom.make(null),
+      hiddenThreadTagsAtom,
     }),
   };
 }
@@ -429,6 +433,33 @@ describe("v2 thread shell lists", () => {
       ...listedRemote,
     ]);
     for (const dispose of disposers) dispose();
+    registry.dispose();
+  });
+
+  it("leaves out tag-hidden and environment-hidden Squire threads together", () => {
+    const { registry, threads, snapshotAtom, serverConfigAtom, hiddenThreadTagsAtom } =
+      makeHarness();
+    const { home } = squireThreads();
+    const tagged = { ...v2ThreadShell, id: ThreadId.make("tagged"), tags: ["private"] };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [v2ThreadShell, tagged, home],
+    });
+    const configWith = (squire: boolean) => ({ environment: { capabilities: { squire } } });
+    registry.set(serverConfigAtom(environmentId), configWith(true));
+    registry.set(hiddenThreadTagsAtom(environmentId), ["private"]);
+    const dispose = registry.mount(threads.visibleThreadShellsAtom);
+    const visibleIds = () => registry.get(threads.visibleThreadShellsAtom).map((t) => t.id);
+
+    expect(visibleIds()).toEqual([v2ThreadShell.id]);
+    // Each filter alone still holds when the other has nothing to hide.
+    registry.set(hiddenThreadTagsAtom(environmentId), null);
+    expect(visibleIds()).toEqual([v2ThreadShell.id, tagged.id]);
+    registry.set(hiddenThreadTagsAtom(environmentId), ["private"]);
+    registry.set(serverConfigAtom(environmentId), configWith(false));
+    expect(visibleIds()).toEqual([v2ThreadShell.id, home.id]);
+    expect(registry.get(threads.threadShellsAtom)).toHaveLength(3);
+    dispose();
     registry.dispose();
   });
 

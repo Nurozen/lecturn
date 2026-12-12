@@ -1668,7 +1668,17 @@ from upstream's side.
   mobile PR watch); children and side chats follow their parent. Guests never receive tags;
   embeds cannot dispatch `thread.tag.set`; on a Squire thread it is Squire-only. Hidden threads
   raise no local notifications (upstream); approvals stay reachable by push and with the
-  filter off.
+  filter off. Per-project lists that read `useThreadShellsForProjectRefs` (complete on
+  purpose: BranchToolbar worktree lookup, project-removal counts) filter rows with
+  `useHiddenThreadKeys()`: LegacySidebar project rows and Squire scope setup. A tag-hidden
+  Squire home thread redirects home, not to its Squire view.
+- **Lockfile.** Regenerate `pnpm-lock.yaml` from main's lock (`git show <main>:pnpm-lock.yaml`,
+  then `pnpm install --no-frozen-lockfile`), never from upstream's stage: upstream's lock
+  reverts versions main already moved (here native `expo-app-metrics`, which changes the
+  mobile fingerprint). Diff resolved versions against main's lock before committing.
+- **Kiro app tools.** `acpLecturnAppToolDisposition` reads Kiro's MCP naming (`@lecturn/<tool>`
+  title, `lecturn::<tool>` `tool_id` with `_meta.kiro.serverName`, request `_meta.kiro.toolId`)
+  and fills a bare permission request from the `tool_call` under the same id.
 - **Native child work (#28629).** `getNativeChildWork` is allowed for embeds on their own
   threads (`resolve: "threadId"`, like `getTurnItem`); app credentials stay denied.
 - **OpenCode.** Steers repeat the fork system prompt, Squire and app instructions once each

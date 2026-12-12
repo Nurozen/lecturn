@@ -45,8 +45,11 @@ async function fetchMediaBlob(src: string): Promise<Blob> {
   if (response?.ok) return response.blob();
   // An <img> can show media that fetch() may not read (CORS, CSP, cookies); desktop reads it natively.
   const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;
+  // Shells older than `readMedia` fall through to the friendly error below.
   const native =
-    desktop && /^https?:/i.test(src) ? await desktop.readMedia(src).catch(() => null) : null;
+    desktop && /^https?:/i.test(src)
+      ? ((await desktop.readMedia?.(src).catch(() => null)) ?? null)
+      : null;
   if (native && native.status >= 200 && native.status < 300) {
     return new Blob([new Uint8Array(native.data)], { type: native.mimeType });
   }

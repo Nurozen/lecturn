@@ -31,6 +31,7 @@ import { runOrchestratorV2Scenario } from "../src/orchestration-v2/testkit/Orche
 import * as ProviderReplayHarness from "../src/orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@lecturn/provider-testing/replayWorkspace";
 import { makeKiroAcpRuntime } from "@lecturn/provider-kiro/testing";
+import { redactLecturnAcpInstructions } from "@lecturn/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@lecturn/provider-core/server/runtimeInstructions";
 
 const wallClock = Clock.Clock.defaultValue();
@@ -211,7 +212,6 @@ function wireToEntries(wire: ReadonlyArray<WireMessage>): {
   return { entries, droppedFrames };
 }
 
-const LECTURN_INSTRUCTIONS_BODY = /<lecturn_instructions>\n[\s\S]*?\n<\/lecturn_instructions>/u;
 // A turn on another model sends its own runtime info, which the filter below
 // keeps; its model stays pinned and the linking guidance does not.
 const PULL_REQUEST_LINKING_BODY = /<pull_request_linking>\n[\s\S]*?\n<\/pull_request_linking>/u;
@@ -252,15 +252,10 @@ function normalizeOutboundFrame(frame: Record<string, unknown>, runtimeInstructi
             isRecord(part) && typeof part.text === "string"
               ? {
                   ...part,
-                  text: part.text
-                    .replace(
-                      LECTURN_INSTRUCTIONS_BODY,
-                      "<lecturn_instructions>\n<any>\n</lecturn_instructions>",
-                    )
-                    .replace(
-                      PULL_REQUEST_LINKING_BODY,
-                      "<pull_request_linking>\n<any>\n</pull_request_linking>",
-                    ),
+                  text: redactLecturnAcpInstructions(part.text).replace(
+                    PULL_REQUEST_LINKING_BODY,
+                    "<pull_request_linking>\n<any>\n</pull_request_linking>",
+                  ),
                 }
               : part,
           ),
