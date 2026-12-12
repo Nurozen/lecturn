@@ -75,7 +75,13 @@ process.on("SIGTERM", () => {
   log({ event: "sigterm" });
   if (!stubborn) process.exit(143);
 });
-if (stubborn) setInterval(() => {}, 60_000);
+// Detached and deaf to SIGTERM, so it exits itself once the spawning test worker is gone.
+if (stubborn) {
+  const parent = process.ppid;
+  setInterval(() => {
+    if (process.ppid !== parent) process.exit(0);
+  }, 500);
+}
 
 const send = (message) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);

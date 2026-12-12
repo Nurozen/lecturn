@@ -1712,9 +1712,10 @@ fixes. Fork-only code follows the same migration rules from now on:
   mocks compare `args.map(String)` and unwrap secrets with `Redacted.value`. Closing a
   ChildProcess scope ends stdin before the release SIGTERM, so fork code that needs the
   signal (`HeadlessToolHost` revoke) kills the handle explicitly, bounded by `forceKillAfter`.
-- **Run-time semantics.** `Semaphore` is FIFO (4.0.5 let a running fiber barge), so fibers
-  sharing the fork sqlite writer interleave per statement: a test that keeps a started worker
-  alive across fixtures on one DB scopes each fixture (`DecisionWorker.test.ts`). Persisted
+- **Run-time semantics.** `Semaphore` is FIFO (4.0.5 let a running fiber barge), so on an
+  in-memory test DB the fork sqlite writer interleaves statements of concurrent fibers (the
+  production file DB keeps its barging fast path): a test that keeps a started worker alive
+  across fixtures on one DB scopes each fixture (`DecisionWorker.test.ts`). Persisted
   KV entries gain a `<storeId>:` prefix; the only Effect KVS user is the rebuildable PR read
   cache. Upstream TestClock refresh tests need ~10% headroom for the fork's refresh jitter and
   a `shellEnvironment` stub in `ProviderHost` mocks.

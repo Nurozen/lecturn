@@ -137,7 +137,11 @@ const startStubborn = (host: HeadlessToolHost["Service"]) =>
 /** The host's timers stay on the TestClock; the fixture's log is written in real time. */
 const awaitEvent = (workspace: Workspace, event: string) =>
   Effect.promise(() =>
-    expect.poll(() => workspace.events().some((logged) => logged.event === event)).toBe(true),
+    expect
+      .poll(() => workspace.events().some((logged) => logged.event === event), {
+        timeout: 10_000,
+      })
+      .toBe(true),
   );
 
 it.effect("starts the app's command once per app project and reuses it", () =>
