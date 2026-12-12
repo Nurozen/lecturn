@@ -77,6 +77,39 @@ describe("createMarkdownRenderer", () => {
     }
   });
 
+  it("parses a streamed block again only when its text changes", () => {
+    let parses = 0;
+    const countParses = () => () => {
+      parses++;
+    };
+    const counted = (transform: typeof urlTransform) =>
+      createMarkdownRenderer({
+        remarkPlugins: [...CHAT_MARKDOWN_REMARK_PLUGINS, countParses],
+        rehypePlugins: CHAT_MARKDOWN_REHYPE_PLUGINS,
+        components: {},
+        urlTransform: transform,
+      });
+    const streamed = counted(urlTransform);
+
+    const growing = streamed("[a](https://a.example)", false);
+    const finished = streamed("[a](https://a.example) done", false);
+    expect(parses).toBe(2);
+    expect(finished).not.toBe(growing);
+    // The next delta makes the finished block cacheable with the same text.
+    expect(streamed("[a](https://a.example) done", true)).toBe(finished);
+    expect(streamed("[a](https://a.example) done", true)).toBe(finished);
+    expect(parses).toBe(2);
+
+    // Only the latest uncached parse is kept, and only for its own renderer.
+    streamed("one", false);
+    streamed("two", false);
+    expect(renderToStaticMarkup(streamed("one", true))).toBe("<p>one</p>");
+    expect(parses).toBe(5);
+    const other = counted((url) => `${url}#other`)("[a](https://a.example) done", true);
+    expect(parses).toBe(6);
+    expect(renderToStaticMarkup(other)).toContain('href="https://a.example#other"');
+  });
+
   it("keeps cached messages when one far larger than the cache is rendered", () => {
     const element = render("Kept *message*", true);
     render("x".repeat(600_000), true);
