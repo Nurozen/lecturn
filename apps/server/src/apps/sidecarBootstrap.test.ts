@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- the parent pipe test spawns a real peer process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AppRegistration, type AppSidecarBootstrap } from "@lecturn/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -74,7 +75,7 @@ it("routes an app-sidecar envelope away from the desktop fields", () => {
   });
 });
 
-it.layer(NodeServices.layer)("sidecar seed grant", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("sidecar seed grant", (it) => {
   it.effect("exchanges the seed for an app session that holds only apps:host", () =>
     Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;

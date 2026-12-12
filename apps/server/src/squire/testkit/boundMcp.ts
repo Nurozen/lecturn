@@ -4,6 +4,7 @@
  * Only the calling-thread lookup and `html_render`'s file store are real enough to succeed.
  * Needs `NodeHttpServer.layerTest`.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
@@ -155,12 +156,16 @@ export const serveBoundMcp = (options: {
   Effect.gen(function* () {
     // Built once, so tests can read the pages the server stores.
     const config = yield* Layer.build(layerConfig(options.squireEnabled)).pipe(
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Effect.orDie,
     );
     const registry = yield* McpSessionRegistry.__testing
       .make()
-      .pipe(Effect.provide(Layer.merge(layerEnvironment, NodeServices.layer)));
+      .pipe(
+        Effect.provide(
+          Layer.merge(layerEnvironment, Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      );
     const routes = McpHttpServer.layer.pipe(
       Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
       Layer.provide(AppToolInterceptor.layerNoAppTools),
@@ -178,7 +183,7 @@ export const serveBoundMcp = (options: {
       Layer.provide(DocumentText.layer),
       Layer.provide(Layer.succeedContext(config)),
       Layer.provide(layerEnvironment),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Layer.build,
       Effect.orDie,
     );

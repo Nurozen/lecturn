@@ -31,6 +31,7 @@
     "stripe": "22.6.1"
   },
   "devDependencies": {
+    "@alchemy.run/test": "catalog:",
     "@cloudflare/workers-types": "^4.20260601.1",
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",

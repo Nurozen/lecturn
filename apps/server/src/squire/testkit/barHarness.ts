@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
@@ -164,7 +165,11 @@ export const barLayer = (baseDir: string, options: BarHarnessOptions = {}) =>
     Effect.gen(function* () {
       const registry = yield* McpSessionRegistry.__testing
         .make()
-        .pipe(Effect.provide(Layer.merge(layerEnvironment, NodeServices.layer)));
+        .pipe(
+          Effect.provide(
+            Layer.merge(layerEnvironment, Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        );
       const registryLayer = Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry);
       const squire = phase4Layer(baseDir, {
         mcpSessionRegistry: registryLayer,
@@ -180,7 +185,11 @@ export const barLayer = (baseDir: string, options: BarHarnessOptions = {}) =>
       const served = HttpRouter.serve(routes, { disableListenLog: true, disableLogger: true }).pipe(
         Layer.provide(PreviewAutomationBroker.layer),
         Layer.provide(layerRouteStubs),
-        Layer.provide(DocumentText.layer.pipe(Layer.provide(NodeServices.layer))),
+        Layer.provide(
+          DocumentText.layer.pipe(
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
         Layer.provide(layerEnvironment),
       );
       // The registry is exposed too, so a test can issue or resolve credentials.

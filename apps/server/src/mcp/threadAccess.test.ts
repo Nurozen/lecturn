@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -161,7 +162,7 @@ const probeServer = McpHttpServer.toolkitRegistration(
       () => Effect.succeed({ ran: "ok" }),
     ),
   }),
-).pipe(Layer.provideMerge(McpServer.McpServer.layer), Layer.provideMerge(threadsLayer));
+).pipe(Layer.provideMerge(McpHttpServer.layerInProcessMcpServer), Layer.provideMerge(threadsLayer));
 
 const mcpClient = McpSchema.McpServerClient.of({
   clientId: 1,
@@ -211,6 +212,7 @@ const orchestratorLayer = OrchestratorMcpService.layer.pipe(
       threadsLayer,
       projectsLayer,
       NodeServices.layer,
+      NodeCrypto.layer,
       ServerSettings.layerTest(),
       Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
       Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({

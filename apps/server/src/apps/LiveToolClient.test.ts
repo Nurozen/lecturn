@@ -2,6 +2,7 @@
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AppId, AppLoopbackHttpUrl, AppRegistration, type AppsError } from "@lecturn/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -367,7 +368,7 @@ const registryLayer = () => {
     Layer.provide(projects),
     Layer.provide(SqlitePersistence.layerMemory),
     Layer.provide(config),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 };
 

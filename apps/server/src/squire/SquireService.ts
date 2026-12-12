@@ -35,7 +35,7 @@ import {
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -178,7 +178,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const environment = yield* HostProcess.Environment;
   const { withPolicyLock } = policyLock;
   const orSquireError = SquireLifecycle.orSquireError;
@@ -448,7 +448,7 @@ const make = Effect.gen(function* () {
         yield* validateGrant(grant);
       }
 
-      const squireId = SquireId.make(`squire-${yield* crypto.randomUUIDv4().pipe(Effect.orDie)}`);
+      const squireId = SquireId.make(`squire-${yield* random.uuidV4()}`);
       // Under the policy lock so two creates never pick the same default companion.
       const inserted = yield* withPolicyLock(
         Effect.gen(function* () {
@@ -918,7 +918,7 @@ const make = Effect.gen(function* () {
       const supported =
         defaultModel !== null && (yield* squireSupport(defaultModel.instanceId)).supported;
 
-      const squireId = SquireId.make(`squire-${yield* crypto.randomUUIDv4().pipe(Effect.orDie)}`);
+      const squireId = SquireId.make(`squire-${yield* random.uuidV4()}`);
       const now = yield* nowIso;
       const row: SquireRepository.SquireRow = {
         id: squireId,

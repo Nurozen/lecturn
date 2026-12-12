@@ -2,10 +2,12 @@
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { GithubCopilotSettings } from "@lecturn/contracts";
@@ -132,7 +134,7 @@ const writeMockAcpCopilot = (options: { readonly loggedOut?: boolean } = {}) =>
     `exec ${shellQuote(process.execPath)} ${shellQuote(mockAgentPath)} "$@"`,
   ]);
 
-it.layer(NodeServices.layer)("resolveCopilotAuth", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("resolveCopilotAuth", (it) => {
   it.effect("labels a login the CLI accepts with the recorded user", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -234,86 +236,89 @@ describe("buildInitialCopilotProviderSnapshot", () => {
   );
 });
 
-it.layer(NodeServices.layer)("checkCopilotProviderStatus", (it) => {
-  it.effect("does not probe a disabled instance", () =>
-    Effect.gen(function* () {
-      const snapshot = yield* checkCopilotProviderStatus(
-        decodeSettings({ enabled: false, binaryPath: "/definitely/not/copilot" }),
-      );
-      expect(snapshot.status).toBe("disabled");
-      expect(snapshot.installed).toBe(false);
-    }),
-  );
-
-  it.effect("reports a missing binary", () =>
-    Effect.gen(function* () {
-      const snapshot = yield* checkCopilotProviderStatus(
-        decodeSettings({ enabled: true, binaryPath: "/definitely/not/installed/copilot" }),
-      );
-      expect(snapshot.installed).toBe(false);
-      expect(snapshot.status).toBe("error");
-    }),
-  );
-
-  it.effect("reports a CLI whose --version exits non-zero as failing to run", () =>
-    Effect.scoped(
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
+  "checkCopilotProviderStatus",
+  (it) => {
+    it.effect("does not probe a disabled instance", () =>
       Effect.gen(function* () {
-        const binary = yield* writeFakeCopilot(['echo "broken" >&2', "exit 3"]);
         const snapshot = yield* checkCopilotProviderStatus(
-          decodeSettings({ enabled: true, binaryPath: binary }),
+          decodeSettings({ enabled: false, binaryPath: "/definitely/not/copilot" }),
         );
-        expect(snapshot.installed).toBe(true);
+        expect(snapshot.status).toBe("disabled");
+        expect(snapshot.installed).toBe(false);
+      }),
+    );
+
+    it.effect("reports a missing binary", () =>
+      Effect.gen(function* () {
+        const snapshot = yield* checkCopilotProviderStatus(
+          decodeSettings({ enabled: true, binaryPath: "/definitely/not/installed/copilot" }),
+        );
+        expect(snapshot.installed).toBe(false);
         expect(snapshot.status).toBe("error");
-        expect(snapshot.message).toBe("GitHub Copilot CLI is installed but failed to run.");
       }),
-    ),
-  );
+    );
 
-  it.effect("lists models from help config and reports the recorded login", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const home = yield* writeCopilotHome("octocat");
-        const helpPath = path.join(home, "help.txt");
-        yield* fs.writeFileString(helpPath, HELP_CONFIG_FIXTURE);
-        const binary = yield* writeFakeCopilot([
-          'if [ "$1" = "--version" ]; then echo "GitHub Copilot CLI 1.0.88."; exit 0; fi',
-          `if [ "$1" = "help" ]; then cat "${helpPath}"; exit 0; fi`,
-          "export LECTURN_ACP_COPILOT=1",
-          `exec ${shellQuote(process.execPath)} ${shellQuote(mockAgentPath)} "$@"`,
-        ]);
-        const snapshot = yield* checkCopilotProviderStatus(
-          decodeSettings({ enabled: true, binaryPath: binary, customModels: ["my-model"] }),
-          { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
-        );
-        expect(snapshot.status).toBe("ready");
-        expect(snapshot.version).toBe("1.0.88");
-        expect(snapshot.auth.label).toBe("GitHub @octocat");
-        const slugs = snapshot.models.map((model) => model.slug);
-        expect(slugs.slice(0, 2)).toEqual(["auto", "claude-sonnet-5"]);
-        expect(slugs.filter((slug) => slug === "auto")).toHaveLength(1);
-        expect(slugs).toContain("gpt-5-mini");
-        expect(slugs.at(-1)).toBe("my-model");
-        expect(snapshot.models.find((model) => model.isDefault)?.slug).toBe("auto");
-      }),
-    ),
-  );
+    it.effect("reports a CLI whose --version exits non-zero as failing to run", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const binary = yield* writeFakeCopilot(['echo "broken" >&2', "exit 3"]);
+          const snapshot = yield* checkCopilotProviderStatus(
+            decodeSettings({ enabled: true, binaryPath: binary }),
+          );
+          expect(snapshot.installed).toBe(true);
+          expect(snapshot.status).toBe("error");
+          expect(snapshot.message).toBe("GitHub Copilot CLI is installed but failed to run.");
+        }),
+      ),
+    );
 
-  it.effect("reports a CLI without a usable login as an error that points at copilot login", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const home = yield* writeCopilotHome("octocat");
-        const binary = yield* writeMockAcpCopilot({ loggedOut: true });
-        const snapshot = yield* checkCopilotProviderStatus(
-          decodeSettings({ enabled: true, binaryPath: binary }),
-          { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
-        );
-        expect(snapshot.installed).toBe(true);
-        expect(snapshot.status).toBe("error");
-        expect(snapshot.auth.status).toBe("unauthenticated");
-        expect(snapshot.message).toContain("copilot login");
-      }),
-    ),
-  );
-});
+    it.effect("lists models from help config and reports the recorded login", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* writeCopilotHome("octocat");
+          const helpPath = path.join(home, "help.txt");
+          yield* fs.writeFileString(helpPath, HELP_CONFIG_FIXTURE);
+          const binary = yield* writeFakeCopilot([
+            'if [ "$1" = "--version" ]; then echo "GitHub Copilot CLI 1.0.88."; exit 0; fi',
+            `if [ "$1" = "help" ]; then cat "${helpPath}"; exit 0; fi`,
+            "export LECTURN_ACP_COPILOT=1",
+            `exec ${shellQuote(process.execPath)} ${shellQuote(mockAgentPath)} "$@"`,
+          ]);
+          const snapshot = yield* checkCopilotProviderStatus(
+            decodeSettings({ enabled: true, binaryPath: binary, customModels: ["my-model"] }),
+            { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
+          );
+          expect(snapshot.status).toBe("ready");
+          expect(snapshot.version).toBe("1.0.88");
+          expect(snapshot.auth.label).toBe("GitHub @octocat");
+          const slugs = snapshot.models.map((model) => model.slug);
+          expect(slugs.slice(0, 2)).toEqual(["auto", "claude-sonnet-5"]);
+          expect(slugs.filter((slug) => slug === "auto")).toHaveLength(1);
+          expect(slugs).toContain("gpt-5-mini");
+          expect(slugs.at(-1)).toBe("my-model");
+          expect(snapshot.models.find((model) => model.isDefault)?.slug).toBe("auto");
+        }),
+      ),
+    );
+
+    it.effect("reports a CLI without a usable login as an error that points at copilot login", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const home = yield* writeCopilotHome("octocat");
+          const binary = yield* writeMockAcpCopilot({ loggedOut: true });
+          const snapshot = yield* checkCopilotProviderStatus(
+            decodeSettings({ enabled: true, binaryPath: binary }),
+            { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
+          );
+          expect(snapshot.installed).toBe(true);
+          expect(snapshot.status).toBe("error");
+          expect(snapshot.auth.status).toBe("unauthenticated");
+          expect(snapshot.message).toContain("copilot login");
+        }),
+      ),
+    );
+  },
+);

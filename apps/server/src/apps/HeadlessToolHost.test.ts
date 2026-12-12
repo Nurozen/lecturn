@@ -52,7 +52,11 @@ const gatedSpawner = (gate: Effect.Effect<void>) =>
 
 /** Builds a real host over the fixture app; the reaper sees no active run. */
 const withHost = <A, E>(
-  options: { readonly listArgs: boolean; readonly beforeOutput?: Effect.Effect<void> },
+  options: {
+    readonly listArgs: boolean;
+    readonly stubborn?: boolean;
+    readonly beforeOutput?: Effect.Effect<void>;
+  },
   body: (context: {
     readonly host: HeadlessToolHost["Service"];
     readonly workspace: Workspace;
@@ -104,6 +108,41 @@ const call = (
 
 const starts = (workspace: Workspace, mode: "list" | "serve") =>
   workspace.events().filter((event) => event.event === "start" && event.mode === mode);
+
+const STUBBORN_TIMEOUT_MS = 30_000;
+
+/** Signal 0 only probes a PID the fixture reported; ESRCH means it is gone. */
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+};
+
+/** Calls echo_meta and SIGKILLs the reported fixture PID at test end if the host left it up. */
+const startStubborn = (host: HeadlessToolHost["Service"]) =>
+  call(host, "echo_meta").pipe(
+    Effect.map((result) => (result.structuredContent as { readonly pid: number }).pid),
+    Effect.tap((pid) =>
+      Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (isRunning(pid)) process.kill(pid, "SIGKILL");
+        }),
+      ),
+    ),
+  );
+
+/** The host's timers stay on the TestClock; the fixture's log is written in real time. */
+const awaitEvent = (workspace: Workspace, event: string) =>
+  Effect.promise(() =>
+    expect
+      .poll(() => workspace.events().some((logged) => logged.event === event), {
+        timeout: 10_000,
+      })
+      .toBe(true),
+  );
 
 it.effect("starts the app's command once per app project and reuses it", () =>
   withHost({ listArgs: false }, ({ host, workspace, processes }) =>
@@ -210,6 +249,51 @@ it.effect("stops an app's processes at once when it is revoked", () =>
   ),
 );
 
+it.effect(
+  "kills a revoked process that ignores SIGTERM and still follows later revokes",
+  () =>
+    withHost({ listArgs: false, stubborn: true }, ({ host, workspace, processes, fake }) =>
+      Effect.gen(function* () {
+        const first = yield* startStubborn(host);
+        yield* fake.publishStatus("revoked");
+        expect(yield* processes).toBe(0);
+        expect(isRunning(first)).toBe(false);
+        expect(workspace.events().map((event) => event.event)).toContain("sigterm");
+
+        // The status stream was not left stuck on the first process.
+        yield* fake.publishStatus("granted");
+        const second = yield* startStubborn(host);
+        expect(second).not.toBe(first);
+        yield* fake.publishStatus("revoked");
+        expect(yield* processes).toBe(0);
+        expect(isRunning(second)).toBe(false);
+      }),
+    ),
+  STUBBORN_TIMEOUT_MS,
+);
+
+it.effect(
+  "kills an idle process that keeps running after stdin ends",
+  () =>
+    withHost({ listArgs: false, stubborn: true }, ({ host, workspace, processes, reaper }) =>
+      Effect.gen(function* () {
+        const pid = yield* startStubborn(host);
+        yield* reaper.onProjectRunEnded(projectId);
+        yield* TestClock.adjust("1 minute");
+        yield* awaitEvent(workspace, "stdin-closed");
+        expect(yield* processes).toBe(0);
+
+        // The grace after stdin EOF runs out, then SIGTERM escalates to SIGKILL.
+        yield* TestClock.adjust("5 seconds");
+        yield* reaper.awaitIdle;
+        expect(isRunning(pid)).toBe(false);
+        const ends = workspace.events().filter((event) => event.event !== "start");
+        expect(ends.map((event) => event.event)).toEqual(["call", "stdin-closed", "sigterm"]);
+      }),
+    ),
+  STUBBORN_TIMEOUT_MS,
+);
+
 it.effect("fails a call still waiting on a process its revoke stopped", () =>
   withHost({ listArgs: false }, ({ host, workspace, fake }) =>
     Effect.gen(function* () {
@@ -224,30 +308,42 @@ it.effect("fails a call still waiting on a process its revoke stopped", () =>
   ),
 );
 
-it.effect("stops a process revoked while it starts and never sends it the call", () =>
-  Effect.gen(function* () {
-    const spawned = yield* Deferred.make<void>();
-    const answer = yield* Deferred.make<void>();
-    const beforeOutput = Deferred.succeed(spawned, undefined).pipe(
-      Effect.andThen(Deferred.await(answer)),
-    );
-    yield* withHost({ listArgs: false, beforeOutput }, ({ host, workspace, processes, fake }) =>
-      Effect.gen(function* () {
-        const calling = yield* Effect.forkChild(call(host, "echo_meta"), {
-          startImmediately: true,
-        });
-        yield* Deferred.await(spawned);
-        yield* fake.publishStatus("revoked");
-        yield* Deferred.succeed(answer, undefined);
+it.effect.each([
+  { stubborn: false, label: "" },
+  { stubborn: true, label: " (ignores SIGTERM)" },
+])(
+  "stops a process revoked while it starts and never sends it the call$label",
+  ({ stubborn }) =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const beforeOutput = Deferred.succeed(spawned, undefined).pipe(
+        Effect.andThen(Deferred.await(answer)),
+      );
+      yield* withHost(
+        { listArgs: false, stubborn, beforeOutput },
+        ({ host, workspace, processes, fake }) =>
+          Effect.gen(function* () {
+            const calling = yield* Effect.forkChild(call(host, "echo_meta"), {
+              startImmediately: true,
+            });
+            yield* Deferred.await(spawned);
+            yield* fake.publishStatus("revoked");
+            yield* Deferred.succeed(answer, undefined);
 
-        expect(yield* Fiber.join(calling).pipe(Effect.flip)).toMatchObject({ code: "forbidden" });
-        expect(yield* processes).toBe(0);
-        const events = workspace.events().map((event) => event.event);
-        expect(events).not.toContain("call");
-        expect(events).toContain("sigterm");
-      }),
-    );
-  }),
+            expect(yield* Fiber.join(calling).pipe(Effect.flip)).toMatchObject({
+              code: "forbidden",
+            });
+            expect(yield* processes).toBe(0);
+            const events = workspace.events();
+            expect(events.map((event) => event.event)).not.toContain("call");
+            expect(events.map((event) => event.event)).toContain("sigterm");
+            const pid = events.find((event) => event.event === "start")?.pid;
+            expect(pid !== undefined && isRunning(pid)).toBe(false);
+          }),
+      );
+    }),
+  STUBBORN_TIMEOUT_MS,
 );
 
 it.effect("reaps a process a card started after the last run's process was reaped", () =>

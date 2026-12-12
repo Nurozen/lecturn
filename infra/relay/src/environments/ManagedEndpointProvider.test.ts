@@ -1,6 +1,7 @@
 import * as ManagedAccess from "../billing/ManagedAccess.ts";
 import * as ManagedReservations from "../billing/ManagedReservations.ts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- the gateway-hostname test hashes a fixture input Effect's Crypto would make async.
+import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- the gateway-hostname test hashes a fixture input Effect's Digest would make async.
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
@@ -427,7 +428,7 @@ function layerProvider(
         ? Layer.succeed(ManagedReservations.ManagedReservations, reservationService)
         : ManagedReservations.layer({ enabled: false }),
     ),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCryptoLayer.layer)),
     Layer.provide(RelayConfiguration.layer(config)),
     Layer.provide(ManagedEndpointProvider.layerTunnelClient(tunnelClient)),
     Layer.provide(ManagedEndpointProvider.layerDnsClient(dnsClient)),
@@ -819,7 +820,7 @@ describe("ManagedEndpointProvider", () => {
       ).pipe(
         Layer.provide(ManagedAccess.layerDisabled),
         Layer.provide(ManagedReservations.layer({ enabled: false })),
-        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCryptoLayer.layer)),
         Layer.provide(RelayConfiguration.layer(config)),
         Layer.provide(
           Layer.succeed(ManagedEndpointAllocations.ManagedEndpointAllocations, makeAllocations()),
