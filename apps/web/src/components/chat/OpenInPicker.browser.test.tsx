@@ -75,6 +75,16 @@ const primary = EnvironmentId.make("primary");
 const selected = EnvironmentId.make("selected");
 const editors: readonly EditorId[] = ["vscode"];
 
+// The announcer's live regions are module state shared by every test in this file.
+const liveRegions = () => [...document.querySelectorAll('body > [aria-live="polite"]')];
+const spokenText = () =>
+  liveRegions()
+    .map((region) => region.textContent)
+    .join("");
+function silenceLiveRegions() {
+  for (const region of liveRegions()) region.textContent = "";
+}
+
 async function setup() {
   state.allowed.clear();
   state.remote = { mode: "local-exec" };
@@ -85,6 +95,7 @@ async function setup() {
   state.markHintSeen.mockReset();
   state.listeners.clear();
   window.localStorage.clear();
+  silenceLiveRegions();
 
   await using stack = new AsyncDisposableStack();
   const _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
@@ -195,10 +206,14 @@ describe("remote editor links", () => {
     const { screen, pressOpenFavorite, FavoriteEditorFallback } = fixture;
     state.remote = { mode: "remote-links", host: { kind: "ssh-alias", host: "sol" } };
     await act(async () => screen.rerender(<FavoriteEditorFallback />));
+    using _timers = fakeTimers();
 
     expect((await pressOpenFavorite()).defaultPrevented).toBe(true);
     expect(state.openUrl).toHaveBeenCalledWith(expect.stringContaining("ssh-remote+sol"));
     expect(state.run).not.toHaveBeenCalled();
+    // Speak it here: a real announcer timer left running would leak into the next test.
+    await act(async () => vi.runAllTimers());
+    expect(spokenText()).toBe("Opened in VS Code");
   });
 });
 
@@ -209,12 +224,9 @@ describe("open in editor announcement", () => {
     state.allowed.add(selected);
     await renderPicker();
     using _timers = fakeTimers();
-    const regions = () => [...document.querySelectorAll('body > [aria-live="polite"]')];
     const spoken = async () => {
       await act(async () => vi.runAllTimers());
-      return regions()
-        .map((region) => region.textContent)
-        .join("");
+      return spokenText();
     };
     const refuse = () =>
       state.run.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("No editor"))));
@@ -225,7 +237,7 @@ describe("open in editor announcement", () => {
     await pressOpenFavorite();
     expect(await spoken()).toBe("Opened in VS Code");
 
-    for (const region of regions()) region.textContent = "";
+    silenceLiveRegions();
     await act(async () => screen.rerender(<FavoriteEditorFallback />));
     refuse();
     await pressOpenFavorite();
