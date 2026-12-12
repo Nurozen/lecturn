@@ -983,10 +983,13 @@ function AdaptiveWorkspaceLayoutContent(
           </Animated.View>
         </Animated.View>
       ) : null}
+      {/* The animated width lands a frame after React, so a page opening here would first lay
+        out at the old width, and its percentage flex bases would keep it. Growing into the room
+        the page frees sizes it in that commit; otherwise the animated panes fill the row. */}
       <Animated.View
         className={
           Platform.OS === "android"
-            ? "max-w-full shrink-0 overflow-hidden bg-header"
+            ? "max-w-full shrink-0 grow overflow-hidden bg-header"
             : "flex-1 overflow-hidden bg-screen"
         }
         style={Platform.OS === "android" ? androidContentSlotStyle : undefined}
