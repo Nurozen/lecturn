@@ -17,8 +17,9 @@ export function WorkspaceEmptyDetail(props: {
   const settings = props.tab === "settings";
   const apps = props.tab === "apps";
   if (props.tab === "usage") return <View className="flex-1 bg-screen" />;
+  // Lecturn: the card takes the surface of the other Android content cards, not the darkest one.
   return (
-    <ScreenContent surface="screen">
+    <ScreenContent>
       <View
         className={
           Platform.OS === "android"

@@ -22,6 +22,7 @@ import {
 
 import { EmptyState } from "../../components/ui/EmptyState";
 import { AppText as Text } from "../../components/ui/AppText";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { uuidv4 } from "../../lib/uuid";
 import { useQuietThreadShell } from "../../state/entities";
 import { squireEnvironment, useSquireIndicator, useSquireSupported } from "../../state/squire";
@@ -39,6 +40,7 @@ import {
   squireHeaderActions,
   squireRouteDestination,
   squireScreenState,
+  type SquireScreenState,
 } from "./squireApproval.logic";
 import { useOpenThreadOverPage, useReplaceWithThread } from "../workspace/useOpenThreadOverPage";
 
@@ -69,6 +71,17 @@ function SquireScreen(props: {
   const supported = useSquireSupported(props.environmentId);
   const state = useAtomValue(squireEnvironment.state(props.environmentId));
   const screen = squireScreenState(supported, state, props.squireId);
+  return (
+    <NativeHeaderPage title={screen.status === "ready" ? screen.entry.squire.name : ""}>
+      {squireScreenContent(screen, props)}
+    </NativeHeaderPage>
+  );
+}
+
+function squireScreenContent(
+  screen: SquireScreenState,
+  props: { readonly environmentId: EnvironmentId; readonly detailsRequested: boolean },
+) {
   switch (screen.status) {
     case "unsupported":
       return (

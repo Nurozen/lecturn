@@ -187,6 +187,9 @@ const SOLID_HEADER_OPTIONS: AppScreenOptions = {
   unstable_navigationItemStyle: Platform.OS === "ios" ? "editor" : undefined,
 };
 
+// Lecturn pages on a native header on iOS; on Android, `NativeHeaderPage` draws the pane's AppBar.
+const NATIVE_HEADER_PAGE: AppScreenOptions = { headerShown: Platform.OS !== "android" };
+
 const SHEET_SOLID_HEADER_OPTIONS: AppScreenOptions = {
   ...SOLID_HEADER_OPTIONS,
   unstable_navigationItemStyle: undefined,
@@ -621,28 +624,28 @@ const RootStackConfig = createWorkspaceStackNavigator({
     Contextual: createNativeStackScreen({
       screen: ContextualRouteScreen,
       linking: "contextual/:environmentId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "Contextual" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "Contextual" },
     }),
     Decisions: createNativeStackScreen({
       screen: DecisionsRouteScreen,
       linking: "decisions/:environmentId/:projectId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "Decisions" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "Decisions" },
     }),
     // Lecturn: Squire chat and room screens (capability-gated inside the screens).
     Squire: createNativeStackScreen({
       screen: SquireRouteScreen,
       linking: "squires/:environmentId/:squireId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "" },
     }),
     SquireRoom: createNativeStackScreen({
       screen: SquireRoomRouteScreen,
       linking: "squires/:environmentId/rooms/:roomId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "Room" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "Room" },
     }),
     PullRequestWatch: createNativeStackScreen({
       screen: PullRequestWatchRouteScreen,
       linking: "pr-watches/:environmentId/:watchId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "Pull request watch" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "Pull request watch" },
     }),
     PullRequest: createNativeStackScreen({
       screen: PullRequestRouteScreen,
@@ -849,7 +852,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: AppThreadsRouteScreen,
       linking: APP_LINKING_PATH,
       // Blank, not a placeholder: the screen sets the app's name once an environment reports it.
-      options: { ...SOLID_HEADER_OPTIONS, title: "" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "" },
     }),
     ThreadTerminal: createNativeStackScreen({
       screen: ThreadTerminalRouteScreen,

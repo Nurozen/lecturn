@@ -1858,9 +1858,13 @@ commits after the `.repos` checkpoint.
   `AndroidWorkspaceSidebar.android`, `AppsToolbar.android`; empty detail "Select an app");
   `ImportSessionPickerScreen` uses `<AppBar embedded>` instead of `AndroidScreenHeader`;
   `NewTaskDraftScreen` and thread headers take the sidebar toggle from `PaneContext` (no
-  `sidebar` prop); Keyboard settings uses `SettingsScreen`. Squire, Decisions, Contextual, PR
-  watch and App threads stay on native stack headers. Theme: upstream's selected-row visibility
-  rule is kept; the Android dark grouped-card lift skips the default palette.
+  `sidebar` prop); Keyboard settings uses `SettingsScreen`. Theme: upstream's selected-row
+  visibility rule is kept; the Android dark grouped-card lift skips the default palette.
+  Squire, SquireRoom, Decisions, Contextual, PR watch and App threads keep the native header on
+  iOS; on Android (`NATIVE_HEADER_PAGE` in `Stack.tsx`) `NativeHeaderPage` draws `<AppBar
+  embedded>` with the sidebar toggle above every branch, loading and guards included.
+  `WorkspaceEmptyDetail` keeps upstream's card on ScreenContent's default (sheet) surface, not
+  `surface="screen"` (the darkest tone, a slab beside the tablet sidebar; cf. #203).
 - **Versions (D32).** Upstream's "prepare v0.1.7" is not taken; the 0.0.x track stays.
 - **`request_secret` (#30256, #30257, D33).** Taken for normal threads. Guests cannot answer
   (`secretsAnswerRequest` needs operate scope), embeds and app sessions cannot (absent from
