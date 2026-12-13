@@ -480,7 +480,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     rowRef(node);
     setBorderRow(node);
   };
-  const isWorking = resolveSidebarThreadStatus(thread) === "working";
+  const sidebarStatus = resolveSidebarThreadStatus(thread);
+  // Worktree setup was part of "working" before it got its own status.
+  const isWorking = sidebarStatus === "preparing" || sidebarStatus === "working";
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- IntersectionObserver and page visibility gate the working row's border animation
   useEffect(() => {
     if (!borderRow || !isWorking) return;

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

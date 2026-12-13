@@ -972,13 +972,13 @@ describe("StaveOperations pre-flight", () => {
         Effect.gen(function* () {
           const real = roots.path.join(roots.agentWorkDir, "A");
           const alias = roots.path.join(roots.agentWorkDir, "B");
-          yield* roots.fs.makeDirectory(real).pipe(Effect.orDie);
-          yield* roots.fs.symlink(real, alias).pipe(Effect.orDie);
+          yield* roots.fs.makeDirectory(real);
+          yield* roots.fs.symlink(real, alias);
           return {
             agentWorkDir: real,
             shellProjects: [projectShell("aliased", roots.path.join(alias, SPACE_ID))],
           };
-        }),
+        }).pipe(Effect.orDie),
       (harness) =>
         Effect.gen(function* () {
           const ops = yield* StaveOperations;
@@ -2152,8 +2152,8 @@ it.effect(
         Effect.gen(function* () {
           const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
           const archived = roots.path.join(roots.agentWorkDir, ".archive", SPACE_ID);
-          yield* roots.fs.makeDirectory(root).pipe(Effect.orDie);
-          yield* roots.fs.makeDirectory(archived, { recursive: true }).pipe(Effect.orDie);
+          yield* roots.fs.makeDirectory(root);
+          yield* roots.fs.makeDirectory(archived, { recursive: true });
           const fixture = lifecycleFixture(root);
           return {
             root,
@@ -2175,7 +2175,7 @@ it.effect(
                 Effect.succeed([{ ...listRow(root), error: "unrelated unreadable manifest" }]),
             },
           };
-        }),
+        }).pipe(Effect.orDie),
       (harness, options) =>
         Effect.gen(function* () {
           const ops = yield* StaveOperations;
@@ -3049,20 +3049,18 @@ describe("StaveOperations sagas", () => {
               cliExtra: {
                 sagaCreate: (input) =>
                   Effect.gen(function* () {
-                    expect(yield* roots.fs.readFileString(input.spec!).pipe(Effect.orDie)).toBe(
-                      "# Saga spec",
-                    );
+                    expect(yield* roots.fs.readFileString(input.spec!)).toBe("# Saga spec");
                     seen.push(input.spec!);
                     expect(input.references).toEqual(["api:main"]);
                     const root = roots.path.join(roots.agentWorkDir, input.id);
-                    yield* roots.fs.makeDirectory(root).pipe(Effect.orDie);
+                    yield* roots.fs.makeDirectory(root);
                     return {
                       sagaId: input.id,
                       spacePath: root,
                       manifest: { ...manifest(input.id), kind: "saga", saga: { members: [] } },
                       notes: [],
                     };
-                  }),
+                  }).pipe(Effect.orDie),
                 spaceStatus: (id) =>
                   Effect.succeed({
                     ...statusResult(id, roots.path.join(roots.agentWorkDir, id)),
@@ -4396,7 +4394,7 @@ it.effect("restore recovery clears the previous expired archive schedule", () =>
       Effect.gen(function* () {
         const live = roots.path.join(roots.agentWorkDir, SPACE_ID);
         const archive = roots.path.join(roots.agentWorkDir, ".archive", SPACE_ID);
-        yield* roots.fs.makeDirectory(live).pipe(Effect.orDie);
+        yield* roots.fs.makeDirectory(live);
         const fixture = lifecycleFixture(archive, "restoring");
         yield* fixture.service.updateDisposition!({
           projectId: ProjectId.make("p"),
@@ -4404,7 +4402,7 @@ it.effect("restore recovery clears the previous expired archive schedule", () =>
           ownerToken: "seed",
           now: NOW,
           patch: { anchorAt: CREATED_AT, scheduledAt: CREATED_AT, archiveDeadlineAt: CREATED_AT },
-        }).pipe(Effect.orDie);
+        });
         return {
           live,
           fixture,
@@ -4416,7 +4414,7 @@ it.effect("restore recovery clears the previous expired archive schedule", () =>
             spaceList: (input) => Effect.succeed(input?.archived ? [] : [listRow(live)]),
           } satisfies Partial<StaveCliShape>,
         };
-      }),
+      }).pipe(Effect.orDie),
     (_, options) =>
       Effect.gen(function* () {
         const ops = yield* StaveOperations;

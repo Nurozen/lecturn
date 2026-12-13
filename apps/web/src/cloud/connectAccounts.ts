@@ -11,7 +11,7 @@ import { Atom, type AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
-import { primaryCloudPublisherAtom } from "./primaryCloudLinkState";
+import { primaryCloudPublisherAtom } from "./cloudLinkState";
 import { withPrimaryPublisher } from "./environmentAccountOwnership";
 import { knownConnectAccountsAtom } from "./knownAccounts";
 

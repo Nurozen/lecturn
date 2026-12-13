@@ -198,6 +198,7 @@ function layerFor(input: {
   const lock = input.deviceRow?.lock ?? Semaphore.makeUnsafe(1);
   if (input.deviceRow) input.deviceRow.lock = lock;
   return ApnsDeliveries.layer.pipe(
+    Layer.provideMerge(NodeCryptoLayer.layerMac),
     Layer.provide(ApnsClient.layer),
     Layer.provide(ApnsProviderTokens.layer),
     Layer.provide(ApnsDeliveryQueue.layer.pipe(Layer.provide(NodeCryptoLayer.layer))),
@@ -377,7 +378,7 @@ describe("ApnsDeliveries", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
 
       expect(result.ok).toBe(true);
       expect(requests).toHaveLength(1);
@@ -729,7 +730,7 @@ describe("ApnsDeliveries", () => {
       });
       return Effect.gen(function* () {
         const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-        const result = yield* deliveries.processSignedJob(signedEnd);
+        const result = yield* deliveries.processSignedJob(yield* signedEnd);
         expect(result.ok).toBe(true);
         expect(requests).toHaveLength(sends ? 1 : 0);
         if (sends) {
@@ -797,7 +798,7 @@ describe("ApnsDeliveries", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
 
       const delivered = yield* decodeAccountPayload(sentBody);
       expect(delivered.body.accountId).toBe(target.user_id);
@@ -865,7 +866,7 @@ describe("ApnsDeliveries", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
 
       expect(result).toMatchObject({
         kind: "push_notification",
@@ -912,7 +913,7 @@ describe("ApnsDeliveries", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
 
       expect(result).toMatchObject({
         kind: "live_activity_update",
@@ -980,7 +981,7 @@ describe("ApnsDeliveries", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
 
       expect(result).toMatchObject({
         kind: "live_activity_update",
@@ -1046,7 +1047,7 @@ describe("ApnsDeliveries", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* Effect.exit(deliveries.processSignedJob(signed));
+      const result = yield* Effect.exit(deliveries.processSignedJob(yield* signed));
 
       expect(result._tag).toBe("Failure");
       if (result._tag === "Failure") {
@@ -1102,7 +1103,7 @@ describe("ApnsDeliveries", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
 
       expect(result.kind).toBe("push_notification");
       expect(result.ok).toBe(false);
@@ -1162,7 +1163,7 @@ describe("ApnsDeliveries", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
 
       expect(result.kind).toBe("live_activity_update");
       expect(result.ok).toBe(false);
@@ -1330,7 +1331,7 @@ describe("once-per-event push notifications", () => {
       });
       return Effect.gen(function* () {
         const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-        const result = yield* deliveries.processSignedJob(signed);
+        const result = yield* deliveries.processSignedJob(yield* signed);
         expect(result.apnsReason).toContain("Stale");
         expect(sends).toBe(0);
       }).pipe(
@@ -1526,7 +1527,7 @@ describe("once-per-event push notifications", () => {
 
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
 
       expect(result).toMatchObject({ kind: "push_notification", ok: true, apnsStatus: 200 });
       expect(executeCount).toBe(1);
@@ -2487,10 +2488,10 @@ describe("durable subscription-denied receipts", () => {
       const signed = signApnsDeliveryJob({ secret: config.apnsDeliveryJobSigningSecret, payload });
       return Effect.gen(function* () {
         const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-        expect((yield* deliveries.processSignedJob(signed)).ok).toBe(true);
+        expect((yield* deliveries.processSignedJob(yield* signed)).ok).toBe(true);
         expect(attempts[0]?.apnsReason).toContain("access expired");
         paid = true;
-        const duplicate = yield* deliveries.processSignedJob(signed);
+        const duplicate = yield* deliveries.processSignedJob(yield* signed);
         expect(duplicate.apnsReason).toContain("Duplicate");
         expect(sends).toBe(0);
       }).pipe(
@@ -2600,7 +2601,7 @@ describe("queued delivery entitlement windows", () => {
     return Effect.gen(function* () {
       yield* TestClock.setTime(60_000);
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const job = signedAtOrigin(kind);
+      const job = yield* signedAtOrigin(kind);
       const result = yield* deliveries.processSignedJob(job);
       expect(result.ok).toBe(true);
       expect(sends).toBe(renewedAfterGap ? 0 : 1);
@@ -2635,7 +2636,7 @@ describe("queued delivery entitlement windows", () => {
     return Effect.gen(function* () {
       yield* TestClock.setTime(60_000);
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      yield* deliveries.processSignedJob(signedAtOrigin("push_notification"));
+      yield* deliveries.processSignedJob(yield* signedAtOrigin("push_notification"));
       expect(loads).toBe(2);
       expect(sends).toBe(0);
       expect(attempts[0]?.apnsReason).toContain("access expired");
@@ -2666,9 +2667,11 @@ describe("queued delivery entitlement windows", () => {
     return Effect.gen(function* () {
       yield* TestClock.setTime(60_000);
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      yield* deliveries.processSignedJob(signedAtOrigin("push_notification", "expired-recipient"));
       yield* deliveries.processSignedJob(
-        signedAtOrigin("push_notification", "continuous-recipient"),
+        yield* signedAtOrigin("push_notification", "expired-recipient"),
+      );
+      yield* deliveries.processSignedJob(
+        yield* signedAtOrigin("push_notification", "continuous-recipient"),
       );
       expect(sends).toBe(1);
     }).pipe(
@@ -2697,9 +2700,9 @@ describe("queued delivery entitlement windows", () => {
       return Effect.gen(function* () {
         yield* TestClock.setTime(60_000);
         const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-        expect((yield* deliveries.processSignedJob(signedAtOrigin("live_activity_end"))).ok).toBe(
-          true,
-        );
+        expect(
+          (yield* deliveries.processSignedJob(yield* signedAtOrigin("live_activity_end"))).ok,
+        ).toBe(true);
         expect(body).toContain('"event":"end"');
         expect(body).not.toContain('"alert"');
       }).pipe(
@@ -2744,7 +2747,7 @@ describe("queued delivery entitlement windows", () => {
       });
       return Effect.gen(function* () {
         const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-        expect((yield* deliveries.processSignedJob(signedEnd)).ok).toBe(true);
+        expect((yield* deliveries.processSignedJob(yield* signedEnd)).ok).toBe(true);
         expect(requests).toBe(sends ? 1 : 0);
       }).pipe(
         Effect.provide(
@@ -2776,9 +2779,9 @@ describe("queued delivery entitlement windows", () => {
     return Effect.gen(function* () {
       yield* TestClock.setTime(60_000);
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      expect((yield* deliveries.processSignedJob(signedAtOrigin("push_notification"))).ok).toBe(
-        true,
-      );
+      expect(
+        (yield* deliveries.processSignedJob(yield* signedAtOrigin("push_notification"))).ok,
+      ).toBe(true);
       expect(sends).toBe(1);
     }).pipe(
       Effect.provide(
@@ -2917,7 +2920,7 @@ describe("signed APNs registration metadata", () => {
     });
     return Effect.gen(function* () {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.processSignedJob(signed);
+      const result = yield* deliveries.processSignedJob(yield* signed);
       expect(result.ok).toBe(true);
       expect(requests).toHaveLength(1);
       expect(requests[0]?.url).toBe(

@@ -5,8 +5,7 @@ import { TeamError, type TeamAccount, type TeamStore } from "./TeamStore.ts";
 import type { TeamDirectory } from "./TeamDirectory.ts";
 import { makeTeamAdmin } from "./TeamAdmin.ts";
 
-// @effect-diagnostics-next-line effectSucceedWithVoid:off - These optional results require undefined, not the wider void type.
-const succeedUndefined = Effect.succeed(undefined);
+const succeedUndefined = Effect.undefined;
 const account: TeamAccount = {
   organization_id: "org_team",
   owner_user_id: "owner",

@@ -25,8 +25,7 @@ import {
   type ContextualJudgment,
 } from "@lecturn/contracts";
 
-// @effect-diagnostics-next-line effectSucceedWithVoid:off - These optional results require undefined, not the wider void type.
-const succeedUndefined = Effect.succeed(undefined);
+const succeedUndefined = Effect.undefined;
 const url = process.env.BILLING_TEST_DATABASE_URL;
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const validAllowance = Schema.is(ExtensionAllowance);

@@ -4,6 +4,7 @@
  */
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Tests sign bodies the way GitHub does.
 import * as NodeCrypto from "node:crypto";
+import * as PlatformCrypto from "@effect/platform-node/NodeCrypto";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -52,6 +53,7 @@ const layerConfig = Layer.merge(
 ).pipe(Layer.provide(NodeServices.layer));
 
 const layerTriggers = SquireTriggers.layer.pipe(
+  Layer.provide(PlatformCrypto.layer),
   Layer.provideMerge(SquirePolicyLock.layer),
   Layer.provideMerge(SquireRepository.layer),
   Layer.provideMerge(SqlitePersistence.layerMemory),

@@ -64,6 +64,7 @@ import {
 } from "../attachmentStore.ts";
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -1874,7 +1875,7 @@ describe("copied card assets", () => {
           Effect.provide(
             Layer.mergeAll(
               authorizationLayer,
-              ServerSecretStore.layer,
+              AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer)),
               NativeAppIconResolver.layer,
               WorkspacePaths.layer,
               Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {

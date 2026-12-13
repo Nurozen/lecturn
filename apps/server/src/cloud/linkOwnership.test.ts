@@ -61,6 +61,7 @@ const blockedRuntime = Effect.gen(function* () {
     tunnelConnected: Stream.empty,
     inspectConnector: Effect.succeed(null),
     readinessChanged: Stream.empty,
+    restartConnector: () => Effect.succeed(false),
     withLinkStateLock: (effect) => effect,
   };
   return { endpointRuntime, entered, release, calls: () => calls };
@@ -152,6 +153,7 @@ it.effect.each([
       tunnelConnected: Stream.empty,
       inspectConnector: Effect.succeed(null),
       readinessChanged: Stream.empty,
+      restartConnector: () => Effect.succeed(false),
       withLinkStateLock: (effect) => effect,
     };
     const dependencies = { secrets, endpointRuntime };
@@ -185,6 +187,7 @@ it.effect("a losing same-home installation cannot clear the owner's stored crede
           tunnelConnected: Stream.empty,
           inspectConnector: Effect.succeed(null),
           readinessChanged: Stream.empty,
+          restartConnector: () => Effect.succeed(false),
           withLinkStateLock: (effect) => effect,
         },
       }).pipe(Effect.provideService(ServerSecretStore.ServerSecretStore, store.secrets)),

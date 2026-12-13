@@ -20,7 +20,6 @@ import {
   useStaveArchiveLanding,
   type StaveSpaceConfirmation,
 } from "./stave/staveSpaceLifecycle";
-import { liveShellEnvironmentIdsAtom } from "../state/shell";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import type { EnvironmentServerConfig } from "@lecturn/client-runtime/connection";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
@@ -150,7 +149,6 @@ import { useNowMinute } from "../hooks/useNowMinute";
 import {
   useEnvironmentIdentities,
   useConnectedEnvironmentIds,
-  useEnvironmentConnectionSummaries,
   useEnvironmentMachines,
   usePrimaryEnvironmentId,
 } from "../state/environments";
@@ -208,8 +206,6 @@ import {
   resolveSidebarThreadSection,
   searchSidebarThreads,
   shouldCreateNewThreadInCurrentProject,
-  belongsInSidebarWorkingShelf,
-  isSidebarEnvironmentDisconnected,
   shouldNavigateAfterThreadPark,
   sidebarThreadKeyAtY,
   sortInboxThreadsByReturn,
@@ -445,7 +441,6 @@ function partitionForkSidebarThreads(input: {
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
-  readonly disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly clockKey: string;
 }) {
   const { threads, scopedProjectKeys, archivedProjectKeys, appProjectKeys } = input;
@@ -470,13 +465,7 @@ function partitionForkSidebarThreads(input: {
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
   const inbox = (thread: EnvironmentThreadShell) =>
-    belongsInSidebarWorkingShelf(thread, {
-      enabled: workingShelfEnabled,
-      disconnectedEnvironmentIds: input.disconnectedEnvironmentIds,
-      isWorking: inboxObservation.isWorking,
-    })
-      ? working
-      : active;
+    workingShelfEnabled && inboxObservation.isWorking(thread) ? working : active;
   const snoozed: EnvironmentThreadShell[] = [];
   const settled: EnvironmentThreadShell[] = [];
   for (const thread of visible) {
@@ -998,18 +987,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // nesting nor the Working shelf runs beside them.
   const boringFoldersEnabled = boringSidebarEnabled && !nestSagaProjects;
   const workingShelfEnabled = sidebarWorkingShelfEnabled && !boringFoldersEnabled;
-  const environmentConnections = useEnvironmentConnectionSummaries();
-  const liveShellEnvironmentIds = useAtomValue(liveShellEnvironmentIdsAtom);
-  const disconnectedEnvironmentIds = new Set(
-    environmentConnections
-      .filter((environment) =>
-        isSidebarEnvironmentDisconnected(
-          environment.connectionState,
-          liveShellEnvironmentIds.has(environment.environmentId),
-        ),
-      )
-      .map((environment) => environment.environmentId),
-  );
   // Settled threads stay in the live shell stream (settled ≠ archived), so
   // the partition works directly off live shells: no archived-snapshot
   // merging. Drag holds belong to the rendered account/project list. Archived threads remain hidden here —
@@ -1033,7 +1010,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     listing: threadListing,
     workingShelfEnabled,
     sortActiveBySend: boringFoldersEnabled,
-    disconnectedEnvironmentIds,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 

@@ -1,8 +1,8 @@
 import {
-  EnvironmentId,
   AuthRelayReadScope,
   AuthRelayWriteScope,
   type EnvironmentCloudLinkStateResult,
+  type EnvironmentId,
 } from "@lecturn/contracts";
 import { ManagedRelay } from "@lecturn/client-runtime/relay";
 import type { RelayManagedEndpointProviderKind } from "@lecturn/contracts/relay";
@@ -35,11 +35,11 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { CloudEnvironmentLinkError } from "./linkEnvironment";
 import { refreshManagedTunnelUsage } from "./managedRelayState";
 import {
-  linkPrimaryEnvironment as linkPrimaryEnvironmentAtom,
-  unlinkPrimaryEnvironment as unlinkPrimaryEnvironmentAtom,
-  updatePrimaryEnvironmentPreferences as updatePrimaryEnvironmentPreferencesAtom,
+  linkEnvironment as linkEnvironmentAtom,
+  unlinkEnvironment as unlinkEnvironmentAtom,
+  updateEnvironmentPreferences as updateEnvironmentPreferencesAtom,
 } from "./linkEnvironmentAtoms";
-import { readCachedPrimaryCloudLinkState, usePrimaryCloudLinkState } from "./primaryCloudLinkState";
+import { readCachedCloudLinkState, useCloudLinkState } from "./cloudLinkState";
 
 export interface CloudLinkDesiredState {
   readonly managedTunnel: boolean;
@@ -75,10 +75,11 @@ function tunnelLimitFromLinkFailure(cause: unknown): number | null {
 }
 
 /**
- * Acts as `accountId`, with that account's own token, or as Clerk's active
- * account when none is given. `onSelectAccount` is the surface's picker.
+ * Links `environmentId` as `accountId`, with that account's own token, or as
+ * Clerk's active account when none is given. `onSelectAccount` is the surface's picker.
  */
 export function useCloudLinkController(
+  environmentId: EnvironmentId | null,
   options: {
     readonly accountId?: string | null | undefined;
     readonly onSelectAccount?: (accountId: string) => void;
@@ -97,20 +98,19 @@ export function useCloudLinkController(
   const refreshRelayEnvironments = useAtomCommand(relayEnvironmentDiscovery.refresh, {
     reportFailure: false,
   });
-  const linkPrimaryEnvironment = useAtomCommand(linkPrimaryEnvironmentAtom, {
+  const linkEnvironment = useAtomCommand(linkEnvironmentAtom, {
     reportFailure: false,
   });
-  const unlinkPrimaryEnvironment = useAtomCommand(unlinkPrimaryEnvironmentAtom, {
+  const unlinkEnvironment = useAtomCommand(unlinkEnvironmentAtom, {
     reportFailure: false,
   });
   const updateDecisionFunding = useAtomCommand(threadDecisionEnvironment.funding, {
     reportFailure: false,
   });
-  const updatePrimaryEnvironmentPreferences = useAtomCommand(
-    updatePrimaryEnvironmentPreferencesAtom,
-    { reportFailure: false },
-  );
-  const primaryCloudLinkState = usePrimaryCloudLinkState();
+  const updateEnvironmentPreferences = useAtomCommand(updateEnvironmentPreferencesAtom, {
+    reportFailure: false,
+  });
+  const cloudLinkState = useCloudLinkState(environmentId);
   const accountRef = useRef(userId);
   const companyPublishingAllowed = useRef(true);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- publishes the committed account to a ref that async link operations check, clearing it on unmount
@@ -123,9 +123,8 @@ export function useCloudLinkController(
   const [subscriptionRequiredFor, setSubscriptionRequiredFor] = useState<string | null>(null);
   const subscriptionRequired = Boolean(userId && subscriptionRequiredFor === userId);
   const relayEnvironments = useAtomValue(relayEnvironmentDiscovery.stateValueAtom).environments;
-  const primaryEnvironmentId = primaryCloudLinkState.target?.environmentId;
-  const relayProviderKind = primaryEnvironmentId
-    ? relayEnvironments.get(primaryEnvironmentId)?.environment.endpoint.providerKind
+  const relayProviderKind = environmentId
+    ? relayEnvironments.get(environmentId)?.environment.endpoint.providerKind
     : undefined;
   const [operationError, setOperationError] = useState<string | null>(null);
   const [tunnelLimit, setTunnelLimit] = useState<number | null>(null);
@@ -160,21 +159,21 @@ export function useCloudLinkController(
     });
   };
 
-  const linkData = primaryCloudLinkState.data;
+  const linkData = cloudLinkState.data;
   const linkRevoked = linkData?.linkRevoked ?? false;
   const managedTunnelActive = linkData ? isManagedTunnelActive(linkData, relayProviderKind) : false;
   const managedTunnelOutOfSync =
     linkData !== null && !managedTunnelActive && isManagedTunnelActive(linkData, undefined);
-  const publishAgentActivity = primaryCloudLinkState.data?.publishAgentActivity ?? false;
-  const holdWebhooksWhileOffline = primaryCloudLinkState.data?.holdWebhooksWhileOffline ?? false;
-  const linked = !linkRevoked && (primaryCloudLinkState.data?.linked ?? false);
+  const publishAgentActivity = cloudLinkState.data?.publishAgentActivity ?? false;
+  const holdWebhooksWhileOffline = cloudLinkState.data?.holdWebhooksWhileOffline ?? false;
+  const linked = !linkRevoked && (cloudLinkState.data?.linked ?? false);
 
   const { onSelectAccount } = options;
   const publishAccount = describePublishAccount({
     linked,
     accountId: userId,
     accountSignedIn: Boolean(isSignedIn),
-    publisherId: primaryCloudLinkState.data?.cloudUserId,
+    publisherId: cloudLinkState.data?.cloudUserId,
     knownAccountIds: known.accountIds,
     needsSignIn: known.needsSignIn,
     profiles,
@@ -190,7 +189,7 @@ export function useCloudLinkController(
   const checkSubscription = async (clerkToken?: string): Promise<boolean> => {
     const account = userId;
     const organizationId = linked
-      ? (primaryCloudLinkState.data?.organizationId ?? null)
+      ? (cloudLinkState.data?.organizationId ?? null)
       : selectedTeam(userId);
     try {
       companyPublishingAllowed.current = true;
@@ -235,15 +234,15 @@ export function useCloudLinkController(
   const reconcileCloudState = async (desired: CloudLinkDesiredState): Promise<boolean> => {
     setOperationError(null);
     const organizationId = linked
-      ? (primaryCloudLinkState.data?.organizationId ?? null)
+      ? (cloudLinkState.data?.organizationId ?? null)
       : selectedTeam(userId);
     setTunnelLimit(null);
-    const target = primaryCloudLinkState.target;
+    const target = cloudLinkState.target;
     if (!target) {
-      reportUpdateFailure(new Error("Local environment is not ready yet."));
+      reportUpdateFailure(new Error("Choose an environment first."));
       return false;
     }
-    const environmentId = EnvironmentId.make(target.environmentId);
+    const environmentId = target.environmentId;
     const canManageLink = () => {
       if (
         !readEnvironmentScope(environmentId, AuthRelayReadScope) ||
@@ -259,7 +258,7 @@ export function useCloudLinkController(
       return true;
     };
     const readLinkState = () => {
-      const state = readCachedPrimaryCloudLinkState(target);
+      const state = readCachedCloudLinkState(target);
       if (state === null) {
         reportUpdateFailure(
           new Error("Wait until the current Lecturn Connect settings can be read."),
@@ -324,7 +323,7 @@ export function useCloudLinkController(
         }
       }
       // Unlink needs no relay token; failed token reads must still allow it.
-      const unlinkResult = await unlinkPrimaryEnvironment({
+      const unlinkResult = await unlinkEnvironment({
         target,
         clerkToken: tokenResult._tag === "Success" ? (tokenResult.value ?? null) : null,
       });
@@ -333,7 +332,7 @@ export function useCloudLinkController(
         if (!isAtomCommandInterrupted(unlinkResult)) {
           reportUpdateFailure(squashAtomCommandFailure(unlinkResult));
         }
-        primaryCloudLinkState.refresh();
+        cloudLinkState.refresh();
         return false;
       }
     } else {
@@ -360,7 +359,7 @@ export function useCloudLinkController(
         currentManagedTunnel !== desired.managedTunnel ||
         currentLinkState.deviceRelayConflict
       ) {
-        const linkResult = await linkPrimaryEnvironment({
+        const linkResult = await linkEnvironment({
           target,
           clerkToken,
           mode: desired.managedTunnel ? "managed" : desired.publish ? "publish_only" : "decisions",
@@ -379,15 +378,15 @@ export function useCloudLinkController(
             if (limit === null) reportUpdateFailure(cause);
             else setTunnelLimit(limit);
           }
-          primaryCloudLinkState.refresh();
+          cloudLinkState.refresh();
           return false;
         }
       }
       if (!canManageLink() || readLinkState() === null) {
-        primaryCloudLinkState.refresh();
+        cloudLinkState.refresh();
         return false;
       }
-      const prefResult = await updatePrimaryEnvironmentPreferences({
+      const prefResult = await updateEnvironmentPreferences({
         target,
         publishAgentActivity: desired.publish && companyPublishingAllowed.current,
         ...(desired.holdWebhooksWhileOffline === undefined
@@ -398,12 +397,12 @@ export function useCloudLinkController(
         if (!isAtomCommandInterrupted(prefResult)) {
           reportUpdateFailure(squashAtomCommandFailure(prefResult));
         }
-        primaryCloudLinkState.refresh();
+        cloudLinkState.refresh();
         return false;
       }
     }
 
-    primaryCloudLinkState.refresh();
+    cloudLinkState.refresh();
     const refreshResult = await refreshRelayEnvironments();
     if (refreshResult._tag === "Failure" && !isAtomCommandInterrupted(refreshResult)) {
       reportUpdateFailure(squashAtomCommandFailure(refreshResult));
@@ -414,7 +413,7 @@ export function useCloudLinkController(
 
   return {
     isSignedIn,
-    linkState: primaryCloudLinkState,
+    linkState: cloudLinkState,
     linked,
     linkRevoked,
     managedTunnelActive,

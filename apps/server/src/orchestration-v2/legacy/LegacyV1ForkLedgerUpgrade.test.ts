@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off - seeds raw V1 projection rows
+// @effect-diagnostics globalJsonInEffect:off - seeds raw V1 projection rows
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { MessageId, ThreadId } from "@lecturn/contracts";

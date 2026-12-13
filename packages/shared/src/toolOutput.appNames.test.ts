@@ -62,11 +62,12 @@ describe("mcpAppFromToolItem for connected-app cards", () => {
     }
   });
 
-  it("keeps other servers to the exact server.tool form", () => {
+  it("keeps other servers to their own Codex and Claude tool names", () => {
     const weather = { ...card, server: "weather", tool: "get_weather" };
     const output = { lecturnMcpApp: weather };
     expect(mcpAppFromToolItem({ toolName: "weather.get_weather", output })).toEqual(weather);
-    expect(mcpAppFromToolItem({ toolName: "mcp__weather__get_weather", output })).toBeUndefined();
+    expect(mcpAppFromToolItem({ toolName: "mcp__weather__get_weather", output })).toEqual(weather);
+    expect(mcpAppFromToolItem({ toolName: "mcp__other__get_weather", output })).toBeUndefined();
     expect(mcpAppFromToolItem({ toolName: "mcp__lecturn__get_weather", output })).toBeUndefined();
   });
 });

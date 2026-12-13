@@ -325,6 +325,20 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * With gateway model discovery on, Claude Code refreshes its model cache in the background after
+ * initialization, so the probe subprocess outlives init by Claude Code's discovery timeout.
+ */
+function claudeGatewayDiscoveryGraceMs(environment: Readonly<Record<string, unknown>>): number {
+  const enabled = String(environment.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY ?? "")
+    .trim()
+    .toLowerCase();
+  if (!enabled || enabled === "0" || enabled === "false") return 0;
+  if (!String(environment.ANTHROPIC_BASE_URL ?? "").trim()) return 0;
+  const configured = Number(environment.CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : 3_000;
+}
+
 /** A never-yielding prompt allows local initialization IPC without sending an Anthropic request. */
 const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeClaudeCapabilities")(
   function* (
@@ -335,6 +349,9 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeClaudeCapabilitie
   ) {
     // @effect-diagnostics-next-line abortControllerInEffect:off - The Claude SDK takes the controller itself as its `abortController` option.
     const abort = new AbortController();
+    const abortProbe = Effect.sync(() => {
+      if (!abort.signal.aborted) abort.abort();
+    });
     return yield* Effect.gen(function* () {
       const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
       const executablePath = yield* resolveClaudeSdkExecutablePath(
@@ -342,6 +359,13 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeClaudeCapabilitie
         claudeEnvironment,
       );
       const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+      // Workspace probes (no usage) discard models; the machine probe refreshes the shared cache.
+      const graceMs = includeUsage
+        ? claudeGatewayDiscoveryGraceMs({
+            ...claudeEnvironment,
+            ...(yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment)),
+          })
+        : 0;
       return yield* Effect.tryPromise(async () => {
         const q = claudeQuery({
           // Never yield — we only need initialization data, not a conversation.
@@ -359,11 +383,11 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeClaudeCapabilitie
           }),
         });
         const init = await q.initializationResult();
-        return { q, init };
+        return { q, init, graceMs };
       });
     }).pipe(
       Effect.timeout(CAPABILITIES_PROBE_TIMEOUT_MS),
-      Effect.flatMap(({ q, init }) =>
+      Effect.flatMap(({ q, init, graceMs }) =>
         Effect.gen(function* () {
           // Usage has its own deadline so a slow optional request cannot discard initialization.
           // Only the rate limits are read, so skip the local transcript scan that fills
@@ -393,22 +417,24 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeClaudeCapabilitie
               }
             | undefined;
           return {
-            models: init.models,
             email: account?.email,
             subscriptionType: account?.subscriptionType,
             tokenSource: account?.tokenSource,
             apiKeySource: account?.apiKeySource,
             apiProvider: account?.apiProvider,
             slashCommands: parseClaudeInitializationCommands(init.commands),
+            ...(init.models?.length ? { models: init.models } : {}),
             ...(usage ? { usage, usageCheckedAt } : {}),
           } satisfies ClaudeCapabilitiesProbe;
-        }),
+        }).pipe(
+          Effect.tap(() =>
+            graceMs > 0
+              ? Effect.sleep(graceMs).pipe(Effect.andThen(abortProbe), Effect.forkDetach)
+              : abortProbe,
+          ),
+        ),
       ),
-      Effect.ensuring(
-        Effect.sync(() => {
-          if (!abort.signal.aborted) abort.abort();
-        }),
-      ),
+      Effect.onError(() => abortProbe),
     );
   },
   Effect.tapError((error) =>

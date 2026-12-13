@@ -92,11 +92,10 @@ export function readPreparedConnection(environmentId: EnvironmentId) {
 }
 
 /** data survives SWR revalidation; isPending applies only before first resolve. */
-const EMPTY_SESSION_ATOM = Atom.make(AsyncResult.initial<never, never>(false));
 export function useEnvironmentSessionState(environmentId: EnvironmentId | null) {
   const result = useAtomValue(
     environmentId === null
-      ? EMPTY_SESSION_ATOM
+      ? EMPTY_SESSION_STATE_ATOM
       : environmentSession.sessionStateAtom(environmentId),
   );
   return {

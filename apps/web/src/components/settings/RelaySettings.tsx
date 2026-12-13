@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import { Link } from "@tanstack/react-router";
 
 import { connectAccountProfilesAtom } from "~/cloud/connectAccounts";
-import { usePrimaryCloudLinkState } from "~/cloud/primaryCloudLinkState";
+import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { usePrimaryEnvironment } from "~/state/environments";
 import { relayEnvironmentDiscovery } from "~/state/relay";
@@ -109,7 +109,11 @@ function ConfiguredRelaySettings() {
           relay belongs to one account. Switching accounts does not move its projects. Unlink it
           before publishing to another account.
         </p>
-        <CloudLinkRow canReadRelay={canReadRelay} canManageRelay={canManageRelay} />
+        <CloudLinkRow
+          environmentId={link.target.environmentId}
+          canReadRelay={canReadRelay}
+          canManageRelay={canManageRelay}
+        />
       </SettingsSection>
     </>
   );

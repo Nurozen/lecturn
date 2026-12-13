@@ -277,7 +277,7 @@ import {
   resolveComposerDispatchMode,
   type ComposerDispatchMode,
 } from "@lecturn/client-runtime/state/composer-dispatch";
-import { deriveLatestContextWindowSnapshot } from "../../lib/contextWindow";
+import { deriveLatestContextWindowSnapshot } from "@lecturn/client-runtime/state/context-window";
 import {
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,

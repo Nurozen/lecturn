@@ -814,9 +814,10 @@ from upstream's side.
     "Pull requests"); `LecturnWorkspaceNavigationModule.kt` keeps the fork Apps
     tab. The rail replaced the fork's split-view "Show <tab>" buttons, "More
     actions" menu and `resolveSidebarHeaderButtons`; do not bring them back.
-    List headers are upstream's `WorkspaceListToolbarRow` (brand, search,
-    filter), `AppsToolbar.android` is a plain brand row, and the
-    `CompactBrandTitle` wordmark stays single-line.
+    Tab headers are `AppBar` + `WorkspaceBrandTitle` inside
+    `WorkspaceAppBarScope` (sync to upstream 34701646); `AppsToolbar.android`
+    follows them, never a hand-drawn row, and the `CompactBrandTitle` wordmark
+    stays single-line.
     `ThreadNavigationSidebar` also takes the sidebar half of 325a7e2ae4.
     If upstream changes the Android workspace navigator key or the Settings workspace
     wrapper, keep the fixed `workspace` key and `collapsable={false}` (#200).
@@ -1818,6 +1819,63 @@ the job still passes), its relative symlinks, and the tracked fixture `node_modu
 formatter, linter and test project, and every pattern-based CI sparse checkout exclude it; full
 checkouts, Metro's file crawl and the EAS project archive still carry it (cost only). A rename
 needs only the `AGENTS.md` pointer and `scripts/lib/reference-repos.ts`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 34701646).** 69 first-parent
+commits after the `.repos` checkpoint.
+
+- **Relay migrations and patches (#30513, #31016, D27).** `patches/alchemy@*` and
+  `patches/@alchemy.run__test@*` exist once each, byte-identical to upstream's. Drizzle moved
+  to released 1.0.0-rc.5, which carries the fix, so `@alchemy.run__drizzle` is dropped. Relay
+  snapshots are rc.5 base/diff (v9): convert or regenerate them with `drizzle-kit up`/generate
+  on the fork chain, never copy upstream's `snapshot.json` (fork ids and prevIds differ; a
+  leftover v8 snapshot makes `RelaySchema` update). `migration.sql` stays byte-identical, and
+  `generate` must report no changes. `strictPeerDependencies` is on: a later fork dependency
+  satisfies its peers or gets a commented `peerDependencyRules` entry.
+- **tsgo (#31028, #31111, D28/D29).** Every package, fork-only ones included
+  (`packages/embed`, `examples/embed-host`, `infra/auth-email`, `oxlint-plugin-lecturn`),
+  typechecks with `effect-tsgo tsrs --noEmit`; check them one by one, since the root task stops
+  at the first failure. Effect rules (mobile too) are fixed in code, not switched off; a renamed
+  rule renames fork directives the same way (`preferSchemaOverJson` -> `globalJsonInEffect`).
+  `typescript` left the catalog; only `apps/marketing` keeps its own. Knip no longer reads a
+  tsconfig on its own, so `infra/auth-email` sets `"typescript": true` in `knip.jsonc` for its
+  Workers `types`. The filtered auth-email deploy install still links root devDependencies.
+- **Signing (#30474, #30501, #30523, #30529, #30540, D30).** Formats are frozen to main's: same
+  algorithms, headers, claims, key encodings, `lecturn-*` typ strings, HMAC inputs and secret
+  names (`SigningCompatibility.test.ts` in the relay and `signingCompatibility.test.ts` in the
+  server re-mint main's tokens byte for byte). The crypto helpers are Effects now:
+  `constantTimeEquals`, `verifyWebhookSignature`, `decodeRelayJwt`, the desktop bootstrap and
+  APNs job helpers, and `PayloadSigner.verify`. Yield them; a bare call is a truthy object, and
+  the fork's Squire webhook check let every request through that way until it was yielded
+  (`SquireTriggers.test.ts` pins it). Typecheck misses this, so sweep callers each sync. effect/jose
+  `Jwt.decodeUnverified` rejects alg `none`: fake Clerk tokens in tests are RS256-shaped.
+- **Mobile layout (#26741 to #30500, D31, D35).** Fork screens ride on upstream's
+  AppBar/Inspector/ScreenContent: Home keeps `ArcaneBackdrop` inside `ScreenContent` (first
+  child of the card's inner view; the Android card is opaque); the Apps tab uses `AppBar` +
+  `WorkspaceBrandTitle` in `WorkspaceAppBarScope` (`WorkspaceRootScreen.android`,
+  `AndroidWorkspaceSidebar.android`, `AppsToolbar.android`; empty detail "Select an app");
+  `ImportSessionPickerScreen` uses `<AppBar embedded>` instead of `AndroidScreenHeader`;
+  `NewTaskDraftScreen` and thread headers take the sidebar toggle from `PaneContext` (no
+  `sidebar` prop); Keyboard settings uses `SettingsScreen`. Squire, Decisions, Contextual, PR
+  watch and App threads stay on native stack headers. Theme: upstream's selected-row visibility
+  rule is kept; the Android dark grouped-card lift skips the default palette.
+- **Versions (D32).** Upstream's "prepare v0.1.7" is not taken; the 0.0.x track stays.
+- **`request_secret` (#30256, #30257, D33).** Taken for normal threads. Guests cannot answer
+  (`secretsAnswerRequest` needs operate scope), embeds and app sessions cannot (absent from
+  `APP_RPC_RULES`, deny by default), and Squire credentials cannot list or call the tool.
+  `agentContextBudget.json` is regenerated with the test, never hand-merged.
+- **MCP Apps and images (#29803, #30389, D34).** Claude `mcp__server__tool` calls render app
+  cards; Lecturn's own server (`mcp__lecturn__`, not upstream's `mcp__t3-code__`) is skipped
+  there. `provider-core` `mcpToolResultOutput` is the one fold per layer: Lecturn `_meta`
+  results keep their MCP shape, others go through shared `mcpToolResultOutput` (images beside
+  structured content). #30511's reported models are subsumed by
+  `mergeClaudeRuntimeModelCatalog`; upstream's probe grace stays, `claudeReportedModels` unwired.
+- **Web Connect (#26464).** Multi-account call sites use
+  `useCloudLinkController(environmentId, { accountId, onSelectAccount })`; the fork link state
+  (`primaryCloudPublisherAtom`, lazy `linkEnvironment` import, connected-generation refresh)
+  lives in `cloud/cloudLinkState.ts`. The primary environment shows "Manage relay"; a saved
+  service shows `CloudLinkRow` inline.
+- **Evals.** New upstream eval tests use the fork tool names (`mcp__lecturn__*`); only the
+  captured-template tests keep upstream's prefixes, which `run.ts` maps.
 
 ## Recurring mechanical conflicts
 

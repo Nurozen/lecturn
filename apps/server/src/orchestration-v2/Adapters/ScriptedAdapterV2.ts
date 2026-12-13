@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off
+// @effect-diagnostics globalJsonInEffect:off
 /**
  * Test-only provider: replays a JSON script per turn and makes
  * real MCP calls against the session Lecturn configured, so the app toolkit,

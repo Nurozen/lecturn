@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - The sentinel homes and the recording proxy are plain files and processes the test owns.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - The sentinel homes and the recording proxy are plain files and processes the test owns.
 /**
  * S0a2 for OpenCode 1.x: a Squire home and probe on the real `opencode` binary, through a Bun
  * recording proxy (Zen serves free models only to OpenCode's TLS client). Runs only with

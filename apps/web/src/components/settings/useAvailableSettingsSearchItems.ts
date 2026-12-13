@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { AuthEnvironmentMaintainScope } from "@lecturn/contracts";
 
 import { knownConnectAccountsAtom } from "~/cloud/knownAccounts";
-import { usePrimaryCloudLinkState } from "~/cloud/primaryCloudLinkState";
+import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "~/env";
 import { isLocalEnvironmentDisabled } from "~/localEnvironment";

@@ -30,7 +30,18 @@ describe("mobile theme runtime variables", () => {
           expect(ios["--color-header"]).toBe(android["--color-header"]);
           expect(ios["--color-header-foreground"]).toBe(ios["--color-drawer-foreground"]);
         } else {
-          expect(ios).toEqual(getMobileThemeVariables("lecturn", appearance));
+          const theme = getMobileThemeVariables("lecturn", appearance);
+          // Lecturn's dark selection nearly matches its drawer, so only the selection lifts.
+          const selection = [
+            "--color-thread-selected",
+            "--color-thread-selected-foreground",
+            "--color-thread-selected-foreground-muted",
+          ] as const;
+          expect({
+            ...ios,
+            ...Object.fromEntries(selection.map((role) => [role, theme[role]])),
+          }).toEqual(theme);
+          expect(ios["--color-thread-selected"]).not.toBe(theme["--color-thread-selected"]);
           expect(ios["--color-drawer"]).toBe("rgba(10, 25, 39, 0.99)");
           expect(ios["--color-thread-canvas"]).toBe("#142838");
         }

@@ -9,6 +9,7 @@ import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-sup
 import * as RootStackReset from "../../lib/root-stack-reset";
 import * as AdaptiveWorkspaceContextModule from "./adaptive-workspace-context";
 import type * as AdaptiveWorkspaceLayoutModule from "./AdaptiveWorkspaceLayout";
+import type { InspectorContent } from "./inspector-panes";
 import * as DeferredNavigation from "./deferred-navigation";
 import * as FloatingWorkspaceTabsModule from "../workspace/floating-workspace-tabs";
 import * as WorkspacePresentationContext from "./workspace-presentation-context";
@@ -39,6 +40,7 @@ const noProjects: readonly never[] = [];
 const noInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const enabledTabs = ["threads", "settings"] as const;
 const controlSizing = { scale: 1, fabSize: 56 };
+const keyboardContext = { reanimated: { progress: { value: 0 } } };
 
 function Passthrough(props: { readonly children?: React.ReactNode }) {
   return <>{props.children}</>;
@@ -55,10 +57,12 @@ function AnimatedViewStub(props: {
 
 let shownInspector: string | null = null;
 function InspectorPaneStub(props: {
-  readonly active: boolean;
-  readonly renderInspector?: () => React.ReactNode;
+  readonly active?: boolean;
+  readonly content: InspectorContent | undefined;
 }) {
-  return props.active && props.renderInspector ? props.renderInspector() : null;
+  const content = props.content;
+  if (!props.active || !content) return null;
+  return content.panes.find((pane) => pane.key === content.active)?.render() ?? null;
 }
 function PaneContent(props: { readonly name: string }) {
   React.useLayoutEffect(() => {
@@ -111,17 +115,20 @@ const stubModules: Record<string, unknown> = {
     Platform: { OS: "android", select: (options: { android?: unknown }) => options.android },
     useWindowDimensions: () => windowSize,
     View: Passthrough,
+    Pressable: Passthrough,
     Keyboard: { dismiss: () => undefined },
+    BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
   },
   "react-native-reanimated": {
     __esModule: true,
     default: { View: AnimatedViewStub },
     runOnJS: (fn: unknown) => fn,
     useAnimatedStyle: () => ({}),
-    useDerivedValue: () => React.useRef({ value: 0 }).current,
+    useDerivedValue: () => React.useRef({ value: 0, get: () => 0 }).current,
     useSharedValue: (value: number) => {
       const shared = React.useRef({
         value,
+        get: () => shared.value,
         set(next: number) {
           shared.value = next;
         },
@@ -167,12 +174,20 @@ const stubModules: Record<string, unknown> = {
   },
   "./workspace-pane-animation": { WORKSPACE_PANE_TIMING: { duration: 0 } },
   "./workspace-inspector-pane": { WorkspaceInspectorPane: InspectorPaneStub },
+  "./workspace-inspector-sheet": { WorkspaceInspectorSheet: () => null },
+  "../workspace/WorkspaceThreadSidebar": { WorkspaceThreadSidebar: () => null },
+  "../keyboard/useSoftKeyboardShowing": { useSoftKeyboardShowing: () => false },
+  "../../components/ui/useToolbarLayout": {
+    useToolbarLayout: () => ({ height: 64, paddingTop: 0, paddingBottom: 0 }),
+  },
+  "../../components/ui/Pane": { PaneContext: React.createContext(null) },
   "./workspace-content-width": {
     WorkspaceContentWidthContext: React.createContext(null),
     WorkspaceSettledContentWidthContext: React.createContext(null),
   },
   "react-native-keyboard-controller": {
     KeyboardController: { dismiss: () => Promise.resolve() },
+    useKeyboardContext: () => keyboardContext,
     useKeyboardState: (select: (state: { readonly isVisible: boolean }) => unknown) =>
       select({ isVisible: false }),
   },
@@ -231,9 +246,12 @@ function InspectorScreen(props: { readonly initialPane: () => React.ReactNode })
     setScreenPane = (render) => setPane(() => render);
     rerenderScreen = () => setTick((tick) => tick + 1);
   });
-  layout.useAdaptiveWorkspacePaneRole("inspector");
-  layout.useRegisterWorkspaceInspector(pane);
-  return null;
+  // Metro compiles every screen, so content built from unchanged state keeps its identity.
+  const content = React.useMemo<InspectorContent>(
+    () => ({ active: "pane", panes: [{ key: "pane", render: pane }] }),
+    [pane],
+  );
+  return <layout.Inspector content={content} />;
 }
 
 function ContextReader() {
@@ -250,7 +268,6 @@ async function renderWorkspace(children: React.ReactNode) {
         pathname="/"
         workspaceRouteKey={undefined}
         workspaceRouteName={undefined}
-        workspaceRouteKeys={[]}
       >
         {children}
       </layout.AdaptiveWorkspaceLayout>,

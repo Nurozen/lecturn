@@ -1,6 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageSummary } from "@lecturn/contracts";
 import { makeWindow } from "@lecturn/shared/usageFormat";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
@@ -125,8 +126,22 @@ vi.mock("../../components/ui/SegmentedControl", () => ({
 }));
 vi.mock("../settings/components/SettingsScreen", () => ({
   // The screen re-renders as a whole; drop text collected by the previous pass.
-  SettingsScreen: ({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) => {
+  SettingsScreen: ({
+    children,
+    trailing,
+    menus,
+  }: {
+    children: ReactNode;
+    trailing?: ReactNode;
+    menus?: readonly { items: readonly { id: string; onPress: () => void }[] }[];
+  }) => {
     ui.text = [];
+    // Android puts the environment filter in the AppBar's menu.
+    const items = menus?.[0]?.items;
+    if (items) {
+      ui.selectEnvironment = ({ nativeEvent }) =>
+        items.find((item) => item.id === nativeEvent.event)?.onPress();
+    }
     return (
       <>
         {children}
@@ -213,7 +228,9 @@ import { UsageRouteScreen } from "./UsageRouteScreen";
 
 let root: Root;
 let registry: AtomRegistry.AtomRegistry;
-const outcomes = new Map<EnvironmentId, Effect.Effect<UsageSummary, Error>>();
+class UsageScanError extends Data.TaggedError("UsageScanError")<{ readonly message: string }> {}
+
+const outcomes = new Map<EnvironmentId, Effect.Effect<UsageSummary, UsageScanError>>();
 const connected = { connection: { phase: "connected" }, entry: { target: { label: "" } } };
 const presentations = Atom.make(new Map<EnvironmentId, typeof connected>());
 const presentation = Atom.family((id: EnvironmentId) =>
@@ -275,7 +292,7 @@ function summary(contractVersion: number = USAGE_CONTRACT_VERSION): UsageSummary
 function addEnvironment(
   id: EnvironmentId,
   label: string,
-  result: Effect.Effect<UsageSummary, Error>,
+  result: Effect.Effect<UsageSummary, UsageScanError>,
 ) {
   outcomes.set(id, result);
   registry.set(
@@ -336,7 +353,11 @@ afterEach(async () => {
 
 describe("mobile usage coverage with the actual useUsage hook", () => {
   it("opens on Limits and shows usage coverage only after switching to the Usage tab", async () => {
-    addEnvironment(unavailable, "Unavailable host", Effect.fail(new Error("scan failed")));
+    addEnvironment(
+      unavailable,
+      "Unavailable host",
+      Effect.fail(new UsageScanError({ message: "scan failed" })),
+    );
     await mount();
     expect(visibleText()).not.toContain("could not report usage");
     await act(() => ui.press.get("Cost")!());
@@ -344,7 +365,11 @@ describe("mobile usage coverage with the actual useUsage hook", () => {
   });
 
   it("shows an unavailable report instead of normal zero charts when the only environment fails", async () => {
-    addEnvironment(unavailable, "Unavailable host", Effect.fail(new Error("scan failed")));
+    addEnvironment(
+      unavailable,
+      "Unavailable host",
+      Effect.fail(new UsageScanError({ message: "scan failed" })),
+    );
     await render();
     expect(visibleText()).toContain("Unavailable host could not report usage");
     expect(visibleText()).toContain("No usage reports are available");
@@ -367,7 +392,11 @@ describe("mobile usage coverage with the actual useUsage hook", () => {
 
   it("keeps healthy totals and visibly explains missing coverage from the failed environment", async () => {
     addEnvironment(healthy, "Healthy host", Effect.succeed(summary()));
-    addEnvironment(unavailable, "Unavailable host", Effect.fail(new Error("scan failed")));
+    addEnvironment(
+      unavailable,
+      "Unavailable host",
+      Effect.fail(new UsageScanError({ message: "scan failed" })),
+    );
     await render();
     expect(visibleText()).toContain("$12.50*");
     expect(visibleText()).toContain("1.10K");
@@ -383,7 +412,7 @@ describe("mobile usage coverage with the actual useUsage hook", () => {
     await render();
     expect(visibleText()).toContain("$12.50*");
     expect(visibleText()).not.toContain("may be stale");
-    outcomes.set(healthy, Effect.fail(new Error("refresh failed")));
+    outcomes.set(healthy, Effect.fail(new UsageScanError({ message: "refresh failed" })));
     await act(async () => {
       ui.refresh!();
     });
@@ -403,7 +432,11 @@ describe("mobile usage coverage with the actual useUsage hook", () => {
 
   it("removes failure coverage when the failed environment is deselected", async () => {
     addEnvironment(healthy, "Healthy host", Effect.succeed(summary()));
-    addEnvironment(unavailable, "Unavailable host", Effect.fail(new Error("scan failed")));
+    addEnvironment(
+      unavailable,
+      "Unavailable host",
+      Effect.fail(new UsageScanError({ message: "scan failed" })),
+    );
     await render();
     await act(() => ui.selectEnvironment!({ nativeEvent: { event: unavailable } }));
     expect(visibleText()).toContain("$12.50*");

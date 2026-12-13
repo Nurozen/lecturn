@@ -1,7 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -14,7 +13,13 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
-import { signPayload, timingSafeEqualBase64Url } from "./utils.ts";
+import * as PayloadSigner from "./PayloadSigner.ts";
+
+const signPayload = (payload: string, key: Uint8Array) =>
+  PayloadSigner.fromSecret(key).pipe(
+    Effect.flatMap((signer) => signer.sign(payload)),
+    Effect.provide(NodeCrypto.layer),
+  );
 
 const layerServerConfig = () =>
   ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-secret-store-test-" });
@@ -96,17 +101,13 @@ const layerConcurrentReadMissFileSystem = Layer.effect(
                     yield* Deferred.succeed(readBarrier, void 0);
                   }
                   yield* Deferred.await(readBarrier);
-                  return yield* Effect.failCause(
-                    Cause.fail(
-                      PlatformError.systemError({
-                        _tag: "NotFound",
-                        module: "FileSystem",
-                        method: "readFile",
-                        pathOrDescriptor: String(path),
-                        description: "Secret file does not exist yet.",
-                      }),
-                    ),
-                  );
+                  return yield* PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "readFile",
+                    pathOrDescriptor: String(path),
+                    description: "Secret file does not exist yet.",
+                  });
                 });
               }),
             )
@@ -201,14 +202,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
       const payload = "asset-claims";
       for (const [index, signer] of keys.entries()) {
         const verifier = keys[(index + 1) % keys.length]!;
-        assert.isTrue(
-          timingSafeEqualBase64Url(signPayload(payload, signer), signPayload(payload, verifier)),
+        assert.strictEqual(
+          yield* signPayload(payload, signer),
+          yield* signPayload(payload, verifier),
         );
       }
       const later = yield* makeSecretStores(1);
       const reloaded = yield* later[0]!.getOrCreateRandom("asset-signing-key", 32);
-      assert.isTrue(
-        timingSafeEqualBase64Url(signPayload(payload, keys[0]!), signPayload(payload, reloaded)),
+      assert.strictEqual(
+        yield* signPayload(payload, keys[0]!),
+        yield* signPayload(payload, reloaded),
       );
     }).pipe(Effect.provide(layerSlowWriteContext())),
   );

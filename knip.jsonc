@@ -124,6 +124,11 @@
         "src/preload.mjs",
       ],
     },
+    "infra/auth-email": {
+      // tsconfig `types` loads the Workers globals. Typecheck runs through effect-tsgo,
+      // which knip does not recognize as TypeScript, so read the tsconfig explicitly.
+      "typescript": true,
+    },
     "infra/relay": {
       // The multi-account push probe is run by hand; see infra/relay/README.md.
       // Alchemy loads src/worker.ts as the Worker entry and reads its default export.

@@ -16,13 +16,13 @@ import {
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -62,12 +62,7 @@ interface ScannerTestInput {
   readonly providerInstances?: ContractServerSettings["providerInstances"];
   /** Overrides the host home directory the scanner excludes and expands `~` against. */
   readonly homeDirectory?: string;
-  /** Replaces the scanner's process runner, which reads git files through `cat`. */
-  readonly processRunner?: Layer.Layer<
-    ProcessRunner.ProcessRunner,
-    never,
-    ChildProcessSpawner.ChildProcessSpawner
-  >;
+  readonly processRunner?: Layer.Layer<ProcessRunner.ProcessRunner>;
 }
 
 const layerScannerTest = (input: ScannerTestInput) =>
@@ -2300,32 +2295,38 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           });
         }
 
+        // The deadline fires for every read still in flight, so on a slow runner the
+        // neighbours' `cat` children must have exited before the clock moves.
+        const neighbourConfigs = new Set(
+          [repos[0], repos[2]].map((repo) => path.join(repo, ".git", "config")),
+        );
+        const finishedNeighbourReads = yield* Queue.unbounded<string>();
+        const processRunner = Layer.effect(
+          ProcessRunner.ProcessRunner,
+          Effect.gen(function* () {
+            const runner = yield* ProcessRunner.ProcessRunner;
+            return ProcessRunner.ProcessRunner.of({
+              run: (input) => {
+                const filePath = input.args.at(-1) ?? "";
+                return neighbourConfigs.has(filePath)
+                  ? runner
+                      .run(input)
+                      .pipe(Effect.ensuring(Queue.offer(finishedNeighbourReads, filePath)))
+                  : runner.run(input);
+              },
+            });
+          }),
+        ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(NodeServices.layer));
+
         for (let attempt = 1; attempt <= 2; attempt++) {
-          // The readable configs must be read before the clock passes the shared deadline.
-          const readableConfigs = new Map<string, Deferred.Deferred<void>>();
-          for (const repo of [repos[0], repos[2]]) {
-            readableConfigs.set(path.join(repo, ".git", "config"), yield* Deferred.make<void>());
-          }
-          const processRunner = Layer.effect(
-            ProcessRunner.ProcessRunner,
-            Effect.map(ProcessRunner.make(), (runner) =>
-              ProcessRunner.ProcessRunner.of({
-                run: (input) => {
-                  const read = readableConfigs.get(input.args.at(-1) ?? "");
-                  return read === undefined
-                    ? runner.run(input)
-                    : runner.run(input).pipe(Effect.ensuring(Deferred.succeed(read, undefined)));
-                },
-              }),
-            ),
-          );
           const scan = yield* Effect.forkChild(
             runScan({ claudeHomePath, codexHomePath, processRunner }),
           );
           const result = yield* Effect.scoped(
             Effect.gen(function* () {
               yield* awaitGateReader(path.join(repos[1], ".git", "config"));
-              yield* Effect.forEach(readableConfigs.values(), Deferred.await, { discard: true });
+              yield* Queue.take(finishedNeighbourReads);
+              yield* Queue.take(finishedNeighbourReads);
               yield* TestClock.adjust("2 seconds");
               return yield* Fiber.join(scan);
             }),

@@ -766,9 +766,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveSidebarThreadStatus(thread);
+  // Worktree setup was part of "working" before it got its own status; keep its row active.
+  const runActive = status === "preparing" || status === "working";
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- IntersectionObserver and page visibility gate the working row's border animation
   useEffect(() => {
-    if (!borderRow || status !== "working") return;
+    if (!borderRow || !runActive) return;
     let visible = false;
     const sync = () => setBorderVisible(visible && !document.hidden);
     const observer =
@@ -788,7 +790,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       document.removeEventListener("visibilitychange", sync);
       setBorderVisible(false);
     };
-  }, [borderRow, status]);
+  }, [borderRow, runActive]);
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
   const isWoke =
@@ -803,9 +805,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isSelected,
   });
   const topStatus =
-    status === "working"
+    status === "preparing" || status === "working"
       ? {
-          label: thread.goal?.status === "active" ? "Goal" : "Working",
+          label:
+            status === "preparing"
+              ? "Setting up"
+              : thread.goal?.status === "active"
+                ? "Goal"
+                : "Working",
           icon: "working" as const,
           className: "text-info-foreground",
         }
@@ -1043,8 +1050,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const rowSurfaceClassName = cn(
     "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-    status === "working" && "lecturn-thread-active",
-    status === "working" && borderVisible && "lecturn-thread-active-visible",
+    runActive && "lecturn-thread-active",
+    runActive && borderVisible && "lecturn-thread-active-visible",
     variantAction === "unsettle" &&
       !props.isActive &&
       "[&:not(:hover):not(:focus-within)_*]:text-secondary-label/70 redesign:[&:not(:hover):not(:focus-within)_*]:text-secondary-label",
@@ -1058,7 +1065,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
     shouldRecede &&
-      status === "working" &&
+      runActive &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
@@ -1592,7 +1599,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               data-thread-active={props.isActive || undefined}
               data-account-selected={props.isActive || isSelected || undefined}
               data-testid="sidebar-row-card"
-              aria-busy={isRegeneratingTitle || status === "working" || undefined}
+              aria-busy={isRegeneratingTitle || runActive || undefined}
               className={rowSurfaceClassName}
               onClick={handleClick}
               onDoubleClick={handleDoubleClick}

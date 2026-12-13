@@ -700,7 +700,6 @@ export function NewTaskDraftScreen(props: {
         header={
           <AppBar
             title="Resume draft"
-            sidebar={false}
             onBack={goBack}
             options={{
               ...threadHeaderAppearance(NATIVE_LIQUID_GLASS_SUPPORTED),
@@ -910,7 +909,6 @@ export function NewTaskDraftScreen(props: {
         header={
           <AppBar
             title="New thread"
-            sidebar={false}
             onBack={goBack}
             options={{
               ...threadHeaderAppearance(NATIVE_LIQUID_GLASS_SUPPORTED),

@@ -30,9 +30,9 @@ export function LegacyDecisionsFunding(props: FundingProps) {
   );
 }
 function ConfiguredDecisionsFunding(props: FundingProps) {
-  const controller = useCloudLinkController();
-  const { user } = useUser();
   const primaryId = usePrimaryEnvironmentId();
+  const controller = useCloudLinkController(primaryId);
+  const { user } = useUser();
   const remoteLink = useAtomCommand(linkRemoteDecisionEnvironment, { reportFailure: false });
   const configs = useServerConfigs();
   return (

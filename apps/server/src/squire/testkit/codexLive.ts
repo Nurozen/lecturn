@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off globalFetch:off - A local recording proxy and a raw app-server driver for a live run; evidence is raw JSON.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off globalFetch:off - A local recording proxy and a raw app-server driver for a live run; evidence is raw JSON.
 /**
  * The recording proxy is a custom model provider set by launch args, so it reaches ordinary and Squire sessions
  * alike: neither home's config.toml carries it. It forwards to ChatGPT's Codex backend and saves every `/responses`

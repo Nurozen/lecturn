@@ -77,10 +77,19 @@ export const requestAgentNotificationPermission: Effect.Effect<
     : { type: "denied", canAskAgain: requested.canAskAgain };
 });
 
+export class NotificationSetupTimeoutError extends Schema.TaggedError<NotificationSetupTimeoutError>()(
+  "NotificationSetupTimeoutError",
+  {},
+) {
+  override get message(): string {
+    return "Notification setup is taking too long. Check your internet connection and try again.";
+  }
+}
+
 // Update the permission UI before waiting for APNs or the relay. Permission is
 // controlled by iOS; successful remote registration is a separate delivery state.
-export function enableAgentNotifications<R>(
-  register: Effect.Effect<void, unknown, R>,
+export function enableAgentNotifications<E, R>(
+  register: Effect.Effect<void, E, R>,
   onPermissionGranted: () => void,
 ) {
   return requestAgentNotificationPermission.pipe(
@@ -91,12 +100,7 @@ export function enableAgentNotifications<R>(
           register.pipe(
             Effect.timeoutOrElse({
               duration: "30 seconds",
-              orElse: () =>
-                Effect.fail(
-                  new Error(
-                    "Notification setup is taking too long. Check your internet connection and try again.",
-                  ),
-                ),
+              orElse: () => Effect.fail(new NotificationSetupTimeoutError()),
             }),
           ),
         ),

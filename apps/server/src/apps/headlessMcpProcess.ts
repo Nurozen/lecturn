@@ -6,7 +6,7 @@
  */
 // Foreign JSON-RPC lines are decoded only as far as routing needs; results
 // pass through to callers that decode them with their own schemas.
-// @effect-diagnostics preferSchemaOverJson:off
+// @effect-diagnostics globalJsonInEffect:off
 import {
   APP_WORKSPACE_ROOT_PLACEHOLDER,
   type AppHeadlessTools,

@@ -19,8 +19,7 @@ import {
   ManagedAccessUnavailable,
 } from "../billing/ManagedAccess.ts";
 
-// @effect-diagnostics-next-line effectSucceedWithVoid:off - These optional results require undefined, not the wider void type.
-const succeedUndefined = Effect.succeed(undefined);
+const succeedUndefined = Effect.undefined;
 
 const layerPublisherWithAccess = (access: Layer.Layer<ManagedAccess> = layerDisabled) =>
   AgentActivityPublisher.layer.pipe(

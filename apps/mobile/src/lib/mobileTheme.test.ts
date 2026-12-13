@@ -203,6 +203,29 @@ describe("mobile themes", () => {
               `${appearance}: ${role} on Android header`,
             ).toBeGreaterThanOrEqual(4.5);
           }
+          // Lecturn's default palette keeps its rows inside the glass card that outlines them (D35).
+          if (appearance === "dark" && themeId !== DEFAULT_MOBILE_THEME_ID) {
+            for (const surface of [variables["--color-screen"], header]) {
+              expect(
+                contrastRatio(group, surface),
+                `dark grouped surface on Android ${surface}`,
+              ).toBeGreaterThanOrEqual(1.2);
+            }
+          }
+        }
+        const selected = variables["--color-thread-selected"];
+        expect(
+          contrastRatio(selected, flattenThemeColor(variables["--color-drawer"], sheet)),
+          `${platform} ${appearance}: selected row on drawer`,
+        ).toBeGreaterThanOrEqual(1.2);
+        for (const role of [
+          "--color-thread-selected-foreground",
+          "--color-thread-selected-foreground-muted",
+        ] as const) {
+          expect(
+            contrastRatio(variables[role], selected),
+            `${platform} ${appearance}: ${role} on selected row`,
+          ).toBeGreaterThanOrEqual(4.5);
         }
         expect(
           // Lecturn's dark secondary is a translucent glass fill; judge it over the sheet.
