@@ -73,7 +73,7 @@ export const makeWorkspace = () => {
 
 export const fixtureRegistration = (
   logPath: string,
-  options: { readonly listArgs: boolean },
+  options: { readonly listArgs: boolean; readonly stubborn?: boolean },
 ): AppRegistration => ({
   appId: fixtureAppId,
   name: "Counter",
@@ -88,7 +88,11 @@ export const fixtureRegistration = (
     ...(options.listArgs
       ? { listArgs: [FIXTURE_SERVER, "--list-tools", "--project", "{workspaceRoot}"] }
       : {}),
-    env: { FIXTURE_LOG: logPath, FIXTURE_PIN: "{workspaceRoot}" },
+    env: {
+      FIXTURE_LOG: logPath,
+      FIXTURE_PIN: "{workspaceRoot}",
+      ...(options.stubborn === true ? { FIXTURE_STUBBORN: "1" } : {}),
+    },
     cwd: "{workspaceRoot}",
   },
 });

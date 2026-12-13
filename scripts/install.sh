@@ -20,6 +20,14 @@ set -eu
 repo="Nurozen/lecturn"
 base_url="${LECTURN_RELEASE_BASE_URL:-https://github.com/${repo}/releases/download}"
 lecturn_home="${LECTURN_HOME:-$HOME/.lecturn}"
+case "$lecturn_home" in
+  /*) ;;
+  *)
+    # Preserve cwd's trailing newlines; trim only pwd's newline and the sentinel.
+    lecturn_cwd="$(pwd -P && printf .)"
+    lecturn_home="${lecturn_cwd%??}/$lecturn_home"
+    ;;
+esac
 bin_dir="${LECTURN_INSTALL_BIN_DIR:-$HOME/.local/bin}"
 
 fail() {

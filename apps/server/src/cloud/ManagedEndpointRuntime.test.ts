@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { CLOUD_LINKED_USER_ID } from "./config.ts";
 import { vi } from "vite-plus/test";
 import {
@@ -84,7 +85,7 @@ const runtimeDependencies = (
     relayClientLayer,
     secretStoreLayer,
     ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-managed-endpoint-" }),
-  ).pipe(Layer.provideMerge(NodeServices.layer));
+  ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const buildCloudManagedEndpointRuntime = (
   spawner: ReturnType<typeof ChildProcessSpawner.make>,
@@ -450,7 +451,7 @@ describe("CloudManagedEndpointRuntime", () => {
             Layer.provide(
               ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-transport-test-" }),
             ),
-            Layer.provide(NodeServices.layer),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
         );
         const secretStoreLayer = Layer.succeed(
@@ -663,7 +664,7 @@ describe("CloudManagedEndpointRuntime", () => {
           ),
         ).toBe(true);
       }
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("discards a pending fallback when its connector is replaced or removed", () =>

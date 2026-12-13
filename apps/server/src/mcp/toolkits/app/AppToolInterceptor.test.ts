@@ -1,4 +1,5 @@
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -128,20 +129,20 @@ const serveMcp = (fake: FakeApp) =>
       plain: yield* issue(plainThreadId, false),
     };
     const builtInCalls: Array<string> = [];
-    const serverLayer = McpHttpServer.toolkitRegistration(
-      ProbeToolkit,
-      McpToolAccess.toLayer(ProbeToolkit, {
-        probe: McpToolAccess.reads(() =>
-          McpInvocationContext.McpInvocationContext.pipe(
-            Effect.tap((scope) => Effect.sync(() => builtInCalls.push(scope.requestNamespace))),
-            Effect.as({ ok: true }),
+    const serverLayer = McpHttpServer.layerMcpTransport(
+      McpHttpServer.toolkitRegistration(
+        ProbeToolkit,
+        McpToolAccess.toLayer(ProbeToolkit, {
+          probe: McpToolAccess.reads(() =>
+            McpInvocationContext.McpInvocationContext.pipe(
+              Effect.tap((scope) => Effect.sync(() => builtInCalls.push(scope.requestNamespace))),
+              Effect.as({ ok: true }),
+            ),
           ),
-        ),
-      }),
-    ).pipe(
-      Layer.provideMerge(
-        McpHttpServer.layerMcpTransport.pipe(Layer.provide(ServerSettings.layerTest())),
+        }),
       ),
+    ).pipe(
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
       Layer.provide(Layer.succeed(AppToolInterceptor.AppToolSource, fakeAppSource(fake))),
     );
@@ -212,7 +213,7 @@ it.effect("lists an app's tools only to credentials issued for that app's thread
       expect(yield* appThread.listToolNames).toEqual(["probe", "ex_increment"]);
       expect(yield* plain.listToolNames).toEqual(["probe"]);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("routes app tool calls to the app with the caller's scope and meta", () =>
@@ -262,7 +263,7 @@ it.effect("routes app tool calls to the app with the caller's scope and meta", (
       expect(gone.error?.message).toBe("Tool 'ex_increment' not found");
       expect(fake.calls).toHaveLength(1);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("keeps built-in tools when the app clashes with one or fails to list", () =>
@@ -280,5 +281,5 @@ it.effect("keeps built-in tools when the app clashes with one or fails to list",
       fake.listFails = true;
       expect(yield* appThread.listToolNames).toEqual(["probe"]);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );

@@ -1,6 +1,7 @@
 // Lecturn wiring promises re-homed from the fork's server.test.ts (upstream deleted it
 // with orchestration V2): fork RPC registration and scopes, the thread forking kill
 // switch, and the fork capabilities the environment descriptor advertises.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthOrchestrationOperateScope,
@@ -128,49 +129,52 @@ describe("thread forking kill switch", () => {
   });
 });
 
-it.layer(NodeServices.layer)("Lecturn environment descriptor", (it) => {
-  const describeWith = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =>
-    Effect.gen(function* () {
-      const config = yield* ServerConfig.ServerConfig;
-      return yield* Effect.gen(function* () {
-        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-        return yield* serverEnvironment.getDescriptor;
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
+  "Lecturn environment descriptor",
+  (it) => {
+    const describeWith = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        return yield* Effect.gen(function* () {
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          return yield* serverEnvironment.getDescriptor;
+        }).pipe(
+          Effect.provide(
+            ServerEnvironment.layer.pipe(
+              Layer.provide(ServerSecretStore.layer),
+              Layer.provide(SquireSwitch.layerTest(false)),
+              Layer.provide(ServerConfig.layer({ ...config, ...overrides })),
+            ),
+          ),
+        );
       }).pipe(
         Effect.provide(
-          ServerEnvironment.layer.pipe(
-            Layer.provide(ServerSecretStore.layer),
-            Layer.provide(SquireSwitch.layerTest(false)),
-            Layer.provide(ServerConfig.layer({ ...config, ...overrides })),
-          ),
+          ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-server-descriptor-test-" }),
         ),
       );
-    }).pipe(
-      Effect.provide(
-        ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-server-descriptor-test-" }),
-      ),
+
+    it.effect("advertises protocol 2 and the fork capabilities", () =>
+      Effect.gen(function* () {
+        const descriptor = yield* describeWith({});
+        expect(descriptor.orchestrationProtocolVersion).toBe(ORCHESTRATION_PROTOCOL_VERSION);
+        expect(ORCHESTRATION_PROTOCOL_VERSION).toBe(2);
+        expect(descriptor.capabilities).toMatchObject({
+          threadForking: true,
+          threadNotes: true,
+          threadDecisions: true,
+          contextual: true,
+          manualCloudLink: true,
+          stave: { protocolVersion: 1 },
+        });
+      }),
     );
 
-  it.effect("advertises protocol 2 and the fork capabilities", () =>
-    Effect.gen(function* () {
-      const descriptor = yield* describeWith({});
-      expect(descriptor.orchestrationProtocolVersion).toBe(ORCHESTRATION_PROTOCOL_VERSION);
-      expect(ORCHESTRATION_PROTOCOL_VERSION).toBe(2);
-      expect(descriptor.capabilities).toMatchObject({
-        threadForking: true,
-        threadNotes: true,
-        threadDecisions: true,
-        contextual: true,
-        manualCloudLink: true,
-        stave: { protocolVersion: 1 },
-      });
-    }),
-  );
-
-  it.effect("withdraws threadForking when the kill switch is off", () =>
-    Effect.gen(function* () {
-      const descriptor = yield* describeWith({ threadForkingEnabled: false });
-      expect(descriptor.capabilities.threadForking).toBeUndefined();
-      expect(descriptor.capabilities.threadNotes).toBe(true);
-    }),
-  );
-});
+    it.effect("withdraws threadForking when the kill switch is off", () =>
+      Effect.gen(function* () {
+        const descriptor = yield* describeWith({ threadForkingEnabled: false });
+        expect(descriptor.capabilities.threadForking).toBeUndefined();
+        expect(descriptor.capabilities.threadNotes).toBe(true);
+      }),
+    );
+  },
+);

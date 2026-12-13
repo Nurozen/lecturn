@@ -475,29 +475,35 @@ it.layer(testLayer)("Decision worker", (it) => {
   it.effect("funding and provider recovery events resume waiting work without a manual retry", () =>
     Effect.gen(function* () {
       for (const blocked of ["funding", "provider", "auth"]) {
-        const written = yield* Deferred.make<void>();
-        const f = yield* fixture({
-          paid: blocked !== "funding",
-          unsupported: blocked !== "funding",
-          writer: (input) =>
-            Deferred.succeed(written, undefined).pipe(Effect.as(goodOutput(input))),
-        });
-        yield* f.worker.drive;
-        assert.equal(f.writerCalls(), 0);
-        yield* f.worker.start;
-        if (blocked === "funding") {
-          f.restoreFunding();
-          yield* f.notifyFunding;
-        } else {
-          f.enableWriter();
-          yield* blocked === "provider" ? f.notifyProvider : f.notifyAuth;
-        }
-        yield* Deferred.await(written);
-        yield* f.worker.drive;
-        assert.equal((yield* f.repository.list({ projectId })).decisions.length, 1);
-        assert.equal(f.requests.length, 1);
+        // Each case stops its worker: a started worker left running shares the
+        // database and may legitimately claim the next case's job first.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const written = yield* Deferred.make<void>();
+            const f = yield* fixture({
+              paid: blocked !== "funding",
+              unsupported: blocked !== "funding",
+              writer: (input) =>
+                Deferred.succeed(written, undefined).pipe(Effect.as(goodOutput(input))),
+            });
+            yield* f.worker.drive;
+            assert.equal(f.writerCalls(), 0);
+            yield* f.worker.start;
+            if (blocked === "funding") {
+              f.restoreFunding();
+              yield* f.notifyFunding;
+            } else {
+              f.enableWriter();
+              yield* blocked === "provider" ? f.notifyProvider : f.notifyAuth;
+            }
+            yield* Deferred.await(written);
+            yield* f.worker.drive;
+            assert.equal((yield* f.repository.list({ projectId })).decisions.length, 1);
+            assert.equal(f.requests.length, 1);
+          }),
+        );
       }
-    }).pipe(Effect.scoped),
+    }),
   );
   it.effect("wakes at an interrupted lease expiry on a quiet restarted host", () =>
     Effect.gen(function* () {

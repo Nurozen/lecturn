@@ -4,6 +4,7 @@
  * thread commands in it wait, unrelated commands advance, and runtime
  * starts drain or stay fenced through teardown and reconciliation.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
@@ -342,7 +343,7 @@ it.effect(
         );
         expect((yield* orchestrator.getThreadShell(threadId))?.pinnedAt).not.toBeNull();
       }).pipe(Effect.provide(testLayer));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect(
@@ -552,7 +553,7 @@ it.effect(
           "still available",
         );
       }).pipe(Effect.provide(testLayer));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect(
@@ -701,5 +702,5 @@ it.effect(
             Option.some("released"),
           );
       }).pipe(Effect.provide(testLayer));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

@@ -1,5 +1,6 @@
 import { ExtensionsService } from "../extensions/ExtensionsService.ts";
-import { Context, Crypto, Effect, Layer, Option, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
+import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import {
   DecisionEvaluationRequest,
@@ -69,7 +70,7 @@ export const makeDecisionsService = Effect.fn("Decisions.makeDecisionsService")(
   approvalOrigin: string,
 ) {
   const extensions = yield* Effect.serviceOption(ExtensionsService);
-  const crypto = yield* Crypto.Crypto;
+  const digest = yield* Digest.Digest;
   const access = yield* makeDecisionsAccess(config);
   const funding = yield* makeDecisionFundingStore(access, { approvalOrigin });
   const usage = yield* makeDecisionUsageStore(config);
@@ -77,10 +78,9 @@ export const makeDecisionsService = Effect.fn("Decisions.makeDecisionsService")(
     request: DecisionEvaluationRequest,
   ) {
     const { explicitRetry: _retry, ...content } = request;
-    return yield* crypto.digest("SHA-256", new TextEncoder().encode(encodeRequest(content))).pipe(
-      Effect.map(Hex.encode),
-      Effect.mapError(() => decisionError("unavailable", "Decision evaluation is unavailable")),
-    );
+    return yield* digest
+      .digest(Digest.sha256, new TextEncoder().encode(encodeRequest(content)))
+      .pipe(Effect.map(Hex.encode));
   }, Effect.withTracerEnabled(false));
   const status = Effect.fn("Decisions.status")(function* (
     userId: string,

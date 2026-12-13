@@ -38,7 +38,7 @@ import {
 import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -422,7 +422,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projectService = yield* ProjectService.ProjectService;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const events = yield* OrchestrationEventStore.OrchestrationEventStore;
   const providers = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const worker = yield* Effect.serviceOption(EffectWorker.OrchestrationEffectWorkerV2);
@@ -508,7 +508,7 @@ const make = Effect.gen(function* () {
     return projectId;
   });
 
-  const uniqueSuffix = crypto.randomUUIDv4().pipe(
+  const uniqueSuffix = random.uuidV4().pipe(
     Effect.orDie,
     Effect.map((uuid) => uuid.slice(0, 8)),
   );

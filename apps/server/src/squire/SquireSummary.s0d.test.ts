@@ -88,7 +88,7 @@ describe.runIf(provider)("summary latency and isolation (live)", () => {
             if (command._tag === "StandardCommand") {
               spawns.push({
                 command: command.command,
-                args: command.args,
+                args: command.args.map(String),
                 ...(command.options.cwd ? { cwd: command.options.cwd } : {}),
               });
             }

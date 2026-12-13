@@ -32,7 +32,7 @@ import {
 } from "@lecturn/shared/relayJwt";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -493,7 +493,7 @@ export const make = Effect.gen(function* () {
   const watches = yield* Effect.serviceOption(PullRequestWatchService);
   // Absent in runtimes built without Squires; reads no home thread while the switch is off.
   const squireAttention = yield* Effect.serviceOption(SquireMobileAttention);
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Effect.scope;
   const cloudLinkKeyPair = yield* getOrCreateEnvironmentKeyPairFromSecretStore(secrets);
   const startedAt = (yield* DateTime.now).epochMilliseconds;
@@ -695,7 +695,7 @@ export const make = Effect.gen(function* () {
         environmentId,
         threadId,
         state: input.state,
-        jti: yield* crypto.randomUUIDv4(),
+        jti: yield* random.uuidV4(),
       });
 
       yield* Effect.logInfo("publishing agent activity for thread", {

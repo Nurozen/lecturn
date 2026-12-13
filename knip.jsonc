@@ -142,8 +142,8 @@
       // setup-worktree.ts runs directly from the lecturn.json setup action,
       // smoke-pack-install.ts runs by hand against a built vendoring kit,
       // verify-windows-desktop-artifact.ts checks a Windows payload built on another host,
-      // electron-builder loads the macOS signer (sign-macos.ts) and the server compile-cache
-      // afterPack hook by path, mobile-e2e.ts runs
+      // electron-builder loads the macOS signer (sign-macos.ts), the server compile-cache
+      // afterPack hook and the Linux afterPack hook by path, mobile-e2e.ts runs
       // agent-device's CLI by path, mobile-behavior.ts spawns its runner by path.
       // smoke-desktop-app.ts (the desktop launch check) runs by
       // hand until it has a fixture database from a Lecturn build.
@@ -155,6 +155,7 @@
         "export-provider-emblems.ts",
         "generate-legal-notices.ts",
         "knip-schemas.ts",
+        "linux-after-pack.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
         "prepare-server-compile-cache.cjs",

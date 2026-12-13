@@ -1,4 +1,5 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { APPS_PAIRING_REQUESTS_PATH, APPS_POLL_SECRET_HEADER } from "@lecturn/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -115,7 +116,7 @@ const pollRequest = (client: HttpClient.HttpClient, requestId: string, pollSecre
 const json = (response: HttpClientResponse.HttpClientResponse) =>
   response.json.pipe(Effect.map((body) => body as Record<string, unknown>));
 
-it.layer(NodeServices.layer)("pairing routes", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("pairing routes", (it) => {
   it.effect("pairs an app through the prompt and hands its credential over once", () =>
     withServer(({ client, registry, sessions }) =>
       Effect.gen(function* () {

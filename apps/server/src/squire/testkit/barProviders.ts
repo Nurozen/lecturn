@@ -9,6 +9,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ClaudeSettings,
@@ -654,6 +655,7 @@ export const liveBarAdapters = (home: BarProviderHome, recorder: BarProviderReco
           ProviderEventLoggers.NoOpProviderEventLoggers,
         ),
         NodeServices.layer,
+        NodeCrypto.layer,
       ),
     ),
     Effect.orDie,

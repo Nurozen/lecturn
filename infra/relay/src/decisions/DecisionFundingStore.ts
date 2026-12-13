@@ -1,4 +1,5 @@
-import { Clock, Crypto, DateTime, Effect, Schema } from "effect";
+import { Clock, DateTime, Effect, Schema } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   DecisionEvaluationError,
   EnvironmentId,
@@ -43,7 +44,7 @@ const iso = (seconds: number) => DateTime.formatIso(DateTime.makeUnsafe(seconds 
 export const makeDecisionFundingStore = Effect.fn("DecisionFunding.makeDecisionFundingStore")(
   function* (access: DecisionsAccess, config: DecisionFundingConfig) {
     const { $client: sql } = yield* RelayDb;
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     const ttl = config.challengeTtlSeconds ?? 600;
     const featureId = config.featureId ?? "decisions";
     const transaction = <A>(effect: Effect.Effect<A, DecisionEvaluationError>) =>
@@ -183,11 +184,7 @@ export const makeDecisionFundingStore = Effect.fn("DecisionFunding.makeDecisionF
     ): Effect.fn.Return<DecisionFundingChallengeResult, DecisionEvaluationError> {
       if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 3600)
         return yield* decisionError("unavailable", "Decisions funding is unavailable");
-      const id = yield* crypto
-        .randomUUIDv4()
-        .pipe(
-          Effect.mapError(() => decisionError("unavailable", "Decisions funding is unavailable")),
-        );
+      const id = yield* random.uuidV4();
       const expires = (yield* nowSeconds) + ttl;
       const generation = yield* transaction(
         Effect.gen(function* () {

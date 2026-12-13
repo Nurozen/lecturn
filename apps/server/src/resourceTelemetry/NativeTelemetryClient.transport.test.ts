@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -8,6 +9,7 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -133,80 +135,83 @@ const respond = Effect.fn("test.processTableResponse")(function* (
   );
 });
 
-it.layer(NodeServices.layer)("native process-table transport", (it) => {
-  it.effect("correlates concurrent requests and ignores unknown and interrupted responses", () =>
-    Effect.gen(function* () {
-      const { client, commands, child } = yield* makeFixture();
-      const first = yield* client.processTable.pipe(Effect.forkChild);
-      const a = yield* Queue.take(commands);
-      const second = yield* client.processTable.pipe(Effect.forkChild);
-      const b = yield* Queue.take(commands);
-      expect(a.requestId).not.toBe(b.requestId);
-      yield* respond(child.output, "unknown", 999);
-      yield* respond(child.output, b.requestId, 222);
-      expect(yield* Fiber.join(second)).toEqual([{ pid: 222, ppid: 1, name: "process-222" }]);
-      yield* respond(child.output, a.requestId, 111);
-      expect(yield* Fiber.join(first)).toEqual([{ pid: 111, ppid: 1, name: "process-111" }]);
-      const cancelled = yield* client.processTable.pipe(Effect.forkChild);
-      const c = yield* Queue.take(commands);
-      yield* Fiber.interrupt(cancelled);
-      yield* respond(child.output, c.requestId, 333);
-      const next = yield* client.processTable.pipe(Effect.forkChild);
-      const d = yield* Queue.take(commands);
-      yield* respond(child.output, d.requestId, 444);
-      expect(yield* Fiber.join(next)).toEqual([{ pid: 444, ppid: 1, name: "process-444" }]);
-    }),
-  );
-  it.effect("times out an unanswered request and permits a later request", () =>
-    Effect.gen(function* () {
-      const { client, commands, child } = yield* makeFixture();
-      const unanswered = yield* client.processTable.pipe(Effect.flip, Effect.forkChild);
-      const old = yield* Queue.take(commands);
-      yield* TestClock.adjust("5 seconds");
-      expect(yield* Fiber.join(unanswered)).toMatchObject({
-        _tag: "NativeTelemetryRequestTimedOut",
-        operation: "processTable",
-      });
-      yield* respond(child.output, old.requestId, 111);
-      const next = yield* client.processTable.pipe(Effect.forkChild);
-      const command = yield* Queue.take(commands);
-      yield* respond(child.output, command.requestId, 222);
-      expect(yield* Fiber.join(next)).toEqual([{ pid: 222, ppid: 1, name: "process-222" }]);
-    }),
-  );
-  it.effect("reports stdin write failures without waiting for the response timeout", () =>
-    Effect.gen(function* () {
-      const fixture = yield* makeFixture();
-      fixture.rejectWrites();
-      expect(yield* fixture.client.processTable.pipe(Effect.flip)).toMatchObject({
-        _tag: "NativeTelemetryCommandFailed",
-        operation: "processTable",
-      });
-    }),
-  );
-  it.effect("fails every pending request on exit and recovers against a fresh sidecar", () =>
-    Effect.gen(function* () {
-      const { client, commands, child, spawned, ready } = yield* makeFixture();
-      const first = yield* client.processTable.pipe(Effect.flip, Effect.forkChild);
-      yield* Queue.take(commands);
-      const second = yield* client.processTable.pipe(Effect.flip, Effect.forkChild);
-      yield* Queue.take(commands);
-      yield* Deferred.succeed(child.exit, ChildProcessSpawner.ExitCode(9));
-      expect(yield* Fiber.join(first)).toMatchObject({
-        _tag: "NativeTelemetryExited",
-        exitCode: 9,
-      });
-      expect(yield* Fiber.join(second)).toMatchObject({
-        _tag: "NativeTelemetryExited",
-        exitCode: 9,
-      });
-      yield* TestClock.adjust("500 millis");
-      const restarted = yield* Queue.take(spawned);
-      yield* ready();
-      const next = yield* client.processTable.pipe(Effect.forkChild);
-      const command = yield* Queue.take(commands);
-      yield* respond(restarted.output, command.requestId, 555);
-      expect(yield* Fiber.join(next)).toEqual([{ pid: 555, ppid: 1, name: "process-555" }]);
-    }),
-  );
-});
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
+  "native process-table transport",
+  (it) => {
+    it.effect("correlates concurrent requests and ignores unknown and interrupted responses", () =>
+      Effect.gen(function* () {
+        const { client, commands, child } = yield* makeFixture();
+        const first = yield* client.processTable.pipe(Effect.forkChild);
+        const a = yield* Queue.take(commands);
+        const second = yield* client.processTable.pipe(Effect.forkChild);
+        const b = yield* Queue.take(commands);
+        expect(a.requestId).not.toBe(b.requestId);
+        yield* respond(child.output, "unknown", 999);
+        yield* respond(child.output, b.requestId, 222);
+        expect(yield* Fiber.join(second)).toEqual([{ pid: 222, ppid: 1, name: "process-222" }]);
+        yield* respond(child.output, a.requestId, 111);
+        expect(yield* Fiber.join(first)).toEqual([{ pid: 111, ppid: 1, name: "process-111" }]);
+        const cancelled = yield* client.processTable.pipe(Effect.forkChild);
+        const c = yield* Queue.take(commands);
+        yield* Fiber.interrupt(cancelled);
+        yield* respond(child.output, c.requestId, 333);
+        const next = yield* client.processTable.pipe(Effect.forkChild);
+        const d = yield* Queue.take(commands);
+        yield* respond(child.output, d.requestId, 444);
+        expect(yield* Fiber.join(next)).toEqual([{ pid: 444, ppid: 1, name: "process-444" }]);
+      }),
+    );
+    it.effect("times out an unanswered request and permits a later request", () =>
+      Effect.gen(function* () {
+        const { client, commands, child } = yield* makeFixture();
+        const unanswered = yield* client.processTable.pipe(Effect.flip, Effect.forkChild);
+        const old = yield* Queue.take(commands);
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Fiber.join(unanswered)).toMatchObject({
+          _tag: "NativeTelemetryRequestTimedOut",
+          operation: "processTable",
+        });
+        yield* respond(child.output, old.requestId, 111);
+        const next = yield* client.processTable.pipe(Effect.forkChild);
+        const command = yield* Queue.take(commands);
+        yield* respond(child.output, command.requestId, 222);
+        expect(yield* Fiber.join(next)).toEqual([{ pid: 222, ppid: 1, name: "process-222" }]);
+      }),
+    );
+    it.effect("reports stdin write failures without waiting for the response timeout", () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture();
+        fixture.rejectWrites();
+        expect(yield* fixture.client.processTable.pipe(Effect.flip)).toMatchObject({
+          _tag: "NativeTelemetryCommandFailed",
+          operation: "processTable",
+        });
+      }),
+    );
+    it.effect("fails every pending request on exit and recovers against a fresh sidecar", () =>
+      Effect.gen(function* () {
+        const { client, commands, child, spawned, ready } = yield* makeFixture();
+        const first = yield* client.processTable.pipe(Effect.flip, Effect.forkChild);
+        yield* Queue.take(commands);
+        const second = yield* client.processTable.pipe(Effect.flip, Effect.forkChild);
+        yield* Queue.take(commands);
+        yield* Deferred.succeed(child.exit, ChildProcessSpawner.ExitCode(9));
+        expect(yield* Fiber.join(first)).toMatchObject({
+          _tag: "NativeTelemetryExited",
+          exitCode: 9,
+        });
+        expect(yield* Fiber.join(second)).toMatchObject({
+          _tag: "NativeTelemetryExited",
+          exitCode: 9,
+        });
+        yield* TestClock.adjust("500 millis");
+        const restarted = yield* Queue.take(spawned);
+        yield* ready();
+        const next = yield* client.processTable.pipe(Effect.forkChild);
+        const command = yield* Queue.take(commands);
+        yield* respond(restarted.output, command.requestId, 555);
+        expect(yield* Fiber.join(next)).toEqual([{ pid: 555, ppid: 1, name: "process-555" }]);
+      }),
+    );
+  },
+);

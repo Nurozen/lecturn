@@ -15,7 +15,7 @@ import {
   type ThreadLinkedPullRequest,
 } from "@lecturn/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -234,11 +234,8 @@ const run = Effect.fn("ThreadPullRequestService.stave.run")(function* (options: 
         ((root) => Effect.succeed({ ...identity, rootPath: root })),
     }),
     Layer.succeed(
-      Crypto.Crypto,
-      Crypto.make({
-        randomBytes: (size) => new Uint8Array(size).fill(1),
-        digest: (_algorithm, data) => Effect.succeed(data),
-      }),
+      SecureRandom.SecureRandom,
+      SecureRandom.make((size) => new Uint8Array(size).fill(1)),
     ),
     Layer.mock(BackgroundPolicy.BackgroundPolicy)({
       shouldRunOpportunisticWork: Effect.succeed(true),

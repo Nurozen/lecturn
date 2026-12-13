@@ -1,4 +1,4 @@
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -46,7 +46,7 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
   copilotSettings: GithubCopilotSettings,
   environment: NodeJS.ProcessEnv = process.env,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
 
@@ -93,7 +93,7 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
         childProcessSpawner: commandSpawner,
         cwd: commandCwd,
         clientInfo: { name: "lecturn-git-text", version: "0.0.0" },
-      }).pipe(Effect.provideService(Crypto.Crypto, crypto));
+      }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
 
       yield* runtime.handleRequestPermission((request) => {
         const rejectOptionId = request.options.find(

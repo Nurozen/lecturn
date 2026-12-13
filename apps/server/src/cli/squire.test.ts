@@ -4,6 +4,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@lecturn/shared/HostProcess";
@@ -105,6 +106,7 @@ const runIn = (dirs: ReturnType<typeof makeDirs>, cwd: string, args: ReadonlyArr
     Effect.provide(
       Layer.mergeAll(
         NodeServices.layer,
+        NodeCrypto.layer,
         NetService.layer,
         TestConsole.layer,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env })),
@@ -137,7 +139,7 @@ describe("lecturn squire load-fixture", () => {
         assert.include(rendered(error), "Pass --base-dir");
         assert.deepStrictEqual(listTree(dirs.home), []);
         assert.deepStrictEqual(listTree(dirs.ambientHome), []);
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("refuses when no server runs in the worktree home, writing nothing", () =>
@@ -148,7 +150,7 @@ describe("lecturn squire load-fixture", () => {
       assert.include(rendered(error), NodePath.join(dirs.worktreeHome, "userdata"));
       assert.deepStrictEqual(listTree(dirs.worktreeHome), []);
       assert.deepStrictEqual(listTree(dirs.ambientHome), []);
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("refuses before issuing a session when the server does not serve fixtures", () =>
@@ -170,7 +172,7 @@ describe("lecturn squire load-fixture", () => {
         assert.deepStrictEqual(listTree(dirs.home), []);
         assert.deepStrictEqual(listTree(dirs.ambientHome), []);
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("loads a scenario through the route with --set and --fake-provider", () =>
@@ -219,7 +221,7 @@ describe("lecturn squire load-fixture", () => {
         assert.deepStrictEqual(listTree(dirs.home), []);
         assert.deepStrictEqual(listTree(dirs.ambientHome), []);
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("resets a fixture Squire by name without a file", () =>
@@ -233,6 +235,6 @@ describe("lecturn squire load-fixture", () => {
           [{ op: "reset", name: "Research" }],
         );
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

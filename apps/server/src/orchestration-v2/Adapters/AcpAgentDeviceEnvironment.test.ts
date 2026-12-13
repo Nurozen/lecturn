@@ -4,6 +4,7 @@
  * opens a session through the real adapter and flavor runtime factory and
  * records the spawn command, which then fails so no process starts.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
@@ -20,6 +21,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -43,6 +45,7 @@ const COPILOT_SETTINGS = Schema.decodeSync(GithubCopilotSettings)({
 
 const testLayer = Layer.mergeAll(
   NodeServices.layer,
+  NodeCrypto.layer,
   IdAllocator.layer,
   McpProviderSessions.layer,
   TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
@@ -76,7 +79,18 @@ const spawnEnvironment = (
     const threadId = ThreadId.make(`thread-acp-device-${name}`);
     const environments: Array<NodeJS.ProcessEnv | undefined> = [];
     const childProcessSpawner = ChildProcessSpawner.make((command) => {
-      if (command._tag === "StandardCommand") environments.push(command.options.env);
+      if (command._tag === "StandardCommand") {
+        const env = command.options.env;
+        environments.push(
+          env &&
+            Object.fromEntries(
+              Object.entries(env).map(([name, value]) => [
+                name,
+                Redacted.isRedacted(value) ? Redacted.value(value) : value,
+              ]),
+            ),
+        );
+      }
       return Effect.fail(
         PlatformError.systemError({
           _tag: "NotFound",
