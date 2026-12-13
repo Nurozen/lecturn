@@ -1,10 +1,9 @@
 import {
   ExternalSessionImportError,
-  type ExternalSessionImportFailure,
+  ExternalSessionImportFailure,
   isToolLifecycleItemType,
   type ProviderInstanceId,
 } from "@lecturn/contracts";
-import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -129,10 +128,12 @@ export function codexTurnsToTranscript(
 }
 
 /** A failed step of the import, before it is stamped with the instance. */
-class CodexImportFailure extends Data.TaggedError("CodexImportFailure")<{
-  readonly reason: ExternalSessionImportFailure;
-  readonly cause?: unknown;
-}> {}
+class CodexImportFailure extends Schema.TaggedError<CodexImportFailure>()("CodexImportFailure", {
+  reason: ExternalSessionImportFailure,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+const isCodexImportFailure = Schema.is(CodexImportFailure);
 
 // Observed on codex 0.154: "no rollout found for thread id <id>" and, for an
 // id that is not a UUID, "invalid session id: …". An archived source and a
@@ -279,10 +280,9 @@ export function makeCodexExternalSessionImporter<E>(options: {
       Effect.scoped,
       Effect.timeout(THREAD_IMPORT_TIMEOUT),
       Effect.mapError((cause) => {
-        const failure =
-          cause instanceof CodexImportFailure
-            ? cause
-            : new CodexImportFailure({ reason: "unreadable", cause });
+        const failure = isCodexImportFailure(cause)
+          ? cause
+          : new CodexImportFailure({ reason: "unreadable", cause });
         return new ExternalSessionImportError({
           providerInstanceId: options.instanceId,
           sessionId: input.sessionId,

@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 export type CursorSdkModule = typeof import("@cursor/sdk");
 export type CursorSqliteModule = typeof import("@cursor/sdk/sqlite");
@@ -40,12 +41,12 @@ function makeLoad<A>(
   measure: string,
 ): Effect.Effect<A, CursorSdkNotInstalledError> {
   let loaded: A | undefined;
-  return Effect.suspend(() => {
+  return Effect.flatMap(HostProcess.Environment, (env) => {
     try {
       if (loaded === undefined) {
         const start = performance.now();
         loaded = require(id) as A;
-        if (process.env.LECTURN_STARTUP_PROFILE_DIR) performance.measure(measure, { start });
+        if (env.LECTURN_STARTUP_PROFILE_DIR) performance.measure(measure, { start });
       }
       return Effect.succeed(loaded);
     } catch (cause) {

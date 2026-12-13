@@ -16,7 +16,6 @@ import {
   type ThreadId,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
@@ -63,9 +62,10 @@ export interface JevAnswer {
   readonly noReplyConfidence: number;
 }
 
-export class SquireJevRelayError extends Data.TaggedError("SquireJevRelayError")<{
-  readonly reason: JevFailureReason;
-}> {}
+export class SquireJevRelayError extends Schema.TaggedError<SquireJevRelayError>()(
+  "SquireJevRelayError",
+  { reason: Schema.Literals(["rate-limited", "allowance", "error", "invalid"]) },
+) {}
 
 export class SquireJevRelay extends Context.Service<
   SquireJevRelay,

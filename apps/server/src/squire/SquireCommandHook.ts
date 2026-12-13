@@ -176,8 +176,10 @@ const allowedOnMarkedThread = (
     case "plumbing":
       return true;
     case "user-message":
+      // A fresh context releases the provider session, which only Squire may detach here.
       return (
         command.type === "message.dispatch" &&
+        command.freshContext !== true &&
         (allowedUserMessage(command, threadModel) || allowedUsageLimitResume(command))
       );
     case "squire":

@@ -41,6 +41,8 @@ export type ChatViewControl =
   /** Plan follow-up and "implement in a new thread". */
   | "plan"
   | "compact"
+  /** `/clear`: the next send starts a fresh provider session. */
+  | "fresh-session"
   | "usage-limits"
   | "queued-runs"
   | "contextual"

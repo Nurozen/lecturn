@@ -13,45 +13,6 @@ export function isOnboardingRelayEnvironment(
   return hasRelayRoute(environment.entry);
 }
 
-export function resolveOnboardingTargetEnvironment<TEnvironment extends OnboardingEnvironment>({
-  mode,
-  environments,
-  primaryEnvironment,
-  pairedEnvironmentId,
-  retainLocalTarget = false,
-}: {
-  readonly mode: "local" | "connect" | "direct";
-  readonly environments: ReadonlyArray<TEnvironment>;
-  readonly primaryEnvironment: TEnvironment | null;
-  readonly pairedEnvironmentId: EnvironmentId | null;
-  readonly retainLocalTarget?: boolean;
-}): TEnvironment | null {
-  // Agent setup owns a live PTY: reconnecting must not unmount its owner.
-  if (mode === "local" && retainLocalTarget) return primaryEnvironment;
-
-  if (mode === "direct" && pairedEnvironmentId !== null) {
-    const pairedEnvironment = environments.find(
-      (environment) => environment.environmentId === pairedEnvironmentId,
-    );
-    return pairedEnvironment?.connection.phase === "connected" ? pairedEnvironment : null;
-  }
-
-  const connectedRelayEnvironments = environments.filter(
-    (environment) =>
-      environment.connection.phase === "connected" && isOnboardingRelayEnvironment(environment),
-  );
-
-  if (mode === "connect" && connectedRelayEnvironments.length > 0) {
-    return connectedRelayEnvironments[connectedRelayEnvironments.length - 1] ?? null;
-  }
-
-  if (primaryEnvironment?.connection.phase === "connected") {
-    return primaryEnvironment;
-  }
-
-  return mode === "local" ? null : (connectedRelayEnvironments[0] ?? null);
-}
-
 /** Waits only for first connection attempts; offline, failing, or unsupported computers cannot block setup. */
 export function resolveOnboardingSetup(
   environments: ReadonlyArray<Pick<OnboardingEnvironment, "environmentId" | "connection">>,

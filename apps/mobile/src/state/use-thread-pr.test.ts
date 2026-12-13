@@ -1,7 +1,14 @@
-import { ProjectId, type ThreadPullRequestLink, type VcsStatusResult } from "@lecturn/contracts";
+import {
+  ProjectId,
+  type PullRequestSummary,
+  SourceControlProviderKind,
+  type ThreadPullRequestLink,
+  type VcsStatusResult,
+} from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  knownPullRequestSummary,
   presentThreadGitStatusPr,
   presentThreadLinkedPullRequests,
   rememberBounded,
@@ -224,6 +231,49 @@ describe("resolveThreadPrSource compatibility", () => {
         ambiguous,
       ),
     ).toEqual({ linkedPresentation: null, pullRequestRef: legacyRef });
+  });
+});
+
+describe("knownPullRequestSummary", () => {
+  it("seeds from the newest summary of the same pull request, never another's", () => {
+    const projectId = ProjectId.make("project");
+    const link = linkedPr(7);
+    const threads = [
+      {
+        projectId,
+        pullRequests: [
+          { ...link, snapshot: { ...link.snapshot!, updatedAt: "2026-09-08T00:00:00.000Z" } },
+        ],
+      },
+    ];
+    const listed: PullRequestSummary = {
+      provider: SourceControlProviderKind.make("github"),
+      projectId,
+      repository: "nurozen/lecturn",
+      number: 7,
+      title: "Listed title",
+      url: "https://github.com/nurozen/lecturn/pull/7",
+      state: "open",
+      headBranch: "change-7",
+      baseBranch: "main",
+      updatedAt: "2026-09-09T00:00:00.000Z",
+    };
+    const lookup = (host: string, number: number, summaries = [listed]) =>
+      knownPullRequestSummary({ host, repository: "nurozen/lecturn", number }, threads, summaries);
+
+    expect(lookup("github.com", 7, [])?.title).toBe("Change 7");
+    expect(lookup("github.com", 7)?.title).toBe("Listed title");
+    expect(lookup("github.com", 8)).toBeUndefined();
+    expect(lookup("gitlab.com", 7)).toBeUndefined();
+
+    const sameVersion = { ...listed, updatedAt: "2026-09-08T00:00:00.000Z" };
+    const syncedAt = Date.parse(link.snapshot!.syncedAt);
+    expect(lookup("github.com", 7, [{ ...sameVersion, observedAt: syncedAt - 1 }])?.title).toBe(
+      "Change 7",
+    );
+    expect(lookup("github.com", 7, [{ ...sameVersion, observedAt: syncedAt + 1 }])?.title).toBe(
+      "Listed title",
+    );
   });
 });
 

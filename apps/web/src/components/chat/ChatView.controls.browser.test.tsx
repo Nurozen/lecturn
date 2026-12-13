@@ -544,6 +544,32 @@ describe("ChatView controls", () => {
     );
   });
 
+  it("leaves the provider's /clear and /compact out of a home thread's slash menu", async () => {
+    seedHomeThread();
+    const [provider] = fixture.providers.get(ENVIRONMENT_ID) as [object];
+    fixture.providers = new Map([
+      [
+        ENVIRONMENT_ID,
+        [
+          {
+            ...provider,
+            slashCommands: ["clear", "compact", "review"].map((name) => ({ name })),
+          },
+        ],
+      ],
+    ]);
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    useComposerDraftStore.getState().setPrompt(threadRef, "/");
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().setPrompt(threadRef, ""),
+    };
+    await using _screen = await mount(SQUIRE_THREAD_CONTROLS);
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain("/review"));
+    expect(document.body.textContent).not.toContain("/clear");
+    expect(document.body.textContent).not.toContain("/compact");
+  });
+
   it("prompts with the Squire's name on its home thread, with or without the allowlist", async () => {
     seedHomeThread();
     {

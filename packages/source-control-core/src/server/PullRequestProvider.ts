@@ -124,6 +124,9 @@ export interface ProviderChangeRequestSummary {
   readonly stack?: PullRequestStackMembership | null | undefined;
   /** Lecturn: see PullRequestSummary.headSha in contracts; null matches the detail read. */
   readonly headSha?: string | null | undefined;
+  /** Absent means the read did not report auto-merge state, not that it is off. */
+  readonly autoMergeEnabled?: boolean | undefined;
+  readonly autoMergeMethod?: PullRequestMergeMethod | undefined;
 }
 
 export interface ProviderChangeRequestStackLayer {
@@ -537,6 +540,7 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ProviderFileRevisions, PullRequestProviderError>;
 
+  /** Returns the change request as the host's reply left it, or void when the reply lacks it. */
   readonly runAction: (
     input: ProviderRepositoryRef & {
       readonly expectedHeadRevision?: string;
@@ -548,7 +552,7 @@ export interface PullRequestProviderApi {
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
     },
-  ) => Effect.Effect<void, PullRequestProviderError>;
+  ) => Effect.Effect<ProviderChangeRequestSummary | void, PullRequestProviderError>;
 
   /** Requires edit capability and at least one field. */
   readonly updateChangeRequest?: (

@@ -1903,6 +1903,51 @@ commits after the `.repos` checkpoint.
   project-scope `lecturn` (such as one added from the Connections MCP URL toast), and
   `mcp__lecturn__*` calls then reach Lecturn's server; the rule does not rely on that.
 
+**Upstream changes taken in a Lecturn shape (sync to upstream 4a94658a).** 54 first-parent
+commits after 34701646.
+
+- **Typed-error rules (#31216, #31217, #31218, D41).** `processEnvInEffect`,
+  `effectTryWithoutCatch`, `preferSchemaTaggedError` and `extendsNativeError` are `error` as
+  upstream has them, and fork code is migrated, not switched off. Error tags and messages are
+  the stable surface: a migrated class keeps its old name as `_tag`, keeps its message (a
+  `message` field or a `get message()`), and keeps fields that reach a client, a log or a test.
+  A `Schema.TaggedError` takes one props object; `instanceof` readers become `Schema.is` guards.
+  `name` becomes the tag and `String(error)` reads `Tag: message`. Env reads in Effect go
+  through `HostProcess.Environment` (the live `process.env` by default), still at call time.
+  The relay Worker reads env only through Effect `Config`; nothing it imports may reach
+  `HostProcess`. After such a refactor, sweep every fork caller of a changed helper for bare
+  use (condition, template, `await`), old-shape constructors and `catchAll`/`orElseSucceed`
+  around a check: typecheck misses them.
+- **Allowed disables.** `examples/embed-host` `liveMcp.ts` and `tools/counter-mcp.ts` keep
+  their `RpcError` sentinels as native errors with a next-line `extendsNativeError` disable
+  (no Effect runtime there), as upstream does in `documentTextWorker.ts` (D47). `@lecturn/embed`
+  `EmbedViewError`/`SidecarError` are `Schema.TaggedError` with props-object constructors;
+  `name`, `reason`, `message`, `exitCode` and `instanceof` stay as they were.
+- **`/clear` and fresh sessions (#30323, #30325, #30326, D42).** Web: `/clear` needs the
+  `fresh-session` control in `chatViewControls.ts` (not in `SQUIRE_THREAD_CONTROLS`), plus
+  operate scope, like `/compact`. Mobile: `/clear` needs the `compact` route control, and a typed
+  `/clear` on a Squire home thread stays plain text. Server: `SquireCommandHook` refuses a
+  non-Squire `message.dispatch` with `freshContext` on a Squire-marked thread, since it releases
+  the provider session like the Squire-only `provider-session.detach`; this also covers a
+  scheduled fresh-session run bound to one. App, embed and guest threads follow upstream.
+- **Side chats (#31114, #31709, D43).** Mobile `/side` needs the `agents` route control and is
+  refused on a Squire home thread (`resolveThreadRouteControls` checks the typed command). The
+  server keeps the app-project, guest and embed refusals.
+- **Secret-provider credentials (#31652, #31403, #31226, D44).** Simlock, Antigravity and
+  OpenCode settings take secret references; the Simlock pool stays inert (D7).
+- **Android live transcription (#31300, D45).** Upstream's Kotlin files live in
+  `apps/mobile/modules/lecturn-voice-transcription` with package
+  `expo.modules.lecturnvoicetranscription`; `patches/expo-audio@58.0.9.patch` follows
+  upstream. It changes the native fingerprint (store build).
+- **Ultracode (#27034, #30781, D46).** The model picker row and composer chips keep the Lecturn
+  classes; Ultracode adds only its trigger icon and footer toggle.
+- **Migration 080.** Upstream 80 (`ScheduledTaskThreadMode`) runs as fork id 99; the file keeps
+  upstream's number, and a guard skips it when `scheduled_tasks.thread_mode` already exists.
+- **Sidebar markers.** `SidebarListMarkers.tsx` stays deleted; upstream marker fixes go to
+  `SidebarDragBoundary` in `sidebar/SidebarDragScope.tsx` when they apply.
+- **Local SwiftLint.** Without Xcode, `vp run lint:mobile` needs
+  `TOOLCHAIN_DIR=/Library/Developer/CommandLineTools`; `vp` strips `DYLD_FRAMEWORK_PATH`.
+
 ## Recurring mechanical conflicts
 
 **Published migration identities are persistent data.** The fork's

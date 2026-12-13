@@ -24,7 +24,11 @@ export interface PhoneConnectApi {
 
 const UPDATE_REQUIRED = "Update Lecturn on this phone to use native Connect sign-in.";
 const REQUEST_FAILED = "Could not update the Connect account. Refresh status and try again.";
-class PhoneConnectRequestError extends Error {}
+class PhoneConnectRequestError extends Schema.TaggedError<PhoneConnectRequestError>()(
+  "PhoneConnectRequestError",
+  { message: Schema.String },
+) {}
+const isPhoneConnectRequestError = Schema.is(PhoneConnectRequestError);
 const decodeStatus = Schema.decodeUnknownSync(ConnectAccountStatus);
 const decodeToken = Schema.decodeUnknownSync(ConnectAccountTokenResult);
 const decodeTokenRequest = Schema.decodeUnknownSync(ConnectAccountTokenRequest);
@@ -36,12 +40,12 @@ export function createPhoneConnectApi(
     action: (native: NativeConnectHost) => Promise<unknown>,
     decode: (value: unknown) => T,
   ): Promise<T> => {
-    if (!hasNativeConnect(host)) throw new PhoneConnectRequestError(UPDATE_REQUIRED);
+    if (!hasNativeConnect(host)) throw new PhoneConnectRequestError({ message: UPDATE_REQUIRED });
     try {
       return decode(await action(host));
     } catch {
       // Schema errors and native failures may contain private provider details.
-      throw new PhoneConnectRequestError(REQUEST_FAILED);
+      throw new PhoneConnectRequestError({ message: REQUEST_FAILED });
     }
   };
   return {
@@ -79,7 +83,7 @@ export function createPhoneConnectAccount(api: PhoneConnectApi) {
   };
   const fail = (error?: unknown) => {
     if (snapshot.status) applyStatus({ ...snapshot.status, state: "error" });
-    update({ error: error instanceof PhoneConnectRequestError ? error.message : REQUEST_FAILED });
+    update({ error: isPhoneConnectRequestError(error) ? error.message : REQUEST_FAILED });
   };
   const refresh = (): Promise<void> => {
     if (snapshot.busy) {

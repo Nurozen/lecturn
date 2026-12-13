@@ -55,6 +55,7 @@ export interface CounterCall {
 
 type JsonRpcId = string | number;
 
+// @effect-diagnostics-next-line extendsNativeError:off - this server loads no Effect runtime; RpcError is a local throw sentinel.
 class RpcError extends Error {
   readonly code: number;
   constructor(code: number, message: string) {

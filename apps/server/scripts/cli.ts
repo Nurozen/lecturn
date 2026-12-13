@@ -556,7 +556,7 @@ const withPackageManifest = Effect.fn("cli.withPackageManifest")(function* <A, E
         workspaceConfig,
         packageName: Option.getOrUndefined(config.packageName),
         binName: Option.getOrUndefined(config.binName),
-        githubRepository: process.env.GITHUB_REPOSITORY,
+        githubRepository: (yield* HostProcess.Environment).GITHUB_REPOSITORY,
         runtimeExternalsOnly: config.runtimeExternalsOnly,
         databaseMigration: BUILD_MIGRATION_HEAD,
       });

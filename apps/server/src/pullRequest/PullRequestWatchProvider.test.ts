@@ -423,6 +423,7 @@ it.effect(
         runAction: (input) =>
           Effect.sync(() => {
             writes.push(input);
+            return undefined;
           }),
       });
       const input = {
@@ -445,6 +446,7 @@ it.effect("refuses a stale binding or target branch before delegating an authori
       runAction: () =>
         Effect.sync(() => {
           writes += 1;
+          return undefined;
         }),
     });
     const fresh = yield* service.observe(reference);

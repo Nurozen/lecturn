@@ -40,6 +40,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { parseBillingConfig } from "./billing/BillingConfig.ts";
 import { parseManagedGatewayConfig } from "./billing/ManagedGatewayConfig.ts";
@@ -164,6 +165,11 @@ const ApnsDeliveryJobSigningSecret = Alchemy.makeRandom("ApnsDeliveryJobSigningS
   bytes: 32,
 });
 
+class ManagedGatewayOriginHopError extends Schema.TaggedError<ManagedGatewayOriginHopError>()(
+  "ManagedGatewayOriginHopError",
+  { cause: Schema.Defect() },
+) {}
+
 class ManagedGatewayRuntime extends Context.Service<
   ManagedGatewayRuntime,
   {
@@ -283,7 +289,8 @@ export const layer = Api.make(
     const identityReconciliation = yield* Config.Boolean(
       "BILLING_IDENTITY_RECONCILIATION_ENABLED",
     ).pipe(Config.withDefault(false));
-    const billingConfig = yield* Effect.try(() =>
+    // A malformed billing config must stop the worker, so a parse throw stays a defect.
+    const billingConfig = yield* Effect.sync(() =>
       parseBillingConfig({
         ...Object.fromEntries(Object.entries(billingExtra).filter(([, value]) => value !== "")),
         BILLING_MODE: billingMode,
@@ -297,7 +304,7 @@ export const layer = Api.make(
         STRIPE_ANNUAL_PRICE_ID: annualPrice,
         STRIPE_PORTAL_CONFIGURATION_ID: portalConfiguration,
       }),
-    ).pipe(Effect.orDie);
+    );
     const decisionsSettings = yield* Effect.all(
       Object.fromEntries(
         extensionEnvironmentKeys.map((key) => [
@@ -369,9 +376,9 @@ export const layer = Api.make(
         ].map((name) => [name, Config.String(name).pipe(Config.withDefault("false"))]),
       ),
     );
-    const gatewayConfig = yield* Effect.try(() =>
+    const gatewayConfig = yield* Effect.sync(() =>
       parseManagedGatewayConfig(gatewayFlags, billingConfig, stage),
-    ).pipe(Effect.orDie);
+    );
     if (billingConfig.checkoutEnabled && !Redacted.value(clerkBillingWebhook)) {
       return yield* Effect.die(
         "Checkout requires a dedicated Clerk billing lifecycle webhook secret",
@@ -1216,13 +1223,15 @@ export const layer = Api.make(
             return yield* Effect.gen(function* () {
               if (originHop) {
                 const secret = Redacted.value(yield* gatewaySecret);
-                const response = yield* Effect.tryPromise(() =>
-                  managedGatewayOriginHop(webRequest, {
-                    secret,
-                    originSuffix: baseDomain,
-                    fetch: globalThis.fetch,
-                  }),
-                );
+                const response = yield* Effect.tryPromise({
+                  try: () =>
+                    managedGatewayOriginHop(webRequest, {
+                      secret,
+                      originSuffix: baseDomain,
+                      fetch: globalThis.fetch,
+                    }),
+                  catch: (cause) => new ManagedGatewayOriginHopError({ cause }),
+                });
                 return gatewayHttpResponse(response);
               }
               if (

@@ -31,6 +31,7 @@ import { makeClaudeTextGeneration } from "../textGeneration/ClaudeTextGeneration
 import { makeCodexTextGeneration } from "../textGeneration/CodexTextGeneration.ts";
 import { resolveInferenceModel } from "../textGeneration/inferenceModel.ts";
 import goldJson from "./testdata/scenarios/summary-gold.json" with { type: "json" };
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 const provider = process.env.SQUIRE_S0D_PROVIDER;
 const turns = Number(process.env.SQUIRE_S0D_TURNS ?? "20");
@@ -81,7 +82,7 @@ describe.runIf(provider)("summary latency and isolation (live)", () => {
           const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
           const here = path.dirname(yield* path.fromFileUrl(new URL(import.meta.url)));
           const checkout = path.resolve(here, "../../../..");
-          const home = process.env.HOME ?? "";
+          const home = (yield* HostProcess.Environment).HOME ?? "";
 
           const spawns: Array<{ command: string; args: ReadonlyArray<string>; cwd?: string }> = [];
           const recordingSpawner = ChildProcessSpawner.make((command) => {

@@ -531,7 +531,7 @@ function world() {
     knownSidecarEnvironmentId: async () => (state.sidecarStateOnDisk ? "env-sidecar" : null),
     openUserServer: async (_server, token) => {
       if (!state.userRunning) throw new Error("connection refused");
-      if (token !== USER_TOKEN) throw new CredentialRejectedError("revoked");
+      if (token !== USER_TOKEN) throw new CredentialRejectedError({ message: "revoked" });
       return userServer.open();
     },
     createPairingRequest: async () => {

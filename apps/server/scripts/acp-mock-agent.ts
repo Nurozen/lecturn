@@ -34,6 +34,8 @@ const copilotStreamAfterCancel =
 // URL-shaped mode ids alone, without the rest of the Copilot profile.
 const copilotModesProfile = copilotProfile || process.env.LECTURN_ACP_COPILOT_MODES === "1";
 const copilotModeId = (name: string) => `${COPILOT_MODE_URL}#${name}`;
+const copilotHome = process.env.COPILOT_HOME;
+const copilotPlanMarkdown = process.env.LECTURN_ACP_COPILOT_PLAN_MARKDOWN ?? "";
 const modeOptionCategory = process.env.LECTURN_ACP_MODE_OPTION_CATEGORY ?? "mode";
 const emitToolCalls = process.env.LECTURN_ACP_EMIT_TOOL_CALLS === "1";
 const emitInterleavedAssistantToolCalls =
@@ -56,6 +58,9 @@ const omitInitializeModelState = process.env.LECTURN_ACP_OMIT_INITIALIZE_MODEL_S
 const completeFirstPromptOnCancel = process.env.LECTURN_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL === "1";
 const floodStderr = process.env.LECTURN_ACP_FLOOD_STDERR === "1";
 const hangPromptForever = process.env.LECTURN_ACP_HANG_PROMPT_FOREVER === "1";
+const agentVersion = process.env.LECTURN_ACP_AGENT_VERSION ?? "0.0.0";
+const geminiApiKey = process.env.GEMINI_API_KEY;
+const idleError = process.env.LECTURN_ACP_IDLE_ERROR;
 const emitTrackedToolCallKindThenHang =
   process.env.LECTURN_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG;
 const clientFsProbePath = process.env.LECTURN_ACP_CLIENT_FS_PROBE_PATH;
@@ -569,10 +574,7 @@ const program = Effect.gen(function* () {
         protocolVersion: 2,
         info: copilotProfile
           ? { name: "Copilot", version: "mock" }
-          : {
-              name: "lecturn-acp-mock-agent",
-              version: process.env.LECTURN_ACP_AGENT_VERSION ?? "0.0.0",
-            },
+          : { name: "lecturn-acp-mock-agent", version: agentVersion },
         ...(copilotProfile || omitInitializeModelState
           ? {}
           : { _meta: { modelState: modelState() } }),
@@ -622,7 +624,7 @@ const program = Effect.gen(function* () {
       } else if (antigravityProfile) {
         if (
           request.methodId !== "oauth-personal" &&
-          !(request.methodId === "gemini-api-key" && process.env.GEMINI_API_KEY)
+          !(request.methodId === "gemini-api-key" && geminiApiKey)
         ) {
           return yield* AcpError.AcpRequestError.invalidParams(
             `Mock Antigravity rejected auth method ${request.methodId}.`,
@@ -889,7 +891,6 @@ const program = Effect.gen(function* () {
       const requestedSessionId = String(request.sessionId ?? sessionId);
       beginAcpMockPrompt(cancelledSessions, requestedSessionId);
       promptCount += 1;
-      const idleError = process.env.LECTURN_ACP_IDLE_ERROR;
       if (idleError === "grok-background" && promptCount === 1) {
         // The structured completion lands before the prompt settles, so it is buffered.
         const taskId = "call-idle-error-background";
@@ -1446,11 +1447,10 @@ const program = Effect.gen(function* () {
 
       // Copilot plan mode: write plan.md under $COPILOT_HOME/session-state/<session>/
       // with apply_patch, then only mention the file in the reply.
-      const copilotHome = process.env.COPILOT_HOME;
       if (copilotProfile && copilotHome && currentModeId.endsWith("#plan")) {
         const planDir = `${copilotHome}/session-state/${requestedSessionId}`;
         const planPath = `${planDir}/plan.md`;
-        const planMarkdown = process.env.LECTURN_ACP_COPILOT_PLAN_MARKDOWN ?? "";
+        const planMarkdown = copilotPlanMarkdown;
         if (planMarkdown) {
           yield* agent.client.sessionUpdate({
             sessionId: requestedSessionId,

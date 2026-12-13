@@ -67,6 +67,7 @@ export function useComposerMenuItems({
   planModeUiEnabled,
   sideChatAvailable,
   sideChatDisabledReason,
+  freshSessionAvailable,
   compactSlashCommandAvailable,
   selectedProvider,
   selectedProviderSkills,
@@ -87,6 +88,7 @@ export function useComposerMenuItems({
   readonly planModeUiEnabled: boolean;
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
+  readonly freshSessionAvailable: boolean;
   readonly compactSlashCommandAvailable: boolean;
   readonly selectedProvider: ProviderDriverKind;
   readonly selectedProviderSkills: ServerProvider["skills"];
@@ -273,6 +275,17 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
+        ...(freshSessionAvailable
+          ? ([
+              {
+                id: "slash:clear",
+                type: "slash-command",
+                command: "clear",
+                label: "/clear",
+                description: "Start a fresh session; earlier messages stay visible",
+              },
+            ] as const)
+          : []),
       ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
       const slashMenuSkills = getProviderSkillsForSlashMenu(
         selectedProviderSkills,
@@ -301,10 +314,14 @@ export function useComposerMenuItems({
           skill.description ??
           (skill.scope ? `${skill.scope} skill` : ""),
       }));
+      // Lecturn's `/clear` replaces the provider's, which would clear a session Lecturn still treats as live.
+      // A Squire's home thread offers neither, as with `/compact`.
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
-          item.command.name !== "compact" ||
-          (compactSlashCommandAvailable && allowsChatViewControl(controls, "compact")),
+          (item.command.name !== "compact" ||
+            (compactSlashCommandAvailable && allowsChatViewControl(controls, "compact"))) &&
+          (item.command.name !== "clear" ||
+            (!freshSessionAvailable && allowsChatViewControl(controls, "fresh-session"))),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],

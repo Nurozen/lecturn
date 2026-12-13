@@ -68,6 +68,7 @@ interface JsonRpcRequest {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// @effect-diagnostics-next-line extendsNativeError:off - this server loads no Effect runtime; RpcError is a local throw sentinel.
 class RpcError extends Error {
   readonly code: number;
   constructor(code: number, message: string) {

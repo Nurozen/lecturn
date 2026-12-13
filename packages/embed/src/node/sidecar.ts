@@ -8,6 +8,7 @@ import { waitForHttpReady } from "@lecturn/shared/httpReadiness";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Schema from "effect/Schema";
 import { FetchHttpClient } from "effect/http";
 
 import {
@@ -99,21 +100,12 @@ function makeSidecarEnvelope(
   return { mode: "app-sidecar", registration, appSeedToken, parentPipeFd: PARENT_PIPE_FD };
 }
 
-export class SidecarError extends Error {
-  override readonly name = "SidecarError";
-  readonly reason: "exited" | "timeout" | "spawn-failed";
-  readonly exitCode: number | null;
-
-  constructor(
-    reason: SidecarError["reason"],
-    message: string,
-    options?: { readonly exitCode?: number | null; readonly cause?: unknown },
-  ) {
-    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
-    this.reason = reason;
-    this.exitCode = options?.exitCode ?? null;
-  }
-}
+export class SidecarError extends Schema.TaggedError<SidecarError>()("SidecarError", {
+  reason: Schema.Literals(["exited", "timeout", "spawn-failed"]),
+  message: Schema.String,
+  exitCode: Schema.NullOr(Schema.Number),
+  cause: Schema.optional(Schema.Defect()),
+}) {}
 
 interface SidecarServer {
   readonly origin: string;
@@ -168,7 +160,11 @@ const waitUntilHttpReady = (origin: string, timeoutMs: number, signal?: AbortSig
       path: WELL_KNOWN_ENVIRONMENT_PATH,
       timeoutMs,
       makeError: ({ requestUrl }) =>
-        new SidecarError("timeout", `The Lecturn sidecar did not answer at ${requestUrl}.`),
+        new SidecarError({
+          reason: "timeout",
+          message: `The Lecturn sidecar did not answer at ${requestUrl}.`,
+          exitCode: null,
+        }),
     }).pipe(Effect.provide(Layer.merge(FetchHttpClient.layer, Logger.layer([])))),
     { signal },
   );
@@ -205,7 +201,12 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
       windowsHide: true,
     });
   } catch (cause) {
-    throw new SidecarError("spawn-failed", `Could not start ${executable}.`, { cause });
+    throw new SidecarError({
+      reason: "spawn-failed",
+      message: `Could not start ${executable}.`,
+      exitCode: null,
+      cause,
+    });
   }
 
   let stderrTail = "";
@@ -246,7 +247,9 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
 
   const failure = (reason: SidecarError["reason"], message: string) => {
     const tail = redact(stderrTail).trim();
-    return new SidecarError(reason, tail ? `${message}\n${tail}` : message, {
+    return new SidecarError({
+      reason,
+      message: tail ? `${message}\n${tail}` : message,
       exitCode: exitCode ?? null,
       ...(spawnError === undefined ? {} : { cause: spawnError }),
     });

@@ -21,7 +21,7 @@ import type {
   ImportedTranscriptEntry,
   ProviderInstance,
 } from "@lecturn/provider-core/server/driver";
-import { ClaudeSessionNotFound, forkClaudeSession } from "./ClaudeSessionFork.ts";
+import { forkClaudeSession, isClaudeSessionNotFound } from "./ClaudeSessionFork.ts";
 
 const TOOL_DETAIL_MAX_LENGTH = 200;
 const FALLBACK_TITLE_MAX_LENGTH = 200;
@@ -167,7 +167,7 @@ export function makeClaudeExternalSessionImporter(options: {
       new ExternalSessionImportError({
         providerInstanceId: options.instanceId,
         sessionId: input.sessionId,
-        reason: cause instanceof ClaudeSessionNotFound ? "session-not-found" : "unreadable",
+        reason: isClaudeSessionNotFound(cause) ? "session-not-found" : "unreadable",
         cause,
       });
 

@@ -2,18 +2,19 @@ import { EnvironmentSupervisor } from "@lecturn/client-runtime/connection";
 import { ManagedRelay } from "@lecturn/client-runtime/relay";
 import { createEnvironmentCommand } from "@lecturn/client-runtime/state/runtime";
 import type { SquireId } from "@lecturn/contracts";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { squireActionLogUrl } from "./squireActionLogExport.logic";
 
-class SquireActionLogExportError extends Data.TaggedError("SquireActionLogExportError")<{
-  readonly message: string;
-}> {}
+class SquireActionLogExportError extends Schema.TaggedError<SquireActionLogExportError>()(
+  "SquireActionLogExportError",
+  { message: Schema.String },
+) {}
 
 const fail = (message: string) => new SquireActionLogExportError({ message });
 

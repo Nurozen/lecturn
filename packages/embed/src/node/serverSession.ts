@@ -102,9 +102,12 @@ export interface ServerSession {
 }
 
 /** The server refused the app's bearer: it expired, or the user revoked the app. */
-export class CredentialRejectedError extends Error {
-  override readonly name = "CredentialRejectedError";
-}
+export class CredentialRejectedError extends Schema.TaggedError<CredentialRejectedError>()(
+  "CredentialRejectedError",
+  { message: Schema.String },
+) {}
+
+export const isCredentialRejectedError = Schema.is(CredentialRejectedError);
 
 const rpcError = Schema.Union([AppsError, EnvironmentAuthorizationError]);
 const AppsClientGroup = RpcGroup.make(
@@ -192,9 +195,9 @@ export async function issueWebSocketTicket(
     credentials: "omit",
   });
   if (response.status === 401 || response.status === 403) {
-    throw new CredentialRejectedError(
-      `Lecturn refused the app's credential: ${await readError(response)}`,
-    );
+    throw new CredentialRejectedError({
+      message: `Lecturn refused the app's credential: ${await readError(response)}`,
+    });
   }
   if (!response.ok) {
     throw new Error(`Lecturn refused a socket ticket: ${await readError(response)}`);
@@ -217,7 +220,7 @@ const makeAppsClient = (origin: string, accessToken: string, onRejected: () => v
     issueWebSocketTicket(origin, accessToken).then(
       (ticket) => socketUrl(origin, ticket),
       (error: unknown) => {
-        if (error instanceof CredentialRejectedError) onRejected();
+        if (isCredentialRejectedError(error)) onRejected();
         return socketUrl(origin, null);
       },
     ),

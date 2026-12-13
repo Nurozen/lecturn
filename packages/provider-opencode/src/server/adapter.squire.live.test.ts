@@ -33,6 +33,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import { describe } from "vite-plus/test";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
@@ -350,7 +351,7 @@ describe.skipIf(!enabled)("S0a2 OpenCode", () => {
           instanceId,
           settings: SETTINGS,
           environment: {
-            PATH: process.env.PATH,
+            PATH: (yield* HostProcess.Environment).PATH,
             HOME: homes.user,
             XDG_CONFIG_HOME: NodePath.join(homes.user, ".config"),
             XDG_DATA_HOME: NodePath.join(homes.user, ".local/share"),

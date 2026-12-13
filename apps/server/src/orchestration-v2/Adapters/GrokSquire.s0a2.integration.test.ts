@@ -250,7 +250,7 @@ describe.runIf(enabled)("S0a2 Grok Squire isolation live", () => {
         const mcpPort = yield* fakeLecturnMcp(lecturnLog);
         const instanceId = ProviderInstanceId.make("grok-s0a2");
         const environment = {
-          PATH: process.env.PATH ?? "",
+          PATH: (yield* HostProcess.Environment).PATH ?? "",
           HOME: homes.userHome,
           GROK_HOME: homes.grokHome,
           GROK_MODELS_BASE_URL: `http://127.0.0.1:${proxyPort}/v1`,

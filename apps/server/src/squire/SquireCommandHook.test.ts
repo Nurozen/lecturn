@@ -14,6 +14,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  ScheduledTaskId,
   SquireCreateInput,
   SquireId,
   ThreadId,
@@ -298,6 +299,34 @@ describe("SquireCommandHook allowlist", () => {
           ),
           refused,
         );
+      }),
+    );
+
+    it.effect("refuses a fresh-context send, which releases the provider session", () =>
+      Effect.gen(function* () {
+        const refused = "Managed by Squire Release";
+        // Shaped like a scheduled task's fresh-session run bound to the thread (`sendToThread`).
+        const scheduledFresh = userMessage(homeThread, {
+          scheduledTaskId: ScheduledTaskId.make("scheduled-task:nightly"),
+          freshContext: true,
+        });
+        assert.equal(yield* outcome(userMessage(homeThread, { freshContext: true })), refused);
+        assert.equal(yield* outcome(scheduledFresh), refused);
+        assert.equal(
+          yield* outcome(
+            userMessage(homeThread, {
+              createdBy: "agent",
+              creationSource: "server",
+              usageLimitContinuationOfRunId: RunId.make("run:limited"),
+              dispatchMode: { type: "start_immediately" },
+              freshContext: true,
+            }),
+          ),
+          refused,
+        );
+        assert.equal(yield* outcome(userMessage(homeThread, { freshContext: false })), "passed");
+        assert.equal(yield* outcome(scheduledFresh, true), "passed");
+        assert.equal(yield* outcome(userMessage(userThread, { freshContext: true })), "passed");
       }),
     );
 
@@ -654,6 +683,7 @@ for (const squireEnabled of [true, false]) {
               },
               userMessage(home, { modelSelection: otherModel }, `${home}:other-model`),
               userMessage(home, { dispatchMode: { type: "defer_start" } }, `${home}:defer`),
+              userMessage(home, { freshContext: true }, `${home}:fresh`),
               {
                 type: "thread.fork",
                 createdBy: "user",

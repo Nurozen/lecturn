@@ -103,7 +103,7 @@ export function PendingApprovalOptions(props: {
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}
-      <View className="flex-row flex-wrap gap-2.5">
+      <View className="gap-2">
         {options.map((option) => (
           <Button
             key={option.decision}
@@ -117,6 +117,7 @@ export function PendingApprovalOptions(props: {
             }
             disabled={props.disabled}
             onPress={() => props.onRespond(option.decision)}
+            fullWidth
           />
         ))}
       </View>

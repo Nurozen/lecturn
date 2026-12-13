@@ -69,6 +69,7 @@ import * as SquireRepository from "../squire/SquireRepository.ts";
 import * as SquireSwitch from "../squire/SquireSwitch.ts";
 import { squireRow } from "../squire/testkit/scopeHarness.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
@@ -1155,7 +1156,8 @@ describe("Squire phone row", () => {
       const fs = yield* FileSystem.FileSystem;
       const file = yield* (yield* Path.Path).fromFileUrl(new URL(SQUIRE_FIXTURE, import.meta.url));
       const actual = JSON.stringify({ environmentId: "relay-environment", scenarios }, null, 2);
-      if (process.env.SQUIRE_FIXTURE_WRITE === "1") yield* fs.writeFileString(file, `${actual}\n`);
+      if ((yield* HostProcess.Environment).SQUIRE_FIXTURE_WRITE === "1")
+        yield* fs.writeFileString(file, `${actual}\n`);
       assert.deepStrictEqual(JSON.parse(actual), JSON.parse(yield* fs.readFileString(file)));
     }).pipe(Effect.provide(NodeServices.layer)),
   );

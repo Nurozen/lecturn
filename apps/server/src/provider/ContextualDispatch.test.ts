@@ -1,4 +1,3 @@
-import * as Data from "effect/Data";
 import {
   ContextualDeliveryReceipt,
   ProviderInstanceId,
@@ -9,7 +8,7 @@ import { it, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-class ReceiptWriteError extends Data.TaggedError("ReceiptWriteError") {}
+class ReceiptWriteError extends Schema.TaggedError<ReceiptWriteError>()("ReceiptWriteError", {}) {}
 const encodeContextualTestJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 import {
   contextualEvidenceFits,
@@ -108,7 +107,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const dispatch = prepareContextualDispatch(
-        { ...input, onContextualReceipt: () => Effect.fail(new ReceiptWriteError()) },
+        { ...input, onContextualReceipt: () => Effect.fail(new ReceiptWriteError({})) },
         "fresh",
         instanceId,
         "native",

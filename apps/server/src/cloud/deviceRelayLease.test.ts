@@ -1,7 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - crash recovery needs a real owned child and SIGKILL, not scoped cleanup.
 import * as NodeChildProcess from "node:child_process";
 import { expect, it } from "vite-plus/test";
+import * as Schema from "effect/Schema";
 import { acquireDeviceRelayLease, DeviceRelayBusyError } from "./deviceRelayLease.ts";
+
+const isDeviceRelayBusyError = Schema.is(DeviceRelayBusyError);
 
 const owner = (environmentId: string) => ({
   environmentId,
@@ -33,9 +36,7 @@ it("only one simultaneous claimant acquires the released reservation", async () 
   try {
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     const rejected = results.find((result) => result.status === "rejected");
-    expect(rejected?.status === "rejected" && rejected.reason instanceof DeviceRelayBusyError).toBe(
-      true,
-    );
+    expect(rejected?.status === "rejected" && isDeviceRelayBusyError(rejected.reason)).toBe(true);
   } finally {
     await Promise.all(
       results.map((result) =>
