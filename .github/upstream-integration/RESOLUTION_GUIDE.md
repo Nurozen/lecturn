@@ -1806,6 +1806,19 @@ commits up to the `.repos` Effect sync #30481, which starts the next checkpoint.
   `state/assets.test.ts` (#29741). `TurnItemCompaction.test.ts` is restored: it is the
   oracle for the default (off) compaction path.
 
+**Vendored `.repos` reference sync (#30481, sync to upstream 43bf0bab).** A checkpoint of its
+own. `.repos/` is always upstream's tree, byte for byte: the fork never edits it, so take the
+incoming tree and check the tree id against the target (here `.repos/effect-smol` became
+`.repos/effect` at Effect 4.1.2, and `.repos/alchemy-effect` moved to 2.0.0-beta.85, the
+versions in the fork's catalog). This includes upstream's two gitlinks under
+`.repos/alchemy-effect/submodules/` with no root `.gitmodules` (the checkout post-step warns;
+the job still passes), its relative symlinks, and the tracked fixture `node_modules` under
+`.repos/alchemy-effect/packages/cloudflare-runtime/` (prune only untracked `node_modules`).
+`sync:repos` is not run by the sync. Nothing imports from `.repos`. Workspace globs, every
+formatter, linter and test project, and every pattern-based CI sparse checkout exclude it; full
+checkouts, Metro's file crawl and the EAS project archive still carry it (cost only). A rename
+needs only the `AGENTS.md` pointer and `scripts/lib/reference-repos.ts`.
+
 ## Recurring mechanical conflicts
 
 **Published migration identities are persistent data.** The fork's
