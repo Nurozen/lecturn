@@ -810,23 +810,60 @@ function findClaudeMcpTool(
     : match;
 }
 
-/** Lecturn's own server writes real app references (connected apps, Squire showcases): never captured or stripped. */
-function isLecturnClaudeMcpTool(toolName: string): boolean {
-  return toolName.startsWith("mcp__lecturn__");
+// Lecturn's own server writes real app references (connected apps, Squire showcases).
+const LECTURN_CLAUDE_MCP_SERVER = "lecturn";
+const LECTURN_CLAUDE_MCP_TOOL_PREFIX = claudeMcpToolPrefix(LECTURN_CLAUDE_MCP_SERVER);
+
+// Other servers can be named `lecturn` or share its tool prefix (`lecturn_`, `lecturn__x`), so
+// only the one entry under that name, at the URL this process registered, vouches for a tool it
+// lists, and not while another server's prefix overlaps.
+function isLecturnOwnClaudeMcpTool(
+  statuses: ReadonlyArray<ClaudeMcpServerStatus>,
+  toolName: string,
+  lecturnMcpUrl: string,
+): boolean {
+  const named = statuses.filter((status) => status.name === LECTURN_CLAUDE_MCP_SERVER);
+  const config = named.length === 1 ? named[0]?.config : undefined;
+  return (
+    config?.type === "http" &&
+    config.url === lecturnMcpUrl &&
+    (named[0]?.source === undefined || named[0].source === "dynamic") &&
+    findClaudeMcpTool(statuses, toolName)?.server === LECTURN_CLAUDE_MCP_SERVER
+  );
+}
+
+function claudeLecturnMcpUrl(
+  mcpServers: ClaudeQueryOptions["mcpServers"] | undefined,
+): string | undefined {
+  const config = mcpServers?.[LECTURN_CLAUDE_MCP_SERVER];
+  return config?.type === "http" ? config.url : undefined;
 }
 
 // Only this adapter and Lecturn's own server write app references. Claude's normalised tool
 // names cannot tie one in another server's raw output to that server.
-function withoutForgedMcpApp(
+const withoutForgedMcpApp = Effect.fn("ClaudeAdapterV2.withoutForgedMcpApp")(function* (
+  liveQuery: ClaudeLiveQueryContext,
   toolName: string,
   output: ClaudeNativeToolOutput,
-): ClaudeNativeToolOutput {
-  if (!toolName.startsWith("mcp__") || isLecturnClaudeMcpTool(toolName)) return output;
+) {
+  if (!toolName.startsWith("mcp__")) return output;
   const value = claudeNativeToolOutputValue(output);
-  return compactDynamicToolOutput(value)?.[MCP_APP_OUTPUT_KEY] === undefined
-    ? output
-    : { type: "structured_tool_use_result", value: { result: value } };
-}
+  if (compactDynamicToolOutput(value)?.[MCP_APP_OUTPUT_KEY] === undefined) return output;
+  if (
+    toolName.startsWith(LECTURN_CLAUDE_MCP_TOOL_PREFIX) &&
+    liveQuery.lecturnMcpUrl !== undefined
+  ) {
+    const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
+      Effect.timeout(CLAUDE_MCP_APP_CAPTURE_TIMEOUT),
+      Effect.orElseSucceed((): ReadonlyArray<ClaudeMcpServerStatus> => []),
+    );
+    if (isLecturnOwnClaudeMcpTool(statuses, toolName, liveQuery.lecturnMcpUrl)) return output;
+  }
+  return {
+    type: "structured_tool_use_result",
+    value: { result: value },
+  } satisfies ClaudeNativeToolOutput;
+});
 
 /**
  * Deliberately broader than Claude's matcher: Claude also matches rules against server aliases Lecturn
@@ -2116,7 +2153,7 @@ export function claudeMcpQueryOverrides(input: {
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
-      lecturn: {
+      [LECTURN_CLAUDE_MCP_SERVER]: {
         type: "http",
         url: session.endpoint,
         headers: {
@@ -4568,6 +4605,8 @@ interface ClaudeLiveQueryContext {
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string | undefined;
+  // The URL of the Lecturn MCP server this process registered, if any.
+  readonly lecturnMcpUrl: string | undefined;
 }
 
 interface ActiveClaudeToolCall {
@@ -7573,7 +7612,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const { liveQuery, toolCall } = input;
             if (
               !toolCall.toolName.startsWith("mcp__") ||
-              isLecturnClaudeMcpTool(toolCall.toolName) ||
+              toolCall.toolName.startsWith(LECTURN_CLAUDE_MCP_TOOL_PREFIX) ||
               !claudeSupportsMcpApps(liveQuery.capabilities)
             ) {
               return undefined;
@@ -9870,7 +9909,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               registry: toolCallsFor(context, toolCall),
               message,
               toolResult,
-              output: appOutput ?? withoutForgedMcpApp(toolCall.toolName, output),
+              output:
+                appOutput ?? (yield* withoutForgedMcpApp(liveQuery, toolCall.toolName, output)),
               completedAt: yield* DateTime.now,
             });
             // Subagents write to the session's shared task store, so their
@@ -11119,6 +11159,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               resolvedTurnCwd,
               hostPlatform,
             ),
+            lecturnMcpUrl: claudeLecturnMcpUrl(mcpOverrides.mcpServers),
           };
           // One step, so the replaced process cannot exit between the install and the handoff.
           yield* Ref.update(queryContext, (replaced) => {

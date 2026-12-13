@@ -1889,11 +1889,19 @@ commits after the `.repos` checkpoint.
   list; add any later swept test variable there too. Run mobile tests through the package's
   `test` script: it chains an Android-platform pass that a direct `vp test run` call skips.
 - **Usage-limit auto-resume (#29838).** The resume is agent-created now. `SquireCommandHook`
-  allows it on Squire-marked threads by its `usageLimitContinuationOfRunId` field only, and the
-  recovery worker does not retry a refused dispatch every tick.
-- **Claude MCP Apps (#29803).** Upstream's forged-app strip and app capture both skip Lecturn's
-  own `mcp__lecturn__` server (one predicate), so Lecturn App and Squire showcase cards keep
-  rendering.
+  (`allowedUsageLimitResume`) allows it on Squire-marked threads when it has
+  `usageLimitContinuationOfRunId`, `creationSource` `server`, dispatch mode
+  `start_immediately`, no `modelSelection`, and a message id outside `message:squire:`; the
+  orchestrator still requires the armed latest limited run. A failed or refused recovery
+  command waits 30 s, doubling to 5 min, per command id, not every tick and not forever.
+- **Claude MCP Apps (#29803).** App capture skips every `mcp__lecturn__` tool. Upstream's
+  forged-app strip skips a Lecturn tool only when `mcpServerStatus` has exactly one `lecturn`
+  entry, connected, at the URL this process registered (source `dynamic` when reported), and
+  that tool is a unique match listed by it, with no other server's prefix overlapping
+  `mcp__lecturn__` (`lecturn_`, `lecturn.`, `lecturn__x`); otherwise the reference is stripped.
+  In Claude Code 2.1.332 Lecturn's `setMcpServers` entry replaces a user-, local- or
+  project-scope `lecturn` (such as one added from the Connections MCP URL toast), and
+  `mcp__lecturn__*` calls then reach Lecturn's server; the rule does not rely on that.
 
 ## Recurring mechanical conflicts
 

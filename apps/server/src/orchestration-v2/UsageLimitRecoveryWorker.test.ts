@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, RunId, ThreadId, type OrchestrationV2DomainEvent } from "@lecturn/contracts";
+import {
+  CommandId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+} from "@lecturn/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -71,86 +77,142 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
   }),
 );
 
-it.effect("a refused resume is not retried every tick", () =>
+const backoffCandidate = (startMs: number) => {
+  const failedAt = DateTime.makeUnsafe(startMs - 2 * 60 * 60 * 1000);
+  const resetAt = DateTime.formatIso(DateTime.makeUnsafe(startMs - 60_000));
+  const runId = RunId.make("run:limited");
+  const candidate: ProjectionStore.ProjectionLimitRecoveryCandidate = {
+    id: ThreadId.make("thread:limited"),
+    status: "failed",
+    lastErrorClass: "usage_limit",
+    usageLimitResetAt: resetAt,
+    latestRunId: runId,
+    latestRunCompletedAt: failedAt,
+    updatedAt: failedAt,
+    archivedAt: null,
+    settledOverride: null,
+    pendingRuntimeRequest: null,
+    limitRecovery: { runId, resetAt, autoResume: true },
+    snoozedUntil: null,
+  };
+  return candidate;
+};
+
+const backoffWorker = (input: {
+  readonly candidates: () => ReadonlyArray<ProjectionStore.ProjectionLimitRecoveryCandidate>;
+  readonly dispatch: (
+    command: OrchestrationV2Command,
+  ) => Effect.Effect<void, LecturnHookRejectedError>;
+  readonly events: Queue.Queue<OrchestrationV2DomainEvent>;
+}) =>
+  UsageLimitRecoveryWorker.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Scheduler.layer,
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getLimitRecoveryCandidates: () => Effect.sync(input.candidates),
+          getLimitRecoveryWakeAt: () => Effect.succeed(null),
+        }),
+        Layer.mock(ThreadManagement.ThreadManagementService)({ dispatch: input.dispatch as never }),
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.fromQueue(input.events),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            autoResumeLimitedThreads: true,
+            snoozeLimitedThreads: false,
+          } as never),
+          streamChanges: Stream.never,
+        }),
+      ),
+    ),
+  );
+
+const squireRefusal = new LecturnHookRejectedError({
+  hook: "aroundCommand",
+  contribution: "squire",
+  reason: "Managed by Squire Release",
+});
+
+it.effect("a refused resume backs off to a capped interval instead of every tick", () =>
   Effect.gen(function* () {
     const startMs = Date.parse("2026-07-01T09:00:00.000Z");
     yield* TestClock.setTime(startMs);
-    const failedAt = DateTime.makeUnsafe(startMs - 2 * 60 * 60 * 1000);
-    const resetAt = DateTime.formatIso(DateTime.makeUnsafe(startMs - 60_000));
-    const runId = RunId.make("run:limited");
-    const candidate: ProjectionStore.ProjectionLimitRecoveryCandidate = {
-      id: ThreadId.make("thread:limited"),
-      status: "failed",
-      lastErrorClass: "usage_limit",
-      usageLimitResetAt: resetAt,
-      latestRunId: runId,
-      latestRunCompletedAt: failedAt,
-      updatedAt: failedAt,
-      archivedAt: null,
-      settledOverride: null,
-      pendingRuntimeRequest: null,
-      limitRecovery: { runId, resetAt, autoResume: true },
-      snoozedUntil: null,
-    };
-    let current = candidate;
-    const dispatched: Array<string> = [];
+    const candidate = backoffCandidate(startMs);
+    let current: ReadonlyArray<ProjectionStore.ProjectionLimitRecoveryCandidate> = [candidate];
+    const dispatched: Array<{ readonly commandId: string; readonly atMs: number }> = [];
     const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-    const layer = UsageLimitRecoveryWorker.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Scheduler.layer,
-          Layer.mock(ProjectionStore.ProjectionStoreV2)({
-            getLimitRecoveryCandidates: () => Effect.sync(() => [current]),
-            getLimitRecoveryWakeAt: () => Effect.succeed(null),
-          }),
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            dispatch: (command) =>
-              Effect.suspend(() => {
-                dispatched.push(command.commandId);
-                return Effect.fail(
-                  new LecturnHookRejectedError({
-                    hook: "aroundCommand",
-                    contribution: "squire",
-                    reason: "Managed by Squire Release",
-                  }),
-                );
-              }) as never,
-          }),
-          Layer.mock(Orchestrator.OrchestratorV2)({
-            streamDomainEvents: Stream.fromQueue(events),
-          }),
-          Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed({
-              autoResumeLimitedThreads: true,
-              snoozeLimitedThreads: false,
-            } as never),
-            streamChanges: Stream.never,
+    const layer = backoffWorker({
+      candidates: () => current,
+      dispatch: (command) =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((atMs) => {
+            dispatched.push({ commandId: command.commandId, atMs: atMs - startMs });
+            return Effect.fail(squireRefusal);
           }),
         ),
-      ),
-    );
+      events,
+    });
     yield* Effect.gen(function* () {
-      yield* TestClock.adjust("1 second");
-      assert.equal(dispatched.length, 1);
-      // Events wake the sweep, but the same run's refused resume is not sent again.
-      for (let tick = 0; tick < 6; tick++) {
+      // Events wake every tick, but retries wait 30s, doubling to a 5 minute cap.
+      for (let tick = 0; tick < 220; tick++) {
         yield* Queue.offer(events, { type: "thread.metadata-updated" } as never);
         yield* TestClock.adjust("5 seconds");
       }
-      assert.equal(dispatched.length, 1);
-      // A new recovery request for the run is a different resume and is tried.
-      current = {
-        ...candidate,
-        limitRecovery: {
-          runId,
-          resetAt,
-          autoResume: true,
-          requestId: CommandId.make("limit-request:2"),
+      assert.deepEqual(
+        dispatched.map((entry) => entry.atMs / 1000),
+        [0, 30, 90, 210, 450, 750, 1050],
+      );
+      // A new recovery request for the run is a different resume and is tried at once.
+      current = [
+        {
+          ...candidate,
+          limitRecovery: {
+            ...candidate.limitRecovery!,
+            requestId: CommandId.make("limit-request:2"),
+          },
         },
-      };
+      ];
       yield* Queue.offer(events, { type: "thread.metadata-updated" } as never);
       yield* TestClock.adjust("5 seconds");
-      assert.equal(dispatched.length, 2);
+      assert.equal(dispatched.length, 8);
+      // Only current candidates keep a backoff: the first id, gone for a sweep, starts over.
+      current = [candidate];
+      yield* Queue.offer(events, { type: "thread.metadata-updated" } as never);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(dispatched.length, 9);
+      assert.equal(dispatched.at(-1)?.commandId, dispatched[0]?.commandId);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a resume that failed once is retried after the backoff and then succeeds", () =>
+  Effect.gen(function* () {
+    const startMs = Date.parse("2026-07-01T09:00:00.000Z");
+    yield* TestClock.setTime(startMs);
+    let current: ReadonlyArray<ProjectionStore.ProjectionLimitRecoveryCandidate> = [
+      backoffCandidate(startMs),
+    ];
+    const dispatched: Array<number> = [];
+    const layer = backoffWorker({
+      candidates: () => current,
+      dispatch: () =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((atMs) => {
+            dispatched.push((atMs - startMs) / 1000);
+            if (dispatched.length === 1) return Effect.fail(squireRefusal);
+            current = [];
+            return Effect.void;
+          }),
+        ),
+      events: yield* Queue.unbounded<OrchestrationV2DomainEvent>(),
+    });
+    yield* Effect.gen(function* () {
+      // No event arrives: the recorded retry time wakes the sweep on its own.
+      yield* TestClock.adjust("25 seconds");
+      assert.deepEqual(dispatched, [0]);
+      yield* TestClock.adjust("5 minutes");
+      assert.deepEqual(dispatched, [0, 30]);
     }).pipe(Effect.provide(layer));
   }),
 );
