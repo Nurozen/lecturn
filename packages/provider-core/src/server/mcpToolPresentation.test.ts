@@ -85,6 +85,14 @@ describe("mcpToolResultOutput", () => {
     expect(mcpToolResultOutput(null)).toBeUndefined();
   });
 
+  it("keeps image blocks beside structured content when the result has no lecturn/* _meta", () => {
+    const withImage = [...content, { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }];
+    expect(mcpToolResultOutput({ content: withImage, structuredContent: { count: 3 } })).toEqual({
+      content: withImage,
+      structuredContent: { count: 3 },
+    });
+  });
+
   it("keeps a result's lecturn/* _meta in its MCP shape, without other keys", () => {
     expect(
       mcpToolResultOutput({

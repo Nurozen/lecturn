@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Evidence goes to the repo-root artifacts folder; marker files prove what a provider could touch.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - Evidence goes to the repo-root artifacts folder; marker files prove what a provider could touch.
 /**
  * S0a2: MCP surface, deny runtime, and skill on a live provider. Spends provider tokens, so it runs only with
  * SQUIRE_S0A2_PROVIDER=claudeAgent|codex. A Squire home must not see the temp provider home's user MCP server, plugin,

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { TestClock } from "effect/testing";
 import { assert, it } from "@effect/vitest";
 import {
@@ -89,6 +90,7 @@ const setup = (handle: (url: string) => Response | "never") =>
       }),
     );
     const create = make.pipe(
+      Effect.provide(NodeCrypto.layer),
       Effect.provideService(ServerSecretStore, secrets),
       Effect.provideService(ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(environmentId),
@@ -96,6 +98,7 @@ const setup = (handle: (url: string) => Response | "never") =>
       Effect.provideService(HttpClient.HttpClient, http),
     );
     const decisions = yield* makeDecisions.pipe(
+      Effect.provide(NodeCrypto.layer),
       Effect.provideService(ServerSecretStore, secrets),
       Effect.provideService(ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(environmentId),

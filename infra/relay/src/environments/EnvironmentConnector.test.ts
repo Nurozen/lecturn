@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
 import * as EnvironmentLinks from "./EnvironmentLinks.ts";
 import * as ManagedAccess from "../billing/ManagedAccess.ts";
 import * as RelayConfiguration from "../Config.ts";
@@ -184,6 +185,7 @@ function layerConnectorTest(
     Layer.provide(
       Layer.succeed(ManagedAccess.ManagedAccess, options?.access ?? ManagedAccess.disabled),
     ),
+    Layer.provide(CloudMintSigner.layer),
     Layer.provide(NodeCryptoLayer.layer),
     Layer.provide(Layer.succeed(EnvironmentLinks.EnvironmentLinks, options?.links ?? makeLinks())),
     Layer.provide(

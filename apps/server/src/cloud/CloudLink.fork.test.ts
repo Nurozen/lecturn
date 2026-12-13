@@ -38,6 +38,7 @@ import {
   setDeviceRelayPublicationActive,
 } from "./DeviceRelayReservation.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
+import * as EnvironmentKeys from "./environmentKeys.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 
 const unused = () => Effect.die("unused operation");
@@ -83,7 +84,7 @@ const provideHarness =
   (harness: Harness) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
-      Effect.provide(CloudLink.layer),
+      Effect.provide(CloudLink.layer.pipe(Layer.provideMerge(EnvironmentKeys.layer))),
       Effect.provideService(
         HttpServer.HttpServer,
         HttpServer.HttpServer.of({
@@ -123,6 +124,7 @@ const provideHarness =
           tunnelConnected: Stream.empty,
           inspectConnector: Effect.succeed(null),
           readinessChanged: Stream.empty,
+          restartConnector: () => Effect.succeed(false),
           withLinkStateLock: (effect) => effect,
         }),
       ),

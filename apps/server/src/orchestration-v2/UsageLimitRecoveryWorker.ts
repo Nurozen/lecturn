@@ -1,4 +1,5 @@
 import { CommandId, MessageId, type OrchestrationV2Command } from "@lecturn/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,6 +14,13 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+const RETRY_FIRST_MS = 30 * 1000;
+const RETRY_MAX_MS = 5 * 60 * 1000;
+
+interface RetryBackoff {
+  readonly retryAtMs: number;
+  readonly delayMs: number;
+}
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
@@ -73,7 +81,7 @@ export function limitRecoveryCommand(
     text: "Continue where you left off.",
     attachments: [],
     dispatchMode: { type: "start_immediately" },
-    createdBy: "user",
+    createdBy: "agent",
     creationSource: "server",
   };
 }
@@ -99,6 +107,9 @@ const makeSweep = Effect.gen(function* () {
     ),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
+  // Commands that failed or were refused (a hook, the orchestrator) wait, doubling up to a cap.
+  // Each id names one run and reset, so a changed recovery gets a fresh try at once.
+  let backoff = new Map<string, RetryBackoff>();
   return Effect.fn("UsageLimitRecoveryWorker.sweep")(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -111,6 +122,7 @@ const makeSweep = Effect.gen(function* () {
       snooze: preferences.snoozeLimitedThreads,
     });
     let acted = false;
+    const kept = new Map<string, RetryBackoff>();
     for (const thread of candidates) {
       const command = limitRecoveryCommand(
         thread,
@@ -119,8 +131,13 @@ const makeSweep = Effect.gen(function* () {
         preferences.snoozeLimitedThreads,
       );
       if (command === null) continue;
+      const waiting = backoff.get(command.commandId);
+      if (waiting !== undefined && waiting.retryAtMs > nowMs) {
+        kept.set(command.commandId, waiting);
+        continue;
+      }
       acted = true;
-      yield* Effect.gen(function* () {
+      const failed = yield* Effect.gen(function* () {
         if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
           yield* orchestrator.autoArmLimitRecovery({
             commandId: command.commandId,
@@ -131,18 +148,26 @@ const makeSweep = Effect.gen(function* () {
           yield* threads.dispatch(command);
         }
       }).pipe(
+        Effect.as(false),
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestration-v2.limit-recovery.dispatch-failed", {
             threadId: thread.id,
             cause,
-          }),
+          }).pipe(Effect.as(!Cause.hasInterruptsOnly(cause))),
         ),
       );
+      if (failed) {
+        const delayMs =
+          waiting === undefined ? RETRY_FIRST_MS : Math.min(waiting.delayMs * 2, RETRY_MAX_MS);
+        kept.set(command.commandId, { retryAtMs: nowMs + delayMs, delayMs });
+      }
     }
+    backoff = kept;
     // A sweep that acted, or failed to, re-checks on the next tick.
     if (acted) return;
     const wakeAt = yield* projections.getLimitRecoveryWakeAt(now);
-    yield* due.record(readVersion, wakeAt ?? Infinity, nowMs);
+    const retryAt = Math.min(...[...backoff.values()].map((entry) => entry.retryAtMs));
+    yield* due.record(readVersion, Math.min(wakeAt ?? Infinity, retryAt), nowMs);
   });
 });
 

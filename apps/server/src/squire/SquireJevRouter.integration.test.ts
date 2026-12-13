@@ -3,6 +3,7 @@
  * LECTURN_SQUIRE_JEV_{RELAY_URL,CREDENTIAL,ENVIRONMENT_ID,GENERATION} values, plus LECTURN_TEST_KEEP_PROVIDER_ENV=1:
  * without it the test setup strips the LECTURN_* gates and this skips silently.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, type SquireRoutingRequest } from "@lecturn/contracts";
@@ -113,6 +114,7 @@ describe.skipIf(env.LECTURN_SQUIRE_JEV_LIVE !== "1")("Jev routing (live)", () =>
       };
       const http = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer));
       const client = yield* ExtensionsCloudClient.make.pipe(
+        Effect.provide(NodeCrypto.layer),
         Effect.provideService(ServerSecretStore, store),
         Effect.provideService(ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(

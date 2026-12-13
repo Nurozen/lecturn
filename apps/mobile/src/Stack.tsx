@@ -15,10 +15,7 @@ import {
   StackActions,
   useNavigation,
 } from "@react-navigation/native";
-import {
-  createNativeStackScreen,
-  type NativeStackNavigationOptions,
-} from "@react-navigation/native-stack";
+import { createNativeStackScreen } from "@react-navigation/native-stack";
 import type { ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
 import { useResolveClassNames } from "uniwind";
@@ -54,7 +51,6 @@ import { ConnectOnboardingRouteScreen } from "./features/cloud/ConnectOnboarding
 import { AttachmentFileScreen } from "./features/files/AttachmentFileScreen";
 import { ThreadFilesTreeScreen, ThreadFileScreen } from "./features/files/ThreadFilesRouteScreen";
 import { AdaptiveWorkspaceLayout } from "./features/layout/AdaptiveWorkspaceLayout";
-import { selectedPullRequestKey } from "./features/pull-requests/pullRequestSelection";
 import {
   HardwareKeyboardCommandOverlay,
   HardwareKeyboardCommandProvider,
@@ -156,32 +152,11 @@ import {
   SettingsLegalDocumentCloseHeaderButton,
   SettingsLegalDocumentExternalHeaderButton,
 } from "./features/settings/components/SettingsLegalDocumentRouteScreen";
-import { NATIVE_LIQUID_GLASS_SUPPORTED } from "./native/native-glass";
+import { GLASS_HEADER_OPTIONS, type AppScreenOptions } from "./native/glass-header-options";
 import { deriveLayout } from "./lib/layout";
 import { useNativeLayoutMetrics } from "./native/native-layout-metrics";
-import { nativeHeaderScrollEdgeEffects } from "./native/StackHeader";
 import { HORIZONTAL_FORM_SHEET_OPTIONS, formSheetDetents } from "./native/sheet-surface";
 import { workspaceDetailRouter } from "./features/workspace/workspace-detail-selection";
-
-const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
-
-type AppScreenOptions = NativeStackNavigationOptions & {
-  readonly unstable_navigationItemStyle?: "editor";
-  readonly unstable_headerMinimizationBehavior?: "onScrollUp" | "never";
-};
-
-const GLASS_HEADER_OPTIONS: AppScreenOptions = {
-  headerBackButtonDisplayMode: "minimal",
-  headerBackTitle: "",
-  headerLargeTitle: false,
-  headerShadowVisible: false,
-  headerShown: true,
-  headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED ? { backgroundColor: "transparent" } : undefined,
-  headerTitleStyle: { fontSize: 18, fontWeight: "800" },
-  headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
-  scrollEdgeEffects: NATIVE_LIQUID_GLASS_SUPPORTED ? HEADER_SCROLL_EDGE_EFFECTS : undefined,
-  unstable_navigationItemStyle: NATIVE_LIQUID_GLASS_SUPPORTED ? "editor" : undefined,
-};
 
 // Hiding Android's native header after mount can leave detail panes measured short.
 // These screens render their own Material toolbar, so hide it from the first layout.
@@ -211,6 +186,9 @@ const SOLID_HEADER_OPTIONS: AppScreenOptions = {
   headerTransparent: false,
   unstable_navigationItemStyle: Platform.OS === "ios" ? "editor" : undefined,
 };
+
+// Lecturn pages on a native header on iOS; on Android, `NativeHeaderPage` draws the pane's AppBar.
+const NATIVE_HEADER_PAGE: AppScreenOptions = { headerShown: Platform.OS !== "android" };
 
 const SHEET_SOLID_HEADER_OPTIONS: AppScreenOptions = {
   ...SOLID_HEADER_OPTIONS,
@@ -508,7 +486,6 @@ export function workspaceLocationFromState(state: NavigationState) {
     pathname: path.startsWith("/") ? path : `/${path}`,
     routeKey: route?.key,
     routeName: route?.name,
-    routeKeys: effectiveState.routes.map((stackRoute) => stackRoute.key),
   };
 }
 
@@ -556,8 +533,6 @@ function RootStackLayout(props: {
                 pathname={workspaceLocation.pathname}
                 workspaceRouteKey={workspaceLocation.routeKey}
                 workspaceRouteName={workspaceLocation.routeName}
-                workspaceRouteKeys={workspaceLocation.routeKeys}
-                selectedPullRequestKey={selectedPullRequestKey(props.state)}
               >
                 {props.children}
                 <HardwareKeyboardCommandOverlay />
@@ -641,33 +616,36 @@ const RootStackConfig = createWorkspaceStackNavigator({
         contentStyle: { backgroundColor: "transparent" },
         headerBackVisible: false,
         ...getCompactBrandHeaderOptions(),
+        // Android draws Home's bars itself. Set here, not by the screen: Home also renders in the
+        // sidebar column, and that copy clears the route's set options when it unmounts.
+        headerShown: Platform.OS !== "android",
       },
     }),
     Contextual: createNativeStackScreen({
       screen: ContextualRouteScreen,
       linking: "contextual/:environmentId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "Contextual" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "Contextual" },
     }),
     Decisions: createNativeStackScreen({
       screen: DecisionsRouteScreen,
       linking: "decisions/:environmentId/:projectId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "Decisions" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "Decisions" },
     }),
     // Lecturn: Squire chat and room screens (capability-gated inside the screens).
     Squire: createNativeStackScreen({
       screen: SquireRouteScreen,
       linking: "squires/:environmentId/:squireId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "" },
     }),
     SquireRoom: createNativeStackScreen({
       screen: SquireRoomRouteScreen,
       linking: "squires/:environmentId/rooms/:roomId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "Room" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "Room" },
     }),
     PullRequestWatch: createNativeStackScreen({
       screen: PullRequestWatchRouteScreen,
       linking: "pr-watches/:environmentId/:watchId",
-      options: { ...SOLID_HEADER_OPTIONS, title: "Pull request watch" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "Pull request watch" },
     }),
     PullRequest: createNativeStackScreen({
       screen: PullRequestRouteScreen,
@@ -874,7 +852,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: AppThreadsRouteScreen,
       linking: APP_LINKING_PATH,
       // Blank, not a placeholder: the screen sets the app's name once an environment reports it.
-      options: { ...SOLID_HEADER_OPTIONS, title: "" },
+      options: { ...SOLID_HEADER_OPTIONS, ...NATIVE_HEADER_PAGE, title: "" },
     }),
     ThreadTerminal: createNativeStackScreen({
       screen: ThreadTerminalRouteScreen,
@@ -1147,9 +1125,15 @@ export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navig
   return (
     <Navigator
       screenLayout={(props) => <GuardedScreenLayout {...props} />}
-      screenOptions={({ route }) =>
+      screenOptions={({ route, navigation }) =>
         Platform.OS === "android"
-          ? { animation: androidWorkspaceDestinationAnimation(route.name, usesSplitView) }
+          ? {
+              animation: androidWorkspaceDestinationAnimation(
+                route,
+                navigation.getState().routes,
+                usesSplitView,
+              ),
+            }
           : {}
       }
     />

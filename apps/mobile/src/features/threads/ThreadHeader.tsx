@@ -3,7 +3,7 @@ import { AppBar } from "../../components/ui/AppBar";
 import { ScreenHeaderButton } from "../../components/ui/ScreenHeaderButton";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
-import type { ThreadInspectorMode } from "./thread-inspector-content-stack";
+import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useThreadHeaderOptions } from "./useThreadHeaderOptions";
 import {
   useDraftBackNavigation,
@@ -131,7 +131,6 @@ export function ThreadHeader(
       <AppBar
         title={props.title}
         subtitle={props.subtitle}
-        sidebar={native.sidebar}
         options={nativeOptions}
         optionsVersion={[native.optionsVersion, threadActionsHeaderItem, gitHeaderShown]}
         menus={props.squireTrackingMenu ? [props.squireTrackingMenu] : undefined}

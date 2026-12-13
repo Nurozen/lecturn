@@ -120,8 +120,7 @@ export function createTeamsClient(options: {
     removeMember: (id: string, userId: string) => request(path(id, "remove-member"), { userId }),
     seat: (id: string, userId: string, assigned: boolean) =>
       request(path(id, "seat"), { userId, assigned }),
-    policy: (id: string, policy: typeof RelayTeamPolicy.Type) =>
-      request(path(id, "policy"), { policy }),
+    policy: (id: string, policy: RelayTeamPolicy) => request(path(id, "policy"), { policy }),
     checkout: (id: string, interval: "month" | "year", seats: number) =>
       redirect(id, "checkout", { interval, seats }),
     portal: (id: string) => redirect(id, "portal", {}),

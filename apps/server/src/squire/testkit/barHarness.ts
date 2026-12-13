@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Run files go to the repo-root artifacts folder; action-log data is stored JSON.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - Run files go to the repo-root artifacts folder; action-log data is stored JSON.
 /**
  * The Squire stack as the server builds it plus the production `/mcp` route on a test HTTP port, so a Squire turn's
  * tool calls go through HTTP, the gate, and `SquireToolInterceptor` as a real provider's do. Each run gets a fresh
@@ -10,6 +10,8 @@ import * as NodeURL from "node:url";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as AssetSigner from "../../assets/AssetSigner.ts";
+import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
@@ -153,6 +155,10 @@ const layerRouteStubs = Layer.mergeAll(
   Layer.mock(PeerLinks.PeerLinks)({}),
   Layer.mock(RemoteDelegation.RemoteDelegation)({}),
   Layer.mock(PreviewBrowser.PreviewBrowser)({ installed: Effect.succeedNone }),
+  // A fixed key: tests check that asset links resolve, not which key signed them.
+  Layer.effect(AssetSigner.AssetSigner, PayloadSigner.fromSecret(new Uint8Array(32))).pipe(
+    Layer.provide(NodeCrypto.layer),
+  ),
 );
 
 /**

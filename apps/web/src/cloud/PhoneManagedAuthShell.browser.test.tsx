@@ -142,9 +142,7 @@ async function setup() {
   };
 }
 // it.effect tests acquire the same setup through their scope.
-const scopedSetup = Effect.acquireRelease(Effect.promise(setup), (env) =>
-  Effect.promise(() => env[Symbol.asyncDispose]()),
-);
+const scopedSetup = Effect.acquireDisposable(Effect.promise(setup));
 
 describe("phone account runtime binding", () => {
   it.each([null, signedIn.account])(

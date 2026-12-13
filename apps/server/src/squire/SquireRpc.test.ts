@@ -1,3 +1,4 @@
+import * as PlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -194,6 +195,7 @@ describe("Squire RPC handlers", () => {
     }).pipe(
       Effect.provide(
         SquireTriggers.layer.pipe(
+          Layer.provide(PlatformCrypto.layer),
           Layer.provideMerge(SquirePolicyLock.layer),
           Layer.provideMerge(SquireRepository.layer),
           Layer.provideMerge(SqlitePersistence.layerMemory),

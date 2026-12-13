@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Evidence goes to the repo-root artifacts folder as raw JSON.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - Evidence goes to the repo-root artifacts folder as raw JSON.
 /**
  * A Codex Squire summary runs in the Squire CODEX_HOME, so the source home's AGENTS.md, skill, and memories never
  * reach the model. Spends provider tokens, so it runs only with SQUIRE_CODEX_SUMMARY_LIVE=1. The control workflow

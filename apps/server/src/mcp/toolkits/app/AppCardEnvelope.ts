@@ -8,7 +8,7 @@ import type { AppId } from "@lecturn/contracts";
 import {
   MCP_APP_CANCELLED_KEY,
   MCP_APP_OUTPUT_KEY,
-  readMcpAppResourceUri,
+  mcpAppToolResourceUri,
 } from "@lecturn/shared/mcpApp";
 import { LECTURN_MCP_APP_SERVER, omitToolOutputImageData } from "@lecturn/shared/toolOutput";
 import * as Cause from "effect/Cause";
@@ -99,7 +99,7 @@ export const make = Effect.gen(function* () {
   );
 
   const wrap: WrapAppToolResult = Effect.fn("AppCardEnvelope.wrap")(function* (input) {
-    const resourceUri = readMcpAppResourceUri(input.tool._meta);
+    const resourceUri = mcpAppToolResourceUri(input.tool._meta);
     // A failed call has no output for its card to show; a refused one is
     // still shown, as cancelled.
     if (

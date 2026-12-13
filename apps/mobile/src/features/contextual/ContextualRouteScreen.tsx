@@ -16,6 +16,7 @@ import {
 import { useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { contextualEnvironment as contextual } from "../../state/contextual";
 import { serverEnvironment } from "../../state/server";
 import { environmentSession } from "../../state/session";
@@ -43,31 +44,33 @@ function ContextualScreen(params: ContextualRouteParams) {
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const supported = config?.environment.capabilities.contextual === true;
   return (
-    <ScrollView
-      className="flex-1 bg-screen"
-      contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{ padding: 16, gap: 16 }}
-    >
-      <Text accessibilityRole="header" className="text-2xl font-lecturn-bold text-foreground">
-        Contextual
-      </Text>
-      {!supported ? (
-        <Text className="text-muted-foreground">
-          This host does not support Contextual. Update Lecturn on the host to use this feature.
+    <NativeHeaderPage title="Contextual">
+      <ScrollView
+        className="flex-1 bg-screen"
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ padding: 16, gap: 16 }}
+      >
+        <Text accessibilityRole="header" className="text-2xl font-lecturn-bold text-foreground">
+          Contextual
         </Text>
-      ) : (
-        <>
-          {params.threadId ? (
-            <ContextualThreadPanel
-              environmentId={environmentId}
-              threadId={ThreadId.make(params.threadId)}
-              {...(params.messageId ? { messageId: MessageId.make(params.messageId) } : {})}
-            />
-          ) : null}
-          <ContextualHostSettings environmentId={environmentId} />
-        </>
-      )}
-    </ScrollView>
+        {!supported ? (
+          <Text className="text-muted-foreground">
+            This host does not support Contextual. Update Lecturn on the host to use this feature.
+          </Text>
+        ) : (
+          <>
+            {params.threadId ? (
+              <ContextualThreadPanel
+                environmentId={environmentId}
+                threadId={ThreadId.make(params.threadId)}
+                {...(params.messageId ? { messageId: MessageId.make(params.messageId) } : {})}
+              />
+            ) : null}
+            <ContextualHostSettings environmentId={environmentId} />
+          </>
+        )}
+      </ScrollView>
+    </NativeHeaderPage>
   );
 }
 

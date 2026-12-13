@@ -791,12 +791,7 @@ export const make = Effect.gen(function* () {
           inferenceActor,
           submitted,
         ).pipe(
-          Effect.catch((error) =>
-            recordInferenceFailure(submitted, error).pipe(
-              Effect.ignore,
-              Effect.andThen(Effect.fail(error)),
-            ),
-          ),
+          Effect.tapError((error) => recordInferenceFailure(submitted, error).pipe(Effect.ignore)),
         );
       }),
     );

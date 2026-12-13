@@ -206,9 +206,7 @@ export const make = Effect.gen(function* () {
     if (!config.staveEnabled) return false;
     const current = yield* settings.getSettings;
     if (!current.stave.enabled) return false;
-    return yield* binary.resolve.pipe(
-      Effect.match({ onFailure: () => false, onSuccess: () => true }),
-    );
+    return yield* Effect.isSuccess(binary.resolve);
   });
   const refresh = Effect.fn("StaveLifecycleService.refresh")(function* (row: StaveLifecycleRow) {
     const project = yield* snapshots.getProjectShellById(row.projectId);
@@ -315,9 +313,7 @@ export const make = Effect.gen(function* () {
         (candidate) => candidate.stave?.spaceId === member.id && candidate.stave.state === "live",
       );
       if (active === undefined) continue;
-      const checked = yield* validateParticipant(active.id).pipe(
-        Effect.match({ onFailure: () => false, onSuccess: () => true }),
-      );
+      const checked = yield* Effect.isSuccess(validateParticipant(active.id));
       if (!checked) return false;
     }
     return true;

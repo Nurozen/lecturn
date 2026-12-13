@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off globalFetchInEffect:off - A real loopback HTTP server stands in for the app's live endpoint.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off globalFetchInEffect:off - A real loopback HTTP server stands in for the app's live endpoint.
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 

@@ -20,6 +20,7 @@ import {
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, Share, View } from "react-native";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { threadDecisionEnvironment as decisions } from "../../state/thread-decisions";
@@ -159,237 +160,239 @@ function DecisionsScreen(params: DecisionsRouteParams) {
     });
   };
   return (
-    <View className="flex-1 bg-screen">
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{ padding: 16, gap: 14 }}
-      >
-        <Text className="text-2xl font-lecturn-bold text-foreground">Decisions</Text>
-        {!supported ? (
-          <Text className="text-muted-foreground">
-            This environment does not support Decisions yet.
-          </Text>
-        ) : (
-          <>
+    <NativeHeaderPage title="Decisions">
+      <View className="flex-1 bg-screen">
+        <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ padding: 16, gap: 14 }}
+        >
+          <Text className="text-2xl font-lecturn-bold text-foreground">Decisions</Text>
+          {!supported ? (
             <Text className="text-muted-foreground">
-              {status.data ? decisionStatusLabel(status.data.processing) : "Loading status"}. Saved
-              decisions remain available to read and share.
+              This environment does not support Decisions yet.
             </Text>
-            {contextualSupported ? (
-              <View className="flex-row flex-wrap gap-2">
-                {(["all", "user-directed", "user-accepted", "agent-chosen"] as const).map(
-                  (value) => (
-                    <Pressable
-                      key={value}
-                      accessibilityRole="radio"
-                      accessibilityState={{ checked: attribution === value }}
-                      accessibilityLabel={value.replaceAll("-", " ")}
-                      className={
-                        attribution === value
-                          ? "min-h-11 justify-center rounded-full bg-primary px-3"
-                          : "min-h-11 justify-center rounded-full border border-border px-3"
-                      }
-                      onPress={() => {
-                        setAttribution(value);
-                        setCursor(undefined);
-                      }}
-                    >
-                      <Text
+          ) : (
+            <>
+              <Text className="text-muted-foreground">
+                {status.data ? decisionStatusLabel(status.data.processing) : "Loading status"}.
+                Saved decisions remain available to read and share.
+              </Text>
+              {contextualSupported ? (
+                <View className="flex-row flex-wrap gap-2">
+                  {(["all", "user-directed", "user-accepted", "agent-chosen"] as const).map(
+                    (value) => (
+                      <Pressable
+                        key={value}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: attribution === value }}
+                        accessibilityLabel={value.replaceAll("-", " ")}
                         className={
-                          attribution === value ? "text-primary-foreground" : "text-foreground"
+                          attribution === value
+                            ? "min-h-11 justify-center rounded-full bg-primary px-3"
+                            : "min-h-11 justify-center rounded-full border border-border px-3"
                         }
+                        onPress={() => {
+                          setAttribution(value);
+                          setCursor(undefined);
+                        }}
                       >
-                        {value.replaceAll("-", " ")}
-                      </Text>
-                    </Pressable>
-                  ),
-                )}
-              </View>
-            ) : null}
-            <TextInput
-              accessibilityLabel="Search decisions"
-              placeholder="Search decisions"
-              maxLength={500}
-              value={search}
-              onChangeText={(value) => {
-                setSearch(value);
-                setCursor(undefined);
-              }}
-              className="min-h-11 rounded-lg border border-border p-3 text-foreground"
-            />
-            <View className="flex-row flex-wrap gap-2">
-              <Button
-                label={showAll ? "Show current decisions" : "Include dismissed and superseded"}
-                onPress={() => {
-                  setShowAll(!showAll);
+                        <Text
+                          className={
+                            attribution === value ? "text-primary-foreground" : "text-foreground"
+                          }
+                        >
+                          {value.replaceAll("-", " ")}
+                        </Text>
+                      </Pressable>
+                    ),
+                  )}
+                </View>
+              ) : null}
+              <TextInput
+                accessibilityLabel="Search decisions"
+                placeholder="Search decisions"
+                maxLength={500}
+                value={search}
+                onChangeText={(value) => {
+                  setSearch(value);
                   setCursor(undefined);
                 }}
+                className="min-h-11 rounded-lg border border-border p-3 text-foreground"
               />
-              <Button
-                label="Refresh"
-                onPress={() => {
-                  list.refresh();
-                  status.refresh();
-                }}
-              />
-              <Button
-                label="Share Markdown"
-                disabled={busy || !list.data}
-                onPress={() => void exportAll("markdown")}
-              />
-              <Button
-                label="Share JSON"
-                disabled={busy || !list.data}
-                onPress={() => void exportAll("json")}
-              />
-              {threadId ? (
+              <View className="flex-row flex-wrap gap-2">
                 <Button
-                  label="All project decisions"
-                  onPress={() => navigation.navigate("Decisions", { environmentId, projectId })}
+                  label={showAll ? "Show current decisions" : "Include dismissed and superseded"}
+                  onPress={() => {
+                    setShowAll(!showAll);
+                    setCursor(undefined);
+                  }}
                 />
-              ) : null}
-            </View>
-            {list.error ? (
-              <Text accessibilityRole="alert" className="text-destructive">
-                {list.error}
-              </Text>
-            ) : null}
-            {list.isPending ? (
-              <Text className="text-muted-foreground">Loading decisions…</Text>
-            ) : null}
-            {!list.isPending && list.data?.decisions.length === 0 ? (
-              <Text className="text-muted-foreground">
-                No matching decisions. Configure tracking and history scans in Lecturn on your
-                computer.
-              </Text>
-            ) : null}
-            {list.data?.decisions.map((note) => (
-              <View key={note.id} className="gap-3 rounded-xl border border-border p-4">
-                <Text className="text-xl font-lecturn-bold text-foreground" selectable>
-                  {note.title}
-                </Text>
-                <Text className="text-muted-foreground">
-                  {note.reviewState} · {note.lifecycle}
-                  {note.userEdited ? " · edited" : ""}
-                </Text>
-                <View className="self-start rounded-full border border-border px-3 py-1">
-                  <Text
-                    accessibilityLabel={`Decision attribution: ${note.attribution.replaceAll("-", " ")}`}
-                    className="text-foreground"
-                  >
-                    {note.attribution.replaceAll("-", " ")}
-                  </Text>
-                </View>
-                <Text className="text-foreground" selectable>
-                  {note.body}
-                </Text>
-                {note.rationale ? (
-                  <Text className="text-muted-foreground" selectable>
-                    {note.rationale}
-                  </Text>
-                ) : null}
-                {note.comment ? (
-                  <Text className="text-foreground" selectable>
-                    Comment: {note.comment}
-                  </Text>
-                ) : null}
-                <Text className="text-muted-foreground">
-                  {note.threadTitle ?? "Deleted thread"} ·{" "}
-                  {new Date(note.occurredAt).toLocaleString()}
-                </Text>
-                {note.evidence.map((evidence) => (
-                  <Pressable
-                    key={evidence.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`View source: ${evidence.quote}`}
-                    onPress={() => setSource({ note, evidence })}
-                    className="min-h-11 border-l-2 border-primary pl-3 py-2"
-                  >
-                    <Text className="text-foreground" selectable>
-                      {evidence.quote}
-                    </Text>
-                    <Text className="text-muted-foreground">
-                      View source · {evidence.availability}
-                    </Text>
-                  </Pressable>
-                ))}
-                <View className="flex-row flex-wrap gap-2">
+                <Button
+                  label="Refresh"
+                  onPress={() => {
+                    list.refresh();
+                    status.refresh();
+                  }}
+                />
+                <Button
+                  label="Share Markdown"
+                  disabled={busy || !list.data}
+                  onPress={() => void exportAll("markdown")}
+                />
+                <Button
+                  label="Share JSON"
+                  disabled={busy || !list.data}
+                  onPress={() => void exportAll("json")}
+                />
+                {threadId ? (
                   <Button
-                    label="Copy decision"
-                    onPress={() =>
-                      void tryCopyTextWithHaptic(decisionToMarkdown(note, environmentId))
-                    }
+                    label="All project decisions"
+                    onPress={() => navigation.navigate("Decisions", { environmentId, projectId })}
                   />
-                  {canOperate ? (
-                    <>
-                      <Button
-                        label={note.reviewState === "confirmed" ? "Unconfirm" : "Confirm"}
-                        disabled={busy}
-                        onPress={() =>
-                          void review(
-                            note,
-                            note.reviewState === "confirmed" ? "unreviewed" : "confirmed",
-                          )
-                        }
-                      />
-                      <Button
-                        label={note.reviewState === "dismissed" ? "Restore" : "Dismiss"}
-                        disabled={busy}
-                        onPress={() =>
-                          void review(
-                            note,
-                            note.reviewState === "dismissed" ? "unreviewed" : "dismissed",
-                          )
-                        }
-                      />
-                    </>
-                  ) : null}
-                </View>
-                {contextualSupported ? (
-                  <DecisionGroupPanel
-                    environmentId={environmentId}
-                    note={note}
-                    canOperate={canOperate}
-                    onChanged={list.refresh}
-                  />
-                ) : null}
-                {contextualSupported ? (
-                  <DecisionRelationSuggestions
-                    environmentId={environmentId}
-                    note={note}
-                    canOperate={canOperate}
-                    onChanged={list.refresh}
-                  />
-                ) : null}
-                {note.relationships.length ? (
-                  <Text className="text-muted-foreground">
-                    {note.relationships
-                      .map((relation) => `Replacement ${relation.state}`)
-                      .join(" · ")}
-                    . Review replacements on your computer.
-                  </Text>
                 ) : null}
               </View>
-            ))}
-            <View className="flex-row gap-2">
-              {cursor ? <Button label="First page" onPress={() => setCursor(undefined)} /> : null}
-              {list.data?.nextCursor ? (
-                <Button label="Next page" onPress={() => setCursor(list.data!.nextCursor!)} />
+              {list.error ? (
+                <Text accessibilityRole="alert" className="text-destructive">
+                  {list.error}
+                </Text>
               ) : null}
-            </View>
-          </>
-        )}
-      </ScrollView>
-      {source ? (
-        <DecisionSourceModal
-          environmentId={environmentId}
-          projectId={projectId}
-          note={source.note}
-          evidence={source.evidence}
-          onClose={() => setSource(null)}
-        />
-      ) : null}
-    </View>
+              {list.isPending ? (
+                <Text className="text-muted-foreground">Loading decisions…</Text>
+              ) : null}
+              {!list.isPending && list.data?.decisions.length === 0 ? (
+                <Text className="text-muted-foreground">
+                  No matching decisions. Configure tracking and history scans in Lecturn on your
+                  computer.
+                </Text>
+              ) : null}
+              {list.data?.decisions.map((note) => (
+                <View key={note.id} className="gap-3 rounded-xl border border-border p-4">
+                  <Text className="text-xl font-lecturn-bold text-foreground" selectable>
+                    {note.title}
+                  </Text>
+                  <Text className="text-muted-foreground">
+                    {note.reviewState} · {note.lifecycle}
+                    {note.userEdited ? " · edited" : ""}
+                  </Text>
+                  <View className="self-start rounded-full border border-border px-3 py-1">
+                    <Text
+                      accessibilityLabel={`Decision attribution: ${note.attribution.replaceAll("-", " ")}`}
+                      className="text-foreground"
+                    >
+                      {note.attribution.replaceAll("-", " ")}
+                    </Text>
+                  </View>
+                  <Text className="text-foreground" selectable>
+                    {note.body}
+                  </Text>
+                  {note.rationale ? (
+                    <Text className="text-muted-foreground" selectable>
+                      {note.rationale}
+                    </Text>
+                  ) : null}
+                  {note.comment ? (
+                    <Text className="text-foreground" selectable>
+                      Comment: {note.comment}
+                    </Text>
+                  ) : null}
+                  <Text className="text-muted-foreground">
+                    {note.threadTitle ?? "Deleted thread"} ·{" "}
+                    {new Date(note.occurredAt).toLocaleString()}
+                  </Text>
+                  {note.evidence.map((evidence) => (
+                    <Pressable
+                      key={evidence.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={`View source: ${evidence.quote}`}
+                      onPress={() => setSource({ note, evidence })}
+                      className="min-h-11 border-l-2 border-primary pl-3 py-2"
+                    >
+                      <Text className="text-foreground" selectable>
+                        {evidence.quote}
+                      </Text>
+                      <Text className="text-muted-foreground">
+                        View source · {evidence.availability}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  <View className="flex-row flex-wrap gap-2">
+                    <Button
+                      label="Copy decision"
+                      onPress={() =>
+                        void tryCopyTextWithHaptic(decisionToMarkdown(note, environmentId))
+                      }
+                    />
+                    {canOperate ? (
+                      <>
+                        <Button
+                          label={note.reviewState === "confirmed" ? "Unconfirm" : "Confirm"}
+                          disabled={busy}
+                          onPress={() =>
+                            void review(
+                              note,
+                              note.reviewState === "confirmed" ? "unreviewed" : "confirmed",
+                            )
+                          }
+                        />
+                        <Button
+                          label={note.reviewState === "dismissed" ? "Restore" : "Dismiss"}
+                          disabled={busy}
+                          onPress={() =>
+                            void review(
+                              note,
+                              note.reviewState === "dismissed" ? "unreviewed" : "dismissed",
+                            )
+                          }
+                        />
+                      </>
+                    ) : null}
+                  </View>
+                  {contextualSupported ? (
+                    <DecisionGroupPanel
+                      environmentId={environmentId}
+                      note={note}
+                      canOperate={canOperate}
+                      onChanged={list.refresh}
+                    />
+                  ) : null}
+                  {contextualSupported ? (
+                    <DecisionRelationSuggestions
+                      environmentId={environmentId}
+                      note={note}
+                      canOperate={canOperate}
+                      onChanged={list.refresh}
+                    />
+                  ) : null}
+                  {note.relationships.length ? (
+                    <Text className="text-muted-foreground">
+                      {note.relationships
+                        .map((relation) => `Replacement ${relation.state}`)
+                        .join(" · ")}
+                      . Review replacements on your computer.
+                    </Text>
+                  ) : null}
+                </View>
+              ))}
+              <View className="flex-row gap-2">
+                {cursor ? <Button label="First page" onPress={() => setCursor(undefined)} /> : null}
+                {list.data?.nextCursor ? (
+                  <Button label="Next page" onPress={() => setCursor(list.data!.nextCursor!)} />
+                ) : null}
+              </View>
+            </>
+          )}
+        </ScrollView>
+        {source ? (
+          <DecisionSourceModal
+            environmentId={environmentId}
+            projectId={projectId}
+            note={source.note}
+            evidence={source.evidence}
+            onClose={() => setSource(null)}
+          />
+        ) : null}
+      </View>
+    </NativeHeaderPage>
   );
 }
 function DecisionSourceModal({

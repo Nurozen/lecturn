@@ -7,6 +7,7 @@ import { View, type ScrollViewProps } from "react-native";
 import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { AppText } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useAppStatusesByEnvironment } from "../../state/apps";
 import { useAppProjects, useAppThreadShells } from "../../state/entities";
@@ -281,15 +282,17 @@ export function AppsTree(props: {
 }
 
 /** One app's workspaces and threads, the target of `lecturn://apps/<appId>`. */
-export function AppThreadsScreen(props: { readonly appId: AppId }) {
+export function AppThreadsScreen(props: { readonly appId: AppId; readonly onBack: () => void }) {
   const { environments } = useEnvironments();
   const statuses = useAppStatusesByEnvironment(environments);
   const title = appScreenTitle(statuses, props.appId) ?? "";
   return (
-    <View className="flex-1 bg-screen">
-      <NativeStackScreenOptions options={{ title }} />
-      <ArcaneBackdrop />
-      <AppsTree appId={props.appId} searchQuery="" contentBottomInset={24} />
-    </View>
+    <NativeHeaderPage title={title} onBack={props.onBack}>
+      <View className="flex-1 bg-screen">
+        <NativeStackScreenOptions options={{ title }} />
+        <ArcaneBackdrop />
+        <AppsTree appId={props.appId} searchQuery="" contentBottomInset={24} />
+      </View>
+    </NativeHeaderPage>
   );
 }

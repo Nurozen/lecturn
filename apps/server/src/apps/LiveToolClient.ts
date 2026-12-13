@@ -7,7 +7,7 @@
 // decoded with the MCP schemas. The fetch is injectable so tests can count
 // requests, and the default is global fetch because the app's endpoint is a
 // plain loopback URL that needs no platform HTTP client.
-// @effect-diagnostics preferSchemaOverJson:off globalFetchInEffect:off
+// @effect-diagnostics globalJsonInEffect:off globalFetchInEffect:off
 import { AppsError } from "@lecturn/contracts";
 import { discardResponseBody, responsePayloads } from "@lecturn/shared/mcpResponsePayloads";
 import * as Duration from "effect/Duration";

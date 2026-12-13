@@ -1,5 +1,6 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Tests sign bodies the way GitHub does.
 import * as NodeCrypto from "node:crypto";
+import * as PlatformCrypto from "@effect/platform-node/NodeCrypto";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -82,6 +83,7 @@ const withTriggers = <A, E, R>(
   }).pipe(
     Effect.provide(
       SquireTriggers.layer.pipe(
+        Layer.provide(PlatformCrypto.layer),
         Layer.provideMerge(SquirePolicyLock.layer),
         Layer.provideMerge(SquireRepository.layer),
         Layer.provideMerge(SqlitePersistence.layerMemory),
@@ -493,6 +495,34 @@ describe("SquireTriggers webhooks", () => {
         // No delivery header: the server makes an id, so each request is its own event.
         assert.equal(yield* receive(trigger.id, bearer(secret)), "queued");
         assert.lengthOf(yield* events, 3);
+      }),
+    ),
+  );
+
+  // The checks are Effects: a bare call is a truthy object, and every request would pass.
+  it.effect("runs the Bearer and signature checks: only the right secret or signature passes", () =>
+    withTriggers(
+      Effect.gen(function* () {
+        yield* seed();
+        const { trigger, secret } = yield* webhook();
+        const signed = body(JSON.stringify({ zen: "Approachable is better than simple." }));
+        const tampered = body(JSON.stringify({ zen: "Approachable is worse than simple." }));
+        const refused = [
+          bearer("not-the-secret"),
+          hubSignature("not-the-secret", signed),
+          hubSignature(secret, tampered),
+          { "X-Hub-Signature-256": "sha256=not-hex" },
+        ];
+        for (const headers of refused) {
+          assert.equal(yield* receive(trigger.id, headers, Effect.succeed(signed)), "unauthorized");
+        }
+        assert.lengthOf(yield* events, 0);
+        assert.equal(yield* receive(trigger.id, bearer(secret), Effect.succeed(signed)), "queued");
+        assert.equal(
+          yield* receive(trigger.id, hubSignature(secret, signed), Effect.succeed(signed)),
+          "queued",
+        );
+        assert.lengthOf(yield* events, 2);
       }),
     ),
   );

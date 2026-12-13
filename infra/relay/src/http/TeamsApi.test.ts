@@ -15,8 +15,7 @@ import { TeamBillingService } from "../teams/TeamBillingService.ts";
 import { teamsRoutes, TeamGatewaySync } from "./TeamsApi.ts";
 import { RelayConfiguration } from "../Config.ts";
 
-// @effect-diagnostics-next-line effectSucceedWithVoid:off - These optional results require undefined, not the wider void type.
-const succeedUndefined = Effect.succeed(undefined);
+const succeedUndefined = Effect.undefined;
 vi.mock("@clerk/backend", () => ({ createClerkClient: vi.fn(), verifyToken: vi.fn() }));
 const account: TeamAccount = {
   organization_id: "org_team",

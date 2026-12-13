@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Temp provider homes are built with the providers' own CLIs, synchronously, before any layer runs.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - Temp provider homes are built with the providers' own CLIs, synchronously, before any layer runs.
 /**
  * The temp provider home is a leak detector: its sentinel MCP servers and plugin append to `sentinel.log` when
  * started or listed, so a provider that loads one shows it even if it never reports the tools.

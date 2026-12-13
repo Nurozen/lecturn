@@ -18,6 +18,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { uuidv4 } from "../../lib/uuid";
 import { useEnvironmentQuery } from "../../state/query";
 import { squireEnvironment, useSquireSupported } from "../../state/squire";
@@ -32,6 +33,7 @@ import {
   squireRoomPinned,
   squireRoomScreenState,
   withSquireRoomSeen,
+  type SquireRoomScreenState,
 } from "./squireRooms.logic";
 import { squireRoomSeenAtom } from "./squireRoomSeen";
 
@@ -55,6 +57,14 @@ function SquireRoomScreen(props: {
   const supported = useSquireSupported(props.environmentId);
   const state = useAtomValue(squireEnvironment.state(props.environmentId));
   const screen = squireRoomScreenState(supported, state, props.roomId);
+  return (
+    <NativeHeaderPage title={screen.status === "ready" ? screen.row.topic : "Room"}>
+      {squireRoomScreenContent(screen, props.environmentId)}
+    </NativeHeaderPage>
+  );
+}
+
+function squireRoomScreenContent(screen: SquireRoomScreenState, environmentId: EnvironmentId) {
   switch (screen.status) {
     case "unsupported":
       return <Message title="No Squires here" detail="This environment doesn't run Squires." />;
@@ -71,7 +81,7 @@ function SquireRoomScreen(props: {
       return (
         <SquireMotionClock>
           <SquireRoomView
-            environmentId={props.environmentId}
+            environmentId={environmentId}
             row={screen.row}
             squires={screen.squires}
             lead={screen.lead}

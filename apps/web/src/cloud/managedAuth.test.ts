@@ -114,7 +114,7 @@ vi.mock("./publicConfig", () => ({
 }));
 
 // Authentication lifecycle tests have no local publishing host.
-vi.mock("./primaryCloudLinkState", async () => {
+vi.mock("./cloudLinkState", async () => {
   const { Atom } = await import("effect/reactivity");
   return { primaryCloudPublisherAtom: Atom.make(null) };
 });

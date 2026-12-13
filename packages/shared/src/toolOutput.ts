@@ -16,7 +16,12 @@ import {
 } from "./appToolPresentation.ts";
 import { lecturnMcpToolName } from "./lecturnMcpToolName.ts";
 import { resolveLecturnMcpToolId } from "./lecturnMcpToolPresentation.ts";
-import { MCP_APP_OUTPUT_KEY, readMcpAppReference, type McpAppReference } from "./mcpApp.ts";
+import {
+  claudeMcpToolName,
+  MCP_APP_OUTPUT_KEY,
+  readMcpAppReference,
+  type McpAppReference,
+} from "./mcpApp.ts";
 
 const MAX_PARSED_BYTES = 16_384;
 const MAX_METADATA_BYTES = 8_192;
@@ -231,15 +236,16 @@ export function htmlRenderFromToolItem(item: {
 export const LECTURN_MCP_APP_SERVER = "lecturn";
 
 /**
- * Whether a recorded tool name is the call of `server`'s `tool`. Lecturn's own
- * server is recorded under a different name by each adapter, so its tools are
- * matched through the normalized name rather than Codex's `server.tool` form.
+ * Whether a recorded tool name is the call of `server`'s `tool`: Codex's `server.tool`,
+ * Claude's `mcp__server__tool`, or, for Lecturn's own server (recorded under a
+ * different name by each adapter), the normalized name.
  */
 function recordsMcpAppTool(
   toolName: string | null | undefined,
   app: Pick<McpAppReference, "server" | "tool">,
 ): boolean {
   if (toolName === `${app.server}.${app.tool}`) return true;
+  if (toolName === claudeMcpToolName(app.server, app.tool)) return true;
   return app.server === LECTURN_MCP_APP_SERVER && lecturnMcpToolName(toolName) === app.tool;
 }
 
@@ -324,6 +330,16 @@ export function toolOutputImageBlocks(value: unknown): ReadonlyArray<unknown> {
 /** Order defines the shared tool-output-image asset index. */
 export function toolOutputImages(value: unknown): ReadonlyArray<ToolOutputImage> {
   return toolOutputImageBlocks(value).flatMap((block) => readToolOutputImage(block) ?? []);
+}
+
+export function mcpToolResultOutput(result: {
+  readonly content?: unknown;
+  readonly structuredContent?: unknown;
+}): unknown {
+  if (result.structuredContent != null && toolOutputImages(result.content).length > 0) {
+    return { content: result.content, structuredContent: result.structuredContent };
+  }
+  return result.structuredContent ?? result.content;
 }
 
 export function omitToolOutputImageData(value: unknown): unknown {

@@ -1,6 +1,7 @@
 import { EnvironmentRelinks } from "./EnvironmentRelinks.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync or sign.
 import * as NodeCrypto from "node:crypto";
+import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
 import type {
   RelayEnvironmentLinkProofPayload,
   RelayEnvironmentLinkRequest,
@@ -16,6 +17,7 @@ import * as Schema from "effect/Schema";
 
 import { TeamRuntime } from "../teams/TeamRuntime.ts";
 
+import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
 import * as EnvironmentCredentials from "./EnvironmentCredentials.ts";
@@ -25,8 +27,7 @@ import * as RelayConfiguration from "../Config.ts";
 import * as EnvironmentLinker from "./EnvironmentLinker.ts";
 import * as ManagedEndpointProvider from "./ManagedEndpointProvider.ts";
 
-// @effect-diagnostics-next-line effectSucceedWithVoid:off - These optional results require undefined, not the wider void type.
-const succeedUndefined = Effect.succeed(undefined);
+const succeedUndefined = Effect.undefined;
 
 const relayKeyPair = NodeCrypto.generateKeyPairSync("ed25519", {
   privateKeyEncoding: { format: "pem", type: "pkcs8" },
@@ -128,7 +129,7 @@ function layerTest(input?: {
   readonly deprovision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["deprovision"];
 }) {
   return EnvironmentLinker.layer.pipe(
-    Layer.provideMerge(RelayTokens.layer),
+    Layer.provideMerge(RelayTokens.layer.pipe(Layer.provide(CloudMintSigner.layer))),
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(EnvironmentRelinks, {
@@ -177,6 +178,7 @@ function layerTest(input?: {
         }),
       ),
     ),
+    Layer.provideMerge(EffectNodeCrypto.layerSignature),
   );
 }
 

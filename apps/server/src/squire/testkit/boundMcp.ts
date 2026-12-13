@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off globalFetch:off - a raw JSON-RPC client exercises the gate's parsing.
+// @effect-diagnostics globalJsonInEffect:off globalFetch:off - a raw JSON-RPC client exercises the gate's parsing.
 /**
  * Services behind the tools are stubs: the gate refuses before dispatch, so they only run for calls it lets through.
  * Only the calling-thread lookup and `html_render`'s file store are real enough to succeed.
@@ -57,6 +57,8 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as SourceControlRepositoryService from "../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../../vcs/VcsStatusBroadcaster.ts";
+import * as AssetSigner from "../../assets/AssetSigner.ts";
+import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as SquireSwitch from "../SquireSwitch.ts";
 import * as SquireTools from "../SquireTools.ts";
 
@@ -92,6 +94,10 @@ const layerStubServices = Layer.mergeAll(
   Layer.mock(RemoteDelegation.RemoteDelegation)({}),
   // No installed browser, so `html_render` publishes without launching one.
   Layer.mock(PreviewBrowser.PreviewBrowser)({ installed: Effect.succeedNone }),
+  // A fixed key: tests check that asset links resolve, not which key signed them.
+  Layer.effect(AssetSigner.AssetSigner, PayloadSigner.fromSecret(new Uint8Array(32))).pipe(
+    Layer.provide(NodeCrypto.layer),
+  ),
 );
 
 const layerConfig = (squireEnabled: boolean) =>

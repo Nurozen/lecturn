@@ -838,7 +838,7 @@ const make = Effect.gen(function* () {
     Option.isSome(rules) &&
     (row.status === "open" || (row.status === "outdated" && row.resolution === "expired"))
       ? rules.value.offerFor(row)
-      : Effect.succeed(Option.none<typeof SquireRuleOffer.Type>());
+      : Effect.succeed(Option.none<SquireRuleOffer>());
 
   const itemsList: SquireReadModel["Service"]["itemsList"] = Effect.fn("SquireReadModel.itemsList")(
     function* (input) {

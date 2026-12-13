@@ -88,7 +88,7 @@ function ConfiguredConnectOnboardingDialog() {
     preferredAccountId: openForAccount,
     open: openForAccount !== null,
   });
-  const controller = useCloudLinkController({
+  const controller = useCloudLinkController(primaryEnvironmentId, {
     accountId: account.accountId,
     onSelectAccount: account.select,
   });

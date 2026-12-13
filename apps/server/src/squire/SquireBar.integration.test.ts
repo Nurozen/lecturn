@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - The threshold summary goes to the repo-root artifacts folder.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - The threshold summary goes to the repo-root artifacts folder.
 /**
  * The live bar on a real Claude or Codex Squire. Spends provider tokens, so it runs only with
  * SQUIRE_BAR_PROVIDER=claudeAgent|codex (also SQUIRE_BAR_RUNS, SQUIRE_BAR_SCENARIOS, SQUIRE_BAR_MODEL).

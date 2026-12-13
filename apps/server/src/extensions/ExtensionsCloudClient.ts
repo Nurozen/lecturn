@@ -20,6 +20,7 @@ import {
 } from "@lecturn/contracts";
 import { Context, Data, type Duration, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as Signature from "effect/crypto/Signature";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { RELAY_URL_SECRET, RELAY_ENVIRONMENT_CREDENTIAL_SECRET } from "../cloud/config.ts";
@@ -97,6 +98,7 @@ const decodeDecisionStatus = Schema.decodeUnknownEffect(
 
 export const make = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore;
+  const signature = yield* Signature.Signature;
   const environment = yield* ServerEnvironmentIdentity;
   const http = yield* HttpClient.HttpClient;
   const environmentId = yield* environment.getEnvironmentId;
@@ -283,6 +285,7 @@ export const make = Effect.gen(function* () {
       const feature = input.featureId;
       if (input.operation === "create") {
         const pair = yield* getOrCreateEnvironmentKeyPairFromSecretStore(secrets).pipe(
+          Effect.provideService(Signature.Signature, signature),
           Effect.mapError(unavailable),
         );
         const challenge = yield* request("funding/challenge", {

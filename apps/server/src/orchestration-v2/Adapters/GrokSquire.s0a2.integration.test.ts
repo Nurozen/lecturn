@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Live harness: local HTTP fakes and evidence files.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - Live harness: local HTTP fakes and evidence files.
 /**
  * S0a2 for Grok: a Squire home and probe on the real `grok agent stdio`. Spends tokens, so it runs
  * only with SQUIRE_S0A2_PROVIDER=grok and a signed-in `grok`. A temp HOME holds the login plus user

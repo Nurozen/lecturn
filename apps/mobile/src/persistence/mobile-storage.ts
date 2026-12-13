@@ -11,6 +11,7 @@ import * as MobileSecureStorage from "./mobile-secure-storage";
 const AGENT_AWARENESS_DEVICE_ID_KEY = "lecturn.agent-awareness.device-id";
 const AGENT_AWARENESS_REGISTRATION_KEY = "lecturn.agent-awareness.registration";
 const RECENT_THREAD_SHORTCUTS_KEY = "lecturn.recent-thread-shortcuts";
+const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 export class MobileStorageDecodeError extends Schema.TaggedError<MobileStorageDecodeError>()(
   "MobileStorageDecodeError",
@@ -134,7 +135,7 @@ export class MobileStorage extends Context.Service<
       MobileSecureStorage.MobileSecureStorageError | MobileStorageEncodeError
     >;
   }
->()("@lecturn/mobile/persistence/MobileStorage") {}
+>()("@lecturn/mobile/persistence/mobile-storage/MobileStorage") {}
 
 export const make = Effect.fn("MobileStorage.make")(function* () {
   const secureStorage = yield* MobileSecureStorage.MobileSecureStorage;
@@ -159,10 +160,9 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
   });
 
   const writeJson = Effect.fn("MobileStorage.writeJson")(function* (key: string, value: unknown) {
-    const encoded = yield* Effect.try({
-      try: () => JSON.stringify(value),
-      catch: (cause) => new MobileStorageEncodeError({ key, cause }),
-    });
+    const encoded = yield* encodeJson(value).pipe(
+      Effect.mapError((cause) => new MobileStorageEncodeError({ key, cause })),
+    );
     yield* secureStorage.setItem(key, encoded);
   });
 
@@ -185,36 +185,34 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
   const loadRegistrationDocument = readJson<unknown>(AGENT_AWARENESS_REGISTRATION_KEY).pipe(
     Effect.map(decodeAgentAwarenessRegistrationDocument),
   );
-  const loadAgentAwarenessRegistrationRecord = (accountId?: string) =>
-    loadRegistrationDocument.pipe(
-      Effect.map((document) =>
-        accountId === undefined
-          ? (Object.values(document.records)[0] ?? null)
-          : (document.records[accountId] ?? null),
+  const loadAgentAwarenessRegistrationRecord = Effect.fn(
+    "MobileStorage.loadAgentAwarenessRegistrationRecord",
+  )(function* (accountId?: string) {
+    const document = yield* loadRegistrationDocument;
+    return accountId === undefined
+      ? (Object.values(document.records)[0] ?? null)
+      : (document.records[accountId] ?? null);
+  });
+  const saveAgentAwarenessRegistrationRecord = Effect.fn(
+    "MobileStorage.saveAgentAwarenessRegistrationRecord",
+  )(function* (record: AgentAwarenessRegistrationRecord) {
+    const document = yield* loadRegistrationDocument;
+    yield* writeJson(AGENT_AWARENESS_REGISTRATION_KEY, {
+      version: 2,
+      records: { ...document.records, [record.identity]: record },
+    });
+  }, registrationLock.withPermits(1));
+  const clearAgentAwarenessRegistrationRecord = Effect.fn(
+    "MobileStorage.clearAgentAwarenessRegistrationRecord",
+  )(function* (accountId?: string) {
+    const document = yield* loadRegistrationDocument;
+    const records = Object.fromEntries(
+      Object.entries(document.records).filter(
+        ([id]) => accountId !== undefined && id !== accountId,
       ),
     );
-  const saveAgentAwarenessRegistrationRecord = (record: AgentAwarenessRegistrationRecord) =>
-    registrationLock.withPermits(1)(
-      Effect.gen(function* () {
-        const document = yield* loadRegistrationDocument;
-        yield* writeJson(AGENT_AWARENESS_REGISTRATION_KEY, {
-          version: 2,
-          records: { ...document.records, [record.identity]: record },
-        });
-      }),
-    );
-  const clearAgentAwarenessRegistrationRecord = (accountId?: string) =>
-    registrationLock.withPermits(1)(
-      Effect.gen(function* () {
-        const document = yield* loadRegistrationDocument;
-        const records = Object.fromEntries(
-          Object.entries(document.records).filter(
-            ([id]) => accountId !== undefined && id !== accountId,
-          ),
-        );
-        yield* writeJson(AGENT_AWARENESS_REGISTRATION_KEY, { version: 2, records });
-      }),
-    );
+    yield* writeJson(AGENT_AWARENESS_REGISTRATION_KEY, { version: 2, records });
+  }, registrationLock.withPermits(1));
 
   const loadRecentThreadShortcuts = readJson<{
     readonly threads?: ReadonlyArray<RecentThreadShortcut>;
@@ -241,7 +239,9 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
     saveAgentAwarenessRegistrationRecord,
     clearAgentAwarenessRegistrationRecord,
     loadRecentThreadShortcuts,
-    saveRecentThreadShortcuts: (threads) => writeJson(RECENT_THREAD_SHORTCUTS_KEY, { threads }),
+    saveRecentThreadShortcuts: Effect.fn("MobileStorage.saveRecentThreadShortcuts")((threads) =>
+      writeJson(RECENT_THREAD_SHORTCUTS_KEY, { threads }),
+    ),
   });
 });
 

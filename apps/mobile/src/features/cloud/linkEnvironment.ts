@@ -2,6 +2,7 @@ import { selectedTeam, createTeamsClient } from "@lecturn/client-runtime/relay";
 import { decodeRelayJwt } from "@lecturn/shared/relayJwt";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpClient } from "effect/http";
 import {
@@ -196,7 +197,7 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
   const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
     Effect.mapError(cloudEnvironmentLinkError("Could not load the mobile device id.")),
   );
-  const funding = teamLinkFunding(clerkToken);
+  const funding: { organizationId?: string } = yield* teamLinkFunding(clerkToken);
   let notificationsEnabled = true;
   if (funding.organizationId) {
     const teams = yield* Effect.tryPromise({
@@ -285,12 +286,10 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
     );
 });
 
-function teamLinkFunding(token: string): { organizationId?: string } {
-  try {
-    const userId = decodeRelayJwt(token).sub;
-    const organizationId = typeof userId === "string" ? selectedTeam(userId) : null;
-    return organizationId ? { organizationId } : {};
-  } catch {
-    return {};
-  }
-}
+// An undecodable token funds the link personally, as before.
+const teamLinkFunding = Effect.fn("linkEnvironment.teamLinkFunding")(function* (token: string) {
+  const claims = yield* decodeRelayJwt(token).pipe(Effect.option);
+  const userId = Option.isSome(claims) ? claims.value.sub : undefined;
+  const organizationId = typeof userId === "string" ? selectedTeam(userId) : null;
+  return organizationId ? { organizationId } : {};
+});

@@ -36,6 +36,7 @@ import * as Cause from "effect/Cause";
 import { useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { uuidv4 } from "../../lib/uuid";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
@@ -188,14 +189,16 @@ export function PullRequestWatchRouteScreen({
     </View>
   );
   return (
-    <PullRequestWatchAccountGuard
-      environmentId={route.params.environmentId}
-      accountId={route.params.accountId}
-    >
-      <AccountTintScope environmentId={EnvironmentId.make(route.params.environmentId)}>
-        {content}
-      </AccountTintScope>
-    </PullRequestWatchAccountGuard>
+    <NativeHeaderPage title="Pull request watch">
+      <PullRequestWatchAccountGuard
+        environmentId={route.params.environmentId}
+        accountId={route.params.accountId}
+      >
+        <AccountTintScope environmentId={EnvironmentId.make(route.params.environmentId)}>
+          {content}
+        </AccountTintScope>
+      </PullRequestWatchAccountGuard>
+    </NativeHeaderPage>
   );
 }
 

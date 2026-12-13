@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - A real loopback HTTP server stands in for the app's live endpoint.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - A real loopback HTTP server stands in for the app's live endpoint.
 /**
  * One app tool call through the whole stack a provider reaches: a real MCP SDK client on `/mcp`,
  * the interceptor, the toolkit with its real gate, approval and card envelope, then the real

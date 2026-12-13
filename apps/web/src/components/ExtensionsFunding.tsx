@@ -61,9 +61,9 @@ export function ExtensionsFunding(props: ExtensionsFundingProps) {
   );
 }
 function ConfiguredExtensionsFunding(props: ExtensionsFundingProps) {
-  const controller = useCloudLinkController();
-  const { user } = useUser();
   const primaryId = usePrimaryEnvironmentId();
+  const controller = useCloudLinkController(primaryId);
+  const { user } = useUser();
   const remoteLink = useAtomCommand(linkRemoteDecisionEnvironment, { reportFailure: false });
   const configs = useServerConfigs();
   return (

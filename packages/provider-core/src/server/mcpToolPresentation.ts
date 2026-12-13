@@ -1,6 +1,7 @@
 import type { ToolActivityIcon, ToolActivitySource } from "@lecturn/contracts";
 import { lecturnResultMeta, resolveAppToolPresentation } from "@lecturn/shared/appToolPresentation";
 import { resolveLecturnMcpToolDefinition } from "@lecturn/shared/lecturnMcpToolPresentation";
+import { mcpToolResultOutput as sharedMcpToolResultOutput } from "@lecturn/shared/toolOutput";
 
 export function normalizeMcpText(value: unknown, maxLength = 160): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -21,17 +22,17 @@ export function normalizeMcpHttpUrl(value: unknown): string | undefined {
 }
 
 /**
- * What a tool item keeps of an MCP `CallToolResult`: its structured content,
- * else its content blocks. A result with `lecturn/*` `_meta` (an app row's
+ * What a tool item keeps of an MCP `CallToolResult`: shared's output (images stay
+ * beside structured content). A result with `lecturn/*` `_meta` (an app row's
  * summary) keeps its MCP shape with only those keys, so the row can read them.
  */
 export function mcpToolResultOutput(result: unknown): unknown {
   if (typeof result !== "object" || result === null || Array.isArray(result)) return undefined;
   const record = result as Readonly<Record<string, unknown>>;
+  const meta = lecturnResultMeta(record._meta);
+  if (meta === undefined) return sharedMcpToolResultOutput(record);
   const structured = record.structuredContent ?? undefined;
   const content = record.content ?? undefined;
-  const meta = lecturnResultMeta(record._meta);
-  if (meta === undefined) return structured ?? content;
   return {
     ...(content === undefined ? {} : { content }),
     ...(structured === undefined ? {} : { structuredContent: structured }),

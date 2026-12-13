@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off
+// @effect-diagnostics globalJsonInEffect:off
 /**
  * The scripted test provider's step grammar. A turn's script comes from the
  * per-thread `ScriptedScriptSource` when one is provided and has a script for

@@ -50,7 +50,7 @@ const TARGETS = [
 function accountToken(accountId: string): string {
   const encode = (value: unknown) =>
     btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
-  return `${encode({ alg: "none" })}.${encode({ sub: accountId })}.signature`;
+  return `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ sub: accountId })}.${encode("signature")}`;
 }
 
 const makeHarness = Effect.fn("TestDiscoveryRegistry.makeHarness")(function* () {

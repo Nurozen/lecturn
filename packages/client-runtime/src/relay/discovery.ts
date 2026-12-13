@@ -133,15 +133,13 @@ function validateStatus(
   return Effect.succeed(status);
 }
 
-function relayAccountId(clerkToken: string): Option.Option<string> {
-  try {
-    return Option.fromNullishOr(decodeRelayJwt(clerkToken).sub).pipe(
-      Option.filter((subject) => subject.length > 0),
-    );
-  } catch {
-    return Option.none();
-  }
-}
+const relayAccountId = Effect.fn("clientRuntime.discovery.relayAccountId")(function* (
+  clerkToken: string,
+) {
+  const claims = yield* decodeRelayJwt(clerkToken).pipe(Effect.option);
+  const sub = Option.isSome(claims) ? claims.value.sub : undefined;
+  return typeof sub === "string" && sub.length > 0 ? Option.some(sub) : Option.none<string>();
+});
 
 /** @public */
 export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
@@ -333,7 +331,7 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
       const clerkToken = tokenResult.success;
       // A token for someone else would list that account's environments under
       // this one, so it is not used.
-      const tokenAccountId = relayAccountId(clerkToken);
+      const tokenAccountId = yield* relayAccountId(clerkToken);
       if (Option.isSome(tokenAccountId) && tokenAccountId.value !== accountId) {
         return yield* new ConnectionBlockedError({
           reason: "authentication",

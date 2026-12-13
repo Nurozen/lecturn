@@ -2,11 +2,12 @@ import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePrefere
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
+import type { ReactNode } from "react";
 import { View } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
-import { EmptyState } from "../../components/ui/EmptyState";
+import { AppBar } from "../../components/ui/AppBar";
+import { WorkspaceEmptyDetail } from "../layout/WorkspaceEmptyDetail";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { HomeRouteScreen } from "../home/HomeRouteScreen";
@@ -15,15 +16,23 @@ import { AppsScreen } from "../apps/AppsScreen";
 import { AppsToolbar } from "../apps/AppsToolbar.android";
 import { PullRequestToolbar } from "../pull-requests/PullRequestToolbar.android";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import { WorkspaceSettledContentWidthContext } from "../layout/workspace-content-width";
 import { AndroidWorkspaceNavigation, FloatingWorkspaceTabs } from "./AndroidWorkspaceNavigation";
 import { FLOATING_TABS } from "./floating-workspace-tabs";
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
+import { WorkspaceAppBarScope } from "../../components/ui/WorkspaceAppBar.android";
+import { usePaneRole } from "../../components/ui/Pane";
+import { AndroidWorkspaceSidebar } from "./AndroidWorkspaceSidebar.android";
 import { WORKSPACE_TABS } from "./workspace-tabs-state";
 
 export function WorkspaceRootScreen() {
+  return usePaneRole() === "sidebar" ? <AndroidWorkspaceSidebar /> : <WorkspaceRoot />;
+}
+
+function WorkspaceRoot() {
   const floatingTabsEnabled = useAndroidFloatingTabs();
-  const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
+  const { layout, startNewTask, workspacePageWidth } = useAdaptiveWorkspaceLayout();
   const workspace = useWorkspaceTabs()!;
   const enabled = useEnabledNavigationTabs();
   const insets = useSafeAreaInsets();
@@ -65,59 +74,51 @@ export function WorkspaceRootScreen() {
               <WorkspaceNoTabs />
             )
           ) : (
-            <WorkspaceTabPanes
-              tabs={WORKSPACE_TABS}
-              selected={tab}
-              renderTab={(tab) =>
-                tab === "threads" ? (
-                  <HomeRouteScreen />
-                ) : tab === "apps" ? (
-                  layout.usesSplitView ? (
+            <WorkspaceAppBarScope enabled={!layout.usesSplitView}>
+              <WorkspaceTabPanes
+                tabs={WORKSPACE_TABS}
+                selected={tab}
+                renderTab={(tab) =>
+                  tab === "threads" ? (
+                    <HomeRouteScreen />
+                  ) : tab === "apps" ? (
+                    layout.usesSplitView ? (
+                      <>
+                        <NativeStackScreenOptions options={{ headerShown: false }} />
+                        <AppBar embedded title="Apps" />
+                        <WorkspaceEmptyDetail tab="apps" />
+                      </>
+                    ) : (
+                      <>
+                        <AppsToolbar />
+                        <ScreenContent>
+                          <AppsScreen />
+                        </ScreenContent>
+                      </>
+                    )
+                  ) : tab !== "pullRequests" ? (
+                    <WorkspacePageFrame width={workspacePageWidth ?? null}>
+                      <WorkspaceExtraTab tab={tab} />
+                    </WorkspacePageFrame>
+                  ) : layout.usesSplitView ? (
                     <>
                       <NativeStackScreenOptions options={{ headerShown: false }} />
-                      <AndroidScreenHeader title="Apps" />
-                      <View className="flex-1 items-center justify-center px-10">
-                        <EmptyState
-                          title="Select an app"
-                          detail="Choose an app from the sidebar to see its threads."
-                          variant="plain"
-                        />
-                      </View>
+                      <AppBar embedded title="Pull requests" />
+                      <WorkspaceEmptyDetail tab="pullRequests" />
                     </>
                   ) : (
-                    <>
-                      <AppsToolbar />
-                      <ScreenContent>
-                        <AppsScreen />
-                      </ScreenContent>
-                    </>
+                    <PullRequestsScreen
+                      renderFrame={(filters, list) => (
+                        <>
+                          <PullRequestToolbar filters={filters} />
+                          <ScreenContent>{list}</ScreenContent>
+                        </>
+                      )}
+                    />
                   )
-                ) : tab !== "pullRequests" ? (
-                  <WorkspaceExtraTab tab={tab} />
-                ) : layout.usesSplitView ? (
-                  <>
-                    <NativeStackScreenOptions options={{ headerShown: false }} />
-                    <AndroidScreenHeader title="Pull requests" />
-                    <View className="flex-1 items-center justify-center px-10">
-                      <EmptyState
-                        title="Select a pull request"
-                        detail="Choose a pull request from the sidebar to review it."
-                        variant="plain"
-                      />
-                    </View>
-                  </>
-                ) : (
-                  <PullRequestsScreen
-                    renderFrame={(filters, list) => (
-                      <>
-                        <PullRequestToolbar filters={filters} />
-                        <ScreenContent>{list}</ScreenContent>
-                      </>
-                    )}
-                  />
-                )
-              }
-            />
+                }
+              />
+            </WorkspaceAppBarScope>
           )}
         </SafeAreaInsetsContext>
         {layout.usesSplitView ? null : floatingTabsEnabled ? (
@@ -127,5 +128,19 @@ export function WorkspaceRootScreen() {
         )}
       </View>
     </WorkspaceTabsContext>
+  );
+}
+
+// Hidden, the page sits in the narrower pane beside the list; laying it out at the width it opens
+// at keeps measured bars and breakpoints from catching up a frame after it appears.
+function WorkspacePageFrame(props: {
+  readonly width: number | null;
+  readonly children: ReactNode;
+}) {
+  if (props.width === null) return props.children;
+  return (
+    <WorkspaceSettledContentWidthContext value={props.width}>
+      <View style={{ flex: 1, width: props.width }}>{props.children}</View>
+    </WorkspaceSettledContentWidthContext>
   );
 }

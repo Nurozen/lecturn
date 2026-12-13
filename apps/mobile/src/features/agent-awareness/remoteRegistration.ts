@@ -5,6 +5,7 @@ import {
 } from "./androidNotifications";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -77,6 +78,10 @@ export class AgentAwarenessOperationError extends Schema.TaggedError<AgentAwaren
     return `Agent awareness operation ${this.operation} failed.`;
   }
 }
+
+export type AgentAwarenessRegistrationError =
+  | AgentAwarenessOperationError
+  | ManagedRelay.ManagedRelayClientError;
 
 export type AgentAwarenessRegistrationStatus = "unknown" | "pending" | "registered" | "failed";
 const registrationStatusListeners = new Set<() => void>();
@@ -412,15 +417,13 @@ function makeAccountRegistration(scopeAccountId: string | null) {
       if (!pushToken) {
         // Permission has not been revoked. An unavailable token must not overwrite
         // a working relay registration with notifications disabled.
-        return yield* Effect.fail(
-          new AgentAwarenessOperationError({
-            operation: "read-native-push-token",
-            cause:
-              tokenResult.type === "failure"
-                ? tokenResult.error
-                : new Error("The device did not return a push notification token."),
-          }),
-        );
+        return yield* new AgentAwarenessOperationError({
+          operation: "read-native-push-token",
+          cause:
+            tokenResult.type === "failure"
+              ? tokenResult.error
+              : new Error("The device did not return a push notification token."),
+        });
       }
       if (expectedGeneration === deviceRegistrationGeneration) latestObservedPushToken = pushToken;
       return { notificationsEnabled: true, pushToken };
@@ -472,7 +475,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     function* (
       body: RelayDeviceRegistrationRequest,
       expectedGeneration: number,
-    ): Effect.fn.Return<void, unknown, ManagedRelay.ManagedRelayClient> {
+    ): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
       if (expectedGeneration !== deviceRegistrationGeneration) {
         return;
       }
@@ -499,10 +502,9 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           // sign-out, so a device stays registered across launches without re-hitting
           // the relay every time the app opens.
           const identity = relayTokenProviderIdentity ?? "";
-          const persisted = yield* Effect.tryPromise({
-            try: () => loadAgentAwarenessRegistrationRecord(scopeAccountId ?? undefined),
-            catch: (cause) => cause,
-          }).pipe(Effect.orElseSucceed(() => null));
+          const persisted = yield* Effect.tryPromise(() =>
+            loadAgentAwarenessRegistrationRecord(scopeAccountId ?? undefined),
+          ).pipe(Effect.orElseSucceed(() => null));
           if (expectedGeneration !== deviceRegistrationGeneration) {
             // Signed out while the record loaded — do not resurrect the cleared
             // record or report the previous account's registration as current.
@@ -521,10 +523,11 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           // Android registration also silently replays the current card. Collapse
           // foreground bursts, but repair missed pushes on cold start or a return
           // after time away, just like re-registering an iOS activity token.
+          const now = yield* Clock.currentTimeMillis;
           const needsAndroidReplay =
             payload.platform === "android" &&
             (androidDeviceReplayedAt === null ||
-              Date.now() - androidDeviceReplayedAt >= ACTIVITY_TOKEN_REREGISTER_INTERVAL_MS);
+              now - androidDeviceReplayedAt >= ACTIVITY_TOKEN_REREGISTER_INTERVAL_MS);
           if (
             persisted &&
             persisted.identity === identity &&
@@ -546,7 +549,8 @@ function makeAccountRegistration(scopeAccountId: string | null) {
             // stale success must not overwrite either.
             return;
           }
-          if (payload.platform === "android") androidDeviceReplayedAt = Date.now();
+          if (payload.platform === "android")
+            androidDeviceReplayedAt = yield* Clock.currentTimeMillis;
           setRegistrationStatus(
             "registered",
             Boolean(payload.pushToken) && payload.preferences.notificationsEnabled,
@@ -568,7 +572,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     function* (input: {
       readonly deviceId: string;
       readonly tokenProvider: () => Promise<string | null>;
-    }): Effect.fn.Return<void, unknown, ManagedRelay.ManagedRelayClient> {
+    }): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
       if (!readRelayConfig()) return;
       const token = yield* Effect.tryPromise({
         try: input.tokenProvider,
@@ -579,12 +583,10 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           }),
       });
       if (!token) {
-        return yield* Effect.fail(
-          new AgentAwarenessOperationError({
-            operation: "read-device-unregistration-relay-token",
-            cause: new Error("That account could not authenticate its device unregistration."),
-          }),
-        );
+        return yield* new AgentAwarenessOperationError({
+          operation: "read-device-unregistration-relay-token",
+          cause: new Error("That account could not authenticate its device unregistration."),
+        });
       }
 
       const client = yield* ManagedRelay.ManagedRelayClient;
@@ -718,7 +720,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     "remoteRegistration.registerLiveActivityWithRelay",
   )(function* (
     body: RelayLiveActivityRegistrationRequest,
-  ): Effect.fn.Return<boolean, unknown, ManagedRelay.ManagedRelayClient> {
+  ): Effect.fn.Return<boolean, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     if (!readRelayConfig()) return false;
     const generation = deviceRegistrationGeneration;
     const token = yield* relayToken("read-live-activity-registration-relay-token");
@@ -754,8 +756,8 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     });
   }
 
-  function runRegistrationInBackground(
-    operation: Effect.Effect<unknown, unknown, ManagedRelay.ManagedRelayClient>,
+  function runRegistrationInBackground<E>(
+    operation: Effect.Effect<unknown, E, ManagedRelay.ManagedRelayClient>,
     context: string,
   ): void {
     void (async () => {
@@ -844,7 +846,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
   const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* (
     input: RegisterDeviceInput,
     expectedGeneration: number,
-  ): Effect.fn.Return<void, unknown, ManagedRelay.ManagedRelayClient> {
+  ): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     if (!canRegisterPushNotifications()) {
       return;
     }
@@ -911,7 +913,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
 
   function registerDeviceForCurrentUser(): Effect.Effect<
     void,
-    unknown,
+    AgentAwarenessRegistrationError,
     ManagedRelay.ManagedRelayClient
   > {
     // The generation is read when the effect is built, not when it runs, so a
@@ -1007,7 +1009,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
 
   function updateAgentAwarenessRegistrationPreferences(
     preferencesOverride: Partial<Preferences>,
-  ): Effect.Effect<void, unknown, ManagedRelay.ManagedRelayClient> {
+  ): Effect.Effect<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     return registerDevice({ preferencesOverride }, deviceRegistrationGeneration).pipe(
       Effect.tapError((error) =>
         Effect.sync(() => {
@@ -1048,7 +1050,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     "remoteRegistration.unregisterAgentAwarenessDeviceStrict",
   )(function* (
     tokenProvider: () => Promise<string | null>,
-  ): Effect.fn.Return<void, unknown, ManagedRelay.ManagedRelayClient> {
+  ): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     const deviceId = yield* Effect.tryPromise({
       try: () => loadAgentAwarenessDeviceId(),
       catch: (cause) =>
@@ -1079,7 +1081,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     "remoteRegistration.registerLiveActivityPushToken",
   )(function* (input: {
     readonly activity: LiveActivity<AgentActivityProps>;
-  }): Effect.fn.Return<boolean, unknown, ManagedRelay.ManagedRelayClient> {
+  }): Effect.fn.Return<boolean, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     if (!canRegisterRemoteLiveActivities()) {
       return false;
     }
@@ -1134,13 +1136,13 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     "remoteRegistration.registerLiveActivityPushTokenValue",
   )(function* (input: {
     readonly activityPushToken: string;
-  }): Effect.fn.Return<boolean, unknown, ManagedRelay.ManagedRelayClient> {
+  }): Effect.fn.Return<boolean, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     const generation = deviceRegistrationGeneration;
     if (!relayTokenProvider) return false;
     const acceptedAt = registeredActivityPushTokens.get(input.activityPushToken);
     if (
       acceptedAt !== undefined &&
-      Date.now() - acceptedAt < ACTIVITY_TOKEN_REREGISTER_INTERVAL_MS
+      (yield* Clock.currentTimeMillis) - acceptedAt < ACTIVITY_TOKEN_REREGISTER_INTERVAL_MS
     ) {
       return true;
     }
@@ -1158,7 +1160,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     });
     if (generation !== deviceRegistrationGeneration || !relayTokenProvider) return false;
     if (registered) {
-      registeredActivityPushTokens.set(input.activityPushToken, Date.now());
+      registeredActivityPushTokens.set(input.activityPushToken, yield* Clock.currentTimeMillis);
     }
     return registered;
   });

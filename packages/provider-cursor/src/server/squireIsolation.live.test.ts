@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - The sentinel home, a stand-in Lecturn MCP server, and evidence files are plain Node fixtures built before any layer runs.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - The sentinel home, a stand-in Lecturn MCP server, and evidence files are plain Node fixtures built before any layer runs.
 /**
  * S0a2 for Cursor: a Squire home and probe on the real Cursor SDK see only Lecturn's server (home)
  * or nothing (probe). Spends tokens: needs SQUIRE_S0A2_PROVIDER=cursor and CURSOR_API_KEY or

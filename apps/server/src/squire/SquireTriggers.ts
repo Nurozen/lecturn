@@ -27,6 +27,8 @@ import {
   type SquireTriggerUpdateInput,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as Mac from "effect/crypto/Mac";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -192,20 +194,21 @@ const deliveryIdOf = (headers: Readonly<Record<string, string>>) => {
   return `server-${NodeCrypto.randomUUID()}`;
 };
 
-const authorized = (
+// Untraced: one call per webhook delivery, inside the route's own span.
+const authorized = Effect.fnUntraced(function* (
   headers: Readonly<Record<string, string>>,
   body: Uint8Array,
   secret: string,
-) => {
+) {
   const bearer = /^Bearer\s+(\S+)\s*$/i.exec(headers["authorization"] ?? "")?.[1];
-  if (bearer !== undefined && constantTimeEquals(bearer, secret)) return true;
-  return verifyWebhookSignature({
+  if (bearer !== undefined && (yield* constantTimeEquals(bearer, secret))) return true;
+  return yield* verifyWebhookSignature({
     signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
     secret,
     headers,
     body,
   });
-};
+});
 
 const plusMs = (iso: string, ms: number) =>
   DateTime.formatIso(DateTime.addDuration(DateTime.makeUnsafe(iso), ms));
@@ -216,6 +219,8 @@ const make = Effect.gen(function* () {
   const repository = yield* SquireRepository.SquireRepository;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const digest = yield* Digest.Digest;
+  const mac = yield* Mac.Mac;
   const { withPolicyLock } = yield* SquirePolicyLock.SquirePolicyLock;
   const enabled = (yield* SquireSwitch.SquireSwitch).isOn;
   // The last `squire` settings block the sweep saw; a change is the user acting.
@@ -801,7 +806,10 @@ const make = Effect.gen(function* () {
       const headers = lowerCaseHeaders(rawHeaders);
       if (
         Option.isNone(secret) ||
-        !authorized(headers, bytes.value, new TextDecoder().decode(secret.value))
+        !(yield* authorized(headers, bytes.value, new TextDecoder().decode(secret.value)).pipe(
+          Effect.provideService(Digest.Digest, digest),
+          Effect.provideService(Mac.Mac, mac),
+        ))
       ) {
         return yield* reject("unauthorized");
       }
