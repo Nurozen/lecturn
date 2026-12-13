@@ -140,7 +140,7 @@ const policies = (): ReadonlyArray<Policy> => [
   {
     id: "Updates",
     title: "Updates",
-    help: "Off stops Lecturn from checking for updates, for machines that receive Lecturn through device management.\n\nA feed URL makes the desktop app, `lecturn update` and updates started from another device use your own mirror of the release feed instead of GitHub; it must be https. Unchecking nightly makes the nightly channel unavailable.\n\nDisabled or Not Configured: no restriction.",
+    help: "Off stops Lecturn from checking for updates, for machines that receive Lecturn through device management.\n\nA feed URL makes the desktop app use your own mirror of the release feed instead of GitHub; it must be https. `lecturn update` and updates started from another device follow it too once Lecturn publishes CLI release archives; until then they are unavailable. Unchecking nightly makes the nightly channel unavailable.\n\nDisabled or Not Configured: no restriction.",
     elements: [
       {
         kind: "enum",

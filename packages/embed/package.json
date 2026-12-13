@@ -62,7 +62,7 @@
     "@lecturn/contracts": "workspace:*",
     "@lecturn/shared": "workspace:*",
     "@types/node": "catalog:",
-    "electron": "44.10.0",
+    "electron": "44.10.1",
     "vite-plus": "catalog:"
   },
   "peerDependencies": {

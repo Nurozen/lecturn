@@ -62,6 +62,13 @@ export const layer = Layer.effect(
     return ProjectionMaintenance.CompactionFloor.of({
       pullRequestLinkFloor: squireFloor,
       eventFloor,
+      prunedThrough: Effect.fn("SquireCompactionFloor.prunedThrough")(
+        function* (sequence: number) {
+          yield* StaveLifecycleTail.warnIfPrunedPastCursor(tail, sequence);
+        },
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.ignore({ log: true }),
+      ),
     });
   }),
 );

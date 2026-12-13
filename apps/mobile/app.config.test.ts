@@ -1,4 +1,8 @@
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import { DEFAULT_HOSTED_APP_URL } from "@lecturn/shared/connectAuth";
+import { THREAD_LINK_PROTOCOL } from "@lecturn/shared/threadLinks";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
@@ -53,4 +57,19 @@ it("lists only Lecturn's Apple team in the hosted app association", () => {
   for (const appId of appleAppSiteAssociation.applinks.details.flatMap((d) => d.appIDs)) {
     expect(appId).toMatch(/^BA887884R2\.com\.cloudgatherer\.lecturn(\.dev|\.preview)?$/);
   }
+});
+
+it.each([
+  "modules/lecturn-composer-editor/android/src/main/java/expo/modules/lecturncomposereditor/LecturnComposerEditorModule.kt",
+  "modules/lecturn-composer-editor/ios/LecturnComposerEditorModule.swift",
+])("keeps the hosted thread-link host and scheme in %s", async (file) => {
+  const config = await loadConfig("production");
+  const data = config.android?.intentFilters?.[0]?.data as ReadonlyArray<{ host?: string }>;
+  const host = data?.[0]?.host;
+  expect(host).toBeDefined();
+  // hasThreadLink hard-codes them; a paste it misses never reaches the JS chip parser.
+  const source = NodeFS.readFileSync(NodePath.join(import.meta.dirname, file), "utf8");
+  const hosts = Array.from(source.matchAll(/"https:\/\/([^/"]+)\/threads\/"/g), (m) => m[1]);
+  expect(hosts).toEqual([host]);
+  expect(source).toContain(`"${THREAD_LINK_PROTOCOL}://v2/"`);
 });

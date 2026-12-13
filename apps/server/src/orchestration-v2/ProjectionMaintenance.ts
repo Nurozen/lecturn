@@ -54,6 +54,8 @@ export class CompactionFloor extends Context.Service<
   {
     readonly pullRequestLinkFloor: Effect.Effect<Option.Option<number>, PersistenceSqlError>;
     readonly eventFloor: Effect.Effect<Option.Option<number>, PersistenceSqlError>;
+    /** Told where a covered pass pruned through when it moved the boundary; diagnostics only. */
+    readonly prunedThrough?: (sequence: number) => Effect.Effect<void>;
   }
 >()("lecturn/orchestration-v2/ProjectionMaintenance/CompactionFloor") {}
 
@@ -589,6 +591,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             yield* writeMetadata(EVENT_LOG_PRUNED_THROUGH, throughSequence, now);
           }
           deletedEventCount += yield* pruneEvents(throughSequence, head, betweenPages);
+          if (throughSequence > prunedThrough && Option.isSome(compactionFloor)) {
+            yield* compactionFloor.value.prunedThrough?.(throughSequence) ?? Effect.void;
+          }
         }
         if (mark === undefined || markIsDue) yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
 

@@ -41,5 +41,22 @@ export const compactionFloor = Effect.fnUntraced(function* (
   return yield* readCursor;
 });
 
+/** A pass that pruned past the cursor of a tail that is not live leaves it a gap; say so once. */
+export const warnIfPrunedPastCursor = Effect.fnUntraced(function* (
+  tail: Option.Option<StaveLifecycleTail["Service"]>,
+  prunedThroughSequence: number,
+) {
+  if (Option.isSome(tail) && (yield* Ref.get(tail.value.live))) return;
+  const cursor = yield* readCursor;
+  if (Option.isNone(cursor) || prunedThroughSequence <= cursor.value) return;
+  yield* Effect.logWarning(
+    "Event pruning passed the Stave lifecycle cursor while its tail was not live",
+    {
+      staveLifecycleCursor: cursor.value,
+      prunedThroughSequence,
+    },
+  );
+});
+
 /** For `doctor` (no tail runs): the next server start resumes from the cursor, so keep it. */
 export const offlineCompactionFloor = readCursor;

@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { SquireId } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -164,7 +165,7 @@ describe("SquireCompactionFloor with LECTURN_PRUNE_COVERED_EVENTS", () => {
     }).pipe(Effect.provide(storageLayer(true, on))),
   );
 
-  it.effect("prunes as upstream with the switch off", () =>
+  it.effect("prunes as upstream with the Squire switch off", () =>
     Effect.gen(function* () {
       yield* seedHistory();
       yield* withSquire({});
@@ -200,12 +201,27 @@ describe("SquireCompactionFloor with LECTURN_PRUNE_COVERED_EVENTS", () => {
     }).pipe(Effect.provide(storageLayer(false, on))),
   );
 
-  it.effect("prunes past the Stave lifecycle cursor once its tail is not live", () =>
-    Effect.gen(function* () {
-      yield* seedHistory(9, 4);
-      yield* setTailLive(false);
-      assert.deepEqual(yield* compactAndList, prunedAsUpstream);
-    }).pipe(Effect.provide(storageLayer(false, on))),
+  it.effect(
+    "prunes past the Stave lifecycle cursor once its tail is not live, with a warning",
+    () =>
+      Effect.gen(function* () {
+        yield* seedHistory(9, 4);
+        yield* setTailLive(false);
+        const warnings: Array<unknown> = [];
+        const logger = Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") warnings.push(message);
+        });
+        const pruned = yield* compactAndList.pipe(
+          Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+        );
+        assert.deepEqual(pruned, prunedAsUpstream);
+        assert.deepEqual(warnings, [
+          [
+            "Event pruning passed the Stave lifecycle cursor while its tail was not live",
+            { staveLifecycleCursor: 4, prunedThroughSequence: 9 },
+          ],
+        ]);
+      }).pipe(Effect.provide(storageLayer(false, on))),
   );
 
   it.effect("keeps the floors and the switch when the runtime built maintenance first", () =>

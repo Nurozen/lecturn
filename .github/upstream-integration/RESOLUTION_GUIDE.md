@@ -1747,21 +1747,24 @@ commits up to the `.repos` Effect sync #30481, which starts the next checkpoint.
   ships behind `LECTURN_PRUNE_COVERED_EVENTS` (env only, default off). Off runs the fork's
   earlier compaction (superseded events only) verbatim as `compactSupersededEvents` with
   `CompactionFloor.pullRequestLinkFloor`, and writes no pruned-through mark, so `ws.ts` replay
-  behaves as before. On runs upstream's pruning capped by `CompactionFloor.eventFloor` = min
-  (decision ingestion cursor, active Squire cursor, live Stave lifecycle tail cursor; doctor
-  always keeps the Stave cursor); threads in Lecturn App projects keep their newest history
-  event. Upstream tests that assume covered pruning opt in with `PruneCoveredEvents`; the fork's
-  pre-merge compaction tests run unchanged against the default; fork tests that seed raw events
-  for the on path seed the prune mark a day old and the decision cursor.
+  behaves as before. One difference from main with the switch off is upstream's: `lecturn
+  doctor` no longer refuses on invalid projections, and deletes the same superseded events the
+  running server deletes every 6 hours. On runs upstream's pruning capped by
+  `CompactionFloor.eventFloor` = min (decision ingestion cursor, active Squire cursor, live
+  Stave lifecycle tail cursor; doctor always keeps the Stave cursor; a pass past the cursor of a
+  tail that is not live logs a warning); threads in Lecturn App projects keep their newest
+  history event. Upstream tests that assume covered pruning opt in with `PruneCoveredEvents`;
+  the fork's pre-merge compaction tests run unchanged against the default; fork tests that seed
+  raw events for the on path seed the prune mark a day old and the decision cursor.
   `layerSquire.layerDatabaseStorage` builds `Layer.fresh(ProjectionMaintenance.layer)`: the
   layer is memoized and the runtime's floorless instance builds first.
 - **Thread links (#26290, #29815, D17/D24).** Copied links use `DEFAULT_HOSTED_APP_URL`
   (`https://lecturn.cloudgatherer.net`, web through `configuredHostedAppUrl()`) and the
   `lecturn-thread:` scheme. `HOSTED_APP_HOST` in `app.config.ts` and the native `hasThreadLink`
-  hosts (Kotlin and Swift) must equal it (`app.config.test.ts`). The Apple association lists
-  team `BA887884R2` with `com.cloudgatherer.lecturn{,.preview,.dev}`; `assetlinks.json` stays
-  `[]` and the Android intent filter `autoVerify: false` until Lecturn's signing fingerprints
-  are added (human.md). Never ship upstream's `ARK85ZXQ4Z` or its fingerprints. The
+  hosts (Kotlin and Swift) must equal it (`app.config.test.ts` checks all three). The Apple
+  association lists team `BA887884R2` with `com.cloudgatherer.lecturn{,.preview,.dev}`;
+  `assetlinks.json` stays `[]` and the Android intent filter `autoVerify: false` until Lecturn's
+  signing fingerprints are added (human.md). Never ship upstream's `ARK85ZXQ4Z` or its fingerprints. The
   `/threads/$environmentId/$threadId` route only redirects to `/$environmentId/$threadId`, so
   pairing, guest, embed and side-chat gates still apply. The translated base shows
   `data-lecturn-context-fragment`; the wire attribute stays `data-t3-context-fragment` in
@@ -1775,7 +1778,8 @@ commits up to the `.repos` Effect sync #30481, which starts the next checkpoint.
   `LecturnVoiceTranscription`, gradle group `com.cloudgatherer.voicetranscription`.
 - **Managed policy (#29862, #29911, #29915, D21).** The ADMX uses `SUPPORTED_Lecturn`, the
   Remote checkbox names `lecturn.cloudgatherer.net`, and the Updates help says a feed URL covers
-  the desktop app, `lecturn update` and remote updates, as `docs/user/managed-policy.md` does.
+  the desktop app now and `lecturn update` and remote updates once Lecturn publishes CLI release
+  archives (both refuse until then), as `docs/user/managed-policy.md` does.
   Without a feed URL, updates use `LECTURN_RELEASE_BASE_URL`, else `Nurozen/lecturn` releases.
   Copilot stays in the driver list.
 - **`.repos` (#30472, D22).** The sync script is taken but not run; `.repos` stays as on main
@@ -1786,7 +1790,8 @@ commits up to the `.repos` Effect sync #30481, which starts the next checkpoint.
 - **Sidebar and composer.** #26495: the boring sidebar's New thread and Cmd+N open the project
   picker when there are several projects; only `legacySidebarEnabled` starts in the current
   project. #30275's strip permissions menu stays redesign-only (`permissionsInContextStrip`);
-  #26415's inline check in `ModelListRow` keeps the fork `showSelection` gate.
+  #26415's compact `ModelListRow` (check beside the name, jump key after the star) is
+  redesign-only; the Lecturn look keeps the trailing check column and the key before the star.
 - **Relay ingress repair (#27961).** The ready-check is gateway-aware: a gateway allocation
   matches the ingress rule by `originRequest.httpHostHeader`, then first-match on that rule's
   origin hostname; otherwise every gateway reconnect rewrites ingress. Each reconnect now reads
