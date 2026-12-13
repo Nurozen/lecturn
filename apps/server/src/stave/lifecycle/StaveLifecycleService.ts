@@ -22,6 +22,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Ref from "effect/Ref";
 import * as TxRef from "effect/TxRef";
 import * as SqlClient from "effect/sql/SqlClient";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- synchronous randomUUID ids; Effect Crypto would add a Crypto requirement to every caller layer.
@@ -47,6 +48,7 @@ import { StaveOrchestration } from "../StaveOrchestration.ts";
 import { StaveSpaceLock } from "../StaveSpaceLock.ts";
 import { StaveWorkspaceReader } from "../StaveWorkspaceReader.ts";
 import { evaluateDeletedProject, resolveArchiveDeadline } from "./StaveLifecyclePolicy.ts";
+import * as StaveLifecycleTail from "./StaveLifecycleTail.ts";
 
 export class StaveLifecycleService extends Context.Service<
   StaveLifecycleService,
@@ -188,6 +190,10 @@ export const make = Effect.gen(function* () {
   const locks = yield* StaveSpaceLock;
   const fs = yield* FileSystem.FileSystem;
   const sql = yield* SqlClient.SqlClient;
+  // Event pruning keeps what the tail has not read only while it is live.
+  const tailState = yield* Effect.serviceOption(StaveLifecycleTail.StaveLifecycleTail);
+  const markTailLive = (live: boolean) =>
+    Option.isSome(tailState) ? Ref.set(tailState.value.live, live) : Effect.void;
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const refusal = (message: string) =>
     new StaveRefusalError({ code: "space_transitioning", message, details: null });
@@ -618,6 +624,7 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((cursor) =>
           Stream.runForEach(orchestration.streamEvents(cursor), (event) =>
             recordEvent(event).pipe(
+              Effect.andThen(markTailLive(true)),
               Effect.andThen(changesLifecycleEligibility(event) ? requestIfEnabled : Effect.void),
             ),
           ),
@@ -625,12 +632,17 @@ export const make = Effect.gen(function* () {
         Effect.tapCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
-            : Effect.logWarning("Stave lifecycle event tail failed; resuming from its cursor", {
-                cause: Cause.pretty(cause),
-              }),
+            : markTailLive(false).pipe(
+                Effect.andThen(
+                  Effect.logWarning("Stave lifecycle event tail failed; resuming from its cursor", {
+                    cause: Cause.pretty(cause),
+                  }),
+                ),
+              ),
         ),
         Effect.retry(Schedule.spaced("5 seconds")),
       );
+      yield* markTailLive(true);
       yield* forkParked(tail);
       yield* forkParked(
         Stream.runForEach(changes, (current) => {
@@ -642,4 +654,6 @@ export const make = Effect.gen(function* () {
   );
   return { start, drain: worker.drain, sweep } satisfies StaveLifecycleService["Service"];
 });
-export const layer = Layer.effect(StaveLifecycleService, make);
+export const layer = Layer.effect(StaveLifecycleService, make).pipe(
+  Layer.provide(StaveLifecycleTail.layer),
+);

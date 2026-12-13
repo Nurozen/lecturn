@@ -169,3 +169,77 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
   await userEvent.keyboard("{Escape}");
   await expect.element(search).not.toBeInTheDocument();
 });
+
+it("keeps the multi-select check column in the Lecturn look and moves it beside the name in the new design", async () => {
+  const instanceId = ProviderInstanceId.make("codex");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map([
+    [
+      instanceId,
+      [
+        { slug: "first", name: "First model" },
+        { slug: "second", name: "Second model" },
+        { slug: "third", name: "Third model" },
+      ],
+    ],
+  ]);
+  const selection = [
+    { instanceId, model: "first" },
+    { instanceId, model: "second" },
+  ];
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="first"
+      selectedModels={selection}
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      triggerAriaLabel="Choose models"
+      onToggleModel={() => {}}
+      onInstanceModelChange={() => {}}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose models" }).click();
+  const shownChecks = async (name: RegExp) => {
+    const row = (await page.getByRole("option", { name }).element()) as HTMLElement;
+    return Array.from(row.querySelectorAll<SVGElement>("svg.lucide-check")).filter((check) => {
+      const style = getComputedStyle(check);
+      return style.display !== "none" && style.visibility !== "hidden";
+    });
+  };
+
+  // Lecturn look: one check, in the trailing column after the star.
+  const [trailing, ...extraTrailing] = await shownChecks(/First model/);
+  expect(extraTrailing).toEqual([]);
+  expect(trailing?.nextElementSibling).toBeNull();
+  expect(trailing?.previousElementSibling?.getAttribute("aria-label")).toBe("Add to favorites");
+  expect(await shownChecks(/Third model/)).toEqual([]);
+
+  document.documentElement.setAttribute("data-redesign", "");
+  try {
+    // New design: the check sits right after the name.
+    const [inline, ...extraInline] = await shownChecks(/First model/);
+    expect(extraInline).toEqual([]);
+    expect(inline?.previousElementSibling?.textContent).toContain("First model");
+    expect(await shownChecks(/Third model/)).toEqual([]);
+  } finally {
+    document.documentElement.removeAttribute("data-redesign");
+  }
+});

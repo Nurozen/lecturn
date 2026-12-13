@@ -23,6 +23,7 @@ describe("shouldHandleAppLink", () => {
     "lecturn-dev://settings/usage?tab=limits",
     "lecturn://apps/com.example.rocketwright",
     "lecturn://apps/com.example.rocketwright/threads/env-1/thread-1",
+    "https://lecturn.cloudgatherer.net/threads/env/thread?prompt=Fix%20expo-development-client%20and%20lecturn://expo-sharing",
   ])("handles path-bearing URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(true);
   });

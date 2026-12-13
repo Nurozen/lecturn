@@ -16,6 +16,7 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Logger,
   Option,
   PubSub,
   Queue,
@@ -37,10 +38,15 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { StaveBinary, StaveBinaryNotFound } from "../StaveBinary.ts";
 import { StaveCli } from "../StaveCli.ts";
 import { StaveOperations, StaveRefusalError } from "../StaveOperations.ts";
-import { StaveOrchestration, type StaveThreadLifecycleAnchor } from "../StaveOrchestration.ts";
+import {
+  StaveOrchestration,
+  StaveOrchestrationError,
+  type StaveThreadLifecycleAnchor,
+} from "../StaveOrchestration.ts";
 import { StaveSpaceLock } from "../StaveSpaceLock.ts";
 import { StaveWorkspaceReader } from "../StaveWorkspaceReader.ts";
 import { applyLifecycleEvent, changesLifecycleEligibility, make } from "./StaveLifecycleService.ts";
+import * as StaveLifecycleTail from "./StaveLifecycleTail.ts";
 
 const NOW = "2026-09-01T00:00:00.000Z";
 const OLD = "2026-08-01T00:00:00.000Z";
@@ -158,7 +164,10 @@ const harness = Effect.fn(function* (
       deleteIntentSequence: 42,
       sagaRemoveConfirmed: true,
     });
+  // Event pruning reads whether the tail is live.
+  const tail = StaveLifecycleTail.StaveLifecycleTail.of({ live: yield* Ref.make(false) });
   const dependencies = Layer.mergeAll(
+    Layer.succeed(StaveLifecycleTail.StaveLifecycleTail, tail),
     Layer.succeed(ServerConfig, { ...config, staveEnabled: options.serverEnabled ?? true }),
     Layer.succeed(StaveLifecycleRepository, {
       ...repo,
@@ -276,6 +285,7 @@ const harness = Effect.fn(function* (
   return {
     repo,
     service,
+    tail,
     projects,
     calls,
     storageCalls,
@@ -516,6 +526,67 @@ describe("StaveLifecycle event journal", () => {
           payload: { projectId: ID },
         }),
       );
+    }),
+  );
+});
+
+describe("StaveLifecycle tail liveness for event pruning", () => {
+  test(
+    "is live from start and after each recorded event, and not live while a read fails",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE stave_lifecycle_cursor SET last_applied_sequence = 10 WHERE singleton = 1`;
+      const reads = yield* Ref.make(0);
+      const failed = yield* Deferred.make<void>();
+      const recorded = yield* Deferred.make<void>();
+      const failureHandled = yield* Deferred.make<void>();
+      // The tail logs a failure after clearing liveness, right before its retry rests.
+      const logger = Logger.make(({ message }) => {
+        if (Array.isArray(message) && String(message[0]).startsWith("Stave lifecycle event tail")) {
+          Deferred.doneUnsafe(failureHandled, Effect.void);
+        }
+      });
+      const failure = new StaveOrchestrationError({ operation: "streamEvents", cause: "gone" });
+      const h = yield* harness({
+        // The first read fails; the retry records one event, then stays open.
+        domainEvents: Stream.unwrap(
+          Ref.updateAndGet(reads, (n) => n + 1).pipe(
+            Effect.map((n) =>
+              n === 1
+                ? Stream.fromEffect(Deferred.succeed(failed, undefined)).pipe(
+                    // The harness types the stream infallible; the service retries failures.
+                    Stream.flatMap(() => Stream.fail(failure) as unknown as Stream.Stream<never>),
+                  )
+                : Stream.concat(
+                    Stream.make(activityEvent(11)),
+                    Stream.fromEffect(Deferred.succeed(recorded, undefined)).pipe(
+                      Stream.flatMap(() => Stream.never),
+                    ),
+                  ),
+            ),
+          ),
+        ),
+      });
+      const live = Ref.get(h.tail.live);
+      const floor = StaveLifecycleTail.compactionFloor(Option.some(h.tail));
+      assert.isFalse(yield* live);
+      assert.deepEqual(yield* floor, Option.none());
+      yield* h.service
+        .start()
+        .pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+      assert.isTrue(yield* live);
+      yield* Deferred.succeed(h.activation, undefined);
+      yield* Deferred.await(failed);
+      yield* Deferred.await(failureHandled);
+      assert.isFalse(yield* live);
+      assert.deepEqual(yield* floor, Option.none());
+      yield* TestClock.adjust("5 seconds");
+      yield* Deferred.await(recorded);
+      assert.isTrue(yield* live);
+      assert.deepEqual(yield* floor, Option.some(11));
+      // A server without the tail keeps nothing for it; doctor keeps the cursor.
+      assert.deepEqual(yield* StaveLifecycleTail.compactionFloor(Option.none()), Option.none());
+      assert.deepEqual(yield* StaveLifecycleTail.offlineCompactionFloor, Option.some(11));
     }),
   );
 });

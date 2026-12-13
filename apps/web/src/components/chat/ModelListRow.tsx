@@ -82,6 +82,10 @@ export const ModelListRow = memo(function ModelListRow(props: {
           {/* The logo is decorative, so name the provider for screen readers. */}
           <span className="sr-only">, {props.providerDisplayName}</span>
         </div>
+        {/* The new design marks the pick beside the name; the Lecturn look keeps the check column. */}
+        {props.showSelection && props.isSelected ? (
+          <CheckIcon className="hidden size-3.5 shrink-0 redesign:block" aria-hidden="true" />
+        ) : null}
         {props.subProvider ? (
           <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
             {props.subProvider}
@@ -103,14 +107,14 @@ export const ModelListRow = memo(function ModelListRow(props: {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {props.jumpLabel ? <Kbd>{props.jumpLabel}</Kbd> : null}
+        {props.jumpLabel ? <Kbd className="redesign:order-last">{props.jumpLabel}</Kbd> : null}
         <Tooltip>
           <TooltipTrigger
             render={
               <Button
                 size="icon-xs"
                 variant="ghost-muted"
-                className="-mr-1 shrink-0"
+                className="-mr-1 shrink-0 redesign:mr-0"
                 onClick={(event) => {
                   event.stopPropagation();
                   props.onToggleFavorite(props.instanceId, props.slug);
@@ -139,7 +143,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
         {/* Last, and always reserved, so stars and the check keep fixed columns. */}
         {props.showSelection ? (
           <CheckIcon
-            className={cn("size-3.5", !props.isSelected && "invisible")}
+            className={cn("size-3.5 redesign:hidden", !props.isSelected && "invisible")}
             aria-hidden="true"
           />
         ) : null}

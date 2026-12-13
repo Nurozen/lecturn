@@ -108,8 +108,9 @@ an active link between your account and the host.
 - **Lecturn Connect is off on the host, or the host only publishes agent activity.**
   On the host, open **Settings > Relay** and turn **Lecturn Connect** on, or
   run `lecturn connect`.
-- **The host was linked, but the server did not apply the link yet.** Run
-  `lecturn service restart` on the host, or restart `lecturn serve`.
+- **The host was linked, but the server did not apply the link yet.** Restart
+  the server on the host: quit and reopen the Lecturn desktop app, run
+  `lecturn service restart`, or stop `lecturn serve` and run it again.
 - **This device's sign-in expired, or the host no longer accepts this
   device.** Sign out of Lecturn Connect and sign in again.
 - **This device is still loading its Lecturn Connect sign-in.** Wait a moment;

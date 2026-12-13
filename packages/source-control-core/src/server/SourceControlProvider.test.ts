@@ -1,6 +1,9 @@
 import { assert, it } from "@effect/vitest";
 
-import { transportSafeSourceControlErrorValue } from "./SourceControlProvider.ts";
+import {
+  repositoryPathFromRemoteUrl,
+  transportSafeSourceControlErrorValue,
+} from "./SourceControlProvider.ts";
 
 it("removes URL credentials, query parameters, and fragments from error transport values", () => {
   assert.strictEqual(
@@ -9,4 +12,14 @@ it("removes URL credentials, query parameters, and fragments from error transpor
     ),
     "https://example.test/org/repo/pull/42",
   );
+});
+
+it.each([
+  ["git@github.com:Nurozen/lecturn.git", "Nurozen/lecturn"],
+  ["github.com:Nurozen/lecturn.git", "Nurozen/lecturn"],
+  ["gitlab.com:Nurozen/platform/lecturn", "Nurozen/platform/lecturn"],
+  ["https://github.com/Nurozen/lecturn.git", "Nurozen/lecturn"],
+  ["C:/repos/lecturn", null],
+])("reads the repository path of %s", (remoteUrl, expected) => {
+  assert.strictEqual(repositoryPathFromRemoteUrl(remoteUrl), expected);
 });

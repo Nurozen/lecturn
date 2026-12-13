@@ -33,6 +33,11 @@ export const config: VercelConfig = {
     routes.rewrite("/terms-of-service/", "/terms-of-service/index.html"),
     routes.rewrite("/security-policy", "/security-policy/index.html"),
     routes.rewrite("/security-policy/", "/security-policy/index.html"),
+    // Apple fetches it without an extension; the .json file is served as application/json.
+    routes.rewrite(
+      "/.well-known/apple-app-site-association",
+      "/.well-known/apple-app-site-association.json",
+    ),
     routes.rewrite("/(.*)", "/index.html"),
   ],
 };

@@ -80,6 +80,7 @@ export function ChatBannerLane(props: {
   return (
     <ChatBannerLaneFrame>
       <ProviderStatusBanner
+        environmentId={environmentId}
         status={providerStatus}
         onDismiss={() => setDismissedProviderStatusBannerKey(providerStatusBannerKey)}
         onOpenProviderSetup={onOpenProviderSetup}

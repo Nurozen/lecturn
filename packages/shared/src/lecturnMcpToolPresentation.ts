@@ -416,11 +416,28 @@ function normalizeLecturnMcpToolLabel(value: string): string {
   return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
 }
 
-// ACP tool prefixes vary; match loosely but require a known display-name entry.
+// Timelines resolve every work row's tool name on each update; names repeat across updates.
+// ACP titles can carry whole commands, so long labels are parsed but not kept.
+const toolNameCache = new Map<string, string | null>();
+const TOOL_NAME_CACHE_LIMIT = 10_000;
+const TOOL_NAME_CACHE_MAX_KEY_LENGTH = 256;
+
 function resolveLecturnMcpToolName(value: string): string | null {
   const label = normalizeLecturnMcpToolLabel(value);
   // A registered app's `rw_task_status` ends in a Lecturn tool's name but is still the app's.
+  // Apps register at runtime, so this check stays outside the cache.
   if (resolveAppToolPresentation({ toolName: label }) !== null) return null;
+  if (label.length > TOOL_NAME_CACHE_MAX_KEY_LENGTH) return parseLecturnMcpToolName(label);
+  const cached = toolNameCache.get(label);
+  if (cached !== undefined) return cached;
+  const name = parseLecturnMcpToolName(label);
+  if (toolNameCache.size >= TOOL_NAME_CACHE_LIMIT) toolNameCache.clear();
+  toolNameCache.set(label, name);
+  return name;
+}
+
+// ACP tool prefixes vary; match loosely but require a known display-name entry.
+function parseLecturnMcpToolName(label: string): string | null {
   const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/i.exec(label);
   if (mcpMatch?.groups) {
     const { server, tool } = mcpMatch.groups;

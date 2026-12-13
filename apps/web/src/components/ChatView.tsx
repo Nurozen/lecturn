@@ -21,11 +21,11 @@ import {
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
+import { configuredHostedAppUrl } from "../hostedPairing";
 import { announcedRun, isDetailBehindShell } from "./chat/threadActivityAnnouncement";
 import {
   deriveAvailableRevertTurnCounts,
   deriveThreadPendingBackgroundTasks,
-  deriveWorkspaceMutationId,
   presentThreadShellFromProjection,
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
@@ -107,6 +107,7 @@ import { resolvePendingHandoff } from "@lecturn/client-runtime/handoff";
 import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
   codexFeedbackMessage,
+  deriveWorkspaceMutationId,
   isCompleteTurnItemRow,
   shouldShowLoadEarlierControl,
   type CodexFeedbackSubmission,
@@ -142,6 +143,7 @@ import {
   type ChatViewControls,
 } from "./chat/chatViewControls";
 import { useEmbedAwareNavigate } from "../embed/embedNavigation";
+import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { assistantCitationFromLocation } from "../lib/assistantCitationNavigation";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { useStore } from "zustand";
@@ -206,7 +208,6 @@ import { GuestPendingMessages } from "./chat/GuestShareControls";
 import { useDeviceState } from "~/state/device";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
-import { resolveCompatibleRuntimeMode } from "./chat/runtimeModeConfig";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
 import { isEditableFocused } from "../lib/editableFocus";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@lecturn/shared/keybindings";
@@ -2120,9 +2121,6 @@ export default function ChatView(props: ChatViewProps) {
   const scheduleComposerFocusStable = useStableCallback(scheduleComposerFocus);
   // The new design names a draft's permissions in the strip; the Lecturn look keeps the row chip.
   const permissionsInContextStrip = settings.redesignEnabled && !isServerThread;
-  const openComposerPermissionsStable = useStableCallback(() =>
-    composerRef.current?.openControl("composer.mode"),
-  );
   const insertArtifactTemplate = (template: CodexArtifactTemplate) => {
     const composer = composerRef.current;
     if (!composer) return;
@@ -2652,6 +2650,7 @@ export default function ChatView(props: ChatViewProps) {
           openPanelPullRequestUrl,
           pullRequests: activeThread?.pullRequests,
           linkedPullRequestUrl: linkedThreadPullRequest?.url ?? null,
+          hostedAppUrl: configuredHostedAppUrl(),
         });
   const copyActiveThreadReference = () => {
     if (activeThreadReferenceCopyTarget === null) return;
@@ -3851,134 +3850,140 @@ export default function ChatView(props: ChatViewProps) {
                 className="relative flex min-h-0 flex-1 flex-col"
                 data-timeline-loading={threadDetailLoading || undefined}
               >
-                <ThreadTimeline
-                  threadDetailRef={routeThreadDetailRef}
-                  entriesInput={timelineEntriesInput}
-                  draftEntries={isServerThread ? null : draftTimelineEntries}
-                  activeThreadKey={activeThreadKey}
-                  syncing={threadSyncPhase !== null}
-                  detailLoading={threadDetailLoading}
-                  composerCardApprovals={pendingApprovals}
-                  pendingApprovals={timelineApprovals}
-                  heldApprovalRequestIds={heldApprovalRequestIds}
-                  respondingRequestIds={respondingRequestIds}
-                  onRespondToApproval={onRespondToApprovalStable}
-                  canOperateThread={canOperateThread}
-                  androidChatScope={routeThreadKey}
-                  androidChatThread={androidChatThread}
-                  citationRequest={citationRequest}
-                  citationHistory={citationHistory}
-                  {...(allows("cite") ? { onCiteAssistantText: citeAssistantTextStable } : {})}
-                  {...(activeProject && allows("run-command")
-                    ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
-                    : {})}
-                  isWorking={isWorking}
-                  runlessWorkActive={runlessWorkStartedAt !== null}
-                  isCompacting={isCompacting}
-                  awaitingUser={
-                    activePendingApproval !== null
-                      ? "approval"
-                      : activePendingUserInput !== null ||
-                          // A secret request has no runtime request; the shell carries it.
-                          activeThreadShell?.hasPendingUserInput === true
-                        ? "input"
-                        : null
-                  }
-                  awaitingRequestId={
-                    activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
-                  }
-                  activeTurnStartedAt={activeWorkStartedAt}
-                  worktreeSetup={worktreeSetup}
-                  onCancelWorktreeSetup={onCancelWorktreeSetupStable}
-                  retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
-                  onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
-                  {...(draftId
-                    ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
-                    : {})}
-                  {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
-                  isPreparingWorktree={isPreparingWorktree}
-                  footer={timelineFooter}
-                  listRef={legendListRef}
-                  runs={serverProjection?.runs ?? []}
-                  latestRun={activeActivityRun}
-                  announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
-                  detailBehindShell={isDetailBehindShell(
-                    activeLatestRun,
-                    activeThreadShell?.latestRun ?? null,
-                  )}
-                  runningRunId={activeRunningTurnId}
-                  turnDiffSummaries={
-                    allows("diff") || allows("edit-from-here")
-                      ? turnDiffSummaries
-                      : EMPTY_TURN_DIFF_SUMMARIES
-                  }
-                  activeThreadEnvironmentId={
-                    displayedThreadRef?.environmentId ?? activeThread.environmentId
-                  }
-                  routeThreadKey={displayedTimelineKey}
-                  displayThreadKey={displayedTimelineKey}
-                  announceTurnStatus={!isProviderSubagent}
-                  onOpenToolDiff={
-                    allows("diff") ? (parentPanel?.openToolDiff ?? onOpenToolDiffStable) : undefined
-                  }
-                  // Side chat runs keep no checkpoints to diff, and a fork would promote the side chat.
-                  onOpenTurnDiff={allows("diff") && !embedded ? onOpenTurnDiffStable : undefined}
-                  forkPointByUserMessageId={
-                    forkAllowed ? forkPointByUserMessageId : EMPTY_FORK_POINTS
-                  }
-                  onForkFromMessage={onForkFromMessageStable}
-                  forkPointByRunlessReplyId={
-                    forkAllowed ? forkPointByRunlessReplyId : EMPTY_FORK_POINTS
-                  }
-                  forkFromRunEnabled={environmentSupportsForking && forkAllowed}
-                  forkWarning={forkWarning}
-                  revertDisabledReason={revertDisabledReason}
-                  importDivider={importDivider}
-                  legacyForkCreatedAt={legacyForkCreatedAt}
-                  importHistoryTruncated={importHistoryTruncated}
-                  onOpenThread={onOpenRelatedThreadStable}
-                  parentThreadLink={parentThreadLink}
-                  workflowOpening={workflowOpening}
-                  {...(embedded ? {} : { onForkFromRun: onForkFromRunStable })}
-                  supportsConversationRollback={
-                    supportsConversationRollback && allows("edit-from-here")
-                  }
-                  threadStartCheckpointReady={threadStartCheckpointReady}
-                  availableRevertTurnCounts={availableRevertTurnCounts}
-                  onRevertToTurnCount={onRevertTimelineTurnStable}
-                  onUseArtifactTemplate={insertArtifactTemplateStable}
-                  {...(allows("mcp-app-actions") ? { onSendAppMessage: sendAppMessageStable } : {})}
-                  isRevertingCheckpoint={isRevertingCheckpoint}
-                  onImageExpand={onExpandTimelineImageStable}
-                  onFileOpen={openFileAttachmentStable}
-                  onFileDownload={downloadFileAttachmentStable}
-                  markdownCwd={gitCwd ?? undefined}
-                  resolvedTheme={resolvedTheme}
-                  timestampFormat={timestampFormat}
-                  workspaceRoot={activeWorkspaceRoot}
-                  skills={timelineSkills}
-                  anchorMessageId={timelineAnchorMessageId}
-                  onAnchorReady={onTimelineAnchorReadyStable}
-                  onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
-                  contentInsetEndAdjustment={composerTimelineInset}
-                  liveFollowEnabled={timelineLiveFollowEnabled}
-                  onIsAtEndChange={onIsAtEndChangeStable}
-                  onViewportAttach={attachTimelineViewport}
-                  onFooterGrow={onTimelineFooterGrowStable}
-                  hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
-                  emptyPlaceholderInset={composerReservedHeight}
-                  topFadeEnabled={!hasTimelineTopBanner}
-                  notesAllowed={allows("notes")}
-                  contextualAllowed={isServerThread}
-                  openAtNewestAppCard={openAtNewestAppCard}
-                  compactSquireEvents={!allows("turn-details")}
-                  squireApprovals={props.squireApprovals}
-                  unreadWindow={unreadWindow}
-                  minimapEnabled={allows("timeline-navigation")}
-                  {...(threadHistoryControls === undefined || !allows("load-earlier")
-                    ? {}
-                    : { historyControls: threadHistoryControls })}
-                />
+                <WorkspaceMutationIdContext value={workspaceMutationId}>
+                  <ThreadTimeline
+                    threadDetailRef={routeThreadDetailRef}
+                    entriesInput={timelineEntriesInput}
+                    draftEntries={isServerThread ? null : draftTimelineEntries}
+                    activeThreadKey={activeThreadKey}
+                    syncing={threadSyncPhase !== null}
+                    detailLoading={threadDetailLoading}
+                    composerCardApprovals={pendingApprovals}
+                    pendingApprovals={timelineApprovals}
+                    heldApprovalRequestIds={heldApprovalRequestIds}
+                    respondingRequestIds={respondingRequestIds}
+                    onRespondToApproval={onRespondToApprovalStable}
+                    canOperateThread={canOperateThread}
+                    androidChatScope={routeThreadKey}
+                    androidChatThread={androidChatThread}
+                    citationRequest={citationRequest}
+                    citationHistory={citationHistory}
+                    {...(allows("cite") ? { onCiteAssistantText: citeAssistantTextStable } : {})}
+                    {...(activeProject && allows("run-command")
+                      ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
+                      : {})}
+                    isWorking={isWorking}
+                    runlessWorkActive={runlessWorkStartedAt !== null}
+                    isCompacting={isCompacting}
+                    awaitingUser={
+                      activePendingApproval !== null
+                        ? "approval"
+                        : activePendingUserInput !== null ||
+                            // A secret request has no runtime request; the shell carries it.
+                            activeThreadShell?.hasPendingUserInput === true
+                          ? "input"
+                          : null
+                    }
+                    awaitingRequestId={
+                      activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
+                    }
+                    activeTurnStartedAt={activeWorkStartedAt}
+                    worktreeSetup={worktreeSetup}
+                    onCancelWorktreeSetup={onCancelWorktreeSetupStable}
+                    retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
+                    onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
+                    {...(draftId
+                      ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
+                      : {})}
+                    {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
+                    isPreparingWorktree={isPreparingWorktree}
+                    footer={timelineFooter}
+                    listRef={legendListRef}
+                    runs={serverProjection?.runs ?? []}
+                    latestRun={activeActivityRun}
+                    announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
+                    detailBehindShell={isDetailBehindShell(
+                      activeLatestRun,
+                      activeThreadShell?.latestRun ?? null,
+                    )}
+                    runningRunId={activeRunningTurnId}
+                    turnDiffSummaries={
+                      allows("diff") || allows("edit-from-here")
+                        ? turnDiffSummaries
+                        : EMPTY_TURN_DIFF_SUMMARIES
+                    }
+                    activeThreadEnvironmentId={
+                      displayedThreadRef?.environmentId ?? activeThread.environmentId
+                    }
+                    routeThreadKey={displayedTimelineKey}
+                    displayThreadKey={displayedTimelineKey}
+                    announceTurnStatus={!isProviderSubagent}
+                    onOpenToolDiff={
+                      allows("diff")
+                        ? (parentPanel?.openToolDiff ?? onOpenToolDiffStable)
+                        : undefined
+                    }
+                    // Side chat runs keep no checkpoints to diff, and a fork would promote the side chat.
+                    onOpenTurnDiff={allows("diff") && !embedded ? onOpenTurnDiffStable : undefined}
+                    forkPointByUserMessageId={
+                      forkAllowed ? forkPointByUserMessageId : EMPTY_FORK_POINTS
+                    }
+                    onForkFromMessage={onForkFromMessageStable}
+                    forkPointByRunlessReplyId={
+                      forkAllowed ? forkPointByRunlessReplyId : EMPTY_FORK_POINTS
+                    }
+                    forkFromRunEnabled={environmentSupportsForking && forkAllowed}
+                    forkWarning={forkWarning}
+                    revertDisabledReason={revertDisabledReason}
+                    importDivider={importDivider}
+                    legacyForkCreatedAt={legacyForkCreatedAt}
+                    importHistoryTruncated={importHistoryTruncated}
+                    onOpenThread={onOpenRelatedThreadStable}
+                    parentThreadLink={parentThreadLink}
+                    workflowOpening={workflowOpening}
+                    {...(embedded ? {} : { onForkFromRun: onForkFromRunStable })}
+                    supportsConversationRollback={
+                      supportsConversationRollback && allows("edit-from-here")
+                    }
+                    threadStartCheckpointReady={threadStartCheckpointReady}
+                    availableRevertTurnCounts={availableRevertTurnCounts}
+                    onRevertToTurnCount={onRevertTimelineTurnStable}
+                    onUseArtifactTemplate={insertArtifactTemplateStable}
+                    {...(allows("mcp-app-actions")
+                      ? { onSendAppMessage: sendAppMessageStable }
+                      : {})}
+                    isRevertingCheckpoint={isRevertingCheckpoint}
+                    onImageExpand={onExpandTimelineImageStable}
+                    onFileOpen={openFileAttachmentStable}
+                    onFileDownload={downloadFileAttachmentStable}
+                    markdownCwd={gitCwd ?? undefined}
+                    resolvedTheme={resolvedTheme}
+                    timestampFormat={timestampFormat}
+                    workspaceRoot={activeWorkspaceRoot}
+                    skills={timelineSkills}
+                    anchorMessageId={timelineAnchorMessageId}
+                    onAnchorReady={onTimelineAnchorReadyStable}
+                    onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
+                    contentInsetEndAdjustment={composerTimelineInset}
+                    liveFollowEnabled={timelineLiveFollowEnabled}
+                    onIsAtEndChange={onIsAtEndChangeStable}
+                    onViewportAttach={attachTimelineViewport}
+                    onFooterGrow={onTimelineFooterGrowStable}
+                    hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+                    emptyPlaceholderInset={composerReservedHeight}
+                    topFadeEnabled={!hasTimelineTopBanner}
+                    notesAllowed={allows("notes")}
+                    contextualAllowed={isServerThread}
+                    openAtNewestAppCard={openAtNewestAppCard}
+                    compactSquireEvents={!allows("turn-details")}
+                    squireApprovals={props.squireApprovals}
+                    unreadWindow={unreadWindow}
+                    minimapEnabled={allows("timeline-navigation")}
+                    {...(threadHistoryControls === undefined || !allows("load-earlier")
+                      ? {}
+                      : { historyControls: threadHistoryControls })}
+                  />
+                </WorkspaceMutationIdContext>
 
                 {showScrollToBottom && !isThreadFindActive && allows("timeline-navigation") && (
                   <ScrollToEndButton
@@ -4351,13 +4356,12 @@ export default function ChatView(props: ChatViewProps) {
                                       : {
                                           trailing: (
                                             <ComposerContextPermissions
-                                              runtimeMode={
-                                                resolveCompatibleRuntimeMode(
-                                                  runtimeMode,
-                                                  activeProviderStatus?.supportedRuntimeModes,
-                                                ).mode
+                                              environmentId={environmentId}
+                                              runtimeMode={runtimeMode}
+                                              supportedRuntimeModes={
+                                                activeProviderStatus?.supportedRuntimeModes
                                               }
-                                              onOpen={openComposerPermissionsStable}
+                                              onRuntimeModeChange={handleRuntimeModeChangeStable}
                                             />
                                           ),
                                         })}

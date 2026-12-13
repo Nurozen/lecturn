@@ -10,10 +10,9 @@ import { FetchHttpClient } from "effect/http";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
-import * as EventStoreV2 from "../orchestration-v2/EventStore.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
-import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as DatabaseStorage from "../persistence/DatabaseStorage.ts";
+import * as StaveLifecycleTail from "../stave/lifecycle/StaveLifecycleTail.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as SquireActions from "./SquireActions.ts";
 import * as SquireCiExcerpt from "./SquireCiExcerpt.ts";
@@ -164,18 +163,20 @@ const layerOpaque: Layer.Layer<
 export const layer = layerOpaque.pipe(Layer.provide(SquireRepository.layer));
 
 /**
- * The server's database storage branch, named so its test builds what the
- * server builds. Maintenance is exposed for that test; compaction keeps the
- * PR link events a Squire has not consumed. Fresh: the runtime's floorless instance
- * is memoized under the same layer, and sharing it would drop the floor.
+ * The server's database storage branch, named so its test builds what the server builds.
+ * `LECTURN_PRUNE_COVERED_EVENTS` picks the rule; the floors keep what an active Squire, decision
+ * ingestion and a live Stave lifecycle tail need. Fresh: the runtime's floorless instance is
+ * memoized under the same layer, and sharing it would drop the floors and the switch.
  */
 export const layerDatabaseStorage = DatabaseStorage.layer.pipe(
   Layer.provideMerge(
     Layer.fresh(ProjectionMaintenance.layer).pipe(
-      Layer.provide(SquireCompactionFloor.layer.pipe(Layer.provide(SquireRepository.layer))),
+      Layer.provide(
+        SquireCompactionFloor.layer.pipe(
+          Layer.provide(Layer.merge(SquireRepository.layer, StaveLifecycleTail.layer)),
+        ),
+      ),
+      Layer.provide(ProjectionMaintenance.layerPruneCoveredEventsFromConfig),
     ),
-  ),
-  Layer.provide(
-    Layer.merge(EventStoreV2.layerFromOrchestrationEventStore, ProjectionStoreV2.layer),
   ),
 );

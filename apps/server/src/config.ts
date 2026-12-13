@@ -1,3 +1,4 @@
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -139,6 +140,11 @@ export class ServerConfig extends Context.Service<
      * Unset, the saved `squire.enabled` setting drives it live (SquireSwitch).
      */
     readonly squireEnabledOverride?: boolean | undefined;
+    /**
+     * `LECTURN_PRUNE_COVERED_EVENTS` (default off): event maintenance also deletes events the
+     * projections cover once a day old. Off, it deletes only superseded events.
+     */
+    readonly pruneCoveredEventsEnabled?: boolean | undefined;
   }
 >()("lecturn/config/ServerConfig") {
   static readonly layerTest = (
@@ -148,6 +154,11 @@ export class ServerConfig extends Context.Service<
 }
 
 export const make = (config: ServerConfig["Service"]) => ServerConfig.of(config);
+
+/** Read by the server's config and by `doctor`, which prunes with no server config. */
+export const PruneCoveredEventsConfig = Config.Boolean("LECTURN_PRUNE_COVERED_EVENTS").pipe(
+  Config.withDefault(false),
+);
 
 export const otlpResource = (
   config: Pick<ServerConfig["Service"], "mode" | "otelEnvironment">,

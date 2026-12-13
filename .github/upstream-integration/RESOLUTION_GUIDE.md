@@ -1498,8 +1498,8 @@ from upstream's side.
   (`useLegacySidebarEnabled`, the Labs row), so it stays with its setting,
   `sidebarThreadPreviewCount` and the exports #21039 removed for it. The boring sidebar takes
   #21039's project folders inside the fork `Sidebar`: folders per account segment (via
-  `ownsEnvironment`), off under saga nesting. New-thread commands check both
-  `boringSidebarEnabled` and `legacySidebarEnabled`.
+  `ownsEnvironment`), off under saga nesting. New-thread commands check only
+  `legacySidebarEnabled` since sync 57ca5ccb (#26495).
 - **Composer (#25869, #26255).** Resting/scroll collapse and the model strip go in both
   looks. The Lecturn look keeps controls left, attach beside send, chevrons
   (`redesign:hidden`), hover boxes and the notched context drawer; the new design takes the
@@ -1734,6 +1734,77 @@ fixes. Fork-only code follows the same migration rules from now on:
 - **Alchemy state store (D19).** The first beta.85 deploy upgrades the account's
   `alchemy-state-store` v7 -> v8 in place, one way. Afterwards beta.84 checkouts cannot deploy
   any relay stage (`dev-nurozen`, `stripe-sandbox` included; 409); never revert to beta.84.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 57ca5ccb).** 219 first-parent
+commits up to the `.repos` Effect sync #30481, which starts the next checkpoint.
+
+- **Server migrations (D20).** Upstream 78 (`DropOrchestrationEventCorrelationIndex`) and 79
+  (`DelegatedRecoveryIndexes`) run as fork 97 and 98; the files keep upstream's numbers. 97 is
+  `DROP INDEX IF EXISTS`; 98 runs only when its first index is missing (upstream's
+  `CREATE INDEX` has no `IF NOT EXISTS`). `Migrations.test.ts` runs both on a database at 96.
+- **Event pruning (#29806, D23).** Upstream deletes events older than a day once the
+  projections cover them. That is one-way on user databases and makes a downgrade lossy, so it
+  ships behind `LECTURN_PRUNE_COVERED_EVENTS` (env only, default off). Off runs the fork's
+  earlier compaction (superseded events only) verbatim as `compactSupersededEvents` with
+  `CompactionFloor.pullRequestLinkFloor`, and writes no pruned-through mark, so `ws.ts` replay
+  behaves as before. One difference from main with the switch off is upstream's: `lecturn
+  doctor` no longer refuses on invalid projections, and deletes the same superseded events the
+  running server deletes every 6 hours. On runs upstream's pruning capped by
+  `CompactionFloor.eventFloor` = min (decision ingestion cursor, active Squire cursor, live
+  Stave lifecycle tail cursor; doctor always keeps the Stave cursor; a pass past the cursor of a
+  tail that is not live logs a warning); threads in Lecturn App projects keep their newest
+  history event. Upstream tests that assume covered pruning opt in with `PruneCoveredEvents`;
+  the fork's pre-merge compaction tests run unchanged against the default; fork tests that seed
+  raw events for the on path seed the prune mark a day old and the decision cursor.
+  `layerSquire.layerDatabaseStorage` builds `Layer.fresh(ProjectionMaintenance.layer)`: the
+  layer is memoized and the runtime's floorless instance builds first.
+- **Thread links (#26290, #29815, D17/D24).** Copied links use `DEFAULT_HOSTED_APP_URL`
+  (`https://lecturn.cloudgatherer.net`, web through `configuredHostedAppUrl()`) and the
+  `lecturn-thread:` scheme. `HOSTED_APP_HOST` in `app.config.ts` and the native `hasThreadLink`
+  hosts (Kotlin and Swift) must equal it (`app.config.test.ts` checks all three). The Apple
+  association lists team `BA887884R2` with `com.cloudgatherer.lecturn{,.preview,.dev}`;
+  `assetlinks.json` stays `[]` and the Android intent filter `autoVerify: false` until Lecturn's
+  signing fingerprints are added (human.md). Never ship upstream's `ARK85ZXQ4Z` or its fingerprints. The
+  `/threads/$environmentId/$threadId` route only redirects to `/$environmentId/$threadId`, so
+  pairing, guest, embed and side-chat gates still apply. The translated base shows
+  `data-lecturn-context-fragment`; the wire attribute stays `data-t3-context-fragment` in
+  Kotlin and Swift too.
+- **Star prompt (#29922, #29987, D18).** On top of #204: the star and check RPCs, the link and
+  the fallback name `Nurozen/lecturn`; an unavailable check skips without dismissing (#28364);
+  an embed never counts prompts, asks or throws confetti (`isEmbedLocation`).
+- **Android dictation (#26734, D19).** `apps/mobile/modules/lecturn-voice-transcription` is an
+  Android-only local Expo module (no `package.json`, autolinked from `modules/`): package
+  `expo.modules.lecturnvoicetranscription`, class `LecturnVoiceTranscriptionModule`, JS name
+  `LecturnVoiceTranscription`, gradle group `com.cloudgatherer.voicetranscription`.
+- **Managed policy (#29862, #29911, #29915, D21).** The ADMX uses `SUPPORTED_Lecturn`, the
+  Remote checkbox names `lecturn.cloudgatherer.net`, and the Updates help says a feed URL covers
+  the desktop app now (including remote updates of a desktop-hosted server, which run the desktop
+  updater) and `lecturn update` and background service updates once Lecturn publishes CLI release
+  archives (both refuse until then), as `docs/user/managed-policy.md` does.
+  Without a feed URL, updates use `LECTURN_RELEASE_BASE_URL`, else `Nurozen/lecturn` releases.
+  Copilot stays in the driver list.
+- **`.repos` (#30472, D22).** The sync script is taken but not run; `.repos` stays as on main
+  until the #30481 checkpoint.
+- **Lockfile.** From main's lock as before. A range-bumped dep is pinned to upstream's locked
+  version, not the newest (`@anthropic-ai/claude-agent-sdk` 0.3.284); if pnpm rehashes a
+  patched alchemy package's peer id with identical deps, restore main's id.
+- **Sidebar and composer.** #26495: the boring sidebar's New thread and Cmd+N open the project
+  picker when there are several projects; only `legacySidebarEnabled` starts in the current
+  project. #30275's strip permissions menu stays redesign-only (`permissionsInContextStrip`);
+  #26415's compact `ModelListRow` (check beside the name, jump key after the star) is
+  redesign-only; the Lecturn look keeps the trailing check column and the key before the star.
+- **Relay ingress repair (#27961).** The ready-check is gateway-aware: a gateway allocation
+  matches the ingress rule by `originRequest.httpHostHeader`, then first-match on that rule's
+  origin hostname; otherwise every gateway reconnect rewrites ingress. Each reconnect now reads
+  the tunnel configuration (Tunnel Read on the relay token). A gateway rule pointing at a stale
+  origin hostname is not detected.
+- **Agent session scanner (#23690).** Fork identity rules move into `readGitIdentities`
+  (commondir identity for `gitdir:` pointers; an existing but unreadable commondir counts as a
+  worktree). Tests that pass the `cat` deadline with `TestClock` wait for the readable reads
+  first (`processRunner` override), or the clock kills them too.
+- **Upstream test deletions.** `assetUrls.test.ts` moved verbatim to client-runtime
+  `state/assets.test.ts` (#29741). `TurnItemCompaction.test.ts` is restored: it is the
+  oracle for the default (off) compaction path.
 
 ## Recurring mechanical conflicts
 

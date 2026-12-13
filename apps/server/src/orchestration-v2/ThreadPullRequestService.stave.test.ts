@@ -180,19 +180,17 @@ const run = Effect.fn("ThreadPullRequestService.stave.run")(function* (options: 
   const dependencies = Layer.mergeAll(
     Layer.mock(Orchestrator.OrchestratorV2)({
       streamDomainEvents: Stream.never,
-      getShellSnapshot: (input) =>
-        Ref.update(reads, (all) => [...all, input?.unsettledOnly]).pipe(
+      getPullRequestSnapshot: (input) =>
+        Ref.update(reads, (all) => [...all, input.unsettledOnly]).pipe(
           Effect.andThen(Deferred.succeed(firstRead, undefined)),
           Effect.as({
-            schemaVersion: 2,
             snapshotSequence: 7,
-            threads: input?.unsettledOnly
+            threads: input.unsettledOnly
               ? options.threads.filter(
                   (candidate) =>
                     candidate.settledAt === null && candidate.settledOverride !== "settled",
                 )
               : options.threads,
-            archivedThreads: [],
           }),
         ),
       dispatch: (command) =>

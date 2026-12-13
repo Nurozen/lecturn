@@ -1069,9 +1069,9 @@ function acpMcpFallbackInput(value: string | undefined): Record<string, unknown>
   return undefined;
 }
 
-// Known Lecturn inventory gates matches, so server-name separators can stay loose.
+// Known Lecturn inventory gates matches, so server-name separators can stay loose. Kiro titles "@lecturn/<tool>".
 const LECTURN_MCP_TITLE_CALL =
-  /^(?:mcp[-_]{1,2})?lecturn[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::.*)?$/i;
+  /^(?:@|mcp[-_]{1,2})?lecturn[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::.*)?$/i;
 
 const LECTURN_MCP_TITLE_SUFFIX_CALL =
   /^(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*?)(?: \(lecturn MCP Server\)(?::|$)|[-_.]lecturn$)/i;

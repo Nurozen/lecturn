@@ -23,6 +23,7 @@ import { Route as ChatUsageRouteImport } from './routes/_chat.usage'
 import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
+import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ExtensionsFundingApproveRouteImport } from './routes/extensions.funding.approve'
 import { Route as EmbedEnvironmentIdProjectIdRouteImport } from './routes/embed.$environmentId.$projectId'
 import { Route as DecisionsFundingApproveRouteImport } from './routes/decisions.funding.approve'
@@ -134,6 +135,12 @@ const ChatNewRoute = ChatNewRouteImport.update({
   path: '/new',
   getParentRoute: () => ChatRoute,
 } as any)
+const ThreadsEnvironmentIdThreadIdRoute =
+  ThreadsEnvironmentIdThreadIdRouteImport.update({
+    id: '/threads/$environmentId/$threadId',
+    path: '/threads/$environmentId/$threadId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ExtensionsFundingApproveRoute =
   ExtensionsFundingApproveRouteImport.update({
     id: '/extensions/funding/approve',
@@ -403,6 +410,7 @@ export interface FileRoutesByFullPath {
   '/decisions/funding/approve': typeof DecisionsFundingApproveRoute
   '/embed/$environmentId/$projectId': typeof EmbedEnvironmentIdProjectIdRouteWithChildren
   '/extensions/funding/approve': typeof ExtensionsFundingApproveRoute
+  '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/sagas/$environmentId/$projectId': typeof ChatSagasEnvironmentIdProjectIdRoute
   '/squires/$environmentId/$squireId': typeof ChatSquiresEnvironmentIdSquireIdRoute
   '/embed/$environmentId/$projectId/$threadId': typeof EmbedEnvironmentIdProjectIdThreadIdRoute
@@ -459,6 +467,7 @@ export interface FileRoutesByTo {
   '/decisions/funding/approve': typeof DecisionsFundingApproveRoute
   '/embed/$environmentId/$projectId': typeof EmbedEnvironmentIdProjectIdRouteWithChildren
   '/extensions/funding/approve': typeof ExtensionsFundingApproveRoute
+  '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/sagas/$environmentId/$projectId': typeof ChatSagasEnvironmentIdProjectIdRoute
   '/squires/$environmentId/$squireId': typeof ChatSquiresEnvironmentIdSquireIdRoute
   '/embed/$environmentId/$projectId/$threadId': typeof EmbedEnvironmentIdProjectIdThreadIdRoute
@@ -517,6 +526,7 @@ export interface FileRoutesById {
   '/decisions/funding/approve': typeof DecisionsFundingApproveRoute
   '/embed/$environmentId/$projectId': typeof EmbedEnvironmentIdProjectIdRouteWithChildren
   '/extensions/funding/approve': typeof ExtensionsFundingApproveRoute
+  '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/_chat/sagas/$environmentId/$projectId': typeof ChatSagasEnvironmentIdProjectIdRoute
   '/_chat/squires/$environmentId/$squireId': typeof ChatSquiresEnvironmentIdSquireIdRoute
   '/embed/$environmentId/$projectId/$threadId': typeof EmbedEnvironmentIdProjectIdThreadIdRoute
@@ -575,6 +585,7 @@ export interface FileRouteTypes {
     | '/decisions/funding/approve'
     | '/embed/$environmentId/$projectId'
     | '/extensions/funding/approve'
+    | '/threads/$environmentId/$threadId'
     | '/sagas/$environmentId/$projectId'
     | '/squires/$environmentId/$squireId'
     | '/embed/$environmentId/$projectId/$threadId'
@@ -631,6 +642,7 @@ export interface FileRouteTypes {
     | '/decisions/funding/approve'
     | '/embed/$environmentId/$projectId'
     | '/extensions/funding/approve'
+    | '/threads/$environmentId/$threadId'
     | '/sagas/$environmentId/$projectId'
     | '/squires/$environmentId/$squireId'
     | '/embed/$environmentId/$projectId/$threadId'
@@ -688,6 +700,7 @@ export interface FileRouteTypes {
     | '/decisions/funding/approve'
     | '/embed/$environmentId/$projectId'
     | '/extensions/funding/approve'
+    | '/threads/$environmentId/$threadId'
     | '/_chat/sagas/$environmentId/$projectId'
     | '/_chat/squires/$environmentId/$squireId'
     | '/embed/$environmentId/$projectId/$threadId'
@@ -709,6 +722,7 @@ export interface RootRouteChildren {
   DecisionsFundingApproveRoute: typeof DecisionsFundingApproveRoute
   EmbedEnvironmentIdProjectIdRoute: typeof EmbedEnvironmentIdProjectIdRouteWithChildren
   ExtensionsFundingApproveRoute: typeof ExtensionsFundingApproveRoute
+  ThreadsEnvironmentIdThreadIdRoute: typeof ThreadsEnvironmentIdThreadIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -810,6 +824,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/new'
       preLoaderRoute: typeof ChatNewRouteImport
       parentRoute: typeof ChatRoute
+    }
+    '/threads/$environmentId/$threadId': {
+      id: '/threads/$environmentId/$threadId'
+      path: '/threads/$environmentId/$threadId'
+      fullPath: '/threads/$environmentId/$threadId'
+      preLoaderRoute: typeof ThreadsEnvironmentIdThreadIdRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/extensions/funding/approve': {
       id: '/extensions/funding/approve'
@@ -1233,6 +1254,7 @@ const rootRouteChildren: RootRouteChildren = {
   EmbedEnvironmentIdProjectIdRoute:
     EmbedEnvironmentIdProjectIdRouteWithChildren,
   ExtensionsFundingApproveRoute: ExtensionsFundingApproveRoute,
+  ThreadsEnvironmentIdThreadIdRoute: ThreadsEnvironmentIdThreadIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

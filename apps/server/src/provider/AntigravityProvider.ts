@@ -44,6 +44,8 @@ export const ANTIGRAVITY_PRESENTATION = {
   conversationFork: "unsupported",
   conversationForkRequiresAnchor: false,
   externalSessions: "unsupported",
+  // No automatic review, so Auto falls back to Supervised instead of approving everything.
+  supportedRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
 } as const;
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });

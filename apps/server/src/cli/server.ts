@@ -9,6 +9,8 @@ import * as CliError from "effect/cli/CliError";
 import { exitWithAppSidecarParent } from "../apps/sidecarBootstrap.ts";
 import * as ServerConfig from "../config.ts";
 import { awaitLauncherLoss } from "../launcherWatch.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as AutomaticPort from "./automaticPort.ts";
 import { type CliServerFlags, resolveServerConfig, sharedServerCommandFlags } from "./config.ts";
 
 const encodeCommand = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
@@ -31,7 +33,8 @@ const runServerCommand = Effect.fn("server.runServerCommand")(function* (
   // Before config resolution, which claims a port and creates directories.
   const { runServer } = yield* Effect.promise(() => import("../server.ts"));
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveServerConfig(flags, logLevel, options);
+  const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
+  const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
   const run = runServer.pipe(
     exitWithAppSidecarParent(config),
     Effect.provideService(ServerConfig.ServerConfig, config),

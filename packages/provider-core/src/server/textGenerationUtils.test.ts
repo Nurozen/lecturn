@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { SagaWorkbenchInferenceResult } from "@lecturn/contracts";
 import {
+  limitSection,
   normalizeCliError,
   sanitizeCommitSubject,
   sanitizeThreadTitle,
@@ -55,6 +56,12 @@ describe("Codex structured output dialect", () => {
         expect(result.cause).toBeUndefined();
       }
     }
+  });
+});
+
+describe("limitSection", () => {
+  it("cuts a long section without splitting an emoji", () => {
+    expect(limitSection(`${"a".repeat(9)}🚀 more`, 10)).toBe(`${"a".repeat(9)}\n\n[truncated]`);
   });
 });
 
