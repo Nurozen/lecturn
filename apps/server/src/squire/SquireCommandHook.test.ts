@@ -13,6 +13,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   SquireCreateInput,
   SquireId,
   ThreadId,
@@ -42,6 +43,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import { limitRecoveryCommand } from "../orchestration-v2/UsageLimitRecoveryWorker.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -293,6 +295,49 @@ describe("SquireCommandHook allowlist", () => {
         assert.equal(
           yield* outcome(
             userMessage(homeThread, { messageId: MessageId.make("message:squire:delivery:1") }),
+          ),
+          refused,
+        );
+      }),
+    );
+
+    it.effect("allows the usage-limit auto-resume and no other agent message", () =>
+      Effect.gen(function* () {
+        const nowMs = Date.parse("2026-11-01T12:00:00.000Z");
+        const resetAt = "2026-11-01T11:00:00.000Z";
+        const failedAt = DateTime.makeUnsafe(nowMs - 2 * 60 * 60 * 1000);
+        const runId = RunId.make("run:limited");
+        const resume = limitRecoveryCommand(
+          {
+            id: homeThread,
+            status: "failed",
+            lastErrorClass: "usage_limit",
+            usageLimitResetAt: resetAt,
+            latestRunId: runId,
+            latestRunCompletedAt: failedAt,
+            updatedAt: failedAt,
+            archivedAt: null,
+            settledOverride: null,
+            pendingRuntimeRequest: null,
+            limitRecovery: { runId, resetAt, autoResume: true },
+            snoozedUntil: null,
+          },
+          true,
+          nowMs,
+        );
+        assert.equal(resume?.type, "message.dispatch");
+        assert.equal(yield* outcome(resume as OrchestrationV2ServerCommand), "passed");
+        const refused = "Managed by Squire Release";
+        assert.equal(yield* outcome(userMessage(homeThread, { createdBy: "agent" })), refused);
+        assert.equal(
+          yield* outcome(
+            userMessage(homeThread, {
+              createdBy: "agent",
+              creationSource: "server",
+              usageLimitContinuationOfRunId: runId,
+              dispatchMode: { type: "start_immediately" },
+              modelSelection: otherModel,
+            }),
           ),
           refused,
         );

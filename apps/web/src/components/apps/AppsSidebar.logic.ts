@@ -98,7 +98,7 @@ export interface AppsSidebarApp {
   readonly workspaces: ReadonlyArray<AppsSidebarWorkspace>;
 }
 
-const BUSY_STATUSES = new Set(["working", "approval", "input"]);
+const BUSY_STATUSES = new Set(["preparing", "working", "approval", "input"]);
 
 function isAppThreadBusy(thread: Parameters<typeof resolveSidebarThreadStatus>[0]): boolean {
   return BUSY_STATUSES.has(resolveSidebarThreadStatus(thread));

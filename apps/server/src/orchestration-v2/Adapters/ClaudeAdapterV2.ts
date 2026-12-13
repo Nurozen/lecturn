@@ -810,8 +810,18 @@ function findClaudeMcpTool(
     : match;
 }
 
-// Only this adapter writes app references. Claude's normalised tool names cannot tie one in raw MCP output to its server.
-function withoutForgedMcpApp(output: ClaudeNativeToolOutput): ClaudeNativeToolOutput {
+/** Lecturn's own server writes real app references (connected apps, Squire showcases): never captured or stripped. */
+function isLecturnClaudeMcpTool(toolName: string): boolean {
+  return toolName.startsWith("mcp__lecturn__");
+}
+
+// Only this adapter and Lecturn's own server write app references. Claude's normalised tool
+// names cannot tie one in another server's raw output to that server.
+function withoutForgedMcpApp(
+  toolName: string,
+  output: ClaudeNativeToolOutput,
+): ClaudeNativeToolOutput {
+  if (!toolName.startsWith("mcp__") || isLecturnClaudeMcpTool(toolName)) return output;
   const value = claudeNativeToolOutputValue(output);
   return compactDynamicToolOutput(value)?.[MCP_APP_OUTPUT_KEY] === undefined
     ? output
@@ -7563,7 +7573,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const { liveQuery, toolCall } = input;
             if (
               !toolCall.toolName.startsWith("mcp__") ||
-              toolCall.toolName.startsWith("mcp__lecturn__") ||
+              isLecturnClaudeMcpTool(toolCall.toolName) ||
               !claudeSupportsMcpApps(liveQuery.capabilities)
             ) {
               return undefined;
@@ -9860,9 +9870,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               registry: toolCallsFor(context, toolCall),
               message,
               toolResult,
-              output:
-                appOutput ??
-                (toolCall.toolName.startsWith("mcp__") ? withoutForgedMcpApp(output) : output),
+              output: appOutput ?? withoutForgedMcpApp(toolCall.toolName, output),
               completedAt: yield* DateTime.now,
             });
             // Subagents write to the session's shared task store, so their

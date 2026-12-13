@@ -10,6 +10,8 @@ const KEPT_ENV = new Set([
   "LECTURN_TRANSFER_BUDGET_RESULT_PATH",
   // Opt-in: points the HtmlRender tests at a headless browser, which they skip without.
   "LECTURN_TEST_HEADLESS_SHELL",
+  // The mobile test script sets this to run a file's Android branch; without it the pass runs as iOS.
+  "LECTURN_MOBILE_TEST_PLATFORM",
 ]);
 
 if (process.env.LECTURN_TEST_KEEP_PROVIDER_ENV !== "1") {

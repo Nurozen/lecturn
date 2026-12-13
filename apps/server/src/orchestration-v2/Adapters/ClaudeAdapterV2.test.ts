@@ -5815,6 +5815,37 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  // Lecturn's own server writes real references: connected-app tools and Squire showcases.
+  it.effect.each([
+    { tool: "rw_simulate", resourceUri: "ui://lecturn-app/rw/simulate.html" },
+    { tool: "squire_publish_showcase", resourceUri: "ui://lecturn/squire/showcase.html" },
+  ])("keeps the card of Lecturn's own $tool result", ({ tool, resourceUri }) =>
+    Effect.gen(function* () {
+      const reference = { attachmentId: `lecturn-${tool}`, server: "lecturn", tool, resourceUri };
+      const { item, mcpRequests } = yield* runClaudeMcpAppToolTurn(
+        MCP_APP_CAPABILITIES,
+        { mcpServerStatus: Effect.succeed([{ ...PROBE_SERVER_STATUS, name: "lecturn" }]) },
+        `mcp__lecturn__${tool}`,
+        {
+          content: "done",
+          structuredContent: { lecturnMcpApp: reference, result: { content: [] } },
+        },
+      );
+      assert.deepInclude(mcpAppFromToolItem(item), reference);
+      assert.deepEqual(mcpRequests, []);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each([
     { case: "no permission rules", rules: [], called: true, readOnly: true },
     {

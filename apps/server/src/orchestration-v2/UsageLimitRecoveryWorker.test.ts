@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RunId, ThreadId, type OrchestrationV2DomainEvent } from "@lecturn/contracts";
+import { CommandId, RunId, ThreadId, type OrchestrationV2DomainEvent } from "@lecturn/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -9,6 +9,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { LecturnHookRejectedError } from "./fork/LecturnOrchestrationHooks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -66,6 +67,90 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       yield* TestClock.adjust("5 seconds");
       // A streaming item at 90s does not wake it; the failed run does on the 95s tick.
       assert.equal(yield* Queue.take(queries), 95_000);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a refused resume is not retried every tick", () =>
+  Effect.gen(function* () {
+    const startMs = Date.parse("2026-07-01T09:00:00.000Z");
+    yield* TestClock.setTime(startMs);
+    const failedAt = DateTime.makeUnsafe(startMs - 2 * 60 * 60 * 1000);
+    const resetAt = DateTime.formatIso(DateTime.makeUnsafe(startMs - 60_000));
+    const runId = RunId.make("run:limited");
+    const candidate: ProjectionStore.ProjectionLimitRecoveryCandidate = {
+      id: ThreadId.make("thread:limited"),
+      status: "failed",
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: resetAt,
+      latestRunId: runId,
+      latestRunCompletedAt: failedAt,
+      updatedAt: failedAt,
+      archivedAt: null,
+      settledOverride: null,
+      pendingRuntimeRequest: null,
+      limitRecovery: { runId, resetAt, autoResume: true },
+      snoozedUntil: null,
+    };
+    let current = candidate;
+    const dispatched: Array<string> = [];
+    const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+    const layer = UsageLimitRecoveryWorker.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Scheduler.layer,
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getLimitRecoveryCandidates: () => Effect.sync(() => [current]),
+            getLimitRecoveryWakeAt: () => Effect.succeed(null),
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            dispatch: (command) =>
+              Effect.suspend(() => {
+                dispatched.push(command.commandId);
+                return Effect.fail(
+                  new LecturnHookRejectedError({
+                    hook: "aroundCommand",
+                    contribution: "squire",
+                    reason: "Managed by Squire Release",
+                  }),
+                );
+              }) as never,
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.fromQueue(events),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              autoResumeLimitedThreads: true,
+              snoozeLimitedThreads: false,
+            } as never),
+            streamChanges: Stream.never,
+          }),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      yield* TestClock.adjust("1 second");
+      assert.equal(dispatched.length, 1);
+      // Events wake the sweep, but the same run's refused resume is not sent again.
+      for (let tick = 0; tick < 6; tick++) {
+        yield* Queue.offer(events, { type: "thread.metadata-updated" } as never);
+        yield* TestClock.adjust("5 seconds");
+      }
+      assert.equal(dispatched.length, 1);
+      // A new recovery request for the run is a different resume and is tried.
+      current = {
+        ...candidate,
+        limitRecovery: {
+          runId,
+          resetAt,
+          autoResume: true,
+          requestId: CommandId.make("limit-request:2"),
+        },
+      };
+      yield* Queue.offer(events, { type: "thread.metadata-updated" } as never);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(dispatched.length, 2);
     }).pipe(Effect.provide(layer));
   }),
 );

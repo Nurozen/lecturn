@@ -155,6 +155,17 @@ const allowedUserMessage = (command: MessageDispatch, threadModel: ModelSelectio
   (command.modelSelection === undefined ||
     (threadModel !== undefined && sameModel(command.modelSelection, threadModel)));
 
+/**
+ * The usage-limit auto-resume of the thread's own run, sent by the server as the agent. The
+ * orchestrator still checks it is the thread's latest limited run with recovery armed.
+ */
+const allowedUsageLimitResume = (command: MessageDispatch) =>
+  command.usageLimitContinuationOfRunId !== undefined &&
+  command.creationSource === "server" &&
+  command.dispatchMode.type === "start_immediately" &&
+  command.modelSelection === undefined &&
+  !command.messageId.startsWith("message:squire:");
+
 /** Whether a command from outside `SquireDispatchOrigin` may run on a marked thread. */
 const allowedOnMarkedThread = (
   command: OrchestrationV2ServerCommand,
@@ -165,7 +176,10 @@ const allowedOnMarkedThread = (
     case "plumbing":
       return true;
     case "user-message":
-      return command.type === "message.dispatch" && allowedUserMessage(command, threadModel);
+      return (
+        command.type === "message.dispatch" &&
+        (allowedUserMessage(command, threadModel) || allowedUsageLimitResume(command))
+      );
     case "squire":
       return false;
   }

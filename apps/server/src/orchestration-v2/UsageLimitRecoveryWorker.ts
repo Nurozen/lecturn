@@ -1,4 +1,5 @@
 import { CommandId, MessageId, type OrchestrationV2Command } from "@lecturn/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -99,6 +100,9 @@ const makeSweep = Effect.gen(function* () {
     ),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
+  // Commands that failed or were refused (a hook, the orchestrator). Each id names one run and
+  // reset, so a changed recovery gets a fresh try; the same one is not retried every tick.
+  let refused = new Set<string>();
   return Effect.fn("UsageLimitRecoveryWorker.sweep")(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -111,6 +115,7 @@ const makeSweep = Effect.gen(function* () {
       snooze: preferences.snoozeLimitedThreads,
     });
     let acted = false;
+    const produced = new Set<string>();
     for (const thread of candidates) {
       const command = limitRecoveryCommand(
         thread,
@@ -119,6 +124,8 @@ const makeSweep = Effect.gen(function* () {
         preferences.snoozeLimitedThreads,
       );
       if (command === null) continue;
+      produced.add(command.commandId);
+      if (refused.has(command.commandId)) continue;
       acted = true;
       yield* Effect.gen(function* () {
         if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
@@ -135,10 +142,17 @@ const makeSweep = Effect.gen(function* () {
           Effect.logWarning("orchestration-v2.limit-recovery.dispatch-failed", {
             threadId: thread.id,
             cause,
-          }),
+          }).pipe(
+            Effect.andThen(
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.sync(() => refused.add(command.commandId)),
+            ),
+          ),
         ),
       );
     }
+    refused = new Set([...refused].filter((commandId) => produced.has(commandId)));
     // A sweep that acted, or failed to, re-checks on the next tick.
     if (acted) return;
     const wakeAt = yield* projections.getLimitRecoveryWakeAt(now);

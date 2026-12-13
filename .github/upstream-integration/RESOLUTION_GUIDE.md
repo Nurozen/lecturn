@@ -1848,6 +1848,9 @@ commits after the `.repos` checkpoint.
   the fork's Squire webhook check let every request through that way until it was yielded
   (`SquireTriggers.test.ts` pins it). Typecheck misses this, so sweep callers each sync. effect/jose
   `Jwt.decodeUnverified` rejects alg `none`: fake Clerk tokens in tests are RS256-shaped.
+  The two golden-vector tests use `node:crypto` and jose-shaped constants on purpose, to model
+  main's output, so they carry a `nodeBuiltinImport` exemption (server: file-level; relay: on
+  its one import). Keep it there; production signers stay on effect/crypto.
 - **Mobile layout (#26741 to #30500, D31, D35).** Fork screens ride on upstream's
   AppBar/Inspector/ScreenContent: Home keeps `ArcaneBackdrop` inside `ScreenContent` (first
   child of the card's inner view; the Android card is opaque); the Apps tab uses `AppBar` +
@@ -1876,6 +1879,17 @@ commits after the `.repos` checkpoint.
   service shows `CloudLinkRow` inline.
 - **Evals.** New upstream eval tests use the fork tool names (`mcp__lecturn__*`); only the
   captured-template tests keep upstream's prefixes, which `run.ts` maps.
+- **Test env names.** Upstream names its mobile test platform variable `T3_MOBILE_TEST_PLATFORM`,
+  outside its `T3CODE_` scrub list. The fork name `LECTURN_MOBILE_TEST_PLATFORM` matches the
+  `LECTURN_` scrub in `packages/shared/src/testing/providerEnv.ts`, so it is on that file's keep
+  list; add any later swept test variable there too. Run mobile tests through the package's
+  `test` script: it chains an Android-platform pass that a direct `vp test run` call skips.
+- **Usage-limit auto-resume (#29838).** The resume is agent-created now. `SquireCommandHook`
+  allows it on Squire-marked threads by its `usageLimitContinuationOfRunId` field only, and the
+  recovery worker does not retry a refused dispatch every tick.
+- **Claude MCP Apps (#29803).** Upstream's forged-app strip and app capture both skip Lecturn's
+  own `mcp__lecturn__` server (one predicate), so Lecturn App and Squire showcase cards keep
+  rendering.
 
 ## Recurring mechanical conflicts
 
