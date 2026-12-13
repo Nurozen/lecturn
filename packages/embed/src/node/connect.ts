@@ -43,8 +43,8 @@ import {
   pollPairingRequest,
 } from "./pairing.ts";
 import {
-  CredentialRejectedError,
   exchangeSeedToken,
+  isCredentialRejectedError,
   type HostContextTarget,
   openServerSession,
   type ServerSession,
@@ -570,7 +570,7 @@ export async function createConnection(
         await attach(server, credential.token);
         return;
       } catch (error) {
-        if (!(error instanceof CredentialRejectedError)) {
+        if (!isCredentialRejectedError(error)) {
           attachRetryAt = deps.now() + ATTACH_RETRY_MS;
           return;
         }
@@ -695,7 +695,7 @@ export async function createConnection(
           await attach(found, credential.token);
         } catch (error) {
           lifetime.signal.throwIfAborted();
-          if (error instanceof CredentialRejectedError) {
+          if (isCredentialRejectedError(error)) {
             await deps.credentials.delete(found.environmentId);
             ask = true;
           } else {

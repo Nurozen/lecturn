@@ -84,6 +84,7 @@ const stubModules: Record<string, unknown> = {
   "./workspace-presentation-context": WorkspacePresentationContext,
   "../settings/appearance/AppearancePreferencesProvider": { useAndroidFloatingTabs: () => false },
   "../../state/use-selected-thread-worktree": { useThreadCwd: () => null },
+  "../../state/use-thread-pr": { withKnownPullRequestSummary: <T,>(params: T) => params },
   "../../components/ui/useAndroidControlSizing": { useAndroidControlSizing: () => controlSizing },
   "../workspace/navigation-tabs": { useEnabledNavigationTabs: () => enabledTabs },
   "../workspace/floating-workspace-tabs": FloatingWorkspaceTabsModule,

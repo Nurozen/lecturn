@@ -8,7 +8,7 @@ import {
   type TeamAccount,
 } from "./TeamStore.ts";
 import {
-  InvalidTeamWebhookError,
+  isInvalidTeamWebhookError,
   type TeamBillingConfig,
   type TeamStripeClient,
 } from "./TeamStripeClient.ts";
@@ -465,7 +465,7 @@ export function makeTeamBillingService(
       const event = yield* Effect.tryPromise({
         try: () => stripe.webhook(raw, signature),
         catch: (cause) =>
-          cause instanceof InvalidTeamWebhookError
+          isInvalidTeamWebhookError(cause)
             ? new TeamError({ code: "forbidden", message: "Invalid Teams webhook" })
             : unavailable(),
       });

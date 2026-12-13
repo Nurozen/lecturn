@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { GithubCopilotSettings } from "@lecturn/contracts";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 import {
   buildInitialCopilotProviderSnapshot,
@@ -142,7 +143,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("resolveCopilotAu
         const binary = yield* writeMockAcpCopilot();
         const auth = yield* resolveCopilotAuth(
           decodeSettings({ enabled: true, binaryPath: binary }),
-          { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
+          { PATH: (yield* HostProcess.Environment).PATH ?? "", COPILOT_HOME: home },
         );
         expect(auth).toEqual({ status: "authenticated", type: "github", label: "GitHub @octocat" });
       }),
@@ -156,7 +157,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("resolveCopilotAu
         const binary = yield* writeMockAcpCopilot();
         const auth = yield* resolveCopilotAuth(
           decodeSettings({ enabled: true, binaryPath: binary }),
-          { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
+          { PATH: (yield* HostProcess.Environment).PATH ?? "", COPILOT_HOME: home },
         );
         expect(auth).toEqual({ status: "authenticated", type: "github" });
       }),
@@ -170,7 +171,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("resolveCopilotAu
         const binary = yield* writeMockAcpCopilot({ loggedOut: true });
         const auth = yield* resolveCopilotAuth(
           decodeSettings({ enabled: true, binaryPath: binary }),
-          { PATH: process.env.PATH ?? "", COPILOT_HOME: home, COPILOT_GITHUB_TOKEN: "invalid" },
+          {
+            PATH: (yield* HostProcess.Environment).PATH ?? "",
+            COPILOT_HOME: home,
+            COPILOT_GITHUB_TOKEN: "invalid",
+          },
         );
         expect(auth).toEqual({ status: "unauthenticated" });
       }),
@@ -184,7 +189,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("resolveCopilotAu
         const binary = yield* writeFakeCopilot(['echo "boom" >&2', "exit 2"]);
         const auth = yield* resolveCopilotAuth(
           decodeSettings({ enabled: true, binaryPath: binary }),
-          { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
+          { PATH: (yield* HostProcess.Environment).PATH ?? "", COPILOT_HOME: home },
         );
         expect(auth).toEqual({ status: "unknown" });
       }),
@@ -289,7 +294,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           ]);
           const snapshot = yield* checkCopilotProviderStatus(
             decodeSettings({ enabled: true, binaryPath: binary, customModels: ["my-model"] }),
-            { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
+            { PATH: (yield* HostProcess.Environment).PATH ?? "", COPILOT_HOME: home },
           );
           expect(snapshot.status).toBe("ready");
           expect(snapshot.version).toBe("1.0.88");
@@ -311,7 +316,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           const binary = yield* writeMockAcpCopilot({ loggedOut: true });
           const snapshot = yield* checkCopilotProviderStatus(
             decodeSettings({ enabled: true, binaryPath: binary }),
-            { PATH: process.env.PATH ?? "", COPILOT_HOME: home },
+            { PATH: (yield* HostProcess.Environment).PATH ?? "", COPILOT_HOME: home },
           );
           expect(snapshot.installed).toBe(true);
           expect(snapshot.status).toBe("error");

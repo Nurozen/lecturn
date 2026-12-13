@@ -18,7 +18,7 @@ import {
   type ContextualConflictCheckRequest,
   type ContextualEquivalenceCheckRequest,
 } from "@lecturn/contracts";
-import { Context, Data, type Duration, Effect, Layer, Option, Schema, Semaphore } from "effect";
+import { Context, type Duration, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as Signature from "effect/crypto/Signature";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
@@ -59,9 +59,10 @@ const declareFeatures = HttpClientRequest.setHeader(
   EXTENSION_FEATURES_HEADER,
   ExtensionFeatureId.literals.join(","),
 );
-export class ExtensionsRouteError extends Data.TaggedError("ExtensionsRouteError")<{
-  readonly reason: "rate-limited" | "allowance" | "invalid" | "error";
-}> {}
+export class ExtensionsRouteError extends Schema.TaggedError<ExtensionsRouteError>()(
+  "ExtensionsRouteError",
+  { reason: Schema.Literals(["rate-limited", "allowance", "invalid", "error"]) },
+) {}
 const routeReason = (code: string) =>
   code === "rate-limited"
     ? "rate-limited"

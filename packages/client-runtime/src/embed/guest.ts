@@ -41,14 +41,10 @@ export type EmbedHostCommand = {
   };
 }[Exclude<EmbedHostNotificationMethod, "ui/notifications/host-context-changed">];
 
-export class EmbedGuestRequestError extends Error {
-  readonly code: number;
-  constructor(code: number, message: string) {
-    super(message);
-    this.name = "EmbedGuestRequestError";
-    this.code = code;
-  }
-}
+export class EmbedGuestRequestError extends Schema.TaggedError<EmbedGuestRequestError>()(
+  "EmbedGuestRequestError",
+  { code: Schema.Number, message: Schema.String },
+) {}
 
 export interface EmbedGuestOptions {
   /** Delivers one JSON-RPC message to the host. The caller owns the transport and origin checks. */
@@ -132,14 +128,20 @@ export function makeEmbedGuest(options: EmbedGuestOptions): EmbedGuest {
     params: unknown,
     deliver: (message: unknown) => void,
   ): Promise<unknown> => {
-    if (disposed) return Promise.reject(new EmbedGuestRequestError(-32000, "The bridge closed."));
+    if (disposed)
+      return Promise.reject(
+        new EmbedGuestRequestError({ code: -32000, message: "The bridge closed." }),
+      );
     if (pending.size >= EMBED_MAX_PENDING_REQUESTS) {
-      return Promise.reject(new EmbedGuestRequestError(-32000, "Too many requests in flight."));
+      return Promise.reject(
+        new EmbedGuestRequestError({ code: -32000, message: "Too many requests in flight." }),
+      );
     }
     const id = `guest-${++nextId}`;
     const message = { jsonrpc: "2.0", id, method, params };
     const size = checkEmbedMessageSize(message);
-    if (!size.fits) return Promise.reject(new EmbedGuestRequestError(-32000, size.message));
+    if (!size.fits)
+      return Promise.reject(new EmbedGuestRequestError({ code: -32000, message: size.message }));
     return new Promise((resolve, reject) => {
       pending.set(id, { method, resolve, reject });
       deliver(message);
@@ -213,7 +215,10 @@ export function makeEmbedGuest(options: EmbedGuestOptions): EmbedGuest {
       if ("error" in message) {
         if (message.id !== null) {
           settle(message.id, {
-            error: new EmbedGuestRequestError(message.error.code, message.error.message),
+            error: new EmbedGuestRequestError({
+              code: message.error.code,
+              message: message.error.message,
+            }),
           });
         }
         return;
@@ -240,7 +245,7 @@ export function makeEmbedGuest(options: EmbedGuestOptions): EmbedGuest {
     notify(method, params) {
       const message = { jsonrpc: "2.0", method, params };
       const size = checkEmbedMessageSize(message);
-      if (!size.fits) throw new EmbedGuestRequestError(-32000, size.message);
+      if (!size.fits) throw new EmbedGuestRequestError({ code: -32000, message: size.message });
       sendWhenInitialized(message);
     },
     hostContext: () => context,
@@ -248,7 +253,7 @@ export function makeEmbedGuest(options: EmbedGuestOptions): EmbedGuest {
       if (disposed) return;
       disposed = true;
       queue = [];
-      const closed = new EmbedGuestRequestError(-32000, "The bridge closed.");
+      const closed = new EmbedGuestRequestError({ code: -32000, message: "The bridge closed." });
       for (const request of pending.values()) request.reject(closed);
       pending.clear();
     },

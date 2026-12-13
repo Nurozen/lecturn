@@ -90,9 +90,11 @@ import type { SourceControlProviderContext } from "@lecturn/source-control-core/
 import * as SourceControlRateLimit from "@lecturn/source-control-core/server/SourceControlRateLimit";
 import {
   type ProviderChangeRequest,
+  type ProviderChangeRequestDetail,
   type ProviderDiffFilePaths,
   type ProviderFilterOptionPage,
   type ProviderListCursor,
+  type ProviderChangeRequestSummary,
   type ProviderChangeRequestWatchFingerprint,
   type PullRequestProviderApi,
   PullRequestProviderError,
@@ -258,7 +260,7 @@ export class PullRequestService extends Context.Service<
     readonly runAction: (
       input: PullRequestActionInput,
       options?: { readonly expectedBinding: string },
-    ) => Effect.Effect<void, PullRequestError>;
+    ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
     readonly update: (input: PullRequestUpdateInput) => Effect.Effect<void, PullRequestError>;
     readonly comment: (input: PullRequestCommentInput) => Effect.Effect<void, PullRequestError>;
     readonly updateComment: (
@@ -1495,6 +1497,7 @@ export const make = Effect.gen(function* () {
     "PullRequestService.listUncached",
   )(function* (input, options) {
     const involvement = input.involvement ?? "all";
+    const epochAtStart = epochCounter;
     const continuation = yield* decodeCursors(input.cursors);
     const {
       supported: projects,
@@ -1786,13 +1789,25 @@ export const make = Effect.gen(function* () {
     for (const batch of batches) {
       if (batch.nextCursor !== null) nextCursors[batch.key] = batch.nextCursor;
     }
+    const entries = batches
+      .flatMap((batch) => batch.entries)
+      .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    // Hover cards on listed rows read from here. A pinned account or a mid-read refresh is another
+    // scope; half the cache stays free for previews read directly.
+    if ((yield* routingCredential) === null && epochCounter === epochAtStart) {
+      const seeds = entries
+        .slice(0, DETAIL_CACHE_CAPACITY / 2)
+        .map((entry) => [refCacheKey(entry), previewFields(entry)] as const)
+        .toReversed();
+      for (const [key, value] of seeds) {
+        if (!(yield* Cache.has(previewCache, key))) yield* Cache.set(previewCache, key, value);
+      }
+    }
 
     return {
       viewers: viewers as PullRequestListResult["viewers"],
       providers,
-      entries: batches
-        .flatMap((batch) => batch.entries)
-        .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt)),
+      entries,
       errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
       truncated: batches.some((batch) => batch.truncated),
       nextCursors,
@@ -1887,6 +1902,55 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const toSummary = (
+    project: SupportedProject,
+    changeRequest: ProviderChangeRequestSummary | ProviderChangeRequestDetail,
+    observedAt: number,
+    reply = false,
+  ): PullRequestSummary => ({
+    provider: project.api.kind,
+    projectId: project.project.id,
+    host: project.host,
+    repository: project.repository,
+    number: changeRequest.number,
+    title: changeRequest.title,
+    url: changeRequest.url,
+    state: changeRequest.state,
+    headBranch: changeRequest.headBranch,
+    baseBranch: changeRequest.baseBranch,
+    // An action reply may not carry these, and null would erase a time a client already holds.
+    ...(changeRequest.closedAt === undefined && reply
+      ? {}
+      : { closedAt: changeRequest.closedAt ?? null }),
+    ...(changeRequest.mergedAt === undefined && reply
+      ? {}
+      : { mergedAt: changeRequest.mergedAt ?? null }),
+    updatedAt: changeRequest.updatedAt,
+    observedAt,
+    ...(changeRequest.isDraft === undefined ? {} : { isDraft: changeRequest.isDraft }),
+    ...(changeRequest.author === undefined ? {} : { author: changeRequest.author }),
+    ...(changeRequest.additions === undefined ? {} : { additions: changeRequest.additions }),
+    ...(changeRequest.deletions === undefined ? {} : { deletions: changeRequest.deletions }),
+    ...(changeRequest.changedFiles === undefined
+      ? {}
+      : { changedFiles: changeRequest.changedFiles }),
+    ...(changeRequest.reviewDecision === undefined
+      ? {}
+      : { reviewDecision: changeRequest.reviewDecision }),
+    ...(changeRequest.checksState === undefined ? {} : { checksState: changeRequest.checksState }),
+    ...(changeRequest.mergeability === undefined
+      ? {}
+      : { mergeability: changeRequest.mergeability }),
+    ...(changeRequest.stack === undefined ? {} : { stack: changeRequest.stack }),
+    ...(changeRequest.headSha?.trim() ? { headSha: changeRequest.headSha.trim() } : {}),
+    ...(changeRequest.autoMergeEnabled === undefined
+      ? {}
+      : { autoMergeEnabled: changeRequest.autoMergeEnabled }),
+    ...(changeRequest.autoMergeMethod === undefined
+      ? {}
+      : { autoMergeMethod: changeRequest.autoMergeMethod }),
+  });
+
   const summaryUncached: PullRequestService["Service"]["summary"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project) => {
@@ -1896,51 +1960,17 @@ export const make = Effect.gen(function* () {
           host: project.host,
           number: input.number,
         };
-        const read =
+        const read: Effect.Effect<
+          ProviderChangeRequestSummary | ProviderChangeRequestDetail,
+          PullRequestProviderError
+        > =
           project.api.getChangeRequestSummary === undefined
             ? project.api.getChangeRequest(providerInput)
             : project.api.getChangeRequestSummary(providerInput);
         return read.pipe(
           Effect.mapError(toPullRequestError("summary")),
           observeRead,
-          Effect.map(({ value: changeRequest, observedAt }): PullRequestSummary => ({
-            provider: project.api.kind,
-            projectId: project.project.id,
-            host: project.host,
-            repository: project.repository,
-            number: changeRequest.number,
-            title: changeRequest.title,
-            url: changeRequest.url,
-            state: changeRequest.state,
-            headBranch: changeRequest.headBranch,
-            baseBranch: changeRequest.baseBranch,
-            closedAt: changeRequest.closedAt ?? null,
-            mergedAt: changeRequest.mergedAt ?? null,
-            updatedAt: changeRequest.updatedAt,
-            observedAt,
-            ...(changeRequest.isDraft === undefined ? {} : { isDraft: changeRequest.isDraft }),
-            ...(changeRequest.author === undefined ? {} : { author: changeRequest.author }),
-            ...(changeRequest.additions === undefined
-              ? {}
-              : { additions: changeRequest.additions }),
-            ...(changeRequest.deletions === undefined
-              ? {}
-              : { deletions: changeRequest.deletions }),
-            ...(changeRequest.changedFiles === undefined
-              ? {}
-              : { changedFiles: changeRequest.changedFiles }),
-            ...(changeRequest.reviewDecision === undefined
-              ? {}
-              : { reviewDecision: changeRequest.reviewDecision }),
-            ...(changeRequest.checksState === undefined
-              ? {}
-              : { checksState: changeRequest.checksState }),
-            ...(changeRequest.mergeability === undefined
-              ? {}
-              : { mergeability: changeRequest.mergeability }),
-            ...(changeRequest.stack === undefined ? {} : { stack: changeRequest.stack }),
-            ...(changeRequest.headSha ? { headSha: changeRequest.headSha } : {}),
-          })),
+          Effect.map(({ value, observedAt }) => toSummary(project, value, observedAt)),
         );
       }),
     );
@@ -2215,201 +2245,204 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  type ActionOutcome = {
+    readonly repository: string;
+    readonly host: string;
+    readonly summary: PullRequestSummary | undefined;
+  };
   const runAction = (
     input: PullRequestActionInput,
     options?: { readonly expectedBinding: string },
-  ): Effect.Effect<{ repository: string; host: string }, PullRequestError> =>
+  ): Effect.Effect<ActionOutcome, PullRequestError> =>
     requireProject(input).pipe(
-      Effect.flatMap(
-        (project): Effect.Effect<{ repository: string; host: string }, PullRequestError> => {
-          if (options?.expectedBinding !== undefined) {
-            const binding = pullRequestRepositoryBinding(
-              project.project,
-              project.cwd,
-              project.canonicalKey,
+      Effect.flatMap((project): Effect.Effect<ActionOutcome, PullRequestError> => {
+        if (options?.expectedBinding !== undefined) {
+          const binding = pullRequestRepositoryBinding(
+            project.project,
+            project.cwd,
+            project.canonicalKey,
+          );
+          if (binding !== options.expectedBinding)
+            return Effect.fail(
+              new PullRequestOperationError({
+                operation: "runAction",
+                detail: "Repository binding changed before the action could run.",
+              }),
             );
-            if (binding !== options.expectedBinding)
+        }
+        if (input.action === "delete-branch" && project.api.capabilities.deleteBranch !== true) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail: "This host cannot delete a change request's source branch.",
+            }),
+          );
+        }
+        if (
+          input.expectedHeadRevision !== undefined &&
+          (project.api.kind !== "github" || input.action !== "merge")
+        ) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail: "This host/action cannot enforce a revision-bound merge.",
+            }),
+          );
+        }
+        if (
+          input.stackNumber !== undefined &&
+          (project.api.capabilities.stackActions !== true ||
+            !["merge", "update-branch"].includes(input.action) ||
+            input.expectedStackHeads === undefined ||
+            (input.action === "update-branch" && input.updateMethod !== "rebase"))
+        ) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail: "This stack action is not supported or has no expected head revision.",
+            }),
+          );
+        }
+        if (!project.api.capabilities.actions.includes(input.action)) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail: `This host cannot ${input.action} a change request.`,
+            }),
+          );
+        }
+        // A strategy the host does not offer must be refused rather than passed on: every
+        // provider maps an unrecognised method to its own default, so asking Azure DevOps to
+        // rebase would quietly merge instead of failing.
+        if (
+          input.mergeMethod !== undefined &&
+          !project.api.capabilities.mergeMethods.includes(input.mergeMethod)
+        ) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail: `This host cannot merge with the ${input.mergeMethod} strategy.`,
+            }),
+          );
+        }
+        if (
+          input.updateMethod !== undefined &&
+          !(project.api.capabilities.updateMethods ?? []).includes(input.updateMethod)
+        ) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail: `This host cannot update a branch by ${input.updateMethod}.`,
+            }),
+          );
+        }
+        const operation = viewerPermissionsOf(
+          project,
+          input,
+          "runAction",
+          input.action === "update-branch",
+        ).pipe(
+          Effect.flatMap((viewer): Effect.Effect<ActionOutcome, PullRequestError> => {
+            const stackRebase = input.stackNumber !== undefined && input.action === "update-branch";
+            if (
+              stackRebase ? viewer.stackRebase !== true : !viewer.actions.includes(input.action)
+            ) {
               return Effect.fail(
                 new PullRequestOperationError({
                   operation: "runAction",
-                  detail: "Repository binding changed before the action could run.",
+                  detail: ACTION_ACCESS_REFUSALS[input.action],
                 }),
               );
-          }
-          if (input.action === "delete-branch" && project.api.capabilities.deleteBranch !== true) {
-            return Effect.fail(
-              new PullRequestOperationError({
-                operation: "runAction",
-                detail: "This host cannot delete a change request's source branch.",
-              }),
-            );
-          }
-          if (
-            input.expectedHeadRevision !== undefined &&
-            (project.api.kind !== "github" || input.action !== "merge")
-          ) {
-            return Effect.fail(
-              new PullRequestOperationError({
-                operation: "runAction",
-                detail: "This host/action cannot enforce a revision-bound merge.",
-              }),
-            );
-          }
-          if (
-            input.stackNumber !== undefined &&
-            (project.api.capabilities.stackActions !== true ||
-              !["merge", "update-branch"].includes(input.action) ||
-              input.expectedStackHeads === undefined ||
-              (input.action === "update-branch" && input.updateMethod !== "rebase"))
-          ) {
-            return Effect.fail(
-              new PullRequestOperationError({
-                operation: "runAction",
-                detail: "This stack action is not supported or has no expected head revision.",
-              }),
-            );
-          }
-          if (!project.api.capabilities.actions.includes(input.action)) {
-            return Effect.fail(
-              new PullRequestOperationError({
-                operation: "runAction",
-                detail: `This host cannot ${input.action} a change request.`,
-              }),
-            );
-          }
-          // A strategy the host does not offer must be refused rather than passed on: every
-          // provider maps an unrecognised method to its own default, so asking Azure DevOps to
-          // rebase would quietly merge instead of failing.
-          if (
-            input.mergeMethod !== undefined &&
-            !project.api.capabilities.mergeMethods.includes(input.mergeMethod)
-          ) {
-            return Effect.fail(
-              new PullRequestOperationError({
-                operation: "runAction",
-                detail: `This host cannot merge with the ${input.mergeMethod} strategy.`,
-              }),
-            );
-          }
-          if (
-            input.updateMethod !== undefined &&
-            !(project.api.capabilities.updateMethods ?? []).includes(input.updateMethod)
-          ) {
-            return Effect.fail(
-              new PullRequestOperationError({
-                operation: "runAction",
-                detail: `This host cannot update a branch by ${input.updateMethod}.`,
-              }),
-            );
-          }
-          const operation = viewerPermissionsOf(
-            project,
-            input,
-            "runAction",
-            input.action === "update-branch",
-          ).pipe(
-            Effect.flatMap(
-              (viewer): Effect.Effect<{ repository: string; host: string }, PullRequestError> => {
-                const stackRebase =
-                  input.stackNumber !== undefined && input.action === "update-branch";
-                if (
-                  stackRebase ? viewer.stackRebase !== true : !viewer.actions.includes(input.action)
-                ) {
-                  return Effect.fail(
-                    new PullRequestOperationError({
-                      operation: "runAction",
-                      detail: ACTION_ACCESS_REFUSALS[input.action],
-                    }),
-                  );
-                }
-                if (
-                  !stackRebase &&
-                  input.updateMethod !== undefined &&
-                  !(viewer.updateMethods ?? []).includes(input.updateMethod)
-                ) {
-                  return Effect.fail(
-                    new PullRequestOperationError({
-                      operation: "runAction",
-                      detail: ACTION_ACCESS_REFUSALS["update-branch"],
-                    }),
-                  );
-                }
-                // Agent credits are dropped from merge messages the host lets us rewrite, when the project asks.
-                const mergeSettings =
-                  project.api.mergeMessageRewrite !== undefined &&
-                  input.stackNumber === undefined &&
-                  (input.action === "merge" || input.action === "enable-auto-merge")
-                    ? serverSettings.getSettings.pipe(
-                        Effect.map(
-                          (settings) =>
-                            resolveProjectSettings(settings, project.project.id).settings
-                              .removeAgentCreditsOnMerge,
-                        ),
-                        Effect.mapError(
-                          () =>
-                            new PullRequestOperationError({
-                              operation: "runAction",
-                              detail: "Could not read merge settings.",
-                            }),
-                        ),
-                      )
-                    : Effect.succeed(false);
-                return mergeSettings.pipe(
-                  Effect.flatMap((removeAgentCreditsOnMerge) =>
-                    project.api
-                      .runAction({
-                        ...(input.expectedHeadRevision === undefined
-                          ? {}
-                          : { expectedHeadRevision: input.expectedHeadRevision }),
-                        cwd: project.cwd,
-                        repository: project.repository,
-                        host: project.host,
-                        number: input.number,
-                        action: input.action,
-                        ...(removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
-                        ...(input.stackNumber === undefined
-                          ? {}
-                          : { stackNumber: input.stackNumber }),
-                        ...(input.expectedStackHeads === undefined
-                          ? {}
-                          : { expectedStackHeads: input.expectedStackHeads }),
-                        ...(input.mergeMethod === undefined
-                          ? {}
-                          : { mergeMethod: input.mergeMethod }),
-                        ...(input.updateMethod === undefined
-                          ? {}
-                          : { updateMethod: input.updateMethod }),
-                      })
-                      .pipe(
-                        Effect.ensuring(
-                          input.stackNumber === undefined
-                            ? Effect.void
-                            : refreshAfterTurn(project.project.id),
-                        ),
-                        Effect.mapError(toPullRequestError("runAction")),
-                        Effect.as({ repository: project.repository, host: project.host }),
-                      ),
+            }
+            if (
+              !stackRebase &&
+              input.updateMethod !== undefined &&
+              !(viewer.updateMethods ?? []).includes(input.updateMethod)
+            ) {
+              return Effect.fail(
+                new PullRequestOperationError({
+                  operation: "runAction",
+                  detail: ACTION_ACCESS_REFUSALS["update-branch"],
+                }),
+              );
+            }
+            // Agent credits are dropped from merge messages the host lets us rewrite, when the project asks.
+            const mergeSettings =
+              project.api.mergeMessageRewrite !== undefined &&
+              input.stackNumber === undefined &&
+              (input.action === "merge" || input.action === "enable-auto-merge")
+                ? serverSettings.getSettings.pipe(
+                    Effect.map(
+                      (settings) =>
+                        resolveProjectSettings(settings, project.project.id).settings
+                          .removeAgentCreditsOnMerge,
+                    ),
+                    Effect.mapError(
+                      () =>
+                        new PullRequestOperationError({
+                          operation: "runAction",
+                          detail: "Could not read merge settings.",
+                        }),
+                    ),
+                  )
+                : Effect.succeed(false);
+            return mergeSettings.pipe(
+              Effect.flatMap((removeAgentCreditsOnMerge) =>
+                project.api
+                  .runAction({
+                    ...(input.expectedHeadRevision === undefined
+                      ? {}
+                      : { expectedHeadRevision: input.expectedHeadRevision }),
+                    cwd: project.cwd,
+                    repository: project.repository,
+                    host: project.host,
+                    number: input.number,
+                    action: input.action,
+                    ...(removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
+                    ...(input.stackNumber === undefined ? {} : { stackNumber: input.stackNumber }),
+                    ...(input.expectedStackHeads === undefined
+                      ? {}
+                      : { expectedStackHeads: input.expectedStackHeads }),
+                    ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
+                    ...(input.updateMethod === undefined
+                      ? {}
+                      : { updateMethod: input.updateMethod }),
+                  })
+                  .pipe(
+                    Effect.ensuring(
+                      input.stackNumber === undefined
+                        ? Effect.void
+                        : refreshAfterTurn(project.project.id),
+                    ),
+                    Effect.mapError(toPullRequestError("runAction")),
+                    observeRead,
+                    Effect.map(({ value, observedAt }) => ({
+                      repository: project.repository,
+                      host: project.host,
+                      summary:
+                        value === undefined || input.stackNumber !== undefined
+                          ? undefined
+                          : toSummary(project, value, observedAt, true),
+                    })),
                   ),
-                );
-              },
-            ),
-          );
-          // A branch delete holds the provider's verified credential for both the permission
-          // read and the delete, so both run as the same account.
-          return input.action === "delete-branch" &&
-            project.api.withVerifiedCredential !== undefined
-            ? project.api
-                .withVerifiedCredential(
-                  { cwd: project.cwd, host: project.host, repository: project.repository },
-                  () => operation.pipe(Effect.result),
-                )
-                .pipe(
-                  Effect.mapError(toPullRequestError("runAction")),
-                  Effect.flatMap(Effect.fromResult),
-                )
-            : operation;
-        },
-      ),
+              ),
+            );
+          }),
+        );
+        // A branch delete holds the provider's verified credential for both the permission
+        // read and the delete, so both run as the same account.
+        return input.action === "delete-branch" && project.api.withVerifiedCredential !== undefined
+          ? project.api
+              .withVerifiedCredential(
+                { cwd: project.cwd, host: project.host, repository: project.repository },
+                () => operation.pipe(Effect.result),
+              )
+              .pipe(
+                Effect.mapError(toPullRequestError("runAction")),
+                Effect.flatMap(Effect.fromResult),
+              )
+          : operation;
+      }),
     );
 
   const comment: PullRequestService["Service"]["comment"] = (input) =>
@@ -3865,7 +3898,7 @@ export const make = Effect.gen(function* () {
   )(function* (input, options) {
     const ref = yield* canonicalRef(input);
     yield* readCache.invalidate(refScope(ref));
-    const { repository, host } = yield* runAction(input, options).pipe(
+    const { repository, host, summary } = yield* runAction(input, options).pipe(
       Effect.ensuring(readCache.invalidate(refScope(ref))),
     );
     bumpRefEpoch({ ...ref, repository, host });
@@ -3873,22 +3906,29 @@ export const make = Effect.gen(function* () {
     yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
     if (input.action === "merge") {
       // A successful merge action can merely enqueue the PR or enable auto-merge.
-      const confirmed = yield* summaryUncached({ ...input, repository, host }).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("failed to confirm pull request merge", { error }).pipe(
-            Effect.as(null),
-          ),
-        ),
-      );
-      if (confirmed?.state !== "merged") return;
-      yield* PubSub.publish(mergedPullRequests, {
-        projectId: input.projectId,
-        repository,
-        host,
-        number: input.number,
-        mergedAt: DateTime.formatIso(yield* DateTime.now),
-      });
+      const merged = summary?.state === "merged" ? summary : null;
+      const confirmed =
+        merged?.mergedAt != null
+          ? merged
+          : yield* summaryUncached({ ...input, repository, host }).pipe(
+              Effect.map((reread) => (reread.state === "merged" ? reread : merged)),
+              Effect.catch((error) =>
+                Effect.logWarning("failed to confirm pull request merge", { error }).pipe(
+                  Effect.as(merged),
+                ),
+              ),
+            );
+      if (confirmed?.state === "merged") {
+        yield* PubSub.publish(mergedPullRequests, {
+          projectId: input.projectId,
+          repository,
+          host,
+          number: input.number,
+          mergedAt: confirmed.mergedAt ?? DateTime.formatIso(yield* DateTime.now),
+        });
+      }
     }
+    return input.replyWithSummary === true ? summary : undefined;
   });
 
   const credentialCached =

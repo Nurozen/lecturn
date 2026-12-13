@@ -20,6 +20,7 @@ import UpstreamProjectionProjectsPinArchive from "./Migrations/076_ProjectionPro
 import UpstreamRepairBooleanSettledOverride from "./Migrations/077_RepairBooleanSettledOverride.ts";
 import UpstreamDropOrchestrationEventCorrelationIndex from "./Migrations/078_DropOrchestrationEventCorrelationIndex.ts";
 import UpstreamDelegatedRecoveryIndexes from "./Migrations/079_DelegatedRecoveryIndexes.ts";
+import UpstreamScheduledTaskThreadMode from "./Migrations/080_ScheduledTaskThreadMode.ts";
 import Squire from "./Migrations/082_Squire.ts";
 
 // Lecturn's ledger runs upstream's V2 migrations (published from 55) from 70.
@@ -65,6 +66,17 @@ const insertSearchMessage = (messageId: string) =>
         ${JSON.stringify({ text: "needle", createdBy: "user" })}
       )
     `;
+  });
+
+const insertScheduledTask = (taskId: string, threadId: string | null) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json,
+      project_id, thread_id, workspace_strategy_json, model_selection_json, runtime_mode,
+      interaction_mode, created_by, creation_source, created_at, updated_at, last_run_status,
+      run_count)
+      VALUES (${taskId}, 'Task', 'Prompt', 1, '{}', 'project-1', ${threadId}, '{}', '{}',
+      'full-access', 'default', 'user', 'user', 'now', 'now', 'idle', 0)`;
   });
 
 const searchedMessageIds = Effect.gen(function* () {
@@ -256,6 +268,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -291,6 +304,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT delivery_id FROM scheduled_task_webhook_pending`, [
         { delivery_id: "delivery-1" },
@@ -319,6 +333,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       yield* insertSearchMessage("after-upgrade");
 
@@ -356,6 +371,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
 
       assert.deepStrictEqual(yield* searchedMessageIds, ["under-upstream-id"]);
@@ -383,6 +399,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -402,6 +419,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -419,6 +437,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
       assert.deepStrictEqual(
@@ -439,6 +458,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -463,6 +483,7 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* runMigrations(), [
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       assert.deepStrictEqual(
         (yield* indexNames).map((row) => row.name),
@@ -486,6 +507,43 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* runMigrations(), [
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("runs upstream 80 on a released database at 98 and backfills thread mode", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 98 });
+      yield* insertScheduledTask("task-new", null);
+      yield* insertScheduledTask("task-continue", "thread-1");
+
+      assert.deepStrictEqual(yield* runMigrations(), [[99, "ScheduledTaskThreadMode"]]);
+      assert.deepStrictEqual(
+        yield* sql`SELECT task_id, thread_mode FROM scheduled_tasks ORDER BY task_id`,
+        [
+          { task_id: "task-continue", thread_mode: "continue" },
+          { task_id: "task-new", thread_mode: "new_thread" },
+        ],
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the thread mode column a database built under upstream's id", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 98 });
+      // Upstream published this as migration 80.
+      yield* UpstreamScheduledTaskThreadMode;
+      yield* insertScheduledTask("task-1", "thread-1");
+      yield* sql`UPDATE scheduled_tasks SET thread_mode = 'fresh_session'`;
+
+      assert.deepStrictEqual(yield* runMigrations(), [[99, "ScheduledTaskThreadMode"]]);
+      assert.deepStrictEqual(yield* sql`SELECT thread_mode FROM scheduled_tasks`, [
+        { thread_mode: "fresh_session" },
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -533,6 +591,7 @@ describe("runMigrations", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
         [82, "Squire"],
       ]);
       assert.equal(yield* squireTableCount, 13);

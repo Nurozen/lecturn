@@ -16,6 +16,7 @@ import { LECTURN_MCP_APP_SERVER } from "@lecturn/shared/toolOutput";
 import * as Base64 from "effect/encoding/Base64";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 const TEARDOWN_TIMEOUT_MS = 2000;
 const encoder = new TextEncoder();
@@ -80,7 +81,12 @@ export interface McpAppCallToolResult {
   readonly _meta?: unknown;
 }
 
-export class McpAppHostRefusal extends Error {}
+export class McpAppHostRefusal extends Schema.TaggedError<McpAppHostRefusal>()(
+  "McpAppHostRefusal",
+  { message: Schema.String },
+) {}
+
+const isMcpAppHostRefusal = Schema.is(McpAppHostRefusal);
 
 export interface McpAppHostOptions {
   readonly app: McpAppReference;
@@ -167,7 +173,7 @@ function normalizeMcpAppToolResult(result: McpAppCallToolResult): McpAppCallTool
 }
 
 const errorMessage = (error: unknown) =>
-  error instanceof McpAppHostRefusal
+  isMcpAppHostRefusal(error)
     ? error.message
     : error instanceof Error && error.message.trim() !== ""
       ? error.message
@@ -389,7 +395,7 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
           options.downloadFile(files).then(
             () => ({}),
             (error: unknown) =>
-              error instanceof McpAppHostRefusal ? { isError: true } : Promise.reject(error),
+              isMcpAppHostRefusal(error) ? { isError: true } : Promise.reject(error),
           ),
         );
         return;

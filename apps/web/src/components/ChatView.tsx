@@ -61,6 +61,8 @@ import { isScratchProject } from "@lecturn/client-runtime/state/projects";
 import { visibleThreadPullRequests } from "@lecturn/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@lecturn/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
+import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
+import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./chat/freshSessionArms";
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import * as Schema from "effect/Schema";
@@ -2840,8 +2842,19 @@ export default function ChatView(props: ChatViewProps) {
       return next;
     });
   };
+  // Lecturn: a session reset follows `/compact`'s gates (operate scope, Squire allowlist).
+  const freshSessionAvailable =
+    canOperateThread &&
+    allows("fresh-session") &&
+    activeMessageCount > 0 &&
+    serverConfig?.environment.capabilities.freshContext === true;
+  // While a question or approval owns the composer, its text answers that, not the agent.
+  const freshSessionCommandAvailable =
+    freshSessionAvailable && activePendingApproval === null && pendingUserInputs.length === 0;
+  const freshSessionArmed = useFreshSessionArmed(routeThreadKey);
   const toggleKeepFullHistory = () => setKeepFullHistory(routeThreadKey, !keepFullHistory);
   const toggleKeepFullHistoryStable = useStableCallback(toggleKeepFullHistory);
+  const armFreshSessionStable = useStableCallback(() => armFreshSession(routeThreadKey));
   const handleRestoreThreadBranch = () => {
     if (!canWriteSourceControl) return;
     if (gitStatusQuery.data?.hasWorkingTreeChanges) {
@@ -2934,6 +2947,11 @@ export default function ChatView(props: ChatViewProps) {
     const projectCloneItems = [projectCloneBannerItem, appClosedBannerItem].filter(
       (item) => item !== null,
     );
+    // An approval's feedback goes to that approval; the armed session waits for the next message.
+    const freshSessionItems =
+      freshSessionAvailable && freshSessionArmed && activePendingApproval === null
+        ? [freshSessionBannerItem(() => disarmFreshSession(routeThreadKey))]
+        : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
@@ -2941,6 +2959,7 @@ export default function ChatView(props: ChatViewProps) {
         ...limitRecoveryItems,
         ...usageLimitsItems,
         ...projectCloneItems,
+        ...freshSessionItems,
         ...systemComposerBannerItems,
       ];
     }
@@ -2950,6 +2969,7 @@ export default function ChatView(props: ChatViewProps) {
       ...limitRecoveryItems,
       ...usageLimitsItems,
       ...projectCloneItems,
+      ...freshSessionItems,
       ...systemComposerBannerItems,
       branchMismatchBannerItem({
         mismatchKey: activeBranchMismatchKey,
@@ -3280,6 +3300,7 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationsActive,
     panelAnimationDurationMs,
     keepFullHistory,
+    freshSessionAvailable: freshSessionCommandAvailable,
     resumeCompactionTokens,
     showPlanFollowUpPrompt,
     usageLimitsKey,
@@ -4196,6 +4217,9 @@ export default function ChatView(props: ChatViewProps) {
                                   onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                   sideChatAvailable={sideChat.available}
                                   sideChatDisabledReason={sideChatDisabledReason}
+                                  onFreshSession={
+                                    freshSessionCommandAvailable ? armFreshSessionStable : undefined
+                                  }
                                   onUsageLimitsCommand={
                                     allows("usage-limits") &&
                                     usageLimitsOffered &&

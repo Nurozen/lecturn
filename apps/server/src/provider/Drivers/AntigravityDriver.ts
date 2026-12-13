@@ -1,7 +1,12 @@
 import { StaveMemoryWiring } from "../../stave/StaveMemoryWiring.ts";
 import { withAgentDeviceEnvironment } from "@lecturn/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
-import { AntigravitySettings, ProviderDriverKind, ProviderSetupError } from "@lecturn/contracts";
+import {
+  AntigravitySettings,
+  ProviderDriverKind,
+  ProviderSetupError,
+  settingsSecretLiteral,
+} from "@lecturn/contracts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { resolveSelfInvocation } from "@lecturn/shared/nodeRuntime";
 import {
@@ -125,7 +130,8 @@ export const AntigravityDriver: ProviderDriver<
     const settings = { ...config, enabled } satisfies AntigravitySettings;
     const auth: AntigravityAuthConfig = {
       authMethod: settings.authMethod,
-      apiKey: settings.apiKey,
+      // The instance registry has already read a referenced key from its secret provider.
+      apiKey: settingsSecretLiteral(settings.apiKey),
       gcpProject: settings.gcpProject,
       gcpLocation: settings.gcpLocation,
     };

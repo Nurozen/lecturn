@@ -8,7 +8,14 @@ import { Effect, Redacted, Schema } from "effect";
 
 class ProbeFailed extends Schema.TaggedError<ProbeFailed>()("ProbeFailed", {
   message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {}
+
+const relayRequest = (run: () => Promise<unknown>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) => new ProbeFailed({ message: "A relay request in the probe failed.", cause }),
+  });
 
 const Input = Schema.Struct({
   stage: Schema.String,
@@ -157,27 +164,27 @@ async function main() {
           return yield* new ProbeFailed({ message: "Token owner and recipient diverged" });
       }
     });
-    yield* Effect.tryPromise(() =>
+    yield* relayRequest(() =>
       Promise.all([register(0, "phone", accountIds), register(1, "tablet", accountIds)]),
     );
     yield* verify(1);
-    yield* Effect.tryPromise(() => register(0, "phone", accountIds));
-    yield* Effect.tryPromise(() => register(1, "phone", accountIds));
+    yield* relayRequest(() => register(0, "phone", accountIds));
+    yield* relayRequest(() => register(1, "phone", accountIds));
     yield* verify(2);
-    yield* Effect.tryPromise(() => register(1, "phone", [accountIds[1]!]));
+    yield* relayRequest(() => register(1, "phone", [accountIds[1]!]));
     yield* verify(1);
-    yield* Effect.tryPromise(() => register(0, "phone"));
+    yield* relayRequest(() => register(0, "phone"));
     yield* verify(1);
-    yield* Effect.tryPromise(() =>
+    yield* relayRequest(() =>
       Promise.all([activity(0, "phone", accountIds), activity(1, "tablet", accountIds)]),
     );
     yield* verify(1, true);
-    yield* Effect.tryPromise(() => activity(0, "phone", accountIds));
-    yield* Effect.tryPromise(() => activity(1, "phone", accountIds));
+    yield* relayRequest(() => activity(0, "phone", accountIds));
+    yield* relayRequest(() => activity(1, "phone", accountIds));
     yield* verify(2, true);
-    yield* Effect.tryPromise(() => activity(1, "phone", [accountIds[1]!]));
+    yield* relayRequest(() => activity(1, "phone", [accountIds[1]!]));
     yield* verify(1, true);
-    yield* Effect.tryPromise(() => activity(0, "phone"));
+    yield* relayRequest(() => activity(0, "phone"));
     yield* verify(1, true);
   }).pipe(
     Effect.ensuring(

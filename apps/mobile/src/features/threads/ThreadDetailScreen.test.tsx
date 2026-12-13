@@ -19,6 +19,8 @@ interface ComposerProps {
   readonly placeholder: string;
   readonly followUpBehavior: string;
   readonly onSendMessage: () => Promise<unknown>;
+  readonly offersSideChat?: boolean;
+  readonly onFreshSession?: () => void;
 }
 
 /** What the last render handed the composer and the feed, and the labels of what it pressed. */
@@ -147,6 +149,7 @@ const renderWith = (
 function renderDetailScreen(input: {
   readonly approvals?: ReadonlyArray<ThreadRequests.ThreadPendingApproval>;
   readonly controls?: ThreadRouteControls | undefined;
+  readonly fields?: Record<string, unknown>;
 }) {
   const approvals = input.approvals ?? [];
   const onRespondToApproval = vi.fn(async () => AsyncResult.success(undefined));
@@ -173,6 +176,7 @@ function renderDetailScreen(input: {
     composerPlaceholder: "Ask the agent",
     onRespondToApproval,
     onSendMessage,
+    ...input.fields,
   });
   return { composer: rendered.composer!, onRespondToApproval, onSendMessage };
 }
@@ -315,5 +319,33 @@ describe("turn diff stat", () => {
     const review = "Review 1 file changed, 3 additions, 1 deletions";
     expect(feedLabels(true)).toContain(review);
     expect(feedLabels(false)).not.toContain(review);
+  });
+});
+
+describe("side chats and fresh sessions", () => {
+  const homeControls = resolveThreadRouteControls({
+    squire: { squireId: SquireId.make("release"), role: "home" },
+    squireSupported: true,
+  });
+  const fields = {
+    canOperateThread: true,
+    queuedRunEdit: null,
+    offersSideChat: true,
+    selectedThread: onlyTheFields({ id: "thread-1", importedFrom: null, latestRun: {} }),
+    serverConfig: onlyTheFields({ environment: { capabilities: { freshContext: true } } }),
+  };
+
+  it("offers /side and /clear on an ordinary thread", () => {
+    const { composer } = renderDetailScreen({ fields });
+    expect(composer.offersSideChat).toBe(true);
+    expect(composer.onFreshSession).toBeTypeOf("function");
+  });
+
+  it("offers neither on a Squire's home thread", () => {
+    expect(SQUIRE_THREAD_CONTROLS.has("agents")).toBe(false);
+    expect(SQUIRE_THREAD_CONTROLS.has("compact")).toBe(false);
+    const { composer } = renderDetailScreen({ controls: homeControls, fields });
+    expect(composer.offersSideChat).toBe(false);
+    expect(composer.onFreshSession).toBeUndefined();
   });
 });

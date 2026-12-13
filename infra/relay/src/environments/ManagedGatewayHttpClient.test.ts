@@ -1,9 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Data, Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { makeManagedGatewayHttpClient } from "./ManagedGatewayHttpClient.ts";
 
-class GatewayUnavailable extends Data.TaggedError("GatewayUnavailable") {}
+class GatewayUnavailable extends Schema.TaggedError<GatewayUnavailable>()(
+  "GatewayUnavailable",
+  {},
+) {}
 
 const hostname = "0123456789abcdef-g-prod.example.com";
 const hostnameSuffix = "-g-prod.example.com";
@@ -76,7 +79,7 @@ describe("managed environment internal HTTP transport", () => {
         fallback: HttpClient.make(() => Effect.die("No direct bypass")),
         dispatch: () => {
           calls++;
-          return Effect.fail(new GatewayUnavailable());
+          return Effect.fail(new GatewayUnavailable({}));
         },
       });
       const result = yield* client.get(`https://${hostname}/health`).pipe(Effect.result);

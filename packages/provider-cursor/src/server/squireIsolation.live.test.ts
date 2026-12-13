@@ -12,6 +12,7 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   EnvironmentId,
   MessageId,
@@ -277,11 +278,11 @@ describe.skipIf(!live)("S0a2 Cursor Squire isolation (live)", () => {
         assert.isDefined(apiKey, "Set CURSOR_API_KEY or SQUIRE_S0A2_CURSOR_CREDENTIAL.");
         const fixture = makeSentinelHome();
         const lecturn = yield* Effect.promise(startLecturnStandIn);
-        const previousHome = process.env.HOME;
-        process.env.HOME = fixture.home;
+        // The in-process SDK reads the real HOME, so the stub stays on process.env.
+        vi.stubEnv("HOME", fixture.home);
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            process.env.HOME = previousHome;
+            vi.unstubAllEnvs();
             lecturn.close();
             NodeFS.rmSync(fixture.root, { recursive: true, force: true });
           }),

@@ -1,3 +1,5 @@
+import * as Schema from "effect/Schema";
+
 /** The slice of a Clerk instance that switching the active account needs. */
 export interface ActiveAccountClerk {
   readonly user?: { readonly id: string } | null | undefined;
@@ -12,9 +14,10 @@ export interface ActiveAccountClerk {
   readonly setActive: (params: { session: string }) => Promise<unknown>;
 }
 
-export class ActiveAccountError extends Error {
-  override readonly name = "ActiveAccountError";
-}
+export class ActiveAccountError extends Schema.TaggedError<ActiveAccountError>()(
+  "ActiveAccountError",
+  { message: Schema.String },
+) {}
 
 let clerk: ActiveAccountClerk | null = null;
 let turn: Promise<void> = Promise.resolve();
@@ -44,7 +47,7 @@ function assertActive(bound: ActiveAccountClerk, accountId: string, when: string
       activeAccountId: bound.user?.id ?? null,
       when,
     });
-    throw new ActiveAccountError("Could not switch to that Lecturn Connect account.");
+    throw new ActiveAccountError({ message: "Could not switch to that Lecturn Connect account." });
   }
 }
 
@@ -72,7 +75,9 @@ export function withActiveSessionTurn<A>(
   );
   return new Promise<A>((resolve, reject) => {
     const timer = setTimeout(() => {
-      const error = new ActiveAccountError("Lecturn Connect took too long. Try again.");
+      const error = new ActiveAccountError({
+        message: "Lecturn Connect took too long. Try again.",
+      });
       controller.abort(error);
       reject(error);
     }, timeoutMs);
@@ -110,7 +115,8 @@ function activeAccountTurn<A>(
 ): Promise<A> {
   return withActiveSessionTurn(async (signal) => {
     const bound = clerk;
-    if (bound === null) throw new ActiveAccountError("Lecturn Connect is not ready yet.");
+    if (bound === null)
+      throw new ActiveAccountError({ message: "Lecturn Connect is not ready yet." });
     const previousAccountId = bound.user?.id;
     if (restore) setProfileSelectedAccountId(previousAccountId ?? null);
     try {
@@ -118,7 +124,8 @@ function activeAccountTurn<A>(
         const session = bound.client?.signedInSessions.find(
           (entry) => entry.user?.id === accountId,
         );
-        if (!session) throw new ActiveAccountError("That Lecturn Connect account needs sign-in.");
+        if (!session)
+          throw new ActiveAccountError({ message: "That Lecturn Connect account needs sign-in." });
         await bound.setActive({ session: session.id });
       }
       signal.throwIfAborted();

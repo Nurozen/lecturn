@@ -16,7 +16,6 @@ import {
   TrimmedNonEmptyString,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -101,7 +100,9 @@ const toOutdated = (reason: string): SquireControlRefusal => ({
 });
 
 /** A card a concurrent accept or dismiss moved mid-transaction; rolls the transaction back. */
-class CardMoved extends Data.TaggedError("CardMoved")<{ readonly reason: string }> {}
+class CardMoved extends Schema.TaggedError<CardMoved>()("CardMoved", { reason: Schema.String }) {}
+
+const isCardMoved = Schema.is(CardMoved);
 
 const grantKey = (grant: Grant) => `${grant.kind}\u0000${grant.targetId}`;
 
@@ -539,7 +540,7 @@ const make = Effect.gen(function* () {
           )
           .pipe(Effect.result);
         if (Result.isFailure(committed)) {
-          return committed.failure instanceof CardMoved
+          return isCardMoved(committed.failure)
             ? toOutdated(committed.failure.reason)
             : yield* committed.failure;
         }
@@ -706,7 +707,7 @@ const make = Effect.gen(function* () {
       return { squire: squire.value };
     },
     Effect.catchIf(
-      (cause): cause is CardMoved => cause instanceof CardMoved,
+      (cause): cause is CardMoved => isCardMoved(cause),
       (cause) => Effect.fail(refuse(`Not reverted: ${cause.reason}.`)),
     ),
     orSquireError("revert the Lead's action"),

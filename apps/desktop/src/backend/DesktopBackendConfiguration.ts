@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 
 import { parsePersistedServerObservabilitySettings } from "@lecturn/shared/serverSettings";
 import { currentDesktopBootstrapToken } from "@lecturn/shared/desktopBootstrapToken";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -215,8 +216,9 @@ const resolveStavePath = Effect.fn("desktop.backendConfiguration.resolveStavePat
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const binaryName = staveBinaryName(environment.platform);
-  const goBin = process.env.GOBIN;
-  const goPath = process.env.GOPATH;
+  const env = yield* HostProcess.Environment;
+  const goBin = env.GOBIN;
+  const goPath = env.GOPATH;
   const candidates = environment.isPackaged
     ? [environment.path.join(environment.resourcesPath, "stave", binaryName)]
     : [
@@ -635,6 +637,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
+  const env = yield* HostProcess.Environment;
 
   // wslhost loopback forwarding is unreliable on some Windows hosts; advertise the WSL IP instead.
   const wslBindHost = "0.0.0.0";
@@ -714,7 +717,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const forwardedEnv: Record<string, string> = {};
   const forwardedEnvNames: string[] = [];
   for (const name of WSL_FORWARDED_ENV_NAMES) {
-    const value = process.env[name];
+    const value = env[name];
     if (value !== undefined && value.length > 0) {
       forwardedEnv[name] = value;
       forwardedEnvNames.push(name);
@@ -722,7 +725,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   }
 
   const parentEnvWithoutLecturnHome: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(env)) {
     if (key === "LECTURN_HOME") continue;
     parentEnvWithoutLecturnHome[key] = value;
   }
@@ -739,7 +742,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       ...forwardedEnv,
       ...(wslEnv !== undefined ? { WSLENV: wslEnv } : {}),
     },
-    // env already excludes LECTURN_HOME; merging process.env would restore it.
+    // env already excludes LECTURN_HOME; merging the host env would restore it.
     extendEnv: false,
     bootstrap,
     bootstrapDelivery: "stdin" as const,

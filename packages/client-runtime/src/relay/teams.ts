@@ -55,7 +55,9 @@ const decodeTeamList = Schema.decodeUnknownSync(
 );
 const decodeTeamDetail = Schema.decodeUnknownSync(TeamDetail);
 const decodeSeatPreview = Schema.decodeUnknownSync(SeatPreview);
-class TeamsRequestError extends Error {}
+class TeamsRequestError extends Schema.TaggedError<TeamsRequestError>()("TeamsRequestError", {
+  message: Schema.String,
+}) {}
 
 export function createTeamsClient(options: {
   relayUrl: string;
@@ -64,9 +66,10 @@ export function createTeamsClient(options: {
 }) {
   const origin = normalizeSecureRelayUrl(options.relayUrl);
   async function request(path: string, body?: unknown): Promise<unknown> {
-    if (!origin) throw new TeamsRequestError("Teams is not configured for this installation.");
+    if (!origin)
+      throw new TeamsRequestError({ message: "Teams is not configured for this installation." });
     const token = await options.getToken();
-    if (!token) throw new TeamsRequestError("Sign in to manage your team.");
+    if (!token) throw new TeamsRequestError({ message: "Sign in to manage your team." });
     let response: Response;
     try {
       response = await (options.fetch ?? globalThis.fetch)(`${origin}/v1/teams${path}`, {
@@ -80,16 +83,19 @@ export function createTeamsClient(options: {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch {
-      throw new TeamsRequestError("Could not reach Teams. Check your connection and try again.");
+      throw new TeamsRequestError({
+        message: "Could not reach Teams. Check your connection and try again.",
+      });
     }
     if (!response.ok)
-      throw new TeamsRequestError(
-        response.status === 403
-          ? "You no longer have permission for this team action. Refresh your team."
-          : response.status === 409
-            ? "This team changed while you were working. Refresh and try again."
-            : "Could not complete the team action. Refresh and try again.",
-      );
+      throw new TeamsRequestError({
+        message:
+          response.status === 403
+            ? "You no longer have permission for this team action. Refresh your team."
+            : response.status === 409
+              ? "This team changed while you were working. Refresh and try again."
+              : "Could not complete the team action. Refresh and try again.",
+      });
     return response.status === 204 ? null : response.json();
   }
   const path = (id: string, action = "") =>
@@ -104,7 +110,7 @@ export function createTeamsClient(options: {
       url.username ||
       url.password
     )
-      throw new TeamsRequestError("Invalid billing destination.");
+      throw new TeamsRequestError({ message: "Invalid billing destination." });
     return result.url;
   }
   return {

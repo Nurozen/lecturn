@@ -12,7 +12,6 @@ import type {
 } from "@lecturn/contracts";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -20,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import type * as PlatformError from "effect/PlatformError";
 import { parse as parseYamlDocument } from "yaml";
 
@@ -182,9 +182,10 @@ function withPrimaryRepositoryIdentity(
   return primaryRepositoryIdentity === null ? info : { ...info, primaryRepositoryIdentity };
 }
 
-class InvalidStaveManifestError extends Data.TaggedError("InvalidStaveManifestError")<{
-  readonly detail: string;
-}> {}
+class InvalidStaveManifestError extends Schema.TaggedError<InvalidStaveManifestError>()(
+  "InvalidStaveManifestError",
+  { detail: Schema.String },
+) {}
 
 /** Ownership checks must distinguish an absent manifest from one they cannot inspect. */
 export const readManifestStrict = Effect.fn("StaveWorkspaceReader.readManifestStrict")(function* (

@@ -125,7 +125,7 @@ describe("Teams seat billing", () => {
       const h = harness();
       h.stripe.webhook = async () => {
         throw invalid
-          ? new InvalidTeamWebhookError("Invalid signature")
+          ? new InvalidTeamWebhookError({ message: "Invalid signature" })
           : new Error("Stripe unavailable");
       };
       const error = yield* Effect.flip(h.service.receiveWebhook(new Uint8Array(), "signature"));

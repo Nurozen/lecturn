@@ -71,6 +71,7 @@ describe("connected-app migrations on a divergent ledger", () => {
           [96, "RepairBooleanSettledOverride"],
           [97, "DropOrchestrationEventCorrelationIndex"],
           [98, "DelegatedRecoveryIndexes"],
+          [99, "ScheduledTaskThreadMode"],
           [79, "AppRegistrations"],
           [80, "ProjectionProjectsAppBinding"],
         ]);
@@ -96,6 +97,7 @@ describe("connected-app migrations on a divergent ledger", () => {
           { migration_id: 96, name: "RepairBooleanSettledOverride" },
           { migration_id: 97, name: "DropOrchestrationEventCorrelationIndex" },
           { migration_id: 98, name: "DelegatedRecoveryIndexes" },
+          { migration_id: 99, name: "ScheduledTaskThreadMode" },
         ]);
         // Every later start repairs again; the SQL is idempotent, so that is a no-op.
         yield* runMigrations();
@@ -152,6 +154,7 @@ describe("connected-app migrations on a divergent ledger", () => {
         [96, "RepairBooleanSettledOverride"],
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
         [79, "AppRegistrations"],
       ]);
       yield* assertAppSchema;

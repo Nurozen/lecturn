@@ -1,8 +1,8 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageSummary } from "@lecturn/contracts";
 import { makeWindow } from "@lecturn/shared/usageFormat";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -228,7 +228,9 @@ import { UsageRouteScreen } from "./UsageRouteScreen";
 
 let root: Root;
 let registry: AtomRegistry.AtomRegistry;
-class UsageScanError extends Data.TaggedError("UsageScanError")<{ readonly message: string }> {}
+class UsageScanError extends Schema.TaggedError<UsageScanError>()("UsageScanError", {
+  message: Schema.String,
+}) {}
 
 const outcomes = new Map<EnvironmentId, Effect.Effect<UsageSummary, UsageScanError>>();
 const connected = { connection: { phase: "connected" }, entry: { target: { label: "" } } };

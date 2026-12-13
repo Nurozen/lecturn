@@ -65,6 +65,7 @@ const AgentAwarenessOperation = Schema.Literals([
   "list-active-live-activities",
   "load-live-activity-prime-preferences",
   "prime-live-activity",
+  "load-registration-record",
 ]);
 
 export class AgentAwarenessOperationError extends Schema.TaggedError<AgentAwarenessOperationError>()(
@@ -502,9 +503,11 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           // sign-out, so a device stays registered across launches without re-hitting
           // the relay every time the app opens.
           const identity = relayTokenProviderIdentity ?? "";
-          const persisted = yield* Effect.tryPromise(() =>
-            loadAgentAwarenessRegistrationRecord(scopeAccountId ?? undefined),
-          ).pipe(Effect.orElseSucceed(() => null));
+          const persisted = yield* Effect.tryPromise({
+            try: () => loadAgentAwarenessRegistrationRecord(scopeAccountId ?? undefined),
+            catch: (cause) =>
+              new AgentAwarenessOperationError({ operation: "load-registration-record", cause }),
+          }).pipe(Effect.orElseSucceed(() => null));
           if (expectedGeneration !== deviceRegistrationGeneration) {
             // Signed out while the record loaded — do not resurrect the cleared
             // record or report the previous account's registration as current.
@@ -1414,9 +1417,11 @@ export const unregisterAgentAwarenessAccount = Effect.fn(
     clearAndroidAgentNotifications();
   }
   if (drain) yield* Effect.promise(() => drain);
-  const activities = yield* Effect.try(() => getAgentLiveActivities()).pipe(
-    Effect.orElseSucceed(() => []),
-  );
+  const activities = yield* Effect.try({
+    try: () => getAgentLiveActivities(),
+    catch: (cause) =>
+      new AgentAwarenessOperationError({ operation: "list-active-live-activities", cause }),
+  }).pipe(Effect.orElseSucceed(() => []));
   for (const activity of activities)
     if (activityAccountId(activity) === accountId)
       yield* Effect.promise(() => activity.end("immediate").catch(() => {}));

@@ -292,6 +292,7 @@ describe("Lecturn fork ledger upgrade to orchestration V2", () => {
           [96, "RepairBooleanSettledOverride"],
           [97, "DropOrchestrationEventCorrelationIndex"],
           [98, "DelegatedRecoveryIndexes"],
+          [99, "ScheduledTaskThreadMode"],
         ]);
         for (const table of [
           "orchestration_v2_events",

@@ -46,9 +46,10 @@ const commandFailure = (result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
 }) => {
   const error = squashAtomCommandFailure(result);
-  return new McpAppHostRefusal(
-    error instanceof Error && error.message.trim() !== "" ? error.message : "Request failed.",
-  );
+  return new McpAppHostRefusal({
+    message:
+      error instanceof Error && error.message.trim() !== "" ? error.message : "Request failed.",
+  });
 };
 
 const fullscreenSupported =
@@ -261,7 +262,7 @@ export function McpAppFrame(props: {
       flushSync(() => setDisplayMode("inline"));
       const approved = await requestConfirmDialog(message);
       if (approved === undefined) {
-        throw new McpAppHostRefusal("Lecturn could not ask for approval here.");
+        throw new McpAppHostRefusal({ message: "Lecturn could not ask for approval here." });
       }
       return approved;
     };
@@ -280,12 +281,13 @@ export function McpAppFrame(props: {
         const { environmentId, input } = scope();
         const info = await readLive().toolInfo({ environmentId, input: { ...input, name } });
         if (info._tag !== "Success") throw commandFailure(info);
-        if (!info.value.callable) throw new McpAppHostRefusal("This app cannot call that tool.");
+        if (!info.value.callable)
+          throw new McpAppHostRefusal({ message: "This app cannot call that tool." });
         if (!info.value.readOnly) {
           const approved = await ask(
             `Allow ${app.server} to run ${info.value.title ?? name}?\n${JSON.stringify(args, null, 2)}`,
           );
-          if (approved !== true) throw new McpAppHostRefusal("Declined by the user.");
+          if (approved !== true) throw new McpAppHostRefusal({ message: "Declined by the user." });
         }
         const result = await readLive().callTool({
           environmentId,
@@ -305,7 +307,7 @@ export function McpAppFrame(props: {
       },
       openLink: async (url) => {
         if (document.activeElement !== frameRef.current || !navigator.userActivation?.isActive) {
-          throw new McpAppHostRefusal("Links open only from a click in the app.");
+          throw new McpAppHostRefusal({ message: "Links open only from a click in the app." });
         }
         window.open(url, "_blank", "noopener,noreferrer");
       },
@@ -320,11 +322,15 @@ export function McpAppFrame(props: {
                   document.activeElement !== frameRef.current ||
                   !navigator.userActivation?.isActive
                 ) {
-                  throw new McpAppHostRefusal("Links open only from a click in the app.");
+                  throw new McpAppHostRefusal({
+                    message: "Links open only from a click in the app.",
+                  });
                 }
                 const activate = readLive().appReferences?.activate;
                 if (activate == null) {
-                  throw new McpAppHostRefusal("This app has no link Lecturn can open.");
+                  throw new McpAppHostRefusal({
+                    message: "This app has no link Lecturn can open.",
+                  });
                 }
                 activate(ref);
               },
@@ -340,7 +346,9 @@ export function McpAppFrame(props: {
                 document.activeElement !== frameRef.current ||
                 !navigator.userActivation?.isActive
               ) {
-                throw new McpAppHostRefusal("Links open only from a click in the app.");
+                throw new McpAppHostRefusal({
+                  message: "Links open only from a click in the app.",
+                });
               }
               // Lecturn: a full-size card would cover the page the link opens.
               setDisplayMode("inline");
@@ -350,9 +358,10 @@ export function McpAppFrame(props: {
         : {}),
       sendMessage: async (text) => {
         const send = readLive().props.onSendMessage;
-        if (send === undefined) throw new McpAppHostRefusal("Messages are not available here.");
+        if (send === undefined)
+          throw new McpAppHostRefusal({ message: "Messages are not available here." });
         const approved = await ask(`Send this message from ${app.server}?\n${text}`);
-        if (approved !== true) throw new McpAppHostRefusal("Declined by the user.");
+        if (approved !== true) throw new McpAppHostRefusal({ message: "Declined by the user." });
         await send(text);
       },
       updateModelContext: async (context) => {
@@ -387,7 +396,7 @@ export function McpAppFrame(props: {
       downloadFile: async (files) => {
         const names = files.map((file) => file.name).join(", ");
         const approved = await ask(`Save ${names} from ${app.server}?`);
-        if (approved !== true) throw new McpAppHostRefusal("Declined by the user.");
+        if (approved !== true) throw new McpAppHostRefusal({ message: "Declined by the user." });
         for (const file of files) {
           let bytes: Uint8Array | undefined;
           let mimeType = file.mimeType ?? "application/octet-stream";
@@ -405,9 +414,10 @@ export function McpAppFrame(props: {
             const declared = (content as { readonly mimeType?: unknown } | undefined)?.mimeType;
             if (typeof declared === "string") mimeType = declared;
           }
-          if (bytes === undefined) throw new McpAppHostRefusal(`${file.name} has no contents.`);
+          if (bytes === undefined)
+            throw new McpAppHostRefusal({ message: `${file.name} has no contents.` });
           if (bytes.byteLength > MAX_DOWNLOAD_BYTES) {
-            throw new McpAppHostRefusal(`${file.name} is too large to save.`);
+            throw new McpAppHostRefusal({ message: `${file.name} is too large to save.` });
           }
           saveBlob(new Blob([bytes.slice()], { type: mimeType }), file.name);
         }

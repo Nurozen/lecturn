@@ -2,7 +2,6 @@ import type { EnvironmentId } from "@lecturn/contracts";
 import { decodeRelayJwt } from "@lecturn/shared/relayJwt";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -51,10 +50,13 @@ export interface ManagedRelayQueryEvent {
   readonly traceId?: string | null;
 }
 
-export class ManagedRelaySessionError extends Data.TaggedError("ManagedRelaySessionError")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
+export class ManagedRelaySessionError extends Schema.TaggedError<ManagedRelaySessionError>()(
+  "ManagedRelaySessionError",
+  {
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
 
 /** Signed-in Connect accounts and their sessions, in the order they were added. */
 export const managedRelaySessionsAtom = Atom.make<ReadonlyMap<string, ManagedRelaySession>>(

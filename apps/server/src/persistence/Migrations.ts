@@ -136,6 +136,9 @@ import Migration0096 from "./Migrations/077_RepairBooleanSettledOverride.ts";
 // (DropUnusedV1Projections, AppRegistrations), so they run here as 97 and 98.
 import Migration0097 from "./Migrations/078_DropOrchestrationEventCorrelationIndex.ts";
 import Migration0098 from "./Migrations/079_DelegatedRecoveryIndexes.ts";
+// Upstream published this as 80, which Lecturn's ledger already used
+// (ProjectionProjectsAppBinding), so it runs here as 99.
+import Migration0099 from "./Migrations/080_ScheduledTaskThreadMode.ts";
 
 // Upstream published a different migration 49. Its ledger skips Lecturn's
 // lifecycle schema, which must exist before pending migration 50 can run.
@@ -284,6 +287,15 @@ const DelegatedRecoveryIndexesCompatibility = Effect.gen(function* () {
   yield* Migration0098;
 });
 
+// Upstream 80 adds a column without IF NOT EXISTS. A database that already ran
+// it under upstream's id keeps that column and its backfill, so only run it when missing.
+const ScheduledTaskThreadModeCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(scheduled_tasks)`;
+  if (columns.some((column) => column.name === "thread_mode")) return;
+  yield* Migration0099;
+});
+
 /**
  * Lecturn-only migrations at ids that a later upstream remap may also take.
  * The migrator skips an id once any migration is recorded there, so when a
@@ -426,6 +438,8 @@ const migrationEntries = [
   // index exists, so a database that already ran it under upstream's id is safe.
   [97, "DropOrchestrationEventCorrelationIndex", Migration0097],
   [98, "DelegatedRecoveryIndexes", DelegatedRecoveryIndexesCompatibility],
+  // Upstream 80.
+  [99, "ScheduledTaskThreadMode", ScheduledTaskThreadModeCompatibility],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
