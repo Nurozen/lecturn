@@ -6,7 +6,9 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
+import * as EventStoreV2 from "../orchestration-v2/EventStore.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as LayerSquire from "./layerSquire.ts";
@@ -14,8 +16,24 @@ import * as SquireRepository from "./SquireRepository.ts";
 import * as SquireSwitch from "./SquireSwitch.ts";
 import { squireRow } from "./testkit/scopeHarness.ts";
 
-const storageLayer = (squireEnabled: boolean) =>
+/** The server's storage branch. */
+const storageLayer = (
+  squireEnabled: boolean,
+  options: {
+    /** A floorless default instance the runtime builds first, as the server's runtime does. */
+    readonly runtimeMaintenanceFirst?: boolean;
+  } = {},
+) =>
   Layer.mergeAll(LayerSquire.layerDatabaseStorage, SquireRepository.layer).pipe(
+    options.runtimeMaintenanceFirst
+      ? Layer.provideMerge(
+          ProjectionMaintenance.layer.pipe(
+            Layer.provide(
+              Layer.merge(EventStoreV2.layerFromOrchestrationEventStore, ProjectionStoreV2.layer),
+            ),
+          ),
+        )
+      : (layer) => layer,
     Layer.provide(OrchestrationEventStore.layer),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(SquireSwitch.layerTest(squireEnabled)),
@@ -98,5 +116,13 @@ describe("SquireCompactionFloor", () => {
       if (overrides !== null) yield* withSquire(overrides);
       assert.deepEqual(yield* compactAndList, compactedAsToday);
     }).pipe(Effect.provide(storageLayer(true))),
+  );
+
+  it.effect("keeps the floor when the runtime built maintenance first", () =>
+    Effect.gen(function* () {
+      yield* seedHistory;
+      yield* withSquire({});
+      assert.deepEqual(yield* compactAndList, ["a1", "a3", "a4", "a5", "b1", "b2", "b3", "b-meta"]);
+    }).pipe(Effect.provide(storageLayer(true, { runtimeMaintenanceFirst: true }))),
   );
 });
