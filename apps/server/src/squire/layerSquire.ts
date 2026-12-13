@@ -166,11 +166,12 @@ export const layer = layerOpaque.pipe(Layer.provide(SquireRepository.layer));
 /**
  * The server's database storage branch, named so its test builds what the
  * server builds. Maintenance is exposed for that test; compaction keeps the
- * PR link events a Squire has not consumed.
+ * PR link events a Squire has not consumed. Fresh: the runtime's floorless instance
+ * is memoized under the same layer, and sharing it would drop the floor.
  */
 export const layerDatabaseStorage = DatabaseStorage.layer.pipe(
   Layer.provideMerge(
-    ProjectionMaintenance.layer.pipe(
+    Layer.fresh(ProjectionMaintenance.layer).pipe(
       Layer.provide(SquireCompactionFloor.layer.pipe(Layer.provide(SquireRepository.layer))),
     ),
   ),
