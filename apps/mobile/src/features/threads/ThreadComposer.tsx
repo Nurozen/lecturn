@@ -597,6 +597,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onUsageLimits:
       usageLimitsOffered && draftAttachments.length === 0 ? openUsageLimits : undefined,
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
+    allowsSessionReset: allows("compact"),
     offersSideChat: props.offersSideChat === true,
   });
   const voiceInput = useVoiceInputController({

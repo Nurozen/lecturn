@@ -742,7 +742,11 @@ export function useThreadComposerState(input: {
           : "auto";
 
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
-    const freshContext = beforeDispatch === undefined && isFreshSessionPending(threadKey);
+    // A draft armed before the thread became a Squire home waits; the server refuses it there.
+    const freshContext =
+      beforeDispatch === undefined &&
+      allowsThreadRouteControl(routeControls, "compact") &&
+      isFreshSessionPending(threadKey);
     const metadata = makeQueuedMessageMetadata();
     // A fresh session drops the context a compaction would summarize.
     const compactBeforeSend =

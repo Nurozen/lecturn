@@ -55,8 +55,14 @@ const make = Effect.gen(function* () {
           expectedWorktreePath: thread.worktreePath,
         })
         .pipe(
+          // A command hook (Squire-marked threads) refuses before commit; keep the other threads going.
           Effect.catchTags({
             OrchestratorDispatchError: (cause) =>
+              Effect.logWarning("Worktree branch update was rejected", {
+                threadId: thread.id,
+                cause,
+              }),
+            OrchestratorCommandRejectedError: (cause) =>
               Effect.logWarning("Worktree branch update was rejected", {
                 threadId: thread.id,
                 cause,

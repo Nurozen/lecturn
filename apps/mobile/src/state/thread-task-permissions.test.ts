@@ -60,6 +60,7 @@ const state = vi.hoisted(() => ({
     interactionMode: "default",
     runtime: null,
     latestRun: null as unknown,
+    squire: undefined as unknown,
   },
 }));
 
@@ -197,6 +198,7 @@ beforeEach(() => {
   state.freshPending = false;
   state.compactDue = false;
   state.thread.latestRun = null;
+  state.thread.squire = undefined;
   state.projection = null;
   state.serverConfig = {
     providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
@@ -282,6 +284,20 @@ describe("mobile task permissions", () => {
     expect(await composer.onSendMessage()).toBe("message");
     expect(state.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ freshContext: true }));
     expect(state.setFreshPending).toHaveBeenCalledWith("secondary:thread", false);
+  });
+
+  it("sends without the fresh session armed before the thread became a Squire's home", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.freshPending = true;
+    state.thread.squire = { squireId: "release", role: "home" };
+    state.serverConfig = {
+      ...state.serverConfig,
+      environment: { capabilities: { freshContext: true, squire: true } },
+    } as ServerConfig;
+    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+    expect(state.enqueue).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ freshContext: true }),
+    );
   });
 
   it("compacts a stale thread before sending unless a fresh session is armed", async () => {

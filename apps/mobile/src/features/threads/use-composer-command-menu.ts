@@ -107,6 +107,8 @@ export function buildComposerSlashCommandItems(input: {
   readonly offersUsageLimits?: boolean;
   /** Lecturn's `/clear` replaces the provider's, which would clear a session Lecturn still treats as live. */
   readonly offersFreshSession?: boolean;
+  /** Lecturn: false on a Squire's home thread, which offers no `/clear` at all. */
+  readonly allowsSessionReset?: boolean;
   readonly offersSideChat?: boolean;
   readonly allowInteractionMode: boolean;
   readonly selectedProviderStatus: Pick<
@@ -173,7 +175,12 @@ export function buildComposerSlashCommandItems(input: {
   }
   for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
     if (!command.name.toLowerCase().includes(query)) continue;
-    if (command.name === "clear" && input.offersFreshSession) continue;
+    if (
+      command.name === "clear" &&
+      (input.offersFreshSession || input.allowsSessionReset === false)
+    ) {
+      continue;
+    }
     if (command.name === "compact" && !input.hasCompactableConversation) continue;
     if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
       continue;
@@ -256,6 +263,7 @@ export function useComposerCommandMenu({
   onUpdateInteractionMode,
   onUsageLimits,
   onFreshSession,
+  allowsSessionReset = true,
   offersSideChat = false,
 }: {
   readonly draftMessage: string;
@@ -282,6 +290,7 @@ export function useComposerCommandMenu({
   readonly onUsageLimits?: () => void;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
+  readonly allowsSessionReset?: boolean;
   readonly offersSideChat?: boolean;
 }) {
   const [localSelection, setLocalSelection] = useState(() => ({
@@ -387,6 +396,7 @@ export function useComposerCommandMenu({
         hasCompactableConversation,
         offersUsageLimits,
         offersFreshSession: onFreshSession !== undefined,
+        allowsSessionReset,
         offersSideChat,
         allowInteractionMode: onUpdateInteractionMode !== undefined,
         selectedProviderStatus: selectedProviderStatus

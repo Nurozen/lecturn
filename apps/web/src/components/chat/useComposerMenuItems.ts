@@ -315,11 +315,13 @@ export function useComposerMenuItems({
           (skill.scope ? `${skill.scope} skill` : ""),
       }));
       // Lecturn's `/clear` replaces the provider's, which would clear a session Lecturn still treats as live.
+      // A Squire's home thread offers neither, as with `/compact`.
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
           (item.command.name !== "compact" ||
             (compactSlashCommandAvailable && allowsChatViewControl(controls, "compact"))) &&
-          (item.command.name !== "clear" || !freshSessionAvailable),
+          (item.command.name !== "clear" ||
+            (!freshSessionAvailable && allowsChatViewControl(controls, "fresh-session"))),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
