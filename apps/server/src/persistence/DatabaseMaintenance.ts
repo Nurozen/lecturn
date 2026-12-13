@@ -9,9 +9,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { isSqlError } from "effect/sql/SqlError";
 
-import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
-import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 import * as SquireCompactionFloor from "../squire/SquireCompactionFloor.ts";
 
@@ -30,15 +29,6 @@ export class DatabaseInUseError extends Schema.TaggedError<DatabaseInUseError>()
 ) {
   override get message() {
     return "Stop the Lecturn server and desktop app, including Lecturn V1, before repairing the database.";
-  }
-}
-
-export class DatabaseProjectionsInvalidError extends Schema.TaggedError<DatabaseProjectionsInvalidError>()(
-  "DatabaseProjectionsInvalidError",
-  { path: Schema.String },
-) {
-  override get message() {
-    return "Database projections need repair before compaction. Start Lecturn once so it rebuilds them, then run doctor again. If this CLI is older than the one that wrote the database, update Lecturn first.";
   }
 }
 
@@ -90,10 +80,7 @@ export class DatabaseMaintenance extends Context.Service<
         readonly deletedEventCount: number;
         readonly deletedReceiptCount: number;
       },
-      | DatabaseMissingError
-      | DatabaseInUseError
-      | DatabaseProjectionsInvalidError
-      | DatabaseCompactError
+      DatabaseMissingError | DatabaseInUseError | DatabaseCompactError
     >;
     /** Deletes only the V1 database; Lecturn V1 still uses it. */
     readonly removeLegacyDatabase: (
@@ -102,9 +89,7 @@ export class DatabaseMaintenance extends Context.Service<
   }
 >()("lecturn/persistence/DatabaseMaintenance") {}
 
-const isDomainError = Schema.is(
-  Schema.Union([DatabaseMissingError, DatabaseInUseError, DatabaseProjectionsInvalidError]),
-);
+const isDomainError = Schema.is(Schema.Union([DatabaseMissingError, DatabaseInUseError]));
 
 const readStorage = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -177,17 +162,12 @@ const make = Effect.gen(function* () {
     function* (databasePath: string) {
       yield* locate(databasePath);
       const beforeBytes = Number((yield* fs.stat(databasePath)).size);
+      const pruneCoveredEvents = yield* ServerConfig.PruneCoveredEventsConfig;
       const result = yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* lockExclusively(databasePath);
         const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-        if (!(yield* maintenance.verify).valid) {
-          return yield* new DatabaseProjectionsInvalidError({ path: databasePath });
-        }
-        const summary = yield* maintenance.compactEventStore();
-        if (!(yield* maintenance.verify).valid) {
-          return yield* new DatabaseProjectionsInvalidError({ path: databasePath });
-        }
+        const summary = yield* maintenance.pruneEventStore();
         // VACUUM is required to enable incremental auto_vacuum on existing databases.
         yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
         yield* sql`VACUUM`;
@@ -197,12 +177,9 @@ const make = Effect.gen(function* () {
       }).pipe(
         Effect.provide(
           ProjectionMaintenance.layer.pipe(
+            Layer.provide(SquireCompactionFloor.layerOffline),
             Layer.provide(
-              Layer.mergeAll(
-                EventStore.layer,
-                ProjectionStore.layer,
-                SquireCompactionFloor.layerOffline,
-              ),
+              Layer.succeed(ProjectionMaintenance.PruneCoveredEvents, pruneCoveredEvents),
             ),
             Layer.provideMerge(NodeSqliteClient.layer({ filename: databasePath })),
           ),

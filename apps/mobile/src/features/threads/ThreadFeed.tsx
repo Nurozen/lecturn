@@ -72,7 +72,7 @@ import {
 import { renderAssistantCitationsAsText } from "@lecturn/shared/assistantCitations";
 import { encodeComposerContextFragment } from "@lecturn/shared/composerContextClipboard";
 import { parseAppReferenceHref } from "@lecturn/shared/appReferences";
-import { parseThreadLinkHref } from "@lecturn/shared/threadLinks";
+import { hostedThreadLink, parseThreadLinkHref } from "@lecturn/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH } from "@lecturn/shared/promptLinks";
 import {
   parseComposerContextHref,
@@ -3240,9 +3240,10 @@ function ThreadFeedView(props: ThreadFeedProps & { readonly ref?: Ref<ThreadFeed
         else if (actionId === "copy-skill") copyTextWithHaptic(`$${skill.name}`);
         return;
       }
-      if (resolveLinkedThread(href)) {
+      const thread = resolveLinkedThread(href);
+      if (thread) {
         if (actionId === "open-thread") onMarkdownLinkPress(href);
-        else if (actionId === "copy-thread-link") copyTextWithHaptic(href);
+        else if (actionId === "copy-thread-link") copyTextWithHaptic(hostedThreadLink(thread));
         return;
       }
       const target = resolveFileChipTarget(href, props.workspaceRoot);

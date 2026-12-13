@@ -1431,6 +1431,20 @@ describe("extractMcpToolCallIdentity", () => {
     }
   });
 
+  it("recovers Lecturn identity from Kiro's @-scoped titles", () => {
+    for (const tool of ["html_render", "lecturn_thread_read", "delegate_task"]) {
+      const toolCall = toolCallFromUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "kiro-1",
+        kind: "other",
+        title: `@lecturn/${tool}`,
+        status: "pending",
+        rawInput: { tool_id: `lecturn::${tool}`, arguments: { threadId: "thread-1" } },
+      });
+      expect(extractMcpToolCallIdentity(toolCall), tool).toEqual({ server: "lecturn", tool });
+    }
+  });
+
   it("does not claim an agent's own tool that shares a Lecturn tool name", () => {
     const toolCall = toolCallFromUpdate({
       sessionUpdate: "tool_call",

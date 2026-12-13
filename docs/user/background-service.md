@@ -179,7 +179,11 @@ For failures after signing in to Lecturn Connect, see
 ## Reclaim database space
 
 Lecturn removes superseded internal history on its own while it runs; your
-conversations are kept. Databases created before this shrank automatically
+conversations are kept. Setting `LECTURN_PRUNE_COVERED_EVENTS=true` in the
+server's environment (`lecturn doctor` reads it too) also removes applied
+internal history older than a day. That cannot be undone: an older Lecturn
+release opened on the same database can replay incomplete history to
+reconnecting clients. Databases created before this shrank automatically
 still hold the freed space on disk until a one-time offline repair returns it
 and turns on automatic shrinking. Settings > Maintenance (web and desktop) or
 Settings > Maintenance (mobile) suggests the repair when at least 1 GiB can be

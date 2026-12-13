@@ -7,6 +7,7 @@ import type {
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
 import { sanitizeNewRefName } from "@lecturn/shared/git";
+import { workspaceRelativeFilePath } from "@lecturn/shared/path";
 import { toSortableTimestamp } from "@lecturn/client-runtime/state/thread-sort";
 export { deriveLocalBranchNameFromRemoteRef, sanitizeNewRefName } from "@lecturn/shared/git";
 
@@ -278,6 +279,7 @@ export function resolveLocalCheckoutBranchMismatch(input: {
 export function resolveBranchSelectionTarget(input: {
   isStave?: boolean;
   activeProjectCwd: string;
+  activeProjectCheckoutRoot?: string | undefined;
   activeWorktreePath: string | null;
   refName: Pick<VcsRef, "isDefault" | "worktreePath">;
 }): {
@@ -295,9 +297,14 @@ export function resolveBranchSelectionTarget(input: {
   }
 
   if (refName.worktreePath) {
+    // Until the project's checkout root loads, a checkout containing the project counts as its own.
+    const isProjectCheckout =
+      input.activeProjectCheckoutRoot === undefined
+        ? workspaceRelativeFilePath(activeProjectCwd, refName.worktreePath) !== null
+        : workspaceRelativeFilePath(input.activeProjectCheckoutRoot, refName.worktreePath) === ".";
     return {
       checkoutCwd: refName.worktreePath,
-      nextWorktreePath: refName.worktreePath === activeProjectCwd ? null : refName.worktreePath,
+      nextWorktreePath: isProjectCheckout ? null : refName.worktreePath,
       reuseExistingWorktree: true,
     };
   }

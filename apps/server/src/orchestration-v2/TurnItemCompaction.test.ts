@@ -29,6 +29,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 
 const database = SqlitePersistence.layerMemory;
 const eventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(database));
@@ -37,7 +38,9 @@ const stores = Layer.mergeAll(database, eventStoreProvided, projectionStoreProvi
 const layerTest = Layer.mergeAll(
   stores,
   EventSink.layer.pipe(Layer.provide(stores)),
+  // Lecturn: the default (switch off) rule, which deletes only superseded events.
   ProjectionMaintenance.layer.pipe(Layer.provide(stores)),
+  ProjectionReplay.layer.pipe(Layer.provide(stores)),
 );
 
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -264,7 +267,7 @@ it.effect(
       SELECT COUNT(*) AS rows, COALESCE(SUM(octet_length(payload_json)), 0) AS payload_bytes
       FROM orchestration_events WHERE stream_id = ${threadId}
     `;
-      const summary = yield* maintenance.compactEventStore();
+      const summary = yield* maintenance.pruneEventStore();
       const replay = yield* eventStore.read({ threadId }).pipe(Stream.runCollect);
       const expectedIds = new Set([
         "event:turn-item-compaction:thread",
@@ -357,8 +360,9 @@ it.effect(
         assert.deepEqual(clientProjection?.turnItems, beforeProjection.turnItems);
         assert.deepEqual(clientProjection?.visibleTurnItems, beforeProjection.visibleTurnItems);
       }
-      assert.isTrue((yield* maintenance.verify).valid);
-      assert.isTrue((yield* maintenance.rebuild).valid);
+      const projectionReplay = yield* ProjectionReplay.ProjectionReplay;
+      assert.isTrue((yield* projectionReplay.verify).valid);
+      assert.isTrue((yield* projectionReplay.rebuild).valid);
       assert.deepEqual(yield* projections.getThreadProjection(threadId), beforeProjection);
       const positions = yield* sql<{
         readonly turn_item_id: string;
@@ -440,7 +444,7 @@ it.effect("keeps post-bound appends visible during compaction", () =>
         return Effect.succeed(statement);
       };
       const compaction = yield* maintenance
-        .compactEventStore()
+        .pruneEventStore()
         .pipe(
           Effect.provideService(Statement.CurrentTransformer, blockFirstScanPage),
           Effect.forkScoped,
@@ -475,7 +479,7 @@ it.effect("keeps post-bound appends visible during compaction", () =>
         firstPassRows.map((stored) => stored.sequence),
         [initial[1]!.sequence, beforeSequence, ...appended.map((stored) => stored.sequence)],
       );
-      yield* maintenance.compactEventStore();
+      yield* maintenance.pruneEventStore();
       const secondPassRows = yield* eventStore
         .read({ threadId, eventType: "turn-item.updated" })
         .pipe(Stream.runCollect);

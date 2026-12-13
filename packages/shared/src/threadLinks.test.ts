@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@lecturn/contracts";
 
 import {
+  formatHostedThreadLink,
   formatThreadLink,
   guessThreadLinkRef,
+  hostedThreadLink,
   parseThreadLinkHref,
   relabelThreadLinks,
   threadLinkCandidates,
@@ -174,5 +176,78 @@ describe("thread links", () => {
       "[Fix ci build](lecturn-thread://v2/e/t1)",
     );
     expect(formatThreadLink(ref("e", "t1"), " ] ")).toBe("<lecturn-thread://v2/e/t1>");
+  });
+});
+
+describe("hosted thread links", () => {
+  it("escapes every id character a sentence or path could claim, and reads it back", () => {
+    const thread = ref("env.1", "thread:delegated/mcp%3A1.");
+    const link = hostedThreadLink(thread);
+    expect(link).toBe(
+      "https://lecturn.cloudgatherer.net/threads/env%2E1/thread%3Adelegated%2Fmcp%253A1%2E",
+    );
+    expect(parseThreadLinkHref(link)).toEqual(thread);
+    expect(hostedThreadLink(thread, "https://preview.example.com/")).toMatch(
+      /^https:\/\/preview\.example\.com\/threads\//,
+    );
+  });
+
+  it("reads only a bare thread path on the hosted app", () => {
+    expect(parseThreadLinkHref("https://lecturn.cloudgatherer.net/threads/env-1/thread-1")).toEqual(
+      ref("env-1", "thread-1"),
+    );
+    expect(
+      parseThreadLinkHref("https://lecturn.cloudgatherer.net/threads/env-1/thread-1?prompt=go"),
+    ).toBeNull();
+    expect(
+      parseThreadLinkHref("https://lecturn.cloudgatherer.net/threads/env-1/thread-1/extra"),
+    ).toBeNull();
+    expect(parseThreadLinkHref("https://lecturn.cloudgatherer.net/threads/env-1")).toBeNull();
+    expect(parseThreadLinkHref("https://lecturn.cloudgatherer.net/env-1/thread-1")).toBeNull();
+    expect(parseThreadLinkHref("https://evil.test/threads/env-1/thread-1")).toBeNull();
+  });
+
+  it("writes a copied link a reader can follow, labeled when it has a title", () => {
+    expect(formatHostedThreadLink(ref("e", "t1"), "Fix [ci]")).toBe(
+      "[Fix ci](https://lecturn.cloudgatherer.net/threads/e/t1)",
+    );
+    expect(formatHostedThreadLink(ref("e", "t1"), " ")).toBe(
+      "https://lecturn.cloudgatherer.net/threads/e/t1",
+    );
+  });
+
+  it("titles hosted links in every Markdown form and writes them as v2 links", () => {
+    const title = titlesIn({ there: { t1: "There" } });
+    expect(
+      relabelThreadLinks(
+        [
+          "See https://lecturn.cloudgatherer.net/threads/there/t1.",
+          "[old](https://lecturn.cloudgatherer.net/threads/there/t1)",
+          "<https://lecturn.cloudgatherer.net/threads/there/t1>",
+          "`https://lecturn.cloudgatherer.net/threads/there/t1`",
+          "https://lecturn.cloudgatherer.net/threads/there/t1?prompt=go",
+        ].join("\n"),
+        local,
+        title,
+      ),
+    ).toBe(
+      [
+        "See [There](lecturn-thread://v2/there/t1).",
+        "[There](lecturn-thread://v2/there/t1)",
+        "[There](lecturn-thread://v2/there/t1)",
+        "`https://lecturn.cloudgatherer.net/threads/there/t1`",
+        "https://lecturn.cloudgatherer.net/threads/there/t1?prompt=go",
+      ].join("\n"),
+    );
+    expect(
+      relabelThreadLinks(
+        "https://lecturn.cloudgatherer.net/threads/there/t1",
+        local,
+        () => undefined,
+      ),
+    ).toBe("Thread on another machine");
+    expect(
+      threadLinkRefs("Open https://lecturn.cloudgatherer.net/threads/there/t%3A1", local),
+    ).toEqual([ref("there", "t:1")]);
   });
 });

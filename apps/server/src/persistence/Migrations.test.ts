@@ -18,6 +18,8 @@ import UpstreamExcludeAttachmentPlaceholdersFromSearch from "./Migrations/074_Ex
 import UpstreamSubagentDeliveryState from "./Migrations/075_SubagentDeliveryState.ts";
 import UpstreamProjectionProjectsPinArchive from "./Migrations/076_ProjectionProjectsPinArchive.ts";
 import UpstreamRepairBooleanSettledOverride from "./Migrations/077_RepairBooleanSettledOverride.ts";
+import UpstreamDropOrchestrationEventCorrelationIndex from "./Migrations/078_DropOrchestrationEventCorrelationIndex.ts";
+import UpstreamDelegatedRecoveryIndexes from "./Migrations/079_DelegatedRecoveryIndexes.ts";
 import Squire from "./Migrations/082_Squire.ts";
 
 // Lecturn's ledger runs upstream's V2 migrations (published from 55) from 70.
@@ -132,6 +134,44 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("drops the unused correlation index and keeps correlation values", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: LAST_PRE_V2_ID });
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+          command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json
+        )
+        VALUES (
+          'event-1', 'thread', 'thread-1', 0, 'thread.created', '2026-01-01T00:00:00.000Z',
+          'command-1', NULL, 'correlation-1', 'client', '{}', '{}'
+        )
+      `;
+
+      yield* runMigrations();
+
+      const indexes = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'index' AND tbl_name = 'orchestration_events' AND sql IS NOT NULL
+      `;
+      const indexNames = indexes.map((row) => row.name);
+      assert.notInclude(indexNames, "idx_orch_events_correlation_id");
+      for (const kept of [
+        "idx_orch_events_stream_version",
+        "idx_orch_events_stream_sequence",
+        "idx_orch_events_command_id",
+        "idx_orchestration_events_agent_stream_sequence",
+      ]) {
+        assert.include(indexNames, kept);
+      }
+      const events = yield* sql<{ readonly correlation_id: string | null }>`
+        SELECT correlation_id FROM orchestration_events WHERE event_id = 'event-1'
+      `;
+      assert.deepStrictEqual(events, [{ correlation_id: "correlation-1" }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect.each([30, LAST_PRE_V2_ID])("still starts with a site-local migration at id %s", (id) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -214,6 +254,8 @@ describe("runMigrations", () => {
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
         [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -247,6 +289,8 @@ describe("runMigrations", () => {
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
         [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT delivery_id FROM scheduled_task_webhook_pending`, [
         { delivery_id: "delivery-1" },
@@ -273,6 +317,8 @@ describe("runMigrations", () => {
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
         [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
       ]);
       yield* insertSearchMessage("after-upgrade");
 
@@ -308,6 +354,8 @@ describe("runMigrations", () => {
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
         [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
       ]);
 
       assert.deepStrictEqual(yield* searchedMessageIds, ["under-upstream-id"]);
@@ -333,6 +381,8 @@ describe("runMigrations", () => {
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
         [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -350,6 +400,8 @@ describe("runMigrations", () => {
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
         [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -365,6 +417,8 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* runMigrations(), [
         [95, "ProjectionProjectsPinArchive"],
         [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
       ]);
       const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
       assert.deepStrictEqual(
@@ -381,7 +435,58 @@ describe("runMigrations", () => {
       // Upstream published this as migration 77.
       yield* UpstreamRepairBooleanSettledOverride;
 
-      assert.deepStrictEqual(yield* runMigrations(), [[96, "RepairBooleanSettledOverride"]]);
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("runs upstream 78 and 79 on a released database at 96", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 96 });
+      const indexNames = sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+          'idx_orch_events_correlation_id',
+          'orchestration_v2_projection_threads_subagent_result_idx',
+          'orchestration_v2_projection_runs_delegated_delivery_idx'
+        ) ORDER BY name
+      `;
+      assert.deepStrictEqual(
+        (yield* indexNames).map((row) => row.name),
+        ["idx_orch_events_correlation_id"],
+      );
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+      ]);
+      assert.deepStrictEqual(
+        (yield* indexNames).map((row) => row.name),
+        [
+          "orchestration_v2_projection_runs_delegated_delivery_idx",
+          "orchestration_v2_projection_threads_subagent_result_idx",
+        ],
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the delegated recovery indexes a database built under upstream's ids", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 96 });
+      // Upstream published these as migrations 78 and 79.
+      yield* UpstreamDropOrchestrationEventCorrelationIndex;
+      yield* UpstreamDelegatedRecoveryIndexes;
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+      ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -426,6 +531,8 @@ describe("runMigrations", () => {
         [94, "SubagentDeliveryState"],
         [95, "ProjectionProjectsPinArchive"],
         [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
         [82, "Squire"],
       ]);
       assert.equal(yield* squireTableCount, 13);

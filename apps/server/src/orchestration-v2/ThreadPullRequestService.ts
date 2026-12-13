@@ -8,7 +8,6 @@ import {
 } from "@lecturn/contracts";
 import { normalizeProjectPathForComparison } from "@lecturn/shared/path";
 import { makeDrainableWorker } from "@lecturn/shared/DrainableWorker";
-import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -199,23 +198,17 @@ export const make = Effect.gen(function* () {
     { threadId, backfill }: RefreshRequest,
     projects: ReadonlyArray<OrchestrationProjectShell>,
   ) =>
-    threadId === null
-      ? orchestrator
-          .getShellSnapshot({
-            location: "active",
+    orchestrator.getPullRequestSnapshot(
+      threadId === null
+        ? {
             unsettledOnly: !(
               backfill ||
               pendingBackfill.size > 0 ||
               hasUnownedStaveSpace(projects)
             ),
-          })
-          .pipe(NodeSqliteClient.readOnly)
-      : Effect.gen(function* () {
-          // Read sequence first so guarded sync rejects intervening changes.
-          const snapshotSequence = yield* orchestrator.getThreadEventSequence(threadId);
-          const thread = yield* orchestrator.getThreadShell(threadId);
-          return { snapshotSequence, threads: thread === null ? [] : [thread] };
-        });
+          }
+        : { threadId },
+    );
 
   const synchronize = Effect.fn("ThreadPullRequestServiceV2.synchronize")(function* (
     request: RefreshRequest,
@@ -295,7 +288,12 @@ export const make = Effect.gen(function* () {
               const primary = stavePrimaryCwd(currentProject, path);
               return primary !== null && (yield* fileSystem.exists(primary)) ? primary : null;
             }
-            return first.worktreePath !== null && (yield* fileSystem.exists(first.worktreePath))
+            // A worktree folder can outlive its .git, and git there fails with not_a_repository.
+            // An unreadable .git keeps the worktree rather than failing the whole group.
+            return first.worktreePath !== null &&
+              (yield* fileSystem
+                .exists(path.join(first.worktreePath, ".git"))
+                .pipe(Effect.orElseSucceed(() => true)))
               ? first.worktreePath
               : currentProject.workspaceRoot;
           });

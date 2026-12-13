@@ -218,6 +218,7 @@ import {
 } from "./ThreadComposer";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHandle, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
@@ -1569,74 +1570,78 @@ function ThreadDetailBody(
               />
             )}
           >
-            <ThreadFeed
-              environmentId={props.environmentId}
-              threadId={props.selectedThread.id}
-              detailRef={props.selectedThreadDetailRef}
-              workspaceRoot={props.threadCwd}
-              feed={props.selectedThreadFeed}
-              pendingHandoff={props.pendingHandoff}
-              worktreeSetup={props.worktreeSetup}
-              setupWorkingStartedAt={props.setupWorkingStartedAt}
-              queuedMessages={props.queuedMessages}
-              dispatchingMessageId={props.dispatchingMessageId}
-              // A native subagent has no composer to edit a pending message in;
-              // Cancel on the edit banner would discard it.
-              onEditPendingMessage={
-                isProviderSubagent || pendingMessageEditBlocked || !allows("edit-pending-message")
-                  ? null
-                  : handleEditPendingMessage
-              }
-              forkEnabled={allows("fork-from-response")}
-              planSaveEnabled={allows("files")}
-              turnDiffEnabled={allows("git")}
-              contentPresentation={props.contentPresentation}
-              threadTitle={props.selectedThread.title}
-              latestRun={props.activityRun}
-              importedFrom={props.selectedThread.importedFrom ?? null}
-              historyOrigin={props.selectedThread.historyOrigin}
-              runlessForkHistory={hasRunlessForkHistory(props.selectedThread)}
-              activeWorkStartedAt={props.activeWorkStartedAt}
-              runlessWorkActive={props.runlessWorkActive ?? false}
-              listRef={listRef}
-              freeze={freeze}
-              anchorMessageId={anchorMessageId}
-              jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
-              onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
-              ref={feedRef}
-              contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
-              keyboardOffset={composerKeyboardOffset}
-              sendingWithKeyboard={sendingWithKeyboard}
-              fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
-              contentTopInset={0}
-              contentBottomInset={
-                questionInFlow
-                  ? 0
-                  : estimatedOverlayHeight +
-                    (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0)
-              }
-              contentMaxWidth={contentMaxWidth}
-              historyControls={allows("load-earlier") ? props.historyControls : undefined}
-              contentSideInsets={nativeMetrics?.safeArea}
-              layoutVariant={layoutVariant}
-              usesAutomaticContentInsets={props.usesAutomaticContentInsets}
-              onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
-              onEndFollowEnabledChange={handleEndFollowEnabledChange}
-              skills={selectedProviderSkills}
-              squireChatSquireId={
-                props.selectedThread.squire?.role === "home" &&
-                props.serverConfig?.environment.capabilities.squire === true
-                  ? props.selectedThread.squire.squireId
-                  : null
-              }
-              squireChatFirst={
-                props.serverConfig?.environment.capabilities.squireChatFirst === true
-              }
-              unreadWindow={unreadOpen?.threadKey === selectedThreadKey ? unreadOpen.window : null}
-              onUseArtifactTemplate={
-                allows("artifact-templates") ? handleUseArtifactTemplate : undefined
-              }
-            />
+            <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
+              <ThreadFeed
+                environmentId={props.environmentId}
+                threadId={props.selectedThread.id}
+                detailRef={props.selectedThreadDetailRef}
+                workspaceRoot={props.threadCwd}
+                feed={props.selectedThreadFeed}
+                pendingHandoff={props.pendingHandoff}
+                worktreeSetup={props.worktreeSetup}
+                setupWorkingStartedAt={props.setupWorkingStartedAt}
+                queuedMessages={props.queuedMessages}
+                dispatchingMessageId={props.dispatchingMessageId}
+                // A native subagent has no composer to edit a pending message in;
+                // Cancel on the edit banner would discard it.
+                onEditPendingMessage={
+                  isProviderSubagent || pendingMessageEditBlocked || !allows("edit-pending-message")
+                    ? null
+                    : handleEditPendingMessage
+                }
+                forkEnabled={allows("fork-from-response")}
+                planSaveEnabled={allows("files")}
+                turnDiffEnabled={allows("git")}
+                contentPresentation={props.contentPresentation}
+                threadTitle={props.selectedThread.title}
+                latestRun={props.activityRun}
+                importedFrom={props.selectedThread.importedFrom ?? null}
+                historyOrigin={props.selectedThread.historyOrigin}
+                runlessForkHistory={hasRunlessForkHistory(props.selectedThread)}
+                activeWorkStartedAt={props.activeWorkStartedAt}
+                runlessWorkActive={props.runlessWorkActive ?? false}
+                listRef={listRef}
+                freeze={freeze}
+                anchorMessageId={anchorMessageId}
+                jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
+                onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
+                ref={feedRef}
+                contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
+                keyboardOffset={composerKeyboardOffset}
+                sendingWithKeyboard={sendingWithKeyboard}
+                fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
+                contentTopInset={0}
+                contentBottomInset={
+                  questionInFlow
+                    ? 0
+                    : estimatedOverlayHeight +
+                      (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0)
+                }
+                contentMaxWidth={contentMaxWidth}
+                historyControls={allows("load-earlier") ? props.historyControls : undefined}
+                contentSideInsets={nativeMetrics?.safeArea}
+                layoutVariant={layoutVariant}
+                usesAutomaticContentInsets={props.usesAutomaticContentInsets}
+                onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
+                onEndFollowEnabledChange={handleEndFollowEnabledChange}
+                skills={selectedProviderSkills}
+                squireChatSquireId={
+                  props.selectedThread.squire?.role === "home" &&
+                  props.serverConfig?.environment.capabilities.squire === true
+                    ? props.selectedThread.squire.squireId
+                    : null
+                }
+                squireChatFirst={
+                  props.serverConfig?.environment.capabilities.squireChatFirst === true
+                }
+                unreadWindow={
+                  unreadOpen?.threadKey === selectedThreadKey ? unreadOpen.window : null
+                }
+                onUseArtifactTemplate={
+                  allows("artifact-templates") ? handleUseArtifactTemplate : undefined
+                }
+              />
+            </WorkspaceMutationIdProvider>
           </RenderErrorBoundary>
         </View>
       ) : (

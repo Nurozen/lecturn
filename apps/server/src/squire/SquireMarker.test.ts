@@ -26,7 +26,8 @@ import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ProjectionReplay from "../orchestration-v2/testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
@@ -146,7 +147,7 @@ it.layer(TestLayer)("Squire thread marker", (it) => {
   it.effect("a server-built create carries the marker through the event, shell and rebuild", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const maintenance = yield* ProjectionReplay.ProjectionReplay;
       const sql = yield* SqlClient.SqlClient;
       yield* seedProject;
       const markedId = ThreadId.make("thread:squire-home");
@@ -179,6 +180,6 @@ it.layer(TestLayer)("Squire thread marker", (it) => {
       assert.deepEqual(after.shell, squire);
       assert.deepEqual(after.inSnapshot, squire);
       assert.notProperty(after.plain, "squire");
-    }),
+    }).pipe(Effect.provide(ProjectionReplay.layer.pipe(Layer.provide(EventStore.layer)))),
   );
 });

@@ -926,7 +926,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-  // Lecturn: compaction keeps the PR link events a Squire has not consumed.
+  // Lecturn: pruning keeps the events decision ingestion and an active Squire have not read.
   LayerSquire.layerDatabaseStorage,
   layerThreadPullRequestWorker,
   DelegatedTaskAnalytics.layer,

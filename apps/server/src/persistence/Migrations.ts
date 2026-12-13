@@ -132,6 +132,10 @@ import Migration0095 from "./Migrations/076_ProjectionProjectsPinArchive.ts";
 // Upstream published this as 77, which Lecturn's ledger already used
 // (ThreadFailureLookupIndex), so it runs here as 96.
 import Migration0096 from "./Migrations/077_RepairBooleanSettledOverride.ts";
+// Upstream published these as 78 and 79, which Lecturn's ledger already used
+// (DropUnusedV1Projections, AppRegistrations), so they run here as 97 and 98.
+import Migration0097 from "./Migrations/078_DropOrchestrationEventCorrelationIndex.ts";
+import Migration0098 from "./Migrations/079_DelegatedRecoveryIndexes.ts";
 
 // Upstream published a different migration 49. Its ledger skips Lecturn's
 // lifecycle schema, which must exist before pending migration 50 can run.
@@ -266,6 +270,18 @@ const ProjectionProjectsPinArchiveCompatibility = Effect.gen(function* () {
   const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
   if (columns.some((column) => column.name === "pinned_at")) return;
   yield* Migration0095;
+});
+
+// Upstream 79 creates its indexes without IF NOT EXISTS. A database that already
+// ran it under upstream's id keeps them, so only create them when missing.
+const DelegatedRecoveryIndexesCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_projection_threads_subagent_result_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0098;
 });
 
 /**
@@ -406,6 +422,10 @@ const migrationEntries = [
   // Upstream 77. It only rewrites boolean overrides, so a database that already
   // ran it under upstream's id is safe to run again here.
   [96, "RepairBooleanSettledOverride", Migration0096],
+  // Upstream 78 and 79. DropOrchestrationEventCorrelationIndex drops only if the
+  // index exists, so a database that already ran it under upstream's id is safe.
+  [97, "DropOrchestrationEventCorrelationIndex", Migration0097],
+  [98, "DelegatedRecoveryIndexes", DelegatedRecoveryIndexesCompatibility],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

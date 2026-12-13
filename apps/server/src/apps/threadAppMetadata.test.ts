@@ -36,7 +36,8 @@ import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ProjectionReplay from "../orchestration-v2/testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
@@ -672,7 +673,7 @@ it.layer(TestLayer)("thread app metadata through orchestration", (it) => {
       const service = yield* AppProjects;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
-      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const maintenance = yield* ProjectionReplay.ProjectionReplay;
       const sql = yield* SqlClient.SqlClient;
       const projectId = ProjectId.make("project:rebuild");
       yield* seedProject(projectId, app);
@@ -768,6 +769,6 @@ it.layer(TestLayer)("thread app metadata through orchestration", (it) => {
       for (const { payload } of stored) {
         for (const key of THREAD_APP_METADATA_KEYS) assert.notInclude(payload, `"${key}"`);
       }
-    }),
+    }).pipe(Effect.provide(ProjectionReplay.layer.pipe(Layer.provide(EventStore.layer)))),
   );
 });

@@ -68,10 +68,11 @@ export function classifyReachability(
   const restart = "Restart Lecturn. If it stays, run `lecturn connect` again.";
 
   if (!facts.managedTunnelConfigured) {
+    // A running server reads the link `lecturn connect` stores only at startup.
     return fail(
       "not_linked",
       "The server has not set up a Lecturn Connect tunnel.",
-      "Run `lecturn connect`, then restart the server (`lecturn service restart`) so it applies the link.",
+      "Run `lecturn connect`, then restart Lecturn so it applies the link.",
     );
   }
   if (connector === null) {

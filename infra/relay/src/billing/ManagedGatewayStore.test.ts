@@ -212,6 +212,7 @@ const providerFixture = Effect.gen(function* () {
           });
         }),
       putConfiguration: () => Effect.void,
+      getConfiguration: () => Effect.succeed({ ingress: [] }),
       getToken: () => Effect.suspend(() => hooks.getToken),
       delete: (tunnelId) =>
         Effect.sync(() => {

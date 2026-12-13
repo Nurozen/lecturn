@@ -19,6 +19,7 @@ import {
   type NavigationState,
 } from "@react-navigation/native";
 import { pipe } from "effect/Function";
+import { DEFAULT_HOSTED_APP_URL } from "@lecturn/shared/connectAuth";
 
 import { RegistryContext } from "@effect/atom-react";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
@@ -110,6 +111,7 @@ const appLinkPrefixes = [
   "lecturn://",
   "lecturn-dev://",
   "lecturn-preview://",
+  DEFAULT_HOSTED_APP_URL,
 ];
 
 const linkingConfig = {

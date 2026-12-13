@@ -1,7 +1,7 @@
 /**
- * Compaction deletes intermediate `thread.pull-request-link-updated` events, which the reactor classifies one by one,
- * so while a Squire could consume them the events above the reactor cursor stay. With the switch off or no active
- * Squire nothing reads them (the next on period fast-forwards), so compaction runs as usual.
+ * Superseded PR link events stay above the Squire reactor cursor while a Squire could consume them
+ * (switch off or no active Squire: nothing reads them, the next on period fast-forwards). Covered
+ * pruning also stops at decision ingestion's cursor and a live Stave lifecycle tail's cursor.
  */
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -10,8 +10,24 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import { toPersistenceSqlError } from "../persistence/Errors.ts";
+import * as StaveLifecycleTail from "../stave/lifecycle/StaveLifecycleTail.ts";
+import * as DecisionIngestion from "../threadDecisions/DecisionIngestion.ts";
 import * as SquireRepository from "./SquireRepository.ts";
 import * as SquireSwitch from "./SquireSwitch.ts";
+
+const lowest = (floors: ReadonlyArray<Option.Option<number>>) =>
+  floors.reduce<Option.Option<number>>(
+    (lowestFloor, floor) =>
+      Option.isNone(floor)
+        ? lowestFloor
+        : Option.some(
+            Option.match(lowestFloor, {
+              onNone: () => floor.value,
+              onSome: (value) => Math.min(value, floor.value),
+            }),
+          ),
+    Option.none(),
+  );
 
 const makeFloor = Effect.fn("SquireCompactionFloor.makeFloor")(function* (
   switchOn: (cursor: SquireRepository.SquireReactorCursor) => Effect.Effect<boolean>,
@@ -34,9 +50,19 @@ const makeFloor = Effect.fn("SquireCompactionFloor.makeFloor")(function* (
 export const layer = Layer.effect(
   ProjectionMaintenance.CompactionFloor,
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const squireSwitch = yield* SquireSwitch.SquireSwitch;
-    const pullRequestLinkFloor = yield* makeFloor(() => squireSwitch.isOn);
-    return ProjectionMaintenance.CompactionFloor.of({ pullRequestLinkFloor });
+    const squireFloor = yield* makeFloor(() => squireSwitch.isOn);
+    const tail = yield* Effect.serviceOption(StaveLifecycleTail.StaveLifecycleTail);
+    const eventFloor = Effect.all([
+      DecisionIngestion.compactionFloor,
+      StaveLifecycleTail.compactionFloor(tail),
+      squireFloor,
+    ]).pipe(Effect.map(lowest), Effect.provideService(SqlClient.SqlClient, sql));
+    return ProjectionMaintenance.CompactionFloor.of({
+      pullRequestLinkFloor: squireFloor,
+      eventFloor,
+    });
   }),
 );
 
@@ -57,10 +83,18 @@ export const layerOffline = Layer.effect(
       Effect.map((rows) => rows.length === 2),
       Effect.mapError(toPersistenceSqlError("SquireCompactionFloor.squireTablesExist")),
     );
-    const pullRequestLinkFloor = Effect.gen(function* () {
+    const squireFloor = Effect.gen(function* () {
       if (!(yield* squireTablesExist)) return Option.none<number>();
       return yield* floor;
     });
-    return ProjectionMaintenance.CompactionFloor.of({ pullRequestLinkFloor });
+    const eventFloor = Effect.all([
+      DecisionIngestion.compactionFloor,
+      StaveLifecycleTail.offlineCompactionFloor,
+      squireFloor,
+    ]).pipe(Effect.map(lowest), Effect.provideService(SqlClient.SqlClient, sql));
+    return ProjectionMaintenance.CompactionFloor.of({
+      pullRequestLinkFloor: squireFloor,
+      eventFloor,
+    });
   }),
 ).pipe(Layer.provide(SquireRepository.layer));

@@ -109,6 +109,8 @@ export interface Phase4Options {
   ) => Effect.Effect<ThreadManagement.ThreadManagementService["Service"]>;
   /** `threadForkingEnabled`; on unless set. */
   readonly threadForkingEnabled?: boolean;
+  /** `LECTURN_PRUNE_COVERED_EVENTS`; off unless set. */
+  readonly pruneCoveredEvents?: boolean;
   /**
    * The server's Stave space lock, with Stave's admission of a turn or new
    * thread: it waits up to `STAVE_ADMISSION_WAIT` for an operation holding its
@@ -330,6 +332,7 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
     Effect.map(ServerConfig.ServerConfig, (current) => ({
       ...current,
       threadForkingEnabled: options.threadForkingEnabled ?? current.threadForkingEnabled,
+      ...(options.pruneCoveredEvents ? { pruneCoveredEventsEnabled: true } : {}),
     })),
   ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)));
   const dbPath = NodePath.join(baseDir, "userdata", "state.sqlite");
