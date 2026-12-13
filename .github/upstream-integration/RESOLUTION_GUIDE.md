@@ -1778,7 +1778,8 @@ commits up to the `.repos` Effect sync #30481, which starts the next checkpoint.
   `LecturnVoiceTranscription`, gradle group `com.cloudgatherer.voicetranscription`.
 - **Managed policy (#29862, #29911, #29915, D21).** The ADMX uses `SUPPORTED_Lecturn`, the
   Remote checkbox names `lecturn.cloudgatherer.net`, and the Updates help says a feed URL covers
-  the desktop app now and `lecturn update` and remote updates once Lecturn publishes CLI release
+  the desktop app now (including remote updates of a desktop-hosted server, which run the desktop
+  updater) and `lecturn update` and background service updates once Lecturn publishes CLI release
   archives (both refuse until then), as `docs/user/managed-policy.md` does.
   Without a feed URL, updates use `LECTURN_RELEASE_BASE_URL`, else `Nurozen/lecturn` releases.
   Copilot stays in the driver list.

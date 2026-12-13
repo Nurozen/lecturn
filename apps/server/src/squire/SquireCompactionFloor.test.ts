@@ -152,6 +152,14 @@ describe("SquireCompactionFloor", () => {
       assert.deepEqual(yield* compactAndList, compactedAsToday);
     }).pipe(Effect.provide(storageLayer(true, { pruneCovered: false }))),
   );
+
+  it.effect("keeps the floor when the runtime built maintenance first", () =>
+    Effect.gen(function* () {
+      yield* seedHistory();
+      yield* withSquire({});
+      assert.deepEqual(yield* compactAndList, ["a1", "a3", "a4", "a5", "b1", "b2", "b3", "b-meta"]);
+    }).pipe(Effect.provide(storageLayer(true, { runtimeMaintenanceFirst: true }))),
+  );
 });
 
 describe("SquireCompactionFloor with LECTURN_PRUNE_COVERED_EVENTS", () => {
@@ -230,13 +238,5 @@ describe("SquireCompactionFloor with LECTURN_PRUNE_COVERED_EVENTS", () => {
       yield* withSquire({});
       assert.deepEqual(yield* compactAndList, ["a3", "a4", "a5", "b1", "b2", "b3", "b-meta"]);
     }).pipe(Effect.provide(storageLayer(true, { ...on, runtimeMaintenanceFirst: true }))),
-  );
-
-  it.effect("keeps the floor when the runtime built maintenance first", () =>
-    Effect.gen(function* () {
-      yield* seedHistory();
-      yield* withSquire({});
-      assert.deepEqual(yield* compactAndList, ["a1", "a3", "a4", "a5", "b1", "b2", "b3", "b-meta"]);
-    }).pipe(Effect.provide(storageLayer(true, { runtimeMaintenanceFirst: true }))),
   );
 });
