@@ -1,6 +1,6 @@
 import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
 import { NavigationContext } from "@react-navigation/native";
-import { act, createContext, startTransition, Suspense, type ReactElement } from "react";
+import { act, Activity, createContext, startTransition, Suspense, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
@@ -10,36 +10,38 @@ type HeaderOptions = {
   unstable_headerToolbarItems?: () => NativeStackHeaderItem[];
 };
 
-const harness = vi.hoisted(() => ({
-  params: { path: ["first", "guide.pdf"] },
-  appliedOptions: {} as HeaderOptions,
-  renderedItems: [] as NativeStackHeaderItem[],
-  setOptionsCalls: 0,
-}));
-
 // Native headers retain the actions materialized when navigation applies options. Like React
 // Navigation, the header renders again only when the options are no longer shallowly equal.
-vi.mock("@react-navigation/native", async () => {
-  // vi.mock factories run before the file's imports.
-  const { createContext, use } = await vi.importActual<typeof import("react")>("react");
-  const navigation = {
+const harness = vi.hoisted(() => {
+  const state = {
+    params: { path: ["first", "guide.pdf"] },
+    appliedOptions: {} as HeaderOptions,
+    renderedItems: [] as NativeStackHeaderItem[],
+    setOptionsCalls: 0,
     setOptions(options: HeaderOptions) {
-      harness.setOptionsCalls += 1;
-      const previous: Record<string, unknown> = harness.appliedOptions;
+      state.setOptionsCalls += 1;
+      const previous: Record<string, unknown> = state.appliedOptions;
       const next: Record<string, unknown> = { ...previous, ...options };
-      harness.appliedOptions = next;
+      state.appliedOptions = next;
       if (
         Object.keys(next).length === Object.keys(previous).length &&
         Object.keys(next).every((key) => next[key] === previous[key])
       )
         return;
-      harness.renderedItems =
+      state.renderedItems =
         options.unstable_headerLeftItems?.() ??
         options.unstable_headerRightItems?.() ??
         options.unstable_headerToolbarItems?.() ??
         [];
     },
   };
+  return state;
+});
+
+vi.mock("@react-navigation/native", async () => {
+  // vi.mock factories run before the file's imports.
+  const { createContext, use } = await vi.importActual<typeof import("react")>("react");
+  const navigation = { setOptions: harness.setOptions };
   const navigationContext = createContext<typeof navigation | undefined>(navigation);
   return {
     // Outside a workspace tab slot the header writes to the route's navigation.
@@ -258,4 +260,64 @@ it("isolates toolbar handlers and ignores retained actions after their toolbar u
   act(() => root!.render(null));
   second.onPress?.();
   expect(onPress).not.toHaveBeenCalled();
+});
+
+it.each(["left", "right", "bottom"] as const)(
+  "keeps %s items when the screen's navigation object changes or the toolbar is hidden and shown",
+  (placement) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    root = createRoot(document.createElement("div"));
+    // An inspector pane takes the navigation of whichever route registered it.
+    const routes = [{ setOptions: harness.setOptions }, { setOptions: harness.setOptions }];
+    const render = (route: number, mode: "visible" | "hidden" = "visible") =>
+      act(() =>
+        root!.render(
+          <NavigationContext value={routes[route] as never}>
+            <Activity mode={mode}>
+              <NativeHeaderToolbar placement={placement}>
+                <NativeHeaderToolbar.Button label="Close inspector" />
+              </NativeHeaderToolbar>
+            </Activity>
+          </NavigationContext>,
+        ),
+      );
+    const labels = () =>
+      harness.renderedItems.map((item) => (item.type === "button" ? item.label : item.type));
+
+    render(0);
+    expect(labels()).toEqual(["Close inspector"]);
+    render(1);
+    expect(labels()).toEqual(["Close inspector"]);
+    render(1, "hidden");
+    render(1);
+    expect(labels()).toEqual(["Close inspector"]);
+  },
+);
+
+it("writes the items to a new route's navigation and clears them from the old one", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+  const routes = [{} as HeaderOptions, {} as HeaderOptions].map((applied) => ({
+    applied,
+    setOptions: (options: HeaderOptions) => Object.assign(applied, options),
+  }));
+  const render = (route: number) =>
+    act(() =>
+      root!.render(
+        <NavigationContext value={routes[route] as never}>
+          <NativeHeaderToolbar placement="right">
+            <NativeHeaderToolbar.Button label="Close inspector" />
+          </NativeHeaderToolbar>
+        </NavigationContext>,
+      ),
+    );
+  const labels = (route: number) =>
+    routes[route]!.applied.unstable_headerRightItems?.().map((item) =>
+      item.type === "button" ? item.label : item.type,
+    );
+
+  render(0);
+  render(1);
+  expect(labels(1)).toEqual(["Close inspector"]);
+  expect(labels(0)).toEqual([]);
 });
