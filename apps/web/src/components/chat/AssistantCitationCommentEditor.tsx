@@ -69,6 +69,8 @@ export function AssistantCitationCommentEditor({
     <div
       data-citation-comment-editor="true"
       onKeyDown={(event) => {
+        // The voice setup dialog is a React child portaled out of here; it handles its own keys.
+        if (setupOpen) return;
         event.stopPropagation();
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {

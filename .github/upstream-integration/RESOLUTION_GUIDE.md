@@ -1970,6 +1970,11 @@ commits after 4a94658a: the mobile shell refactor and environment dictation.
   tracking) built in `ThreadRouteScreen` from `threadRouteHeaderActions`. `ThreadHeader` gates
   git, files and terminal with `controls`. No native header items or Android-only fork button
   or tracking menu remain.
+- **FlatList scroll views (D62).** React Native's `FlatList` calls `renderScrollComponent` as a
+  function inside a class render, so the compiled `NativeScrollView` throws "Invalid hook call"
+  there. Upstream `162f81fd05` passed it on Android too (Review's Changed files, PR Reviewers); those
+  use `renderNativeScrollView`, pinned by `NativeScrollViewMarker.test.tsx`. `LegendList` takes
+  the component. Upstream drops `FlatList` later (#34513): take that and delete the helper.
 - **iPadOS 18-25 sidebar search (D55).** Upstream's native stacked search bar
   (`WorkspaceListHeader`) replaces the fork's GlassCard field: a `UISearchBar` cannot take the
   glass card. Restore a glass look only if the captures show it breaks the Lecturn look.

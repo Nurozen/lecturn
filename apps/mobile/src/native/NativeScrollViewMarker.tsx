@@ -48,3 +48,12 @@ export function NativeScrollView(props: ComponentProps<typeof ScrollView>) {
     scrollView
   );
 }
+
+/**
+ * `renderScrollComponent` for React Native's own lists (FlatList, SectionList), which call it as a
+ * function while a class renders: the compiled component's hooks would throw there. LegendList
+ * renders it as a component, so it takes `NativeScrollView` directly.
+ */
+export function renderNativeScrollView(props: ComponentProps<typeof ScrollView>) {
+  return <NativeScrollView {...props} />;
+}

@@ -99,6 +99,13 @@ it("keeps the save-note editor open through its voice setup dialog", async () =>
 
   await press(button("Dictate"));
   expect(editor().hidden).toBe(true);
+  // Escape belongs to the dialog; it reaches the editor only through the React tree.
+  await act(async () => {
+    button("Download").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  expect(onCancel).not.toHaveBeenCalled();
   await press(button("Download"));
   expect(onCancel).not.toHaveBeenCalled();
   expect(editor().hidden).toBe(false);
