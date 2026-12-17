@@ -32,6 +32,7 @@ const EVERY_CONTROL: Record<ThreadRouteControl, true> = {
   send: true,
   stop: true,
   "squire-details": true,
+  "environment-dictation": true,
   "thread-actions": true,
   decisions: true,
   "squire-tracking": true,
@@ -64,6 +65,12 @@ const homeControls = resolveThreadRouteControls({ squire: home, squireSupported:
 const ordinaryControls = resolveThreadRouteControls({ squire: undefined, squireSupported: true });
 
 describe("thread route controls resolver", () => {
+  it("keeps a home thread's mic on the device", () => {
+    expect(allowsThreadRouteControl(homeControls, "composer-text")).toBe(true);
+    expect(allowsThreadRouteControl(homeControls, "environment-dictation")).toBe(false);
+    expect(allowsThreadRouteControl(ordinaryControls, "environment-dictation")).toBe(true);
+  });
+
   it("denies every control outside the Squire set on a home thread", () => {
     expect(controls.filter((control) => allowsThreadRouteControl(homeControls, control))).toEqual([
       ...SQUIRE_THREAD_CONTROLS,

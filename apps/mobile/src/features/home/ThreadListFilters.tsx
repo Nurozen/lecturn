@@ -1,24 +1,24 @@
 import { Pressable, ScrollView } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { ListFilterMenu } from "../workspace/ListFilterMenu";
-import type { HomeHeaderProps } from "./HomeHeader.types";
+import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
+import type { EnvironmentId } from "@lecturn/contracts";
+import type {
+  HomeListFilterMenuEnvironment,
+  HomeListFilterMenuProject,
+} from "./home-list-filter-menu";
 import { buildEnvironmentFilterActions } from "./home-list-filter-menu";
 import { useAccountAttention, useAccountSections } from "./useAccountSections";
 
-export function ThreadListFilters(
-  props: Pick<
-    HomeHeaderProps,
-    | "environments"
-    | "projects"
-    | "selectedEnvironmentId"
-    | "selectedProjectKey"
-    | "onEnvironmentChange"
-    | "onProjectChange"
-  > & {
-    /** List padding the scroller bleeds through so pills start where row content does. */
-    readonly gutter: number;
-  },
-) {
+export function ThreadListFilters(props: {
+  readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
+  readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+  readonly selectedEnvironmentId: EnvironmentId | null;
+  readonly selectedProjectKey: string | null;
+  readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
+  readonly onProjectChange: (projectKey: string | null) => void;
+  /** List padding the scroller bleeds through so pills start where row content does. */
+  readonly gutter: number;
+}) {
   // Lecturn: with several Connect accounts, group environments per account
   // (single-account users get upstream's flat list).
   const accountSections = useAccountSections();

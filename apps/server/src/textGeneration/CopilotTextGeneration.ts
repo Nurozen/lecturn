@@ -64,7 +64,8 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
       | "generatePrContent"
       | "generateBranchName"
       | "generateThreadTitle"
-      | "generateWorkflowSummary";
+      | "generateWorkflowSummary"
+      | "generateTranscriptionPostProcessing";
     cwd: string;
     prompt: string;
     outputSchemaJson: S;
@@ -345,12 +346,25 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
       return { summary, stage: generated.stage, confidence: generated.confidence };
     });
 
+  const generateTranscriptionPostProcessing: TextGeneration.TextGeneration["Service"]["generateTranscriptionPostProcessing"] =
+    Effect.fn("CopilotTextGeneration.generateTranscriptionPostProcessing")(function* (input) {
+      // Copilot has no structured output flag; the reply is pulled from its JSON object.
+      return yield* runCopilotJson({
+        operation: "generateTranscriptionPostProcessing",
+        cwd: input.cwd,
+        prompt: `${input.prompt}\n\nReturn a JSON object with key: transcription.`,
+        outputSchemaJson: TextGenerationOperations.TranscriptionPostProcessingOutput,
+        modelSelection: input.modelSelection,
+      });
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
     generateThreadTitle,
     generateWorkflowSummary,
+    generateTranscriptionPostProcessing,
     // Copilot's JSON runner has no read-only tool mode to investigate a checkout with.
     generateReviewGuide: () =>
       Effect.fail(

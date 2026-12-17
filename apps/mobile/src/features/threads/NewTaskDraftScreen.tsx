@@ -3,10 +3,8 @@ import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
 import { DraftThreadHeader } from "./DraftThreadHeader";
-import { threadHeaderAppearance } from "./thread-header-appearance";
-import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { useComposerAttachmentActions } from "../../state/use-composer-attachment-actions";
-import { useDraftBackNavigation } from "../workspace/useAndroidWorkspaceNavigation";
+import { useDraftBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { submittedThreadParams } from "./thread-route-state";
 import { ThreadScreenBinding, ThreadScreenFallback } from "./ThreadScreenHost";
 import { draftThreadShell } from "./draft-thread-shell";
@@ -696,20 +694,7 @@ export function NewTaskDraftScreen(props: {
   // load first, and the draft never switches to one of their projects.
   if (!selectedProject) {
     return props.draftId !== undefined && !isRouteDraftMissing ? (
-      <ThreadScreenFallback
-        header={
-          <AppBar
-            title="Resume draft"
-            onBack={goBack}
-            options={{
-              ...threadHeaderAppearance(NATIVE_LIQUID_GLASS_SUPPORTED),
-              unstable_headerSubtitle: undefined,
-              unstable_headerRightItems: () => [],
-              unstable_headerToolbarItems: () => [],
-            }}
-          />
-        }
-      >
+      <ThreadScreenFallback header={<AppBar title="Resume draft" onBack={goBack} />}>
         <ArcaneBackdrop />
         <View className="flex-1 items-center justify-center px-6">
           <Text className="text-foreground-muted">
@@ -905,20 +890,7 @@ export function NewTaskDraftScreen(props: {
 
   if (!flow.selectedModel) {
     return (
-      <ThreadScreenFallback
-        header={
-          <AppBar
-            title="New thread"
-            onBack={goBack}
-            options={{
-              ...threadHeaderAppearance(NATIVE_LIQUID_GLASS_SUPPORTED),
-              unstable_headerSubtitle: undefined,
-              unstable_headerRightItems: () => [],
-              unstable_headerToolbarItems: () => [],
-            }}
-          />
-        }
-      >
+      <ThreadScreenFallback header={<AppBar title="New thread" onBack={goBack} />}>
         <ArcaneBackdrop />
         <View className="flex-1 justify-end gap-3 p-4">
           {environmentControl}

@@ -5,6 +5,7 @@ included:
   - modules/lecturn-native-controls/ios
   - modules/lecturn-terminal/ios
   - modules/lecturn-review-diff/ios
+  - modules/lecturn-voice-transcription/ios
 
 excluded:
   - ios/Pods

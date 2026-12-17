@@ -27,7 +27,7 @@ import { threadDecisionEnvironment as decisions } from "../../state/thread-decis
 import { environmentSession } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
-import { useOpenThreadOverPage } from "../workspace/useOpenThreadOverPage";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 
 export type DecisionsRouteParams = { environmentId: string; projectId: string; threadId?: string };
 function Button({

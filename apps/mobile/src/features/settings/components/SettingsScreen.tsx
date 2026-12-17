@@ -1,15 +1,14 @@
 import { useRoute } from "@react-navigation/native";
 import type { ReactNode } from "react";
-import { Platform, View } from "react-native";
+import { View } from "react-native";
 
 import { ArcaneBackdrop } from "../../../components/ArcaneBackdrop";
 import type { AppBarProps } from "../../../components/ui/AppBar.types";
 import { AppBar } from "../../../components/ui/AppBar";
 import { ScreenContent as SettingsScreenContent } from "../../../components/ui/ScreenContent";
-import { useWorkspaceTabs } from "../../workspace/WorkspaceTabsContext";
+import { useWorkspaceTabs } from "../../layout/workspace/WorkspaceTabsContext";
 import { useDeviceType } from "../../../native/native-layout-metrics";
-import { useCompactWorkspaceTabs } from "../../workspace/useSystemWorkspaceTabBar";
-import { useAdaptiveWorkspaceLayout } from "../../layout/adaptive-workspace-context";
+import { useCompactWorkspaceTabs } from "../../layout/workspace/useSystemWorkspaceTabBar";
 import { useSettingsPageBack } from "../useSettingsPageBack";
 import {
   ScreenScrollViewBottomInset,
@@ -19,9 +18,11 @@ import {
 export { SettingsScreenContent };
 
 export function SettingsScreen(
-  props: Pick<AppBarProps, "title" | "actions" | "trailing" | "search" | "menus" | "options"> & {
+  props: Pick<
+    AppBarProps,
+    "title" | "actions" | "refresh" | "trailing" | "search" | "menus" | "guardBack"
+  > & {
     readonly children: ReactNode;
-    readonly formSheet?: boolean;
     readonly workspaceRoot?: boolean;
   },
 ) {
@@ -29,13 +30,10 @@ export function SettingsScreen(
   const workspace = useWorkspaceTabs();
   const deviceType = useDeviceType();
   const compactTabs = useCompactWorkspaceTabs();
-  const { layout } = useAdaptiveWorkspaceLayout();
   const back = useSettingsPageBack();
   const cover = deviceType === "duo-folded";
-  // Android opens Settings as a workspace tab; its root page has nothing to go back to.
-  const workspaceRoot =
-    props.workspaceRoot ||
-    (Platform.OS === "android" && workspace !== null && route.name === "Settings");
+  // Opened as a workspace tab, the Settings list has nothing to go back to.
+  const workspaceRoot = props.workspaceRoot || (workspace !== null && route.name === "Settings");
 
   const surfaceClassName = workspaceRoot || cover ? "bg-screen" : "bg-sheet";
 
@@ -45,27 +43,18 @@ export function SettingsScreen(
       <AppBar
         title={props.title}
         actions={props.actions}
+        refresh={props.refresh}
         search={props.search}
-        trailing={Platform.OS === "android" ? props.trailing : undefined}
-        // iOS screens put their filter menus in native header items themselves.
-        menus={Platform.OS === "android" ? props.menus : undefined}
-        sheet={Platform.OS === "android" && props.formSheet}
+        trailing={props.trailing}
+        menus={props.menus}
         onBack={workspaceRoot ? undefined : back}
-        hideBottomBorder={!props.formSheet || Platform.OS === "android"}
-        options={props.options}
+        guardBack={props.guardBack}
+        hideBottomBorder
       />
       <ScreenScrollViewBottomInset value={deviceType === "pad" || compactTabs ? 80 : 0}>
         {/* Lecturn: page scroll views stay clear so the ArcaneBackdrop shows behind them. */}
         <ScreenScrollViewSurface value="bg-transparent">
-          {props.formSheet && Platform.OS !== "android" ? (
-            props.children
-          ) : (
-            <SettingsScreenContent
-              insetHorizontal={Platform.OS === "android" && layout.usesSplitView}
-            >
-              {props.children}
-            </SettingsScreenContent>
-          )}
+          <SettingsScreenContent>{props.children}</SettingsScreenContent>
         </ScreenScrollViewSurface>
       </ScreenScrollViewBottomInset>
     </View>

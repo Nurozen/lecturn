@@ -44,7 +44,7 @@ vi.mock("../../state/squire", () => ({
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("../threads/RequestActionButton", () => ({ RequestActionButton: () => null }));
-vi.mock("../workspace/useOpenThreadOverPage", () => ({
+vi.mock("../layout/workspace/useOpenThreadOverPage", () => ({
   useOpenThreadOverPage: () => vi.fn(),
   useReplaceWithThread: () => vi.fn(),
 }));

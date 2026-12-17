@@ -1,11 +1,10 @@
-import { Toolbar } from "../../components/ui/Toolbar";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 
 import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@lecturn/contracts";
 import { useState } from "react";
-import { Platform, View } from "react-native";
+import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -32,28 +31,18 @@ export function ConnectionsRouteScreen() {
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <ArcaneBackdrop />
-      {Platform.OS === "android" ? (
-        <AppBar
-          embedded
-          title="Environments"
-          onBack={() => navigation.goBack()}
-          actions={[
-            {
-              accessibilityLabel: "Add environment",
-              icon: "plus",
-              onPress: () => navigation.navigate("ConnectionsNew"),
-            },
-          ]}
-        />
-      ) : (
-        <Toolbar placement="right">
-          <Toolbar.Button
-            icon="plus"
-            onPress={() => navigation.navigate("ConnectionsNew")}
-            separateBackground
-          />
-        </Toolbar>
-      )}
+      <AppBar
+        title="Environments"
+        onClose={() => navigation.goBack()}
+        closeAccessibilityLabel="Close environments"
+        actions={[
+          {
+            accessibilityLabel: "Add environment",
+            icon: "plus",
+            onPress: () => navigation.navigate("ConnectionsNew"),
+          },
+        ]}
+      />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}

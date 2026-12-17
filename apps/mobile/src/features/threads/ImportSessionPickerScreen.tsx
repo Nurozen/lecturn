@@ -11,27 +11,22 @@ import { useNavigation } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { memo, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
+import type { AppBarSearch } from "../../components/ui/AppBar.types";
+import { useSearchToolbarInset } from "../../components/ui/useBarInset";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/time";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { Toolbar } from "../../components/ui/Toolbar";
 import { environmentProjects } from "../../state/projects";
 import { externalSessionsEnvironment } from "../../state/externalSessions";
 import { environmentThreadShells } from "../../state/threads";
 import { getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
-import {
-  createNativeMailSearchToolbarItem,
-  NATIVE_MAIL_SEARCH_TOOLBAR_CONTENT_INSET,
-  NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED,
-} from "../layout/native-mail-search-toolbar";
 import { replaceNewTaskFlowWithThread } from "../projects/replaceNewTaskFlowWithThread";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import {
@@ -329,13 +324,21 @@ export function ImportSessionPickerRouteScreen() {
     />
   );
 
-  const usesNativeMailSearchToolbar = Platform.OS === "ios" && NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED;
+  const search: AppBarSearch = {
+    value: searchQuery,
+    onChangeText: setSearchQuery,
+    placeholder: SEARCH_PLACEHOLDER,
+    mode: "inline",
+    compactToolbar: true,
+  };
+  const searchToolbarInset = useSearchToolbarInset(search);
   const listContentStyle = {
-    paddingBottom: usesNativeMailSearchToolbar
-      ? NATIVE_MAIL_SEARCH_TOOLBAR_CONTENT_INSET + 16
-      : Platform.OS === "ios"
-        ? 16
-        : Math.max(insets.bottom, 16) + 16,
+    paddingBottom:
+      searchToolbarInset > 0
+        ? searchToolbarInset + 16
+        : Platform.OS === "ios"
+          ? 16
+          : Math.max(insets.bottom, 16) + 16,
     paddingHorizontal: 16,
     paddingTop: 12,
   };
@@ -364,9 +367,7 @@ export function ImportSessionPickerRouteScreen() {
         <View
           className="flex-1 items-center justify-center gap-3 px-4"
           style={{
-            marginBottom: usesNativeMailSearchToolbar
-              ? NATIVE_MAIL_SEARCH_TOOLBAR_CONTENT_INSET
-              : 0,
+            marginBottom: searchToolbarInset,
           }}
         >
           {requestKey !== null && merged === null ? <ActivityIndicator /> : null}
@@ -394,66 +395,10 @@ export function ImportSessionPickerRouteScreen() {
       />
     );
 
-  if (Platform.OS === "android") {
-    return (
-      <View className="flex-1 bg-sheet" collapsable={false}>
-        <NativeStackScreenOptions options={{ headerShown: false }} />
-        <AppBar embedded title={SCREEN_TITLE} onBack={() => navigation.goBack()} />
-        <View className="px-4 pb-2 pt-3">
-          <TextInput
-            autoCapitalize="none"
-            autoCorrect={false}
-            className="h-11 rounded-xl bg-card px-4 font-sans text-base text-foreground"
-            onChangeText={setSearchQuery}
-            placeholder={SEARCH_PLACEHOLDER}
-            placeholderTextColorClassName={"accent-placeholder"}
-            value={searchQuery}
-          />
-        </View>
-        {content}
-      </View>
-    );
-  }
-
   return (
-    <>
-      <NativeStackScreenOptions
-        options={{
-          headerShown: true,
-          title: SCREEN_TITLE,
-          unstable_headerToolbarItems: usesNativeMailSearchToolbar
-            ? () => [
-                createNativeMailSearchToolbarItem({
-                  onSearchTextChange: setSearchQuery,
-                  placeholder: SEARCH_PLACEHOLDER,
-                  searchTextChangeId: "import-session-search-text",
-                  showsSearchDismissButton: true,
-                }),
-              ]
-            : undefined,
-          headerSearchBarOptions: usesNativeMailSearchToolbar
-            ? undefined
-            : {
-                allowToolbarIntegration: true,
-                autoCapitalize: "none",
-                hideNavigationBar: false,
-                obscureBackground: false,
-                placeholder: SEARCH_PLACEHOLDER,
-                onChangeText: (event) => {
-                  setSearchQuery(event.nativeEvent.text);
-                },
-                onCancelButtonPress: () => {
-                  setSearchQuery("");
-                },
-              },
-        }}
-      />
-      {usesNativeMailSearchToolbar ? null : (
-        <Toolbar placement="bottom">
-          <Toolbar.SearchBarSlot />
-        </Toolbar>
-      )}
+    <View className="flex-1 bg-sheet" collapsable={false}>
+      <AppBar title={SCREEN_TITLE} onBack={() => navigation.goBack()} search={search} />
       {content}
-    </>
+    </View>
   );
 }

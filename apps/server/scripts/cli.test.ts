@@ -157,6 +157,7 @@ it("declares only runtime externals in a pack manifest, so a clean install never
     "ffi-rs",
     "node-pty",
     "playwright-core",
+    "transcribe-cpp",
     "undici",
     "zod",
   ]);

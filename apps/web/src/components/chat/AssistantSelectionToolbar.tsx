@@ -313,7 +313,7 @@ export function ThreadNoteSelectionEditor({
     >
       <p className="mb-2 text-sm font-medium">Save note</p>
       <AssistantCitationCommentEditor
-        citation={{}}
+        citation={selection.citation}
         inputRef={inputRef}
         onSubmit={(comment) => {
           onSave(comment);

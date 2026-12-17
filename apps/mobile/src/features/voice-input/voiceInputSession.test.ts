@@ -166,6 +166,51 @@ describe("global voice input", () => {
     },
   );
 
+  it("asks for the on-device transcriber while an on-device-only target records", async () => {
+    const local = vi.fn(async (): Promise<PreparedVoiceTranscription> => ({
+      locale: "en-US",
+      transcribe: async () => "on device",
+    }));
+    const environment = vi.fn(async (): Promise<PreparedVoiceTranscription> => ({
+      locale: "en-US",
+      transcribe: async () => "sent away",
+    }));
+    const session: VoiceInputSession = new VoiceInputSession({
+      recorder: {
+        uri: "file:///voice.m4a",
+        prepareToRecordAsync: vi.fn(async () => {}),
+        record: vi.fn(),
+        stop: vi.fn(async () => {}),
+      },
+      getTranscriber: () => ({ prepare: session.onDeviceOnly ? local : environment }),
+      requestPermission: async () => ({ granted: true, canAskAgain: true }),
+      configureRecording: async () => {},
+      releaseRecording: async () => {},
+      deleteRecording: vi.fn(),
+      sampleRecording: () => null,
+      publishAudioLevels: vi.fn(),
+      keepAwake: () => () => {},
+    });
+    let draft = "";
+    const target = createTarget(
+      "home",
+      () => draft,
+      (text) => (draft = text),
+      {
+        start: 0,
+        end: 0,
+      },
+    );
+    await session.start({ ...target, onDeviceOnly: true });
+    await session.controller.stop();
+    expect(draft).toBe("on device");
+    expect(environment).not.toHaveBeenCalled();
+    await session.start(target);
+    await session.controller.stop();
+    expect(environment).toHaveBeenCalledTimes(1);
+    session.dispose();
+  });
+
   it("appends to the starting draft after its screen leaves and another draft opens", async () => {
     const { session, recorder } = createSession();
     const drafts = new Map([

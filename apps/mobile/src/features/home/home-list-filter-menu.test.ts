@@ -1,7 +1,10 @@
 import { EnvironmentId } from "@lecturn/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { buildEnvironmentFilterActions, buildHomeListFilterMenu } from "./home-list-filter-menu";
+import {
+  buildEnvironmentFilterActions,
+  buildHomeListFilterMenuItems,
+} from "./home-list-filter-menu";
 
 it("groups matching environment names under their owning account and keeps attention visible", () => {
   const accounts = ["user_a", "user_b"].map((accountId) => ({
@@ -12,7 +15,7 @@ it("groups matching environment names under their owning account and keeps atten
     signedIn: true,
   }));
   const onEnvironmentChange = vi.fn();
-  const menu = buildHomeListFilterMenu({
+  const menu = buildHomeListFilterMenuItems({
     environments: [
       { environmentId: EnvironmentId.make("a"), label: "Laptop" },
       { environmentId: EnvironmentId.make("b"), label: "Laptop" },
@@ -31,14 +34,14 @@ it("groups matching environment names under their owning account and keeps atten
     },
     accountAttention: new Map([["user_a", "1 awaiting approval"]]),
   });
-  const environments = menu.items[0];
-  if (environments?.type !== "submenu") throw new Error("Expected environments");
+  const environments = menu[0];
+  if (!environments || !("items" in environments)) throw new Error("Expected environments");
   const a = environments.items[1],
     b = environments.items[2];
   expect(a?.title).toContain("1 awaiting approval");
-  if (b?.type !== "submenu" || b.items[0]?.type !== "action")
-    throw new Error("Expected owned environment action");
-  b.items[0].onPress();
+  const owned = b && "items" in b ? b.items[0] : undefined;
+  if (!owned || "items" in owned) throw new Error("Expected owned environment action");
+  owned.onPress();
   expect(onEnvironmentChange).toHaveBeenCalledWith("b");
 });
 

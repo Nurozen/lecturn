@@ -102,6 +102,8 @@ const scriptedTextGeneration: ProviderTextGeneration = {
   generateWorkflowSummary: () => unsupportedTextGeneration("generateWorkflowSummary"),
   generateThreadTitle: () => unsupportedTextGeneration("generateThreadTitle"),
   generateReviewGuide: () => unsupportedTextGeneration("generateReviewGuide"),
+  generateTranscriptionPostProcessing: () =>
+    unsupportedTextGeneration("generateTranscriptionPostProcessing"),
 };
 
 export const ScriptedDriver: ProviderDriver<ScriptedSettings, ScriptedDriverEnv> = {

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const native = vi.hoisted(() => ({
-  appBarProps: null as { readonly onBack?: () => void } | null,
+  appBarProps: null as { readonly onBackToList?: () => void } | null,
   canGoBack: true,
   goBack: vi.fn(),
   dispatch: vi.fn(),
@@ -32,11 +32,11 @@ vi.mock("@react-navigation/native", () => ({
     navigate: vi.fn(),
   }),
 }));
-vi.mock("../workspace/WorkspaceTabsContext", () => ({
+vi.mock("../layout/workspace/WorkspaceTabsContext", () => ({
   useWorkspaceTabs: () => ({ dispatch: native.tabDispatch }),
 }));
 vi.mock("../../components/ui/AppBar", () => ({
-  AppBar: (props: { readonly onBack?: () => void }) => {
+  AppBar: (props: { readonly onBackToList?: () => void }) => {
     native.appBarProps = props;
     return null;
   },
@@ -64,16 +64,12 @@ vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   }),
 }));
 vi.mock("../pull-requests/pullRequestGlyphs", () => ({ PullRequestGlyph: () => null }));
+vi.mock("./ThreadGitControls", () => ({
+  threadTerminalMenu: () => null,
+  useThreadGitMenuDefinition: () => null,
+}));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeVariables: {} }),
-}));
-vi.mock("./useThreadHeaderOptions", () => ({
-  useThreadHeaderOptions: () => ({
-    fallback: null,
-    options: {},
-    optionsVersion: 0,
-    sidebar: false,
-  }),
 }));
 
 import { DraftThreadHeader } from "./DraftThreadHeader";
@@ -133,7 +129,7 @@ describe("DraftThreadHeader", () => {
   });
 
   it("returns from an Android draft to where it opened, keeping the workspace tab", () => {
-    renderHeader({ workspaceRoot: "/repo" }, "/repo")?.onBack?.();
+    renderHeader({ workspaceRoot: "/repo" }, "/repo")?.onBackToList?.();
     expect(native.goBack).toHaveBeenCalledOnce();
     expect(native.tabDispatch).not.toHaveBeenCalled();
     expect(native.dispatch).not.toHaveBeenCalled();
@@ -141,7 +137,7 @@ describe("DraftThreadHeader", () => {
 
   it("falls back to the workspace list when a linked draft has nothing below it", () => {
     native.canGoBack = false;
-    renderHeader({ workspaceRoot: "/repo" }, "/repo")?.onBack?.();
+    renderHeader({ workspaceRoot: "/repo" }, "/repo")?.onBackToList?.();
     expect(native.tabDispatch).toHaveBeenCalledWith({ type: "select", tab: "threads" });
     expect(native.dispatch).toHaveBeenCalledOnce();
   });

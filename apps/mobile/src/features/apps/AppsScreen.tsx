@@ -5,7 +5,7 @@ import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { cn } from "../../lib/cn";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { useDebouncedValue } from "../../state/queries";
-import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
+import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { AppsTree } from "./AppThreadsScreen";
 
 function AppsScrollView(props: ScrollViewProps) {

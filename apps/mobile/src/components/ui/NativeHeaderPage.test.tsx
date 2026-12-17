@@ -53,6 +53,10 @@ vi.mock("./WorkspaceAppBar.android", () => ({
 vi.mock("./Menu", () => ({ Menu: (props: { readonly children?: ReactNode }) => props.children }));
 vi.mock("./ScreenHeaderButton.android", () => ({ ScreenHeaderButton: () => null }));
 vi.mock("./SearchField", () => ({ SearchField: () => null }));
+vi.mock("./Button", () => ({ Button: () => null }));
+vi.mock("../../features/layout/adaptive-workspace-context", () => ({
+  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false } }),
+}));
 vi.mock("./useToolbarLayout", () => ({
   useToolbarLayout: () => ({ height: 48, paddingTop: 0, paddingBottom: 0 }),
 }));
@@ -139,8 +143,9 @@ it.runIf(android)("leaves the toggle out where no sidebar sits beside the pane",
   expect(container.querySelector("[aria-label='Show sidebar']")).toBeNull();
 });
 
-it.runIf(!android)("leaves iOS on the native header: the page renders alone", () => {
+it.runIf(!android)("draws the same AppBar on iOS, which writes the route's native bar", () => {
   const container = render(page());
 
-  expect(container.innerHTML).toBe("<main>Watch</main>");
+  expect(container.querySelectorAll("p")).toHaveLength(1);
+  expect(container.textContent).toBe("iOS AppBarWatch");
 });

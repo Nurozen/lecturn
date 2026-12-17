@@ -29,7 +29,7 @@ import { squireEnvironment } from "../../state/squire";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getComposerDraftSnapshot, setComposerDraftText } from "../../state/use-composer-drafts";
 import { RequestActionButton } from "../threads/RequestActionButton";
-import { useOpenThreadOverPage } from "../workspace/useOpenThreadOverPage";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 import {
   SquireCiEvidence,
   SquireControlEvidence,

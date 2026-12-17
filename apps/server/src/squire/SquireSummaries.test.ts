@@ -83,6 +83,7 @@ const harness = (
       generateThreadTitle: () => Effect.die("unused"),
       generateWorkflowSummary: () => Effect.die("unused"),
       generateReviewGuide: () => Effect.die("unused"),
+      generateTranscriptionPostProcessing: () => Effect.die("unused"),
       generateSquireTurnSummary: (input: SquireTurnSummaryGenerationInput) => {
         calls.push(input);
         return generate(input);

@@ -14,7 +14,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomHex } from "../../lib/uuid";
 import { ContextualButton as Button } from "./ContextualControls";
-import { useOpenThreadOverPage } from "../workspace/useOpenThreadOverPage";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 
 export function DecisionGroupPanel({
   environmentId,

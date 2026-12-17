@@ -1,0 +1,146 @@
+import { useAndroidFloatingTabs } from "../../settings/appearance/AppearancePreferencesProvider";
+import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
+import { useEnabledNavigationTabs } from "./navigation-tabs";
+import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
+import type { ReactNode } from "react";
+import { View } from "react-native";
+import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import { NativeStackScreenOptions } from "../../../native/StackHeader";
+import { AppBar } from "../../../components/ui/AppBar";
+import { WorkspaceEmptyDetail } from "../WorkspaceEmptyDetail";
+import { ScreenContent } from "../../../components/ui/ScreenContent";
+import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
+import { HomeRouteScreen } from "../../home/HomeRouteScreen";
+import { PullRequestsScreen } from "../../pull-requests/PullRequestsScreen";
+import { AppsScreen } from "../../apps/AppsScreen";
+import { AppsToolbar } from "../../apps/AppsToolbar.android";
+import { PullRequestToolbar } from "./PullRequestToolbar.android";
+import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
+import { WorkspaceSettledContentWidthContext } from "../workspace-content-width";
+import { AndroidWorkspaceNavigation, FloatingWorkspaceTabs } from "./AndroidWorkspaceNavigation";
+import { FLOATING_TABS } from "./floating-workspace-tabs";
+import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
+import { WorkspaceAppBarScope } from "../../../components/ui/WorkspaceAppBar.android";
+import { usePaneRole } from "../../../components/ui/Pane";
+import { AndroidWorkspaceSidebar } from "./AndroidWorkspaceSidebar.android";
+import { WORKSPACE_TABS } from "./workspace-tabs-state";
+
+export function WorkspaceRootScreen() {
+  return usePaneRole() === "sidebar" ? <AndroidWorkspaceSidebar /> : <WorkspaceRoot />;
+}
+
+function WorkspaceRoot() {
+  const floatingTabsEnabled = useAndroidFloatingTabs();
+  const { layout, startNewTask, workspacePageWidth } = useAdaptiveWorkspaceLayout();
+  const workspace = useWorkspaceTabs()!;
+  const enabled = useEnabledNavigationTabs();
+  const insets = useSafeAreaInsets();
+  const { fabClearance, fabSize } = useAndroidControlSizing();
+  const context = {
+    ...workspace,
+    bottomClearance: layout.usesSplitView
+      ? workspace.bottomClearance
+      : floatingTabsEnabled
+        ? insets.bottom + FLOATING_TABS.bottom + FLOATING_TABS.edge + fabSize
+        : workspace.state.selectedTab === "threads"
+          ? fabClearance + 16
+          : 16,
+  };
+  const tab = workspace.state.selectedTab;
+
+  return (
+    <WorkspaceTabsContext value={context}>
+      {/* Split view stays transparent so the empty detail pane keeps the chrome tone. */}
+      <View className={layout.usesSplitView ? "flex-1" : "flex-1 bg-header"}>
+        {!layout.usesSplitView ? (
+          <NativeStackScreenOptions options={{ headerShown: false }} />
+        ) : null}
+        <SafeAreaInsetsContext
+          value={
+            layout.usesSplitView
+              ? insets
+              : floatingTabsEnabled
+                ? tab === "usage"
+                  ? { ...insets, bottom: context.bottomClearance }
+                  : insets
+                : { ...insets, bottom: 0 }
+          }
+        >
+          {enabled.length === 0 ? (
+            layout.usesSplitView ? (
+              <View className="flex-1 bg-screen" />
+            ) : (
+              <WorkspaceNoTabs />
+            )
+          ) : (
+            <WorkspaceAppBarScope enabled={!layout.usesSplitView}>
+              <WorkspaceTabPanes
+                tabs={WORKSPACE_TABS}
+                selected={tab}
+                renderTab={(tab) =>
+                  tab === "threads" ? (
+                    <HomeRouteScreen />
+                  ) : tab === "apps" ? (
+                    layout.usesSplitView ? (
+                      <>
+                        <NativeStackScreenOptions options={{ headerShown: false }} />
+                        <AppBar embedded title="Apps" />
+                        <WorkspaceEmptyDetail tab="apps" />
+                      </>
+                    ) : (
+                      <>
+                        <AppsToolbar />
+                        <ScreenContent>
+                          <AppsScreen />
+                        </ScreenContent>
+                      </>
+                    )
+                  ) : tab !== "pullRequests" ? (
+                    <WorkspacePageFrame width={workspacePageWidth ?? null}>
+                      <WorkspaceExtraTab tab={tab} />
+                    </WorkspacePageFrame>
+                  ) : layout.usesSplitView ? (
+                    <>
+                      <NativeStackScreenOptions options={{ headerShown: false }} />
+                      <AppBar embedded title="Pull requests" />
+                      <WorkspaceEmptyDetail tab="pullRequests" />
+                    </>
+                  ) : (
+                    <PullRequestsScreen
+                      renderFrame={(filters, list) => (
+                        <>
+                          <PullRequestToolbar filters={filters} />
+                          <ScreenContent>{list}</ScreenContent>
+                        </>
+                      )}
+                    />
+                  )
+                }
+              />
+            </WorkspaceAppBarScope>
+          )}
+        </SafeAreaInsetsContext>
+        {layout.usesSplitView ? null : floatingTabsEnabled ? (
+          <FloatingWorkspaceTabs fillWidth onNewThread={startNewTask} />
+        ) : (
+          <AndroidWorkspaceNavigation onNewThread={startNewTask} />
+        )}
+      </View>
+    </WorkspaceTabsContext>
+  );
+}
+
+// Hidden, the page sits in the narrower pane beside the list; laying it out at the width it opens
+// at keeps measured bars and breakpoints from catching up a frame after it appears.
+function WorkspacePageFrame(props: {
+  readonly width: number | null;
+  readonly children: ReactNode;
+}) {
+  if (props.width === null) return props.children;
+  return (
+    <WorkspaceSettledContentWidthContext value={props.width}>
+      <View style={{ flex: 1, width: props.width }}>{props.children}</View>
+    </WorkspaceSettledContentWidthContext>
+  );
+}

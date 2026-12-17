@@ -11,8 +11,8 @@ import {
   type SquireRoomPostId,
   type SquireRoomRow,
 } from "@lecturn/contracts";
-import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
+import { useContext, useEffect, useRef, useState } from "react";
 import { AppState, ScrollView, View, type ScrollViewInstance } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
@@ -120,7 +120,6 @@ function SquireRoomView(props: {
   readonly lead: SquireSnapshotEntry | null;
 }) {
   const { environmentId, row, squires, lead } = props;
-  const navigation = useNavigation();
   const registry = useContext(RegistryContext);
   const showing = useScreenShowing();
   const newest = useEnvironmentQuery(
@@ -135,11 +134,6 @@ function SquireRoomView(props: {
   const [pinned, setPinned] = useState(true);
   const markedRef = useRef<SquireRoomPostId | null>(null);
   const [earlierPages, setEarlierPages] = useState(0);
-
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- sets the room topic as the navigator header title
-  useLayoutEffect(() => {
-    navigation.setOptions({ title: row.topic });
-  }, [navigation, row.topic]);
 
   const room = newest.data?.room ?? null;
   const newestPostId = newest.data?.posts[0]?.id ?? null;

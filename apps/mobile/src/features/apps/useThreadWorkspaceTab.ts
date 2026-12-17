@@ -1,7 +1,7 @@
 import { EnvironmentId, ThreadId } from "@lecturn/contracts";
 
 import { useProject, useThreadShell } from "../../state/entities";
-import type { WorkspaceTab } from "../workspace/workspace-tabs-state";
+import type { WorkspaceTab } from "../layout/workspace/workspace-tabs-state";
 
 /** The list a thread belongs to, so Android's back returns to Apps for an app's thread. */
 export function useThreadWorkspaceTab(params: {
