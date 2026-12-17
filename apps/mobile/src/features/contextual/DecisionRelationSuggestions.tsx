@@ -106,7 +106,7 @@ function SuggestionCard({
         {suggestion.kind === "conflict" ? "Possible conflict" : "Possible equivalent decision"} ·{" "}
         {suggestion.state}
       </Text>
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         {suggestion.kind === "conflict"
           ? "A replacement is proposed for separate approval; neither decision changes automatically."
           : "Consolidation keeps each occurrence and its evidence. It can be undone."}
@@ -118,7 +118,7 @@ function SuggestionCard({
       {expanded && other.data ? (
         <View className="gap-2">
           <Text className="font-lecturn-bold text-foreground">{other.data.title}</Text>
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             {other.data.attribution.replaceAll("-", " ")} · {other.data.reviewState} ·{" "}
             {other.data.lifecycle}
           </Text>
@@ -145,12 +145,12 @@ function SuggestionCard({
         </View>
       ) : null}
       {stale ? (
-        <Text className="text-muted-foreground">
+        <Text className="text-foreground-muted">
           This suggestion is out of date. Refresh Decisions.
         </Text>
       ) : null}
       {(error ?? other.error) ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           {error ?? other.error}
         </Text>
       ) : null}
