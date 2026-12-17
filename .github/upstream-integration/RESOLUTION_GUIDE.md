@@ -2043,6 +2043,8 @@ commits after fb9f1c6f: Nitro lexer, commit batching, tool-call visibility, mark
 - **Squire quiet runs (D72).** Web derives `quietRunIds` (and anything else read from raw tool
   rows) from the unfiltered `timelineEntries`, as mobile's `ThreadFeed` reads the raw feed;
   hiding tool calls must not drop the `squire_stay_quiet` signal with its row.
+- **Evals.** `threads-vs-tasks.ndjson` had kept upstream's `t3_*` tool names; all its cases now use
+  `lecturn_*` and `lecturn-thread://`, like the other case files.
 - **MCP `mcp:` hint (D72).** `threadNotFound` takes the caller's scope and names an `mcp:<uuid>`
   thread only when an app caller's project reaches it.
 - **Usage-limit rows (D71).** The shared thread atom drops usage-limit failure rows because the
@@ -2050,8 +2052,8 @@ commits after fb9f1c6f: Nitro lexer, commit batching, tool-call visibility, mark
   Squire home (`usage-limits` denied) it is read-only: reason and reset time, no Resume, Snooze
   or Wake. The web banner is not gated; the guest page keeps the rows.
 - **Antigravity identity (D68).** agy 1.5.1+ gets `lecturn`/`Lecturn`; older versions keep `zed`.
-- **Marketing (D69).** `seo.ts` states Lecturn facts only (host `lecturn.cloudgatherer.net`,
-  maintained by Cloud Gatherer Labs LLC, GitHub releases, desktop OSes, MIT); no offers, store,
+- **Marketing (D69).** `seo.ts` and `llms.txt.ts` state Lecturn facts only (host
+  `lecturn.cloudgatherer.net`, maintained by Cloud Gatherer Labs LLC, MIT); no offers, store,
   npm, Discord or copycat text. The footer credits T3 Code. No fork workflow deploys
   `apps/marketing`; `web-production.yml` deploys `apps/web` only.
 - **Release CI (D70).** `release.yml` takes only `compression-level: 0`: the fork builds the
