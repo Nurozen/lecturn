@@ -1834,13 +1834,13 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
-                    {allows("usage-limits") ? (
-                      <UsageLimitRecoveryCard
-                        key={props.selectedThread.latestRun?.runId}
-                        thread={props.selectedThread}
-                        environmentId={props.environmentId}
-                      />
-                    ) : null}
+                    {/* Lecturn (D71): the shared atom drops the limit rows, so a gated thread still shows why. */}
+                    <UsageLimitRecoveryCard
+                      key={props.selectedThread.latestRun?.runId}
+                      thread={props.selectedThread}
+                      environmentId={props.environmentId}
+                      readOnly={!allows("usage-limits")}
+                    />
                     {/* Lecturn: subagent approvals follow the agents gate a Squire's home thread denies. */}
                     {allows("agents") ? (
                       <ChildThreadApprovals

@@ -1274,6 +1274,96 @@ it.effect("feeds Decision ingestion each batched provider message once, in commi
   );
 });
 
+// Lecturn: a rolled-back batched snapshot must never reach Decisions; the committed one lands once.
+it.effect("keeps a failed batched provider message out of Decision ingestion", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:decision-batch-fail"), now);
+    yield* sink.write({
+      events: [threadCreatedEvent({ id: "decision-batch-fail:create", thread, now })],
+    });
+    const settings = yield* DecisionSettingsRepository.make;
+    const jobs = yield* DecisionJobRepository.make.pipe(
+      Effect.provideService(DecisionSettingsRepository.DecisionSettingsRepository, settings),
+    );
+    const ingestion = yield* DecisionIngestion.make.pipe(
+      Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, applicationEvents),
+      Effect.provideService(DecisionJobRepository.DecisionJobRepository, jobs),
+    );
+    yield* ingestion.start;
+    const highWater = yield* applicationEvents.latestApplicationSequence;
+    const message = (id: string, text: string): OrchestrationV2ConversationMessage => ({
+      id: MessageId.make(id),
+      threadId: thread.id,
+      runId: null,
+      nodeId: null,
+      createdBy: "agent",
+      creationSource: "provider",
+      role: "assistant",
+      text,
+      streaming: false,
+      attachments: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    const raw: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = [
+      { type: "message.updated", driver: providerDriver, message: message("ok", "Use SQLite.") },
+      { type: "message.updated", driver: providerDriver, message: message("bad", "Drop it.") },
+    ];
+    // The second write reuses the first event id, so its snapshot fails and rolls back.
+    const exit = yield* sink
+      .consumeProviderEvents(
+        Stream.fromIterable(raw),
+        (event) =>
+          sink
+            .write({
+              events: [
+                {
+                  id: EventId.make("decision-batch-fail:1"),
+                  type: "message.updated",
+                  threadId: thread.id,
+                  occurredAt: now,
+                  payload: event.type === "message.updated" ? event.message : message("x", "x"),
+                },
+              ],
+            })
+            .pipe(Effect.asVoid),
+        Effect.succeed(false),
+        Effect.succeed(true),
+      )
+      .pipe(Effect.exit);
+    assert.isTrue(Exit.isFailure(exit));
+
+    const stored = yield* applicationEvents
+      .readApplicationEvents({
+        afterSequence: highWater,
+        throughSequence: yield* applicationEvents.latestApplicationSequence,
+      })
+      .pipe(Stream.runCollect);
+    const ids = Array.from(stored, (event) =>
+      "aggregateKind" in event ? null : String(event.event.id),
+    );
+    assert.deepEqual(ids, ["decision-batch-fail:1"]);
+    yield* ingestion.drainThrough(yield* applicationEvents.latestApplicationSequence);
+    const sources = yield* sql<{ readonly message_id: string }>`SELECT message_id
+      FROM decision_sources WHERE thread_id = ${thread.id} ORDER BY source_sequence`;
+    assert.deepEqual(
+      sources.map((source) => source.message_id),
+      ["ok"],
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(layerApplicationLogTest),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({ LECTURN_PROVIDER_COMMIT_BATCHING: true }),
+    ),
+  ),
+);
+
 it.effect.each([false, true])("groups shutdown commits with rollback=%s", (fail) => {
   let commits = 0;
   const tracer = Tracer.make({

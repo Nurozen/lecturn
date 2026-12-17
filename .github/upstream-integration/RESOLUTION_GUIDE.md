@@ -1250,10 +1250,12 @@ from upstream's side.
   `127.0.0.1`, which the wildcard bind also serves.
 - **Background work (#24610).** Commands and monitors hold completion only when awaited, in
   Squire scheduling too; pass `awaited` with `kind`.
-- **`lecturn-highlights` (#23178, #24544).** Package `@lecturn/mobile-highlights-native`,
-  module dir `modules/lecturn-highlights`, `System.loadLibrary("lecturnhighlights")`, JNI
-  symbols `Java_expo_modules_lecturnhighlights_*`. `Vendor/` stays byte-identical. The
-  sweep misses symbols with no separator, so scan C and JNI names in renamed modules.
+- **`lecturn-highlights` (#23178, #24544, Nitro since #31188).** Package
+  `@lecturn/mobile-highlights-native`, module dir `modules/lecturn-highlights`, a Nitro module
+  (no Expo module, JNI C file or `expo-module.config.json`): HybridObject `LecturnHighlights`,
+  C++ namespace and Android lib `lecturnhighlights`, pod `LecturnHighlightsNative`, package
+  `com.margelo.nitro.lecturnhighlights`. `Vendor/` stays byte-identical. The sweep misses
+  symbols with no separator, so scan C and generated names in renamed modules.
 - **Mobile.**
   - `SettingsSheet` and `SettingsContent` are gone: Settings pages are root routes via
     `openSettings` or `navigate`, sign-in routes are root modals, and `SettingsAddAccount`
@@ -2016,6 +2018,57 @@ commits after 4a94658a: the mobile shell refactor and environment dictation.
   citations.
 - **Swept test literals.** An upstream test with a multi-word "T3 Code" literal can be swept to
   "Lecturn" in the expectation but "Lecturn Code" in the input; check new tests after the sweep.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 240446e2).** 167 first-parent
+commits after fb9f1c6f: Nitro lexer, commit batching, tool-call visibility, marketing SEO.
+
+- **Nitro modules (D65).** Fork Nitro modules use `lecturn<name>` for the C++ namespace and
+  Android lib, `Lecturn<Name>Native` for the pod, and `com.margelo.nitro.lecturn<name>`.
+  Regenerate `nitrogen/generated` with `generate:nitro` (never translate or hand-edit it) and
+  compare it with upstream's after name mapping. Git rename detection can drop a new upstream
+  file into a sibling `lecturn-*` module (the `Package.kt` landed in `lecturn-terminal`).
+- **Android notification icon.** When upstream moves the icon into `AgentNotifications.base()`,
+  keep the fork's `notification_icon` lookup; the fork ships no `agent_activity_mark`.
+- **Commit batching (D66).** `LECTURN_PROVIDER_COMMIT_BATCHING` defaults on. Fork writers go
+  through `EventSink.write`/`commit*`, which wait on the batch barrier; a fork hook added to
+  `RunExecutionService`'s provider `process` path runs inside the shared transaction and must
+  not wait on another fiber's `EventSink` write (deadlock). Decisions read the committed log;
+  `FoundationPersistence.test.ts` pins once-in-order delivery and rollback of a failed snapshot.
+- **Tool-call visibility (D67).** Default `showAll`. `workEntryHiddenByToolCallVisibility`
+  keeps Lecturn App rows (`isAppToolSource`) only; built-in tools hide as upstream's do. Web
+  (`workEntryKeptByToolCallVisibility`) and mobile (`activityKeptByToolCallVisibility`) also
+  keep app rows and every `approval_request` row in zen. Secret, link, MCP app, HTML render,
+  Squire and Decision cards are not hideable rows. No `squire_*` tool row renders as more than
+  a plain tool line, so those hide too.
+- **Squire quiet runs (D72).** Web derives `quietRunIds` (and anything else read from raw tool
+  rows) from the unfiltered `timelineEntries`, as mobile's `ThreadFeed` reads the raw feed;
+  hiding tool calls must not drop the `squire_stay_quiet` signal with its row.
+- **MCP `mcp:` hint (D72).** `threadNotFound` takes the caller's scope and names an `mcp:<uuid>`
+  thread only when an app caller's project reaches it.
+- **Usage-limit rows (D71).** The shared thread atom drops usage-limit failure rows because the
+  recovery card replaces them, so the card renders wherever the rows are dropped. On a mobile
+  Squire home (`usage-limits` denied) it is read-only: reason and reset time, no Resume, Snooze
+  or Wake. The web banner is not gated; the guest page keeps the rows.
+- **Antigravity identity (D68).** agy 1.5.1+ gets `lecturn`/`Lecturn`; older versions keep `zed`.
+- **Marketing (D69).** `seo.ts` states Lecturn facts only (host `lecturn.cloudgatherer.net`,
+  maintained by Cloud Gatherer Labs LLC, GitHub releases, desktop OSes, MIT); no offers, store,
+  npm, Discord or copycat text. The footer credits T3 Code. No fork workflow deploys
+  `apps/marketing`; `web-production.yml` deploys `apps/web` only.
+- **Release CI (D70).** `release.yml` takes only `compression-level: 0`: the fork builds the
+  CLI after the desktop artifact (notarization waits inline), publishes the full `lecturn`
+  package, has no bundle job and attaches no APK. Watch for upstream steps auto-merged into
+  fork jobs. `release-desktop.yml` stays deleted.
+- **Server shapes.** `htmlRender/publicProxy.ts` is fork-shaped (`socksProxy(resolve)` with
+  `publicProxy`/`offlineProxy`): port upstream proxy changes into the factory.
+  `CodexTextGeneration.ts` and `ws.ts` conflict as whole-file layout: rebuild from the fork
+  side and apply `git diff <base> <target> -- <file>` hunk by hunk.
+- **Web.** Sidebar drag fixes land in `sidebar/SidebarDragScope.tsx` (`Sidebar.tsx` has no
+  `DndContext`). The classic `SettingsRow` description stays `max-w-xl`; the 200-character
+  lint cap assumes upstream's wider column, so classic text may wrap to three lines.
+- **Mobile.** `deriveThreadFeedPresentation` keeps the fork's `importedFrom` before `cache`;
+  upstream tests calling it positionally need a `null` there.
+- **Lockfile.** After a fresh resolve, pin new transitives to upstream's locked versions by
+  editing the lock, then `pnpm install --frozen-lockfile`.
 
 ## Recurring mechanical conflicts
 

@@ -4359,6 +4359,32 @@ describe("Squire home thread event rows", () => {
     expect(grouped([batch!, quietCall(1), reply!]).map((row) => row.id)).toEqual([]);
   });
 
+  // Lecturn (D72): hiding tool calls must not drop the stay-quiet signal with its row.
+  it.each(["hideSuccessful", "hideAll", "zen"] as const)(
+    "hides the text of a quiet run when tool calls are %s",
+    (toolCallVisibility) => {
+      const [batch, reply] = wake(1, []);
+      const quiet = quietCall(1);
+      const call = {
+        ...quiet,
+        entry: {
+          ...quiet.entry,
+          itemType: "dynamic_tool" as const,
+          toolLifecycleStatus: "completed" as const,
+        },
+      };
+      const rows = deriveMessagesTimelineRows({
+        timelineEntries: [batch!, call, reply!],
+        isWorking: false,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+        compactSquireEvents: true,
+        toolCallVisibility,
+      });
+      expect(rows.map((row) => row.id)).not.toContain("reply-1");
+    },
+  );
+
   it("keeps the text of a run that also raised something", () => {
     const [batch, reply] = wake(1, []);
     const notify = {

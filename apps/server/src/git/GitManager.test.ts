@@ -2597,7 +2597,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
               {
                 number: 61,
                 title: "Release develop",
-                url: "https://github.com/pingdotgg/codething-mvp/pull/61",
+                url: "https://github.com/nurozen/codething-mvp/pull/61",
                 baseRefName: "main",
                 headRefName: "develop",
                 state: "open",
@@ -2609,7 +2609,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
               {
                 number: 62,
                 title: "Another local base",
-                url: "https://github.com/pingdotgg/codething-mvp/pull/62",
+                url: "https://github.com/nurozen/codething-mvp/pull/62",
                 baseRefName: "main",
                 headRefName: "feature/local-base",
                 state: "open",

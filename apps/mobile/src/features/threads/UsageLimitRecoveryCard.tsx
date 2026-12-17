@@ -21,9 +21,12 @@ import { useAtomCommand } from "../../state/use-atom-command";
 export function UsageLimitRecoveryCard({
   thread,
   environmentId,
+  readOnly = false,
 }: {
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
+  /** Lecturn: where the thread denies usage-limit controls, the card still states the limit. */
+  readOnly?: boolean;
 }) {
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
   const [pending, setPending] = useState(false);
@@ -72,8 +75,10 @@ export function UsageLimitRecoveryCard({
       recovery,
       snoozedUntil: thread.snoozedUntil,
     }) && !resetPassed;
+  // Lecturn (D71): read-only cards keep the reason and reset time but offer no thread action.
+  const schedulable = canSchedule && !readOnly;
   async function toggle(action: "resume" | "snooze") {
-    if (!resetAt || !runId || !canSchedule) return;
+    if (!resetAt || !runId || !schedulable) return;
     if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
       setError("The reset time has passed. Retry the thread manually.");
       return;
@@ -155,7 +160,7 @@ export function UsageLimitRecoveryCard({
                 ? `Usage limit reached. ${resetText}`
                 : "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available."}
         </Text>
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || schedulable ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
             {chatGptLimit ? (
@@ -166,7 +171,7 @@ export function UsageLimitRecoveryCard({
                 onPress={action.run}
               />
             ) : null}
-            {canSchedule ? (
+            {schedulable ? (
               <>
                 <RecoveryAction
                   label={scheduled ? "Cancel auto-resume" : "Resume at reset"}

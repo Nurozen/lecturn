@@ -7,7 +7,7 @@ import { absoluteUrl, SITE_TAGLINE } from "../lib/seo";
 export const GET: APIRoute = () => {
   const body = `# Lecturn
 
-> ${SITE_TAGLINE}. Lecturn is MIT-licensed and built by Cloud Gatherer Labs LLC. It runs Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, and other coding agents from one desktop and web app.
+> ${SITE_TAGLINE}. Lecturn is MIT-licensed and maintained by Cloud Gatherer Labs LLC. It runs Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, and other coding agents from one desktop and web app.
 
 Release builds come from ${GITHUB_REPOSITORY_URL}/releases.
 

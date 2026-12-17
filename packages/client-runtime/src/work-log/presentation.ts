@@ -352,13 +352,9 @@ export function workEntryHiddenByToolCallVisibility(
   visibility: ToolCallVisibility,
 ): boolean {
   if (visibility === "showAll" || !HIDEABLE_TOOL_CALL_ITEM_TYPES.has(entry.itemType)) return false;
-  // Lecturn App rows and Lecturn's own tools (secrets, Squire, decisions) show in every mode.
-  if (
-    isAppToolSource(entry.toolSource) ||
-    resolveLecturnMcpToolDefinition(workEntryToolName(entry)) !== null
-  ) {
-    return false;
-  }
+  // Lecturn (D67): app rows lead their app card, so they show in every mode. Secret, approval,
+  // Squire and Decision cards are not hideable rows; the built-in tools hide as upstream's do.
+  if (isAppToolSource(entry.toolSource)) return false;
   if (visibility !== "hideSuccessful") return true;
   return entry.toolLifecycleStatus === "completed" && !workEntryDisplayIndicatesToolFailure(entry);
 }

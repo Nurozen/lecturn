@@ -242,7 +242,7 @@ describe("workEntryHiddenByToolCallVisibility", () => {
     ...fields,
   });
 
-  it("hides ordinary tool calls but never Lecturn App rows or Lecturn's own tools", () => {
+  it("hides ordinary and built-in tool calls but never Lecturn App rows", () => {
     const command = entry({});
     const lecturnTool = entry({ label: "Lecturn.lecturn_project_clone", itemType: "dynamic_tool" });
     const appTool = entry({
@@ -252,7 +252,7 @@ describe("workEntryHiddenByToolCallVisibility", () => {
     });
     for (const visibility of ["hideSuccessful", "hideAll", "zen"] as const) {
       expect(workEntryHiddenByToolCallVisibility(command, visibility)).toBe(true);
-      expect(workEntryHiddenByToolCallVisibility(lecturnTool, visibility)).toBe(false);
+      expect(workEntryHiddenByToolCallVisibility(lecturnTool, visibility)).toBe(true);
       expect(workEntryHiddenByToolCallVisibility(appTool, visibility)).toBe(false);
     }
     expect(workEntryHiddenByToolCallVisibility(command, "showAll")).toBe(false);

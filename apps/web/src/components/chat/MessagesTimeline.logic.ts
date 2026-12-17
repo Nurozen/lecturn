@@ -1858,7 +1858,8 @@ export function deriveMessagesTimelineRows(input: {
   // called `squire_stay_quiet` shows no text.
   const hiddenSquireIndexes = new Set<number>();
   if (input.compactSquireEvents) {
-    const quietRunIds = squireRunIdsToHideText(timelineEntries);
+    // Read the unfiltered rows: tool-call visibility may hide the stay-quiet call itself (D72).
+    const quietRunIds = squireRunIdsToHideText(input.timelineEntries);
     const groups = squireUpdateGroups(timelineEntries, (entry) =>
       squireUpdateEntryRole(entry, runIdIsActiveResponse, quietRunIds),
     );
