@@ -56,20 +56,20 @@ export function DecisionGroupPanel({
         onPress={() => setExpanded(!expanded)}
       />
       {error || group.error ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           {error ?? group.error}
         </Text>
       ) : null}
       {expanded ? (
         <>
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             Each occurrence retains its own author attribution, review state, edits and source
             evidence.
           </Text>
           {group.data?.occurrences.map((occurrence) => (
             <View key={occurrence.decisionId} className="gap-2 rounded-lg border border-border p-3">
               <Text className="font-lecturn-bold text-foreground">{occurrence.title}</Text>
-              <Text className="text-muted-foreground">
+              <Text className="text-foreground-muted">
                 {occurrence.attribution.replaceAll("-", " ")} · {occurrence.reviewState} ·{" "}
                 {occurrence.lifecycle}
                 {occurrence.userEdited ? " · edited" : ""}
@@ -78,7 +78,7 @@ export function DecisionGroupPanel({
                 {occurrence.body}
               </Text>
               {occurrence.rationale ? (
-                <Text selectable className="text-muted-foreground">
+                <Text selectable className="text-foreground-muted">
                   {occurrence.rationale}
                 </Text>
               ) : null}
@@ -170,7 +170,7 @@ export function OccurrenceEvidence({
   return (
     <View className="gap-2 rounded-lg border border-border p-3">
       <Button label="Close supporting exchange" onPress={onClose} />
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         {result?.outcome === "exact"
           ? "Exact supporting passage"
           : result?.outcome === "message-only"
@@ -179,10 +179,10 @@ export function OccurrenceEvidence({
               ? "Source unavailable"
               : "Loading source…"}
       </Text>
-      {source.error ? <Text className="text-destructive">{source.error}</Text> : null}
+      {source.error ? <Text className="text-danger-foreground">{source.error}</Text> : null}
       {result?.messages.map((message) => (
         <View key={message.id} className="gap-1">
-          <Text className="text-muted-foreground">{message.role}</Text>
+          <Text className="text-foreground-muted">{message.role}</Text>
           <Text selectable className="text-foreground">
             {result.outcome === "exact" &&
             message.id === result.messageId &&

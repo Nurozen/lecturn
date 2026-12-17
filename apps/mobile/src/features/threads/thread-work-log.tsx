@@ -990,7 +990,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             ) : null}
             <Text
               accessibilityLabel={timestamp.toLocaleString()}
-              className="shrink-0 text-xs text-foreground-subtle"
+              className="shrink-0 text-xs text-foreground-muted"
             >
               {timestamp.toLocaleString(undefined, {
                 month: "short",
@@ -1164,7 +1164,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             >
               {displayText}
               {appToolSummary ? (
-                <Text className="text-foreground-subtle">{`  · ${appToolSummary}`}</Text>
+                <Text className="text-foreground-muted">{`  · ${appToolSummary}`}</Text>
               ) : null}
               {answerPreview ? (
                 <Text
@@ -1173,7 +1173,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                     row.workEntry.questionAnswer &&
                     hasQuestionAnswer(row.workEntry.questionAnswer)
                       ? "text-foreground"
-                      : "text-foreground-subtle"
+                      : "text-foreground-muted"
                   }
                 >{`  ${answerPreview}`}</Text>
               ) : null}

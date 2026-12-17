@@ -103,19 +103,19 @@ export function ContextualThreadControl({
           {compact ? "" : ` · ${state ? contextualStateLabel(state.effective) : "Loading"}`}
         </Text>
         {compact && state?.preparation?.state === "awaiting-conflict-review" ? (
-          <Text className="text-destructive">Review conflict</Text>
+          <Text className="text-danger-foreground">Review conflict</Text>
         ) : null}
         {!compact && state ? (
-          <Text className="text-muted-foreground">Sources on {state.hostName}</Text>
+          <Text className="text-foreground-muted">Sources on {state.hostName}</Text>
         ) : null}
       </Pressable>
       {error ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           {error}
         </Text>
       ) : null}
       {!compact && !canOperate ? (
-        <Text className="text-muted-foreground">
+        <Text className="text-foreground-muted">
           This connection has read-only access. Ask the host administrator to enable thread
           controls.
         </Text>
@@ -168,7 +168,7 @@ export function ContextualPreparationNotice({
           ? "Turn waiting for your conflict review"
           : "Preparing Contextual evidence"}
       </Text>
-      <Text className="text-sm text-muted-foreground">
+      <Text className="text-sm text-foreground-muted">
         {preparation.state === "awaiting-conflict-review"
           ? "Choose which guidance applies, skip context, or cancel the turn."
           : "Inspect progress, send without context, or cancel the turn."}
