@@ -6,9 +6,13 @@ import {
 
 
 } from "../lib/site";
+import { softwareJsonLd } from "../lib/seo";
 ---
 
-<Layout>
+<Layout
+  title="Lecturn | The open-source control plane for coding agents"
+  jsonLd={[softwareJsonLd()]}
+>
   <section class="hero">
     <div class="hero-grid" aria-hidden="true"></div>
 

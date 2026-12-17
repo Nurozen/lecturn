@@ -9,6 +9,7 @@ import {
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@lecturn/contracts";
+import type { ToolCallVisibility } from "@lecturn/contracts/settings";
 import {
   resolveLecturnMcpSummaryAction,
   resolveLecturnMcpToolDefinition,
@@ -22,6 +23,7 @@ import { isWorkspaceImagePreviewPath } from "@lecturn/shared/mediaPreview";
 import { formatTokens } from "@lecturn/shared/usageFormat";
 import { classifyToolActivity } from "@lecturn/shared/toolActivity";
 import { appToolSummaryFromToolItem, toolOutputIndicatesFailure } from "@lecturn/shared/toolOutput";
+import { isAppToolSource } from "@lecturn/shared/appToolPresentation";
 
 import {
   summarizeLecturnToolCalls,
@@ -335,6 +337,30 @@ export function workEntryIndicatesToolSuccess(entry: WorkLogPresentationEntry): 
     entry.toolLifecycleStatus !== "inProgress" &&
     entry.toolLifecycleStatus !== "stopped"
   );
+}
+
+const HIDEABLE_TOOL_CALL_ITEM_TYPES: ReadonlySet<WorkLogPresentationEntry["itemType"]> = new Set([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+]);
+
+export function workEntryHiddenByToolCallVisibility(
+  entry: WorkLogPresentationEntry,
+  visibility: ToolCallVisibility,
+): boolean {
+  if (visibility === "showAll" || !HIDEABLE_TOOL_CALL_ITEM_TYPES.has(entry.itemType)) return false;
+  // Lecturn App rows and Lecturn's own tools (secrets, Squire, decisions) show in every mode.
+  if (
+    isAppToolSource(entry.toolSource) ||
+    resolveLecturnMcpToolDefinition(workEntryToolName(entry)) !== null
+  ) {
+    return false;
+  }
+  if (visibility !== "hideSuccessful") return true;
+  return entry.toolLifecycleStatus === "completed" && !workEntryDisplayIndicatesToolFailure(entry);
 }
 
 function workLogEntryIsLocalCodeSearch(entry: WorkLogPresentationEntry): boolean {

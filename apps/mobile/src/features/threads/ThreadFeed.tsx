@@ -69,6 +69,7 @@ import {
   type ScheduledTaskId,
   type ScopedThreadRef,
 } from "@lecturn/contracts";
+import type { ToolCallVisibility } from "@lecturn/contracts/settings";
 import { renderAssistantCitationsAsText } from "@lecturn/shared/assistantCitations";
 import { encodeComposerContextFragment } from "@lecturn/shared/composerContextClipboard";
 import { parseAppReferenceHref } from "@lecturn/shared/appReferences";
@@ -389,6 +390,7 @@ export interface ThreadFeedHandle {
 }
 
 export interface ThreadFeedProps {
+  readonly toolCallVisibility?: ToolCallVisibility;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly setupWorkingStartedAt?: string | null;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
@@ -1862,7 +1864,13 @@ function renderFeedEntry(
   }
 
   if (entry.type === "thinking") {
-    return <ThreadThinkingRow rowSizing={props.workRowSizing} iconSubtleColor={iconSubtleColor} />;
+    return (
+      <ThreadThinkingRow
+        rowSizing={props.workRowSizing}
+        iconSubtleColor={iconSubtleColor}
+        label={entry.label}
+      />
+    );
   }
 
   if (entry.type === "html-render") {
@@ -2717,6 +2725,7 @@ function useThreadFeedPresentation(
   expandedWorkGroups: Record<string, boolean>,
   unsettledTurnId: RunId | null,
   quietRunIds: ReadonlySet<RunId>,
+  revealedMessageId: MessageId | null,
 ) {
   const [feedCache] = useState(createThreadFeedCache);
   const ungroupedFeed = appendPendingThreadMessages(
@@ -2733,6 +2742,7 @@ function useThreadFeedPresentation(
       props.runlessWorkActive ?? false,
       props.importedFrom ?? null,
       feedCache,
+      { toolCallVisibility: props.toolCallVisibility ?? "showAll", revealedMessageId },
     ),
     props.feed,
     props.queuedMessages,
@@ -2901,13 +2911,16 @@ function ThreadFeedView(props: ThreadFeedProps & { readonly ref?: Ref<ThreadFeed
     readonly expandedWorkGroups: Record<string, boolean>;
     readonly expandedWorkRows: Record<string, boolean>;
     readonly expandedTurnIds: ReadonlySet<RunId>;
+    readonly revealedMessageId: MessageId | null;
   }>({
     copiedRowId: null,
     expandedWorkGroups: {},
     expandedWorkRows: {},
     expandedTurnIds: new Set(),
+    revealedMessageId: null,
   });
-  const { copiedRowId, expandedWorkGroups, expandedWorkRows, expandedTurnIds } = interactionState;
+  const { copiedRowId, expandedWorkGroups, expandedWorkRows, expandedTurnIds, revealedMessageId } =
+    interactionState;
   const markdownLinkRequest = useRef<AbortController | null>(null);
   const onInlinePlaybackStart = () => {
     markdownLinkRequest.current?.abort();
@@ -3497,6 +3510,9 @@ function ThreadFeedView(props: ThreadFeedProps & { readonly ref?: Ref<ThreadFeed
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
   const { jumpToMessageId } = props;
   const jumpReady = !!jumpToMessageId && loadedListKey === `${feedThreadKey}:filled`;
+  if (jumpReady && revealedMessageId !== jumpToMessageId) {
+    setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
+  }
   const quietRunIds = props.squireChatSquireId ? squireChatQuietRunIds(props.feed) : EMPTY_RUN_IDS;
   const squireApprovals = useSquireChatApprovals(
     props.environmentId,
@@ -3512,6 +3528,7 @@ function ThreadFeedView(props: ThreadFeedProps & { readonly ref?: Ref<ThreadFeed
           expandedWorkGroups,
           unsettledTurnId,
           quietRunIds,
+          revealedMessageId,
         ),
         guestShare,
       ),

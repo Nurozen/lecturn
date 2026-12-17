@@ -101,7 +101,7 @@ vi.mock("../hooks/useSettings", () => ({
       ),
     }),
 }));
-vi.mock("../lib/runtime", () => ({ runtime: { runPromise: Effect.runPromise } }));
+vi.mock("./runEnvironmentSpeech", () => ({ runEnvironmentSpeech: Effect.runPromise }));
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
 vi.mock("@lecturn/client-runtime/voice-input", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@lecturn/client-runtime/voice-input")>()),

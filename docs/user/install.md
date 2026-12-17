@@ -90,6 +90,16 @@ way; update it with `git pull` and a rebuild.
 
 Download a Lecturn installer from [GitHub Releases](https://github.com/Nurozen/lecturn/releases).
 
+### Linux
+
+Linux downloads are built for x86_64. To launch an AppImage, open a terminal in its download
+folder. Replace `Lecturn.AppImage` below with the exact filename you downloaded:
+
+```bash
+chmod +x ./Lecturn.AppImage
+./Lecturn.AppImage
+```
+
 On Debian or Ubuntu, install the `.deb` with `sudo apt install ./Lecturn-*.deb`. The `.deb`
 updates itself like the other desktop builds. It asks for your password to install each update. If
 your desktop has no password prompt, the update fails. Download the new `.deb` and install it the

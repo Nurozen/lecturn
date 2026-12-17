@@ -28,7 +28,11 @@ import {
   normalizeCliError,
   toCodexJsonSchemaObject,
 } from "@lecturn/provider-core/server/textGenerationUtils";
-import { codexModelFamily, getModelSelectionStringOptionValue } from "@lecturn/shared/model";
+import {
+  codexModelFamily,
+  getModelSelectionStringOptionValue,
+  readCustomModelEntries,
+} from "@lecturn/shared/model";
 import { prepareCodexInferenceIsolation } from "./CodexInferenceIsolation.ts";
 import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
@@ -139,17 +143,28 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     );
 
   // Selections may carry a model family id; run the installed concrete slug.
-  const resolveModelSlug = (requestedModel: string) =>
+  const resolveModel = (requestedModel: string) =>
     getModels.pipe(
-      Effect.map(
-        (models) =>
+      Effect.map((models) => {
+        const listed = models.filter((candidate) => !candidate.isCustom);
+        // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
+        const requestedFamily = codexModelFamily(requestedModel);
+        const matchedModel =
           models.find((candidate) => candidate.slug === requestedModel)?.slug ??
-          models.find(
-            (candidate) =>
-              !candidate.isCustom && codexModelFamily(candidate.slug) === requestedModel,
+          // Managed snapshots omit configured custom models; send those as requested.
+          readCustomModelEntries(codexConfig.customModels).find(
+            (entry) => entry.slug === requestedModel,
           )?.slug ??
-          requestedModel,
-      ),
+          listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
+        const model =
+          matchedModel ??
+          listed.find((candidate) => candidate.isDefault)?.slug ??
+          listed.find((candidate) => !candidate.isLegacy)?.slug ??
+          listed[0]?.slug ??
+          requestedModel;
+        // The selection's options were chosen for the requested model and may not fit a fallback.
+        return { model, fellBack: matchedModel === undefined && model !== requestedModel };
+      }),
     );
   const readStreamAsString = <E>(
     operation: string,
@@ -329,7 +344,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         const launch = yield* launchFor(operation);
         const effectiveConfig = launch.settings;
         const effectiveEnvironment = launch.environment;
-        const model = yield* resolveModelSlug(modelSelection.model);
+        const { model, fellBack } = yield* resolveModel(modelSelection.model);
         const inference = isPrivateOperation(operation);
         const commandCwd = inference
           ? yield* fileSystem
@@ -354,13 +369,14 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
             ).pipe(Effect.flatMap((filePath) => encodeJsonForOperation(operation, filePath)))
           : undefined;
         const reasoningEffort =
-          getModelSelectionStringOptionValue(modelSelection, "reasoningEffort") ??
+          (fellBack
+            ? undefined
+            : getModelSelectionStringOptionValue(modelSelection, "reasoningEffort")) ??
           (operation === "generateDecisionNotes"
             ? undefined
             : DEFAULT_TEXT_GENERATION_REASONING_EFFORT);
-        const serviceTier = launch.managed
-          ? undefined
-          : getCodexServiceTierOptionValue(modelSelection);
+        const serviceTier =
+          launch.managed || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
         const binary = effectiveConfig.binaryPath || "codex";
         const commandEnvironment = {
           ...effectiveEnvironment,
@@ -601,7 +617,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         },
         cwd,
         operation: "checkDecisionWriter",
-        model: yield* resolveModelSlug(input.modelSelection.model),
+        model: (yield* resolveModel(input.modelSelection.model)).model,
       });
       yield* isolation.verify;
       return { supported: true, reason: null };

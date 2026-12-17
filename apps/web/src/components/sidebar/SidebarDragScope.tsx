@@ -3,6 +3,7 @@ import {
   DndContext,
   useSensor,
   useSensors,
+  type AutoScrollOptions,
   type CollisionDetection,
   type DragEndEvent,
   type Modifier,
@@ -88,6 +89,9 @@ export type SortableThreadRowBag = Pick<
   ReturnType<typeof useSortable>,
   "listeners" | "setNodeRef" | "transform" | "transition" | "isDragging"
 >;
+// dnd-kit's 20% edge zone at full speed runs the list away while the pointer rests near the bottom.
+const SIDEBAR_AUTO_SCROLL: AutoScrollOptions = { threshold: { x: 0, y: 0.05 }, acceleration: 3 };
+
 const keyOf = (thread: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 interface SidebarDragContext {
@@ -214,6 +218,7 @@ export function SidebarDragScope(props: {
   // Horizontal extent of the picked-up row: leaving it sideways turns the
   // gesture into a thread-context drag toward a composer.
   const contextDragRef = useRef<{ key: string; left: number; right: number } | null>(null);
+  const dragScrollRef = useRef<{ readonly viewport: Element; readonly top: number } | null>(null);
   const controllers = useRef(new Set<ReturnType<typeof createSidebarListMotion>>());
   const sortableNodes = useRef(new Map<string, HTMLElement>());
   const reservation = useRef<{
@@ -239,6 +244,7 @@ export function SidebarDragScope(props: {
   const finishDrag = (started: boolean) => {
     sensorRef.current = null;
     contextDragRef.current = null;
+    dragScrollRef.current = null;
     endThreadContextDrag();
     setContextDrag(false);
     if (!started) return;
@@ -361,6 +367,11 @@ export function SidebarDragScope(props: {
     const bounds = contextDragRef.current;
     return bounds !== null && (point.x < bounds.left || point.x > bounds.right);
   };
+  // The path out of the list often crosses dnd-kit's edge zone, which autoscrolls the sidebar.
+  const restoreDragScroll = () => {
+    const scroll = dragScrollRef.current;
+    if (scroll && scroll.viewport.scrollTop !== scroll.top) scroll.viewport.scrollTop = scroll.top;
+  };
   const moveContextDrag = (point: { x: number; y: number }) => {
     const outside = pointerOutsideList(point);
     setContextDrag(outside);
@@ -368,6 +379,7 @@ export function SidebarDragScope(props: {
       endThreadContextDrag();
       return false;
     }
+    restoreDragScroll();
     const threads = contextDragThreads();
     const title =
       live.current.canonical.get(contextDragRef.current?.key ?? "")?.title.trim() || "Thread";
@@ -376,6 +388,7 @@ export function SidebarDragScope(props: {
   };
   const dropContextDrag = (point: { x: number; y: number }) => {
     if (!pointerOutsideList(point)) return false;
+    restoreDragScroll();
     dropThreadContext(point, contextDragThreads());
     // Releasing outside the list never reorders, whether or not a composer took the drop.
     return true;
@@ -550,13 +563,16 @@ export function SidebarDragScope(props: {
   return (
     <DndContext
       sensors={sensors}
-      autoScroll={!contextDrag}
+      autoScroll={contextDrag ? false : SIDEBAR_AUTO_SCROLL}
       modifiers={[restrictToVerticalAxis, restrictBelowPins, restrictToFirstScrollableAncestor]}
       collisionDetection={collisionDetection}
       onDragStart={(event) => {
         const key = String(event.active.id);
-        const rowRect = sortableNodes.current.get(key)?.getBoundingClientRect();
+        const rowNode = sortableNodes.current.get(key);
+        const rowRect = rowNode?.getBoundingClientRect();
         contextDragRef.current = rowRect ? { key, left: rowRect.left, right: rowRect.right } : null;
+        const viewport = rowNode?.closest('[data-slot="scroll-area-viewport"]');
+        dragScrollRef.current = viewport ? { viewport, top: viewport.scrollTop } : null;
         const section = sectionOf(key);
         if (!props.enabled || hold || !section || section === "working" || !draggableKeys.has(key))
           return;

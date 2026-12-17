@@ -909,6 +909,11 @@ function acpMcpContext(
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
     processEnvironment: {
+      // The thread id every process the agent starts inherits, so a tool run
+      // from its shell can find its Lecturn thread. Claude and Codex sessions set
+      // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
+      // because this package cannot reach apps/server).
+      LECTURN_THREAD_ID: session.threadId,
       LECTURN_ACP_MCP_ENDPOINT: session.endpoint,
       LECTURN_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
       LECTURN_ACP_MCP_NODE: self.command,

@@ -103,3 +103,15 @@ export class ServerCliEmbedWorkspaceImportError extends Schema.TaggedError<Serve
     return `${this.filePath} still imports workspace packages that are not on npm: ${this.specifiers.join(", ")}. Bundle them into @lecturn/embed.`;
   }
 }
+
+export class ServerCliBootstrapTooLargeError extends Schema.TaggedError<ServerCliBootstrapTooLargeError>()(
+  "ServerCliBootstrapTooLargeError",
+  {
+    bootstrapPath: Schema.String,
+    bytes: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return `${this.bootstrapPath} is ${this.bytes} bytes. The CLI was bundled into the executable bootstrap; keep ./binMain.ts external.`;
+  }
+}

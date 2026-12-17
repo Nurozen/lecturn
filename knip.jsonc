@@ -103,10 +103,13 @@
       // Fonts are configured as asset paths; Expo autolinks the native packages.
       "ignoreDependencies": [
         "@expo-google-fonts/dm-sans",
-        "@lecturn/mobile-highlights-native",
         "@lecturn/mobile-review-diff-native",
         "@lecturn/mobile-terminal-native",
       ],
+    },
+    "apps/mobile/modules/lecturn-highlights": {
+      // Nitrogen discovers HybridObject specifications by filename.
+      "entry": ["src/*.nitro.ts!"],
     },
     "apps/mobile/modules/lecturn-source-text": {
       // React Native codegen discovers component specifications by filename.

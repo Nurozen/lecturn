@@ -6,6 +6,7 @@ import iconNightly from "../../../../assets/nightly/nightly-universal-1024.png";
 import Layout from "../layouts/Layout.astro";
 import { RELEASES_URL } from "../lib/releases";
 import { GITHUB_REPOSITORY_URL } from "../lib/site";
+import { breadcrumbJsonLd, softwareJsonLd } from "../lib/seo";
 
 const installationUrl = `${GITHUB_REPOSITORY_URL}/blob/main/docs/user/lecturn-installation.md`;
 
@@ -18,7 +19,17 @@ const imageProps = {
 } satisfies Partial<ComponentProps<typeof Image>>;
 ---
 
-<Layout title="Download | Lecturn" description="Download Lecturn for macOS, Windows, or Linux.">
+<Layout
+  title="Download Lecturn for macOS, Windows, and Linux | Lecturn"
+  description="Download the Lecturn desktop app for macOS, Windows, or Linux."
+  jsonLd={[
+    softwareJsonLd(),
+    breadcrumbJsonLd([
+      { name: "Lecturn", path: "/" },
+      { name: "Download", path: "/download" },
+    ]),
+  ]}
+>
   <div class="download-page" id="download-page" data-channel="stable">
     <header class="download-head">
       <div class="sky" aria-hidden="true"></div>

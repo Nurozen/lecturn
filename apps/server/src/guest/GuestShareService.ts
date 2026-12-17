@@ -53,9 +53,9 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { coalesceThreadLiveStream } from "../orchestration-v2/ThreadLiveEventCoalescer.ts";
 import { buildBoundedThreadStreamSnapshot } from "../orchestration-v2/ThreadStream.ts";
 import {
-  projectDomainEventForWire,
   projectTurnItemForDetail,
   projectTurnItemForWire,
+  threadStreamEventItem,
 } from "../orchestration-v2/WireProjection.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -575,9 +575,10 @@ const make = Effect.gen(function* () {
       .streamStoredEventsFrom({ threadId: thread.id, afterSequence: snapshot.snapshotSequence })
       .pipe(
         Stream.map((stored) => {
-          const event = guestDomainEvent(projectDomainEventForWire(stored.event));
-          return event === null
-            ? null
+          const event = guestDomainEvent(stored.event);
+          if (event === null) return null;
+          return event === stored.event
+            ? threadStreamEventItem(stored)
             : { kind: "event" as const, sequence: stored.sequence, event };
         }),
         // A withheld event leaves a gap in the sequence; the page only needs it to increase.

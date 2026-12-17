@@ -539,6 +539,8 @@ jobs:
           name: cli-linux-x64
           path: release-cli/*
           if-no-files-found: error
+          # The archive is already gzip or zip; deflating it again saves under 2%.
+          compression-level: 0
 
   build:
     name: Build ${{ matrix.label }}
@@ -1041,6 +1043,8 @@ jobs:
           name: cli-${{ matrix.platform }}-${{ matrix.arch }}
           path: release-cli/*
           if-no-files-found: error
+          # The archive is already gzip or zip; deflating it again saves under 2%.
+          compression-level: 0
 
       - name: Collect release assets
         shell: bash
@@ -1100,6 +1104,8 @@ jobs:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
           path: release-publish/*
           if-no-files-found: error
+          # Installers, zips and blockmaps are already compressed; deflating them again saves under 0.3%.
+          compression-level: 0
 
       - name: Upload resource monitor
         uses: actions/upload-artifact@v7
