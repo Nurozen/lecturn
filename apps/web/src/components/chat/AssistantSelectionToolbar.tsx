@@ -273,6 +273,7 @@ export function ThreadNoteSelectionEditor({
 }) {
   const editorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [voiceSetupOpen, setVoiceSetupOpen] = useState(false);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- positions the note editor DOM next to the selection range before paint and focuses its input
   useLayoutEffect(() => {
     const editor = editorRef.current;
@@ -297,15 +298,19 @@ export function ThreadNoteSelectionEditor({
   );
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- document pointerdown listener that cancels the editor on outside clicks
   useEffect(() => {
+    // The voice setup dialog is portaled outside the editor; presses in it are not outside.
+    if (voiceSetupOpen) return;
     const outside = (event: PointerEvent) => {
       if (!editorRef.current?.contains(event.target as Node)) onCancel();
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [onCancel]);
+  }, [onCancel, voiceSetupOpen]);
   return createPortal(
     <div
       ref={editorRef}
+      // The editor stays mounted while its voice setup dialog replaces it.
+      hidden={voiceSetupOpen}
       role="dialog"
       data-slot="popover-popup"
       aria-label="Save thread note"
@@ -313,8 +318,9 @@ export function ThreadNoteSelectionEditor({
     >
       <p className="mb-2 text-sm font-medium">Save note</p>
       <AssistantCitationCommentEditor
-        citation={{}}
+        citation={selection.citation}
         inputRef={inputRef}
+        onVoiceSetupOpenChange={setVoiceSetupOpen}
         onSubmit={(comment) => {
           onSave(comment);
           return true;

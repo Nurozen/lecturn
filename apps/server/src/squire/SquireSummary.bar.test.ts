@@ -95,6 +95,7 @@ it.layer(
             generateThreadTitle: () => Effect.die("unused"),
             generateWorkflowSummary: () => Effect.die("unused"),
             generateReviewGuide: () => Effect.die("unused"),
+            generateTranscriptionPostProcessing: () => Effect.die("unused"),
             generateSquireTurnSummary: (input) => {
               calls.push(input);
               return Effect.succeed(goldModelFields);

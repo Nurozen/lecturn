@@ -14,15 +14,15 @@ import {
   Platform,
   Pressable,
   RefreshControl,
-  ScrollView,
   View,
   type ScrollViewProps,
 } from "react-native";
-import { NativeScrollViewMarker as ScrollViewMarker } from "../../native/NativeScrollViewMarker";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
+import { useContentTopInset } from "../../components/ui/useBarInset";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { cn } from "../../lib/cn";
@@ -51,20 +51,18 @@ import {
   pullRequestProjectChoices,
 } from "./pullRequestList";
 import { useDebouncedValue } from "../../state/queries";
-import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
-import { useSearchScrollRestoration } from "../workspace/useSearchScrollRestoration";
-import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
+import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 
 function PullRequestScrollView(props: ScrollViewProps) {
   return (
-    <ScrollViewMarker style={{ flex: 1 }}>
-      <ScrollView
-        {...props}
-        // Stay transparent: the screen draws ArcaneBackdrop once behind the list,
-        // and an opaque scroll surface would hide it.
-        className={cn(props.className, "bg-transparent")}
-      />
-    </ScrollViewMarker>
+    <NativeScrollView
+      {...props}
+      // Stay transparent: the screen draws ArcaneBackdrop once behind the list,
+      // and an opaque scroll surface would hide it.
+      className={cn(props.className, "bg-transparent")}
+    />
   );
 }
 
@@ -120,6 +118,7 @@ export function PullRequestsScreen(
   const { environments } = useWorkspaceState();
   const configs = useAtomValue(environmentServerConfigsAtom);
   const insets = useSafeAreaInsets();
+  const contentTopInset = useContentTopInset();
   // UIKit insets the list by its column's safe area, which this context can report as 0.
   const columnSafeBottom = useNativeColumnLayoutMetrics()?.safeArea.bottom;
   const bottomSafeArea =
@@ -129,7 +128,7 @@ export function PullRequestsScreen(
   const [initialScrollOffset] = useState(() => workspace.getScrollOffset("pullRequests"));
   useSearchScrollRestoration(tab.searchMode, () => {
     void listRef.current?.scrollToOffset({
-      offset: tab.scrollOffset - (Platform.OS === "ios" ? insets.top : 0),
+      offset: tab.scrollOffset - contentTopInset,
       animated: false,
     });
   });
@@ -260,7 +259,7 @@ export function PullRequestsScreen(
       if (update.query !== typedQuery)
         workspace.dispatch({ type: "query", tab: "pullRequests", query: update.query });
       void listRef.current?.scrollToOffset({
-        offset: Platform.OS === "ios" ? -insets.top : 0,
+        offset: -contentTopInset,
         animated: false,
       });
     },
@@ -316,18 +315,16 @@ export function PullRequestsScreen(
         // to this tab. The thread list shows none either.
         showsVerticalScrollIndicator={Platform.OS !== "android"}
         recycleItems
-        renderScrollComponent={Platform.OS === "ios" ? PullRequestScrollView : undefined}
+        renderScrollComponent={PullRequestScrollView}
         // UIKit owns the bar's inset, so a minimizing bar and a resized column move
         // the list in the same frame as the bar.
         contentInsetAdjustmentBehavior="automatic"
         // A plain offset: LegendList adds the list header to an index-based restore, which
         // landed every return one header lower.
         initialScrollOffset={
-          initialScrollOffset > 0
-            ? initialScrollOffset - (Platform.OS === "ios" ? insets.top : 0)
-            : undefined
+          initialScrollOffset > 0 ? initialScrollOffset - contentTopInset : undefined
         }
-        contentInsetStartAdjustment={Platform.OS === "ios" ? insets.top : 0}
+        contentInsetStartAdjustment={contentTopInset}
         contentContainerStyle={{
           paddingBottom:
             Math.max(bottomSafeArea, workspace.bottomClearance) -
@@ -336,10 +333,7 @@ export function PullRequestsScreen(
         onScroll={(event) => {
           workspace.recordScrollOffset(
             "pullRequests",
-            Math.max(
-              0,
-              event.nativeEvent.contentOffset.y + (Platform.OS === "ios" ? insets.top : 0),
-            ),
+            Math.max(0, event.nativeEvent.contentOffset.y + contentTopInset),
           );
         }}
         keyboardDismissMode="on-drag"

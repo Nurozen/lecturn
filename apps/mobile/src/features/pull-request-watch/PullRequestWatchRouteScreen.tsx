@@ -52,7 +52,7 @@ import { environmentSession } from "../../state/session";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
-import { useOpenThreadOverPage } from "../workspace/useOpenThreadOverPage";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 
 function Action(props: {
   readonly label: string;

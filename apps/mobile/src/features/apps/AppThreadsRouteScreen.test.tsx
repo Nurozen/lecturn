@@ -24,7 +24,7 @@ vi.mock("../../components/ui/NativeHeaderPage", () => ({
     return <section data-title={props.title}>{props.children}</section>;
   },
 }));
-vi.mock("../workspace/useAndroidWorkspaceNavigation", () => ({
+vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useAndroidWorkspaceBack: () => harness.workspaceBack,
 }));
 vi.mock("./AppThreadsScreen", () => ({

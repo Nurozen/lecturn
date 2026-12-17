@@ -24,7 +24,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomHex } from "../../lib/uuid";
 import { ContextualButton as Button, ContextualThreadControl } from "./ContextualControls";
-import { useOpenThreadOverPage } from "../workspace/useOpenThreadOverPage";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 
 export type ContextualRouteParams = {
   environmentId: string;

@@ -5,7 +5,7 @@ import { View } from "react-native";
 
 import { EmptyState } from "../../components/ui/EmptyState";
 import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
-import { useAndroidWorkspaceBack } from "../workspace/useAndroidWorkspaceNavigation";
+import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { AppThreadsScreen } from "./AppThreadsScreen";
 
 const isAppId = Schema.is(AppId);

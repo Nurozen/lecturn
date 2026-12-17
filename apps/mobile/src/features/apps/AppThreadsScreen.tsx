@@ -8,7 +8,6 @@ import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { AppText } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useAppStatusesByEnvironment } from "../../state/apps";
 import { useAppProjects, useAppThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
@@ -24,8 +23,8 @@ import { buildSidebarHierarchy } from "../threads/sidebar-hierarchy";
 import { ThreadListGroupHeader } from "../threads/thread-list-items";
 import { ThreadListV2SettledShelfHeader } from "../threads/thread-list-v2-items";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
-import { useOpenThreadOverPage } from "../workspace/useOpenThreadOverPage";
-import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { AppCardHeader } from "./AppCardHeader";
 import { AppDetailSheet } from "./AppDetailSheet";
 import { AppPairingRow } from "./AppPairingRow";
@@ -289,7 +288,6 @@ export function AppThreadsScreen(props: { readonly appId: AppId; readonly onBack
   return (
     <NativeHeaderPage title={title} onBack={props.onBack}>
       <View className="flex-1 bg-screen">
-        <NativeStackScreenOptions options={{ title }} />
         <ArcaneBackdrop />
         <AppsTree appId={props.appId} searchQuery="" contentBottomInset={24} />
       </View>

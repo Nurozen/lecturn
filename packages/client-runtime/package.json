@@ -663,6 +663,7 @@
     "@lecturn/provider-muse": "workspace:*",
     "@lecturn/provider-opencode": "workspace:*",
     "@lecturn/provider-pi": "workspace:*",
+    "@lecturn/secret-provider-definitions": "workspace:*",
     "@lecturn/shared": "workspace:*",
     "@lecturn/source-control-core": "workspace:*",
     "@lecturn/source-control-definitions": "workspace:*",

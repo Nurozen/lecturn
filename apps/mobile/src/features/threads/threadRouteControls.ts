@@ -14,25 +14,24 @@ export type ThreadRouteControl =
   | "load-earlier"
   | "image-preview"
   | "mcp-app-actions"
-  /** Typing, dictation, and the composer's mention and skill menus. */
+  /** Typing, on-device dictation, and the composer's mention and skill menus. */
   | "composer-text"
   | "send"
   | "stop"
   /** The menu entry for a Squire's pause, scope, and rules. */
   | "squire-details"
   // Denied there.
-  /** The iOS "Thread" header menu and the Android Squire tracking menu. */
+  /** Dictation sent to the environment Voice settings chose; without it the mic stays on-device. */
+  | "environment-dictation"
+  /** The thread bar's "Thread actions" menu. */
   | "thread-actions"
   | "decisions"
   | "squire-tracking"
-  /** Fork thread, in the iOS menu and as the Android header action. */
+  /** Fork thread, in the "Thread actions" menu. */
   | "fork"
   | "fork-from-response"
   | "edit-pending-message"
-  /**
-   * The git menu (with Review changes) and the git inspector. On iOS the native header group
-   * also carries terminal, files, and scripts, so it shows only while git is allowed.
-   */
+  /** The thread bar's git menu (with Review changes) and the git inspector. */
   | "git"
   | "merge-back"
   | "terminal"
@@ -93,6 +92,21 @@ export function resolveThreadRouteControls(input: {
   return input.squire?.role === "home" && input.squireSupported
     ? SQUIRE_THREAD_CONTROLS
     : undefined;
+}
+
+/**
+ * Whether the mic stays on the device: where environment dictation is denied, and on a home
+ * thread until its environment's config says whether Squires are on there.
+ */
+export function dictationStaysOnDevice(input: {
+  readonly controls: ThreadRouteControls | undefined;
+  readonly squire: EnvironmentThreadShell["squire"];
+  readonly configKnown: boolean;
+}): boolean {
+  return (
+    !allowsThreadRouteControl(input.controls, "environment-dictation") ||
+    (input.squire?.role === "home" && !input.configKnown)
+  );
 }
 
 export type ThreadRouteHeaderAction =

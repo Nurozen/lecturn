@@ -18,7 +18,7 @@ import { copyThreadReference } from "../../lib/copyThreadReference";
 import {
   firstWorkspaceDetailOpen,
   workspaceHasColumns,
-} from "../workspace/workspace-selection-store";
+} from "../layout/workspace/workspace-selection-store";
 import { LecturnKeyboardCommands } from "../../native/LecturnKeyboardCommands";
 import { useProject, useThreadShell } from "../../state/entities";
 import { resolveThreadPullRequestRef } from "../../state/thread-pr-presentation";
@@ -33,7 +33,7 @@ import {
   subscribeToHardwareKeyboardCommandRegistrations,
   type HardwareKeyboardCommand,
 } from "./hardwareKeyboardCommands";
-import { selectWorkspaceDetail } from "../workspace/workspace-detail-selection";
+import { selectWorkspaceDetail } from "../layout/workspace/workspace-detail-selection";
 
 const EMPTY_COPY_FEEDBACK: GitActionProgress = {
   phase: "idle",

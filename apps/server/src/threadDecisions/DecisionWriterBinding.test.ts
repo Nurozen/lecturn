@@ -71,6 +71,7 @@ const fixture = Effect.gen(function* () {
       generateThreadTitle: () => Effect.die("unused"),
       generateWorkflowSummary: () => Effect.die("unused"),
       generateReviewGuide: () => Effect.die("unused"),
+      generateTranscriptionPostProcessing: () => Effect.die("unused"),
       checkDecisionWriter: () =>
         Effect.sync(() => {
           preflightCalls++;

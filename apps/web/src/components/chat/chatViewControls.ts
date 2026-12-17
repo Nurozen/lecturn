@@ -51,6 +51,8 @@ export type ChatViewControl =
   | "cite"
   | "notes"
   | "run-command"
+  /** The composer microphone and its dictation shortcut. */
+  | "dictation"
   /** Thread find, the turn minimap, and scroll to end. */
   | "timeline-navigation"
   /**

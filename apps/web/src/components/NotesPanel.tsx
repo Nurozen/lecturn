@@ -313,10 +313,13 @@ function SavedNotesPanel({
                       ) : null}
                     </button>
                     {editing === note.id ? (
-                      <div className="mt-3" inert={saving}>
+                      <div
+                        className="mt-3"
+                        inert={saving}
+                        ref={(node) => node?.querySelector("textarea")?.focus()}
+                      >
                         <AssistantCitationCommentEditor
-                          citation={{ comment: note.comment }}
-                          inputRef={(node) => node?.focus()}
+                          citation={threadNoteToCitation(note, threadRef.environmentId)}
                           onCancel={() => setEditing(null)}
                           onSubmit={(comment) => {
                             setSaving(true);

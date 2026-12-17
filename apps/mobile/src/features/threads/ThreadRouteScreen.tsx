@@ -11,7 +11,7 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@lecturn/client-runtime/worktree-setup";
 import { accountOwnerTarget } from "@lecturn/client-runtime/connection";
-import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import type { AppBarMenu } from "../../components/ui/AppBar.types";
 import { AppBar } from "../../components/ui/AppBar";
 import {
   StackActions,
@@ -19,7 +19,15 @@ import {
   useRoute,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import * as Option from "effect/Option";
 import {
   AuthOrchestrationOperateScope,
@@ -37,7 +45,7 @@ import {
   projectScriptTerminalInput,
   resolveProjectScripts,
 } from "@lecturn/shared/projectScripts";
-import { Platform, View } from "react-native";
+import { View } from "react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useConnectionsReady } from "../../state/workspace";
 import { useEnvironmentShellReadiness } from "../../state/shell";
@@ -99,7 +107,6 @@ import { threadEnvironment } from "../../state/threads";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@lecturn/client-runtime/state/threads";
 import { useProjects } from "../../state/entities";
 import { projectThreadContentPresentation } from "./threadContentPresentation";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { Inspector, useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { ThreadFileNavigatorPane } from "../files/thread-file-navigator-pane";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
@@ -109,12 +116,12 @@ import {
   threadRouteIsHydrating,
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
-import { ThreadHeader, type NativeHeaderItem } from "./ThreadHeader";
+import { ThreadHeader } from "./ThreadHeader";
 import { resumeThread } from "./resume-thread";
 import {
   useAndroidWorkspaceBack,
   useWorkspaceBackNavigation,
-} from "../workspace/useAndroidWorkspaceNavigation";
+} from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { useThreadWorkspaceTab } from "../apps/useThreadWorkspaceTab";
 import { useSquireEntry } from "../../state/squire";
 import { useSquireThreadTracking } from "../squires/useSquireThreadTracking";
@@ -136,41 +143,36 @@ import {
 } from "./thread-inspector-preview";
 import { useStartSideChat } from "./useStartSideChat";
 import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
-import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 
 function firstRouteParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
   return first === undefined || first.trim().length === 0 ? null : first;
 }
 
+// The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
+const InspectorHeaderShownContext = createContext(false);
+
 function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
   const goBack = useWorkspaceBackNavigation("threads");
-  const { layout } = useAdaptiveWorkspaceLayout();
-  const { themeVariables } = useAppearancePreferences();
-  if (Platform.OS !== "android")
-    return <ThreadScreenFallback>{props.children}</ThreadScreenFallback>;
-
+  const inspectorHeaderShown = use(InspectorHeaderShownContext);
   return (
-    <>
-      <AppBar
-        title="Thread"
-        options={{ contentStyle: { backgroundColor: themeVariables["--color-header"] } }}
-        onBack={layout.usesSplitView ? undefined : goBack}
-        hideBottomBorder
-      />
-      <ThreadScreenFallback>{props.children}</ThreadScreenFallback>
-    </>
+    <ThreadScreenFallback
+      header={
+        inspectorHeaderShown ? undefined : (
+          <AppBar title="Thread" onBackToList={goBack} hideBottomBorder />
+        )
+      }
+    >
+      {props.children}
+    </ThreadScreenFallback>
   );
 }
 
 function OpeningThreadLoadingScreen() {
   return (
     <ThreadRouteFallbackLayout>
-      <LoadingScreen
-        message="Opening thread…"
-        messagePlacement="above-spinner"
-        embedded={Platform.OS === "android"}
-      />
+      <LoadingScreen message="Opening thread…" messagePlacement="above-spinner" embedded />
     </ThreadRouteFallbackLayout>
   );
 }
@@ -344,17 +346,18 @@ function ConnectedThreadRouteScreen(props: ThreadRouteScreenProps) {
   if (routeConnectionState !== "connected" && errorBeforeConnected !== detailError) {
     setErrorBeforeConnected(detailError);
   }
-  const withInspectorHeader = (content: ReactNode) => (
-    <>
-      {props.inspectorPresentation ? (
+  const withInspectorHeader = (content: ReactNode) =>
+    props.inspectorPresentation ? (
+      <InspectorHeaderShownContext value>
         <ThreadInspectorHeader
           title={selectedThread?.title ?? "Thread"}
           {...props.inspectorPresentation}
         />
-      ) : null}
-      {content}
-    </>
-  );
+        {content}
+      </InspectorHeaderShownContext>
+    ) : (
+      content
+    );
 
   if (environmentId === null || threadIdRaw === null) {
     return withInspectorHeader(<OpeningThreadLoadingScreen />);
@@ -419,8 +422,6 @@ function ThreadRouteContent(
     readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadDetailState>;
   },
 ) {
-  const { themeVariables } = useAppearancePreferences();
-  const headerColor = themeVariables["--color-header"];
   const { fileInspector, layout, panes, showInspector, toggleAuxiliaryPane } =
     useAdaptiveWorkspaceLayout();
   const { connectionState } = useRemoteConnectionStatus();
@@ -747,8 +748,6 @@ function ThreadRouteContent(
                   {
                     key: "preview",
                     render: renderPreviewInspector,
-                    // A thread preview runs its own navigator, whose screens draw its bar.
-                    nativeStack: previewTarget?.type === "thread",
                   },
                 ]
               : []),
@@ -897,16 +896,6 @@ function ThreadRouteContent(
   const threadGitControlProps = {
     environmentId: environmentIdRaw ?? "",
     threadId: threadId ?? "",
-    auxiliaryPaneControl:
-      !layout.usesSplitView &&
-      fileInspector.supported &&
-      selectedThreadCwd !== null &&
-      allows("files")
-        ? {
-            accessibilityLabel: "Toggle inspector",
-            onPress: handleToggleInspector,
-          }
-        : undefined,
     onOpenFilesInspector:
       selectedThreadCwd !== null && allows("files") ? handleOpenFilesInspector : undefined,
     onOpenGitInspector: allows("git") ? handleOpenGitInspector : undefined,
@@ -931,7 +920,6 @@ function ThreadRouteContent(
           )
         : [],
     terminalSessions: terminalMenuSessions,
-    showDirectFileControl: layout.usesSplitView,
     onOpenTerminal: handleOpenTerminal,
     onOpenNewTerminal: handleOpenNewTerminal,
     onRunProjectScript: handleRunProjectScript,
@@ -1008,66 +996,29 @@ function ThreadRouteContent(
     );
     if (tracking) squireTracking.run(tracking);
   };
-  const threadActionsHeaderItem: NativeHeaderItem | null =
+  // Lecturn: one typed Thread menu on both platforms; headerActions already carries the gates.
+  const threadActionsMenu: AppBarMenu | null =
     headerActions.length > 0
       ? {
-          accessibilityLabel: "Thread actions",
-          icon: { name: "ellipsis.circle", type: "sfSymbol" as const },
-          identifier: "thread-right-thread-actions",
-          label: "Thread",
-          menu: {
-            items: headerActions.map((action) =>
-              action.kind === "fork"
-                ? {
-                    description: "Start a new thread with this history",
-                    disabled: !forkAvailable,
-                    icon: { name: "arrow.triangle.branch", type: "sfSymbol" as const },
-                    label: action.label,
-                    onPress: () => runHeaderAction(action),
-                    type: "action" as const,
-                  }
-                : {
-                    label: action.label,
-                    type: "action" as const,
-                    onPress: () => runHeaderAction(action),
-                  },
-            ),
-            title: "Thread",
-          },
-          sharesBackground: true,
-          type: "menu" as const,
-          variant: "plain" as const,
-        }
-      : null;
-  // Android surfaces fork as an in-flow header action and Squire tracking as a header menu;
-  // iOS gets both inside the thread actions menu appended to the shared header's right items.
-  const forkHeaderAction: AppBarAction | null = headerActions.some(
-    (action) => action.kind === "fork",
-  )
-    ? {
-        accessibilityLabel: "Fork thread",
-        icon: "arrow.triangle.branch",
-        disabled: !forkAvailable,
-        onPress: () => void handleForkCurrentThread(),
-      }
-    : null;
-  const trackingActions = headerActions.flatMap((action) =>
-    action.kind === "track" || action.kind === "untrack" || action.kind === "squire-details"
-      ? [action]
-      : [],
-  );
-  const squireTrackingHeaderMenu: AppBarMenu | null =
-    trackingActions.length > 0
-      ? {
-          title: trackingActions.some((action) => action.kind !== "squire-details")
-            ? "Squire tracking"
-            : "Squire",
-          icon: "person.2",
-          items: trackingActions.map((action) => ({
-            id: `${action.kind}:${action.squireId}`,
-            title: action.label,
-            onPress: () => runHeaderAction(action),
-          })),
+          title: "Thread actions",
+          icon: "ellipsis.circle",
+          separateBackground: false,
+          items: headerActions.map((action) =>
+            action.kind === "fork"
+              ? {
+                  id: "fork",
+                  title: action.label,
+                  subtitle: "Start a new thread with this history",
+                  icon: "arrow.triangle.branch",
+                  disabled: !forkAvailable,
+                  onPress: () => runHeaderAction(action),
+                }
+              : {
+                  id: "squireId" in action ? `${action.kind}:${action.squireId}` : action.kind,
+                  title: action.label,
+                  onPress: () => runHeaderAction(action),
+                },
+          ),
         }
       : null;
 
@@ -1227,21 +1178,15 @@ function ThreadRouteContent(
                 // Lecturn: a home thread is titled by its Squire, as the Squire screen is.
                 title={homeSquire?.name ?? selectedThread.title}
                 controls={controls}
-                squireTrackingMenu={Platform.OS === "android" ? squireTrackingHeaderMenu : null}
+                threadActionsMenu={threadActionsMenu}
                 subtitle={headerSubtitle}
-                headerColor={headerColor}
-                usesNativeHeaderGlass={usesNativeHeaderGlass}
                 gitControls={threadGitControlProps}
                 hasThreadCwd={selectedThreadCwd !== null}
-                hasWorkspaceRoot={Boolean(selectedThreadProject?.workspaceRoot)}
                 fileInspectorSupported={fileInspector.supported}
                 inspectorMode={inspectorMode}
                 onToggleInspector={handleToggleInspector}
-                onOpenGitInspector={handleOpenGitInspector}
                 onOpenFilesInspector={handleOpenFilesInspector}
                 onReturnToThread={props.onReturnToThread}
-                threadActionsHeaderItem={threadActionsHeaderItem}
-                forkHeaderAction={forkHeaderAction}
               />
             )
           }

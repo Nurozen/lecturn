@@ -2,7 +2,7 @@ import { useNavigation } from "@react-navigation/native";
 
 import { AppBar } from "../../components/ui/AppBar";
 import { openSettings } from "../settings/settings-navigation";
-import { WorkspaceBrandTitle } from "../workspace/WorkspaceBrandTitle";
+import { WorkspaceBrandTitle } from "../layout/workspace/WorkspaceBrandTitle";
 
 /**
  * Keeps the environment switcher reachable while the Apps tab is selected. It draws the same

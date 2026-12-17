@@ -42,7 +42,10 @@ import {
   squireScreenState,
   type SquireScreenState,
 } from "./squireApproval.logic";
-import { useOpenThreadOverPage, useReplaceWithThread } from "../workspace/useOpenThreadOverPage";
+import {
+  useOpenThreadOverPage,
+  useReplaceWithThread,
+} from "../layout/workspace/useOpenThreadOverPage";
 
 export type SquireRouteParams = {
   environmentId: string;
@@ -155,14 +158,8 @@ function SquireDetails(props: {
 }) {
   const { environmentId, entry, isLead, team } = props;
   const { squire } = entry;
-  const navigation = useNavigation();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const scrollViewport = useSquireScrollViewport(scrollRef);
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- sets the squire name as the navigator header title
-  useLayoutEffect(() => {
-    navigation.setOptions({ title: squire.name });
-  }, [navigation, squire.name]);
-
   return (
     <SquireViewportContext.Provider value={scrollViewport.viewport}>
       <ScrollView

@@ -33,13 +33,13 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { ActivityIndicator, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/time";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useProject } from "../../state/entities";
 import { externalSessionsEnvironment } from "../../state/externalSessions";
 import { environmentProjects } from "../../state/projects";
@@ -189,6 +189,25 @@ function ListState(props: {
         <Text className="text-center text-sm text-foreground-muted">{props.message}</Text>
       </View>
       <Notes notes={props.notes} />
+    </View>
+  );
+}
+
+/** The import pages' one bar; while importing, Back waits for the remove guard. */
+function ImportPage(props: {
+  readonly title: string;
+  readonly importing?: boolean;
+  readonly children: ReactNode;
+}) {
+  const navigation = useNavigation();
+  return (
+    <View className="flex-1 bg-sheet" collapsable={false}>
+      <AppBar
+        title={props.title}
+        onBack={() => navigation.goBack()}
+        guardBack={props.importing === true}
+      />
+      {props.children}
     </View>
   );
 }
@@ -382,45 +401,49 @@ export function AddProjectImportFoldersScreen(props: {
 
   if (rows.length === 0) {
     return (
-      <ListState
-        loading={availability.available && merged === null}
-        message={
-          !availability.available
-            ? THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason]
-            : merged === null
-              ? "Loading sessions…"
-              : "No sessions found."
-        }
-        notes={notes}
-      />
+      <ImportPage title="Choose folder">
+        <ListState
+          loading={availability.available && merged === null}
+          message={
+            !availability.available
+              ? THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason]
+              : merged === null
+                ? "Loading sessions…"
+                : "No sessions found."
+          }
+          notes={notes}
+        />
+      </ImportPage>
     );
   }
 
   return (
-    <LegendList
-      renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
-      alwaysBounceVertical={false}
-      automaticallyAdjustsScrollIndicatorInsets
-      className="flex-1 bg-sheet"
-      contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{
-        paddingBottom: Math.max(insets.bottom, 16) + 16,
-        paddingHorizontal: 16,
-        paddingTop: 12,
-      }}
-      data={rows}
-      keyExtractor={(row: FolderRowModel) => row.key}
-      ListHeaderComponent={
-        error ? (
-          <View className="mb-3">
-            <ErrorBanner message={error} />
-          </View>
-        ) : null
-      }
-      ListFooterComponent={<Notes notes={notes} />}
-      renderItem={renderRow}
-      showsVerticalScrollIndicator={false}
-    />
+    <ImportPage title="Choose folder">
+      <LegendList
+        renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
+        alwaysBounceVertical={false}
+        automaticallyAdjustsScrollIndicatorInsets
+        className="flex-1 bg-sheet"
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{
+          paddingBottom: Math.max(insets.bottom, 16) + 16,
+          paddingHorizontal: 16,
+          paddingTop: 12,
+        }}
+        data={rows}
+        keyExtractor={(row: FolderRowModel) => row.key}
+        ListHeaderComponent={
+          error ? (
+            <View className="mb-3">
+              <ErrorBanner message={error} />
+            </View>
+          ) : null
+        }
+        ListFooterComponent={<Notes notes={notes} />}
+        renderItem={renderRow}
+        showsVerticalScrollIndicator={false}
+      />
+    </ImportPage>
   );
 }
 
@@ -684,16 +707,9 @@ export function AddProjectImportSessionsScreen(props: {
     [importing, rows.length, selectedKeys, toggle],
   );
 
-  const screenOptions = (
-    <NativeStackScreenOptions
-      options={{ gestureEnabled: !importing, headerBackVisible: !importing }}
-    />
-  );
-
   if (rows.length === 0) {
     return (
-      <>
-        {screenOptions}
+      <ImportPage title="Import sessions" importing={importing}>
         <ListState
           loading={availability.available && merged === null}
           message={
@@ -705,13 +721,12 @@ export function AddProjectImportSessionsScreen(props: {
           }
           notes={notes}
         />
-      </>
+      </ImportPage>
     );
   }
 
   return (
-    <View className="flex-1 bg-sheet" collapsable={false}>
-      {screenOptions}
+    <ImportPage title="Import sessions" importing={importing}>
       <LegendList
         renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
         alwaysBounceVertical={false}
@@ -751,6 +766,6 @@ export function AddProjectImportSessionsScreen(props: {
           onPress={() => void runImport()}
         />
       </View>
-    </View>
+    </ImportPage>
   );
 }

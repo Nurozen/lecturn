@@ -9,9 +9,8 @@ import { Platform, ScrollView, useWindowDimensions, View } from "react-native";
 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { AppBar } from "../../../components/ui/AppBar";
+import { SheetHeader } from "../../../components/ui/SheetHeader";
 import { ScreenContent } from "../../../components/ui/ScreenContent";
-import { NativeStackScreenOptions } from "../../../native/StackHeader";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-git-actions";
@@ -121,28 +120,9 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   return (
     <View
       collapsable={false}
-      className="bg-sheet ios:flex-1"
+      className="bg-sheet ios:flex-1 android:flex-col-reverse"
       style={Platform.OS === "android" ? { maxHeight: windowHeight * 0.92 } : undefined}
     >
-      {params.repoKey && Platform.OS !== "android" ? (
-        <Text className="px-5 pt-3 text-sm font-lecturn-bold">
-          {selectedThreadGitRepository?.repoName ?? "Repository unavailable"}
-        </Text>
-      ) : null}
-      {Platform.OS === "android" ? (
-        <NativeStackScreenOptions
-          options={{
-            sheetCornerRadius: 28,
-            sheetAllowedDetents: "fitToContents",
-          }}
-        />
-      ) : null}
-      {Platform.OS === "android" ? (
-        <AppBar sheet title="Confirm action" onBack={() => navigation.goBack()} hideBottomBorder />
-      ) : (
-        <View className="min-h-4 pt-2" />
-      )}
-
       <ScreenContent fitToContents>
         <ScrollView
           nestedScrollEnabled
@@ -161,7 +141,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
                 Confirm
               </Text>
             ) : null}
-            {params.repoKey && Platform.OS === "android" ? (
+            {params.repoKey ? (
               <Text className="text-foreground-secondary text-sm font-lecturn-medium">
                 {selectedThreadGitRepository?.repoName ?? "Repository unavailable"}
               </Text>
@@ -198,6 +178,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
           </View>
         </ScrollView>
       </ScreenContent>
+      <SheetHeader title="Confirm action" onClose={() => navigation.goBack()} />
     </View>
   );
 }

@@ -8,6 +8,8 @@ import {
   ORCHESTRATION_V2_WS_METHODS as O,
   ProjectId,
   ThreadId,
+  EnvironmentHttpApi,
+  SPEECH_STREAM_PATH,
   ThreadNoteId,
   WS_METHODS as W,
   type AppBinding,
@@ -872,6 +874,26 @@ describe("app HTTP authorization", () => {
         false,
       );
       expect(yield* httpAllowed(appSession, "/api/orchestration/shell")).toBe(false);
+    }),
+  );
+
+  // Embed tokens hold orchestration:operate, so this path allowlist alone keeps dictation away.
+  it.effect("refuses every voice route and the media ticket to app and embed sessions", () =>
+    Effect.gen(function* () {
+      const voicePaths = [
+        ...Object.values(EnvironmentHttpApi.groups.voice.endpoints).map(
+          (endpoint) => endpoint.path,
+        ),
+        SPEECH_STREAM_PATH,
+        "/api/auth/websocket-ticket/media",
+      ];
+      expect(voicePaths).toHaveLength(13);
+      for (const path of voicePaths) {
+        for (const subject of [appSession, embedSession]) {
+          expect(yield* httpAllowed(subject, path), path).toBe(false);
+          expect(yield* httpAllowed(subject, `${path}?ticket=t`), path).toBe(false);
+        }
+      }
     }),
   );
 });

@@ -20,6 +20,8 @@ export type VoiceInputTarget = {
   readonly readDraft: () => VoiceDraftSnapshot | null;
   readonly commitDraft: VoiceInputControllerDependencies["commitDraft"];
   readonly subscribe: () => () => void;
+  /** Lecturn: transcribe on this device even when Voice settings chose an environment. */
+  readonly onDeviceOnly?: boolean;
 };
 
 export type VoiceInputSnapshot = {
@@ -113,6 +115,11 @@ export class VoiceInputSession {
 
   get label(): string | null {
     return this.target?.label ?? null;
+  }
+
+  /** Lecturn: whether the current recording must stay on this device. */
+  get onDeviceOnly(): boolean {
+    return this.target?.onDeviceOnly === true;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {

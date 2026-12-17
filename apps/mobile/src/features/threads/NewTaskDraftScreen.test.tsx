@@ -232,7 +232,7 @@ vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: fal
 vi.mock("../../state/use-composer-attachment-actions", () => ({
   useComposerAttachmentActions: () => ({}),
 }));
-vi.mock("../workspace/useAndroidWorkspaceNavigation", () => ({
+vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useDraftBackNavigation: () => vi.fn(),
 }));
 vi.mock("../connection/connectionTone", () => ({ connectionTone: () => null }));
@@ -244,7 +244,6 @@ vi.mock("./ThreadScreenHost", () => ({
   ThreadScreenFallback: native.noop,
 }));
 vi.mock("./draft-thread-shell", () => ({ draftThreadShell: () => ({}) }));
-vi.mock("./thread-header-appearance", () => ({ threadHeaderAppearance: () => ({}) }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: native.noop }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: native.noop }));
 vi.mock("../contextual/ContextualDraftControl", () => ({ ContextualDraftControl: native.noop }));

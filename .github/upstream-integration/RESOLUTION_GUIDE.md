@@ -1856,13 +1856,13 @@ commits after the `.repos` checkpoint.
   child of the card's inner view; the Android card is opaque); the Apps tab uses `AppBar` +
   `WorkspaceBrandTitle` in `WorkspaceAppBarScope` (`WorkspaceRootScreen.android`,
   `AndroidWorkspaceSidebar.android`, `AppsToolbar.android`; empty detail "Select an app");
-  `ImportSessionPickerScreen` uses `<AppBar embedded>` instead of `AndroidScreenHeader`;
   `NewTaskDraftScreen` and thread headers take the sidebar toggle from `PaneContext` (no
   `sidebar` prop); Keyboard settings uses `SettingsScreen`. Theme: upstream's selected-row
   visibility rule is kept; the Android dark grouped-card lift skips the default palette.
-  Squire, SquireRoom, Decisions, Contextual, PR watch and App threads keep the native header on
-  iOS; on Android (`NATIVE_HEADER_PAGE` in `Stack.tsx`) `NativeHeaderPage` draws `<AppBar
-  embedded>` with the sidebar toggle above every branch, loading and guards included.
+  Squire, SquireRoom, Decisions, Contextual, PR watch and App threads use
+  `pageRoute({ header: "solid" })`; `NativeHeaderPage` is a thin wrapper that draws their one
+  `AppBar` on both platforms (iOS writes the route's bar, Android draws it in-tree with the
+  sidebar toggle) above every branch, loading and guards included (D37, rewritten by D51).
   `WorkspaceEmptyDetail` keeps upstream's card on ScreenContent's default (sheet) surface, not
   `surface="screen"` (the darkest tone, a slab beside the tablet sidebar; cf. #203).
 - **Versions (D32).** Upstream's "prepare v0.1.7" is not taken; the 0.0.x track stays.
@@ -1947,6 +1947,75 @@ commits after 34701646.
   `SidebarDragBoundary` in `sidebar/SidebarDragScope.tsx` when they apply.
 - **Local SwiftLint.** Without Xcode, `vp run lint:mobile` needs
   `TOOLCHAIN_DIR=/Library/Developer/CommandLineTools`; `vp` strips `DYLD_FRAMEWORK_PATH`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream fb9f1c6f).** 14 first-parent
+commits after 4a94658a: the mobile shell refactor and environment dictation.
+
+- **Mobile shell contract (D51).** Every route takes an upstream preset (`pageRoute`,
+  `sheetRoute`, `modalRoute`, `immersiveRoute`) in `Stack.tsx`; no raw header options or fork
+  header constants. A screen draws one `AppBar` (or `SheetHeader` in a sheet); `embedded` is for
+  the workspace shell only. The Android navigator hides every native header. Workspace code
+  lives in `features/layout/workspace` (fork tabs, `WORKSPACE_TABS` order, `WorkspaceExtraTab`,
+  Apps and Usage tabs). Lecturn Apps keeps `AppsToolbar.android` as a typed `AppBar`; Usage puts
+  its environment filter in an `AppBar` menu; Pulls keeps the transparent scroll surface for
+  `ArcaneBackdrop`. Home's account grouping lives in `buildHomeListFilterMenuItems`
+  (`accountSections`/`accountAttention`), shared by Home and the thread sidebar. Fork sheets keep
+  the iOS corner radius 30 inside `sheetRoute`, except those main left at the system radius
+  (`iosSystemCorners`: thread settings pickers, PR files, Add Environment). Fork pages open threads through
+  `useOpenThreadOverPage` -> `useOpenWorkspaceDetail`. The tablet stack keeps #200's fixed
+  `workspace` screen key (`createWorkspaceStackNavigator.android`).
+- **Thread bar (D51).** One typed `AppBar` on both platforms: a Files action ("Open files"/
+  "Close files"), menus "Git controls" (with "Merge back to source", gated by `merge-back`),
+  "Terminal", and "Thread actions" (Squire details, Decisions, Fork thread, Track/Stop
+  tracking) built in `ThreadRouteScreen` from `threadRouteHeaderActions`. `ThreadHeader` gates
+  git, files and terminal with `controls`. No native header items or Android-only fork button
+  or tracking menu remain.
+- **FlatList scroll views (D62).** React Native's `FlatList` calls `renderScrollComponent` as a
+  function inside a class render, so the compiled `NativeScrollView` throws "Invalid hook call"
+  there. Upstream `162f81fd05` passed it on Android too (Review's Changed files, PR Reviewers); those
+  use `renderNativeScrollView`, pinned by `NativeScrollViewMarker.test.tsx`. `LegendList` takes
+  the component. Upstream drops `FlatList` later (#34513): take that and delete the helper.
+- **iPadOS 18-25 sidebar search (D55).** Upstream's native stacked search bar
+  (`WorkspaceListHeader`) replaces the fork's GlassCard field: a `UISearchBar` cannot take the
+  glass card. Restore a glass look only if the captures show it breaks the Lecturn look.
+- **Dictation (D52, D56).** Off until the user grants audio to one environment (web/desktop);
+  mobile stays on-device by default; transcript cleanup is a separate grant, off by default.
+  Model and detector downloads use upstream's hosts verbatim and start only from a button.
+  iOS native files live in `apps/mobile/modules/lecturn-voice-transcription/ios` (pod
+  `LecturnVoiceTranscription`, class `LecturnVoiceTranscriptionModule`, JS name
+  `LecturnVoiceTranscription`); never re-add `t3-voice-transcription`. Web: dictation is the
+  `dictation` ChatViewControl (denied on Squire home) and embeds get no destination.
+  Server: `/api/voice/*`, `/ws/voice` and the media WebSocket ticket are refused to app and embed
+  sessions only by the `appHttpAuthorization` path allowlist (embed tokens hold
+  `orchestration:operate`); keep them out of `ROUTES_BY_SUBJECT` (pinned by
+  `appAuthorization.test.ts`). Fork text generation providers (Copilot, Scripted) implement or
+  refuse every new `ProviderTextGeneration` op; Copilot appends a JSON-key line where upstream
+  relies on a schema flag.
+- **Grant owner (D57).** Web and mobile store the owning Connect account with the audio grant
+  and drop it when the environment's owner differs or cannot be determined (a direct
+  environment has none); mobile then records on-device. Mobile re-checks at dispatch, after
+  native decoding (`activeVoiceGrantAtom` in `voiceDestination.ts`). Web re-checks the owner on
+  every send too: `bindAudioGrant` takes an owner lookup read from the atom registry at call
+  time, used by streaming, upload and cleanup (upstream checks only the stored grant).
+- **Squire home dictation (D58).** Mobile keeps main's on-device mic there; the
+  `environment-dictation` route control (denied in `SQUIRE_THREAD_CONTROLS`) is what lets a
+  composer use the chosen environment; `dictationStaysOnDevice` also keeps a home thread on the
+  device until its environment's config is known.
+- **Secret references (D53).** A secret request answered with a provider reference uses the
+  same `secrets.answerRequest` RPC and D33 gates (operate scope, absent from `APP_RPC_RULES`,
+  no Squire tool); removing a provider unsets only the fields its dialog lists.
+  `secretProviderUses` covers every group in `SECRET_PROVIDER_USE_GROUPS`, Simlock hosts included
+  (upstream omits them); its test derives the groups that hold references from `ServerSettings`.
+- **Native speech workers.** `speech/native.ts` spawns both workers with the server's
+  environment minus `LECTURN_*`, provider prefixes and credential-named variables (upstream
+  passes all of `process.env`); loader, GPU, temp, `TRANSCRIBE_*` and packaging variables pass.
+- **Locked versions (D54).** Packages the range adds resolve to upstream's locked versions
+  (koffi 3.3.6), taken verbatim from upstream's lock, with no override.
+- **Citation editor.** `AssistantCitationCommentEditor` takes upstream's `AssistantCitation`
+  and `RefObject`; fork note editors (`NotesPanel`, `ThreadNoteSelectionEditor`) pass real
+  citations.
+- **Swept test literals.** An upstream test with a multi-word "T3 Code" literal can be swept to
+  "Lecturn" in the expectation but "Lecturn Code" in the input; check new tests after the sweep.
 
 ## Recurring mechanical conflicts
 

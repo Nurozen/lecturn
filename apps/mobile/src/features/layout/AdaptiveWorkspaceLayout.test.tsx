@@ -11,7 +11,7 @@ import * as AdaptiveWorkspaceContextModule from "./adaptive-workspace-context";
 import type * as AdaptiveWorkspaceLayoutModule from "./AdaptiveWorkspaceLayout";
 import type { InspectorContent } from "./inspector-panes";
 import * as DeferredNavigation from "./deferred-navigation";
-import * as FloatingWorkspaceTabsModule from "../workspace/floating-workspace-tabs";
+import * as FloatingWorkspaceTabsModule from "./workspace/floating-workspace-tabs";
 import * as WorkspacePresentationContext from "./workspace-presentation-context";
 import * as WorkspaceOverlayRoutes from "./workspace-overlay-routes";
 
@@ -86,15 +86,15 @@ const stubModules: Record<string, unknown> = {
   "../../state/use-selected-thread-worktree": { useThreadCwd: () => null },
   "../../state/use-thread-pr": { withKnownPullRequestSummary: <T,>(params: T) => params },
   "../../components/ui/useAndroidControlSizing": { useAndroidControlSizing: () => controlSizing },
-  "../workspace/navigation-tabs": { useEnabledNavigationTabs: () => enabledTabs },
-  "../workspace/floating-workspace-tabs": FloatingWorkspaceTabsModule,
+  "./workspace/navigation-tabs": { useEnabledNavigationTabs: () => enabledTabs },
+  "./workspace/floating-workspace-tabs": FloatingWorkspaceTabsModule,
   "../settings/SettingsWorkspaceLayout": { SettingsWorkspaceLayout: Passthrough },
   "../../lib/uuid": { uuidv4: () => "uuid" },
   "../../state/atom-registry": { appAtomRegistry: { get: () => [] } },
   "../../state/entities": { useProjects: () => noProjects },
   "../../state/threads": { environmentThreadShells: { navigationThreadShellsAtom: {} } },
   "../threads/new-task-project-selection": { newTaskDestination: () => ({ route: "Home" }) },
-  "../workspace/WorkspaceTabsContext": { useWorkspaceTabs: () => null },
+  "./workspace/WorkspaceTabsContext": { useWorkspaceTabs: () => null },
   "@lecturn/contracts": {
     EnvironmentId: { make: (value: string) => value },
     ThreadId: { make: (value: string) => value },
@@ -151,16 +151,16 @@ const stubModules: Record<string, unknown> = {
     useHardwareKeyboardCommand: () => undefined,
   },
   "../home/AndroidHomeFab": { AndroidHomeFabLayout: Passthrough },
-  "../workspace/AndroidWorkspaceSidebar": { AndroidWorkspaceSidebar: Passthrough },
-  "../workspace/AndroidWorkspaceNavigation": {
+  "./workspace/AndroidWorkspaceSidebar": { AndroidWorkspaceSidebar: Passthrough },
+  "./workspace/AndroidWorkspaceNavigation": {
     AndroidWorkspaceNavigation: () => null,
     FloatingWorkspaceTabs: () => null,
     ANDROID_WORKSPACE_RAIL_WIDTH: 72,
   },
-  "../workspace/workspace-detail-selection": {
+  "./workspace/workspace-detail-selection": {
     selectWorkspaceDetail: (detail: unknown) => ({ type: "SELECT_WORKSPACE_DETAIL", detail }),
   },
-  "../workspace/useSelectWorkspaceDetail": { startOpeningDetail: () => undefined },
+  "./workspace/useSelectWorkspaceDetail": { startOpeningDetail: () => undefined },
   "../home/home-list-options": { HomeListOptionsProvider: Passthrough },
   "../home/usePendingTaskListActions": {
     usePendingTaskListActions: () => ({ openPendingTask: openPendingTaskStub }),
@@ -176,7 +176,7 @@ const stubModules: Record<string, unknown> = {
   "./workspace-pane-animation": { WORKSPACE_PANE_TIMING: { duration: 0 } },
   "./workspace-inspector-pane": { WorkspaceInspectorPane: InspectorPaneStub },
   "./workspace-inspector-sheet": { WorkspaceInspectorSheet: () => null },
-  "../workspace/WorkspaceThreadSidebar": { WorkspaceThreadSidebar: () => null },
+  "./workspace/WorkspaceThreadSidebar": { WorkspaceThreadSidebar: () => null },
   "../keyboard/useSoftKeyboardShowing": { useSoftKeyboardShowing: () => false },
   "../../components/ui/useToolbarLayout": {
     useToolbarLayout: () => ({ height: 64, paddingTop: 0, paddingBottom: 0 }),
@@ -206,14 +206,14 @@ const stubModules: Record<string, unknown> = {
     SafeAreaInsetsContext: React.createContext(noInsets),
     useSafeAreaInsets: () => noInsets,
   },
-  "../workspace/AndroidWorkspaceTabsProvider": { useAndroidWorkspaceRoot: () => null },
+  "./workspace/AndroidWorkspaceTabsProvider": { useAndroidWorkspaceRoot: () => null },
   "../settings/settings-navigation": { openSettings: vi.fn() },
   "../../lib/root-stack-reset": RootStackReset,
-  "../workspace/workspace-selection-store": {
+  "./workspace/workspace-selection-store": {
     currentWorkspaceSelections: () => ({}),
     workspaceSelectionCheck: { thread: () => false, pullRequest: () => false },
   },
-  "../workspace/workspace-tab-navigation": {
+  "./workspace/workspace-tab-navigation": {
     workspaceTabNavigationState,
     workspaceTabColumns: () => false,
   },
