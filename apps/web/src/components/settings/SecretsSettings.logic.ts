@@ -3,6 +3,7 @@ import {
   isSecretReference,
   secretReferencesInSettings,
   type ServerSettings,
+  SimlockDeviceHostConfig,
   UsageLimitSourceConfig,
 } from "@lecturn/contracts";
 import { getProviderClient } from "@lecturn/client-runtime/provider-clients";
@@ -10,10 +11,16 @@ import { sourceControlClients } from "@lecturn/client-runtime/source-control-cli
 
 import { deriveProviderSettingsFields, type SettingsFormDefinition } from "./ProviderSettingsForm";
 
-type SecretUseSettings = Pick<
-  ServerSettings,
-  "providerInstances" | "sourceControlHosts" | "usageLimitSources" | "easDeviceHosts"
->;
+/** Lecturn: every settings group whose secret references the server unsets with their provider. */
+export const SECRET_PROVIDER_USE_GROUPS = [
+  "providerInstances",
+  "sourceControlHosts",
+  "usageLimitSources",
+  "easDeviceHosts",
+  "simlockDeviceHosts",
+] as const;
+
+type SecretUseSettings = Pick<ServerSettings, (typeof SECRET_PROVIDER_USE_GROUPS)[number]>;
 
 interface SecretProviderUse {
   readonly id: string;
@@ -85,6 +92,9 @@ export function secretProviderUses(
     ),
     ...settings.easDeviceHosts.flatMap((host) =>
       uses({ settingsSchema: EasDeviceHostConfig }, `eas:${host.id}`, host.label, host),
+    ),
+    ...settings.simlockDeviceHosts.flatMap((host) =>
+      uses({ settingsSchema: SimlockDeviceHostConfig }, `simlock:${host.id}`, host.label, host),
     ),
   ];
 }

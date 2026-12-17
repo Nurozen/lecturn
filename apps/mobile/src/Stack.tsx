@@ -164,6 +164,7 @@ const THREAD_SETTINGS_ROUTE = sheetRoute({
   header: "none",
   android: "card",
   spansRail: true,
+  iosSystemCorners: true,
 });
 
 // Search sheets push on Android like the branch picker; a formSheet there leaves the list's
@@ -557,7 +558,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     PullRequestFiles: createNativeStackScreen({
       screen: PullRequestFilesSheet,
-      options: sheetRoute({ detent: 0.6 }),
+      options: sheetRoute({ detent: 0.6, iosSystemCorners: true }),
     }),
     PullRequestReviewers: createNativeStackScreen({
       screen: PullRequestReviewersScreen,
@@ -801,7 +802,12 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ConnectionsNew: createNativeStackScreen({
       screen: ConnectionsNewRouteScreen,
       linking: "connections/new",
-      options: sheetRoute({ title: "Add Environment", detent: 0.55, maxDetent: 0.7 }),
+      options: sheetRoute({
+        title: "Add Environment",
+        detent: 0.55,
+        maxDetent: 0.7,
+        iosSystemCorners: true,
+      }),
     }),
     NotFound: createNativeStackScreen({
       screen: NotFoundScreen,

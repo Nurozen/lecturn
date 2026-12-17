@@ -84,6 +84,8 @@ export interface SheetRouteOptions {
   readonly android?: "sheet" | "card" | "fullScreen";
   /** The sheet spans the Duo's rail, and its content insets itself. */
   readonly spansRail?: boolean;
+  /** iOS keeps the system corner radius instead of Lecturn's glass 30. */
+  readonly iosSystemCorners?: boolean;
   readonly itemStyle?: "editor" | "standard";
   readonly duoMinimize?: "never" | "onScrollUp";
 }
@@ -120,7 +122,7 @@ export function sheetRoute(options: SheetRouteOptions): AppScreenOptions {
     sheetAllowedDetents:
       Platform.OS === "android" && options.androidFit ? "fitToContents" : sheetDetents(options),
     // Lecturn's glass sheets round to 30 on iOS.
-    sheetCornerRadius: Platform.OS === "android" ? 28 : 30,
+    sheetCornerRadius: Platform.OS === "android" ? 28 : options.iosSystemCorners ? undefined : 30,
     ...(options.spansRail ? { nativeContentInsetHorizontally: false } : undefined),
   } as AppScreenOptions;
 }

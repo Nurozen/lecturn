@@ -80,6 +80,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import {
   allowsThreadRouteControl,
+  dictationStaysOnDevice,
   type ThreadRouteControl,
   type ThreadRouteControls,
 } from "./threadRouteControls";
@@ -609,7 +610,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     selection: composerMenu.selection,
     onChangeDraftMessage: (text) => setComposerDraftText(composerDraftKey, text),
     onChangeSelection: composerMenu.onSelectionChange,
-    onDeviceOnly: !allows("environment-dictation"),
+    onDeviceOnly: dictationStaysOnDevice({
+      controls: props.controls,
+      squire: props.selectedThread.squire,
+      configKnown: props.serverConfig !== null,
+    }),
   });
   const isSubmissionLocked =
     props.interactionLocked === true || queuedEdit?.saving === true || voiceInput.blocksSubmission;

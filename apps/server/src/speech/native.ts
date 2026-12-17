@@ -242,6 +242,26 @@ export async function runNativeSpeechWorker(mode: "discover" | "model", moduleUr
   await run(import.meta.url, moduleUrl);
 }
 
+// Lecturn: the workers keep the host environment (loader, GPU driver, temp, TRANSCRIBE_* and
+// packaging variables) minus Lecturn's own settings and credential-named variables.
+const CREDENTIAL_ENV_KEY =
+  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)S?(?:_|$)/;
+const PRIVATE_ENV_PREFIXES = ["LECTURN_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_"];
+
+function speechWorkerEnv(
+  env: NodeJS.ProcessEnv,
+  extra: Readonly<Record<string, string>> = {},
+): NodeJS.ProcessEnv {
+  const kept = Object.entries(env).filter(([key]) => {
+    const name = key.toUpperCase();
+    return (
+      !CREDENTIAL_ENV_KEY.test(name) &&
+      !PRIVATE_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))
+    );
+  });
+  return { ...Object.fromEntries(kept), ELECTRON_RUN_AS_NODE: "1", ...extra };
+}
+
 function speechWorkerArgs(mode: "discover" | "model", moduleUrl?: string) {
   if (NodeSea.isSea()) return ["__speech-worker", mode, ...(moduleUrl ? [moduleUrl] : [])];
   // Normal Node and Electron hosts can evaluate the same entry without a sibling artifact.
@@ -258,7 +278,7 @@ function speechWorkerArgs(mode: "discover" | "model", moduleUrl?: string) {
 export async function listNativeSpeechGpuDevices(moduleUrl?: string) {
   const child = NodeChildProcess.spawn(process.execPath, speechWorkerArgs("discover", moduleUrl), {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    env: speechWorkerEnv(process.env),
   });
   return await new Promise<{ id: string; name: string }[]>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -320,12 +340,11 @@ async function loadNativeSpeechModelOnce(
   const child = NodeChildProcess.spawn(process.execPath, speechWorkerArgs("model"), {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
     serialization: "advanced",
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: "1",
+    env: speechWorkerEnv(
+      process.env,
       // Backend registration can initialize drivers even when model placement is CPU.
-      ...(acceleration === "cpu" ? { TRANSCRIBE_BACKENDS: "cpu" } : {}),
-    },
+      acceleration === "cpu" ? { TRANSCRIBE_BACKENDS: "cpu" } : {},
+    ),
   });
   let stopped = false;
   let pending: ReturnType<typeof Promise.withResolvers<Reply>> | undefined;

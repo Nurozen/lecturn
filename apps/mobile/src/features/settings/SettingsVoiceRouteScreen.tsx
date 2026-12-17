@@ -23,9 +23,9 @@ import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import * as Dialog from "../../components/ui/Dialog";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import {
+  activeVoiceGrantAtom,
   chooseVoiceDestination,
   voiceConnectionAtom,
-  voiceGrantAtom,
   voiceSpeechStatusAtom,
   hasEnvironmentVoiceCapture,
 } from "../voice-input/voiceDestination";
@@ -167,7 +167,8 @@ function EnvironmentChoice({
 
 export function SettingsVoiceRouteScreen() {
   const transcriber = useAtomValue(localVoiceTranscriberAtom);
-  const grant = useAtomValue(voiceGrantAtom);
+  // Lecturn: show the grant in effect; one dropped for a changed Connect owner reads as This device.
+  const grant = useAtomValue(activeVoiceGrantAtom);
   const { environments, isReady } = useEnvironments();
   const grantEnvironment = grant
     ? environments.find(

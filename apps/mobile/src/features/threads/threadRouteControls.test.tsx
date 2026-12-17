@@ -14,6 +14,7 @@ import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-sup
 import * as WideMarkdownBlocks from "../../lib/wideMarkdownBlocks";
 import {
   allowsThreadRouteControl,
+  dictationStaysOnDevice,
   resolveThreadRouteControls,
   SQUIRE_THREAD_CONTROLS,
   threadRouteHeaderActions,
@@ -69,6 +70,21 @@ describe("thread route controls resolver", () => {
     expect(allowsThreadRouteControl(homeControls, "composer-text")).toBe(true);
     expect(allowsThreadRouteControl(homeControls, "environment-dictation")).toBe(false);
     expect(allowsThreadRouteControl(ordinaryControls, "environment-dictation")).toBe(true);
+    const onDevice = (squire: typeof home | undefined, configKnown: boolean) =>
+      dictationStaysOnDevice({
+        controls: resolveThreadRouteControls({ squire, squireSupported: configKnown }),
+        squire,
+        configKnown,
+      });
+    // Before its config loads, a home thread's environment may still turn out to run Squires.
+    expect(onDevice(home, false)).toBe(true);
+    expect(onDevice(home, true)).toBe(true);
+    expect(onDevice(undefined, false)).toBe(false);
+    expect(onDevice(undefined, true)).toBe(false);
+    // With the Squire switch off it lists as an ordinary thread.
+    expect(dictationStaysOnDevice({ controls: undefined, squire: home, configKnown: true })).toBe(
+      false,
+    );
   });
 
   it("denies every control outside the Squire set on a home thread", () => {

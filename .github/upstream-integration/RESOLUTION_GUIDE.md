@@ -1960,7 +1960,8 @@ commits after 4a94658a: the mobile shell refactor and environment dictation.
   its environment filter in an `AppBar` menu; Pulls keeps the transparent scroll surface for
   `ArcaneBackdrop`. Home's account grouping lives in `buildHomeListFilterMenuItems`
   (`accountSections`/`accountAttention`), shared by Home and the thread sidebar. Fork sheets keep
-  the iOS corner radius 30 inside `sheetRoute`. Fork pages open threads through
+  the iOS corner radius 30 inside `sheetRoute`, except those main left at the system radius
+  (`iosSystemCorners`: thread settings pickers, PR files, Add Environment). Fork pages open threads through
   `useOpenThreadOverPage` -> `useOpenWorkspaceDetail`. The tablet stack keeps #200's fixed
   `workspace` screen key (`createWorkspaceStackNavigator.android`).
 - **Thread bar (D51).** One typed `AppBar` on both platforms: a Files action ("Open files"/
@@ -1988,13 +1989,21 @@ commits after 4a94658a: the mobile shell refactor and environment dictation.
 - **Grant owner (D57).** Web and mobile store the owning Connect account with the audio grant
   and drop it when the environment's owner differs or cannot be determined (a direct
   environment has none); mobile then records on-device. Mobile re-checks at dispatch, after
-  native decoding (`activeVoiceGrantAtom` in `voiceDestination.ts`).
+  native decoding (`activeVoiceGrantAtom` in `voiceDestination.ts`). Web re-checks the owner on
+  every send too: `bindAudioGrant` takes an owner lookup read from the atom registry at call
+  time, used by streaming, upload and cleanup (upstream checks only the stored grant).
 - **Squire home dictation (D58).** Mobile keeps main's on-device mic there; the
   `environment-dictation` route control (denied in `SQUIRE_THREAD_CONTROLS`) is what lets a
-  composer use the chosen environment.
+  composer use the chosen environment; `dictationStaysOnDevice` also keeps a home thread on the
+  device until its environment's config is known.
 - **Secret references (D53).** A secret request answered with a provider reference uses the
   same `secrets.answerRequest` RPC and D33 gates (operate scope, absent from `APP_RPC_RULES`,
   no Squire tool); removing a provider unsets only the fields its dialog lists.
+  `secretProviderUses` covers every group in `SECRET_PROVIDER_USE_GROUPS`, Simlock hosts included
+  (upstream omits them); its test derives the groups that hold references from `ServerSettings`.
+- **Native speech workers.** `speech/native.ts` spawns both workers with the server's
+  environment minus `LECTURN_*`, provider prefixes and credential-named variables (upstream
+  passes all of `process.env`); loader, GPU, temp, `TRANSCRIBE_*` and packaging variables pass.
 - **Locked versions (D54).** Packages the range adds resolve to upstream's locked versions
   (koffi 3.3.6), taken verbatim from upstream's lock, with no override.
 - **Citation editor.** `AssistantCitationCommentEditor` takes upstream's `AssistantCitation`

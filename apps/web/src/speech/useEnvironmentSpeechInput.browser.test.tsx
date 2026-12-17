@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   transcripts: [] as Array<string | Error>,
   committed: vi.fn(),
   draft: "",
+  canSend: undefined as (() => boolean) | undefined,
 }));
 
 vi.mock("../cloud/connectAccounts", async () => {
@@ -140,9 +141,11 @@ vi.mock("@lecturn/client-runtime/voice-input", async (importOriginal) => ({
 vi.mock("./browserVoiceInput", () => ({
   createBrowserVoiceInputPlatform: (input: {
     prepared: PreparedConnection;
+    hasAudioConsent: () => boolean;
     getTranscriptionOptions?: () => SpeechTranscriptionOptions;
   }) => {
     const environmentId = input.prepared.environmentId;
+    mocks.canSend = input.hasAudioConsent;
     mocks.platforms.push(environmentId);
     return {
       recorder: {
@@ -322,7 +325,12 @@ it("keeps a grant only while the account that owned the environment still owns i
     </AppAtomRegistryProvider>,
   );
   expect(mocks.voice.transcriptionEnvironmentId).toBe("env-a");
+  await act(() => mocks.voice.start());
+  expect(mocks.canSend?.()).toBe(true);
+  // Streaming, upload, and cleanup all ask this before sending; React has not re-rendered yet.
   appAtomRegistry.set(owners, new Map([["env-a", "user_b"]]));
+  expect(mocks.canSend?.()).toBe(false);
+  mocks.microphoneRequests = [];
   await screen.rerender(
     <AppAtomRegistryProvider>
       <Probe />
@@ -420,7 +428,7 @@ it("revokes across windows even before the storage event and survives stale pref
     const storage = other.contentWindow!.localStorage;
     const key = "lecturn:voice-audio-grant:v1";
     const grant = JSON.parse(storage.getItem(key)!) as { id: string };
-    const canSend = bindAudioGrant(grant.id);
+    const canSend = bindAudioGrant(grant.id, () => null);
     expect(canSend()).toBe(true);
     storage.removeItem(key);
     expect(canSend()).toBe(false);

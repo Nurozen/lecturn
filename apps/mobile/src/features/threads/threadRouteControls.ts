@@ -94,6 +94,21 @@ export function resolveThreadRouteControls(input: {
     : undefined;
 }
 
+/**
+ * Whether the mic stays on the device: where environment dictation is denied, and on a home
+ * thread until its environment's config says whether Squires are on there.
+ */
+export function dictationStaysOnDevice(input: {
+  readonly controls: ThreadRouteControls | undefined;
+  readonly squire: EnvironmentThreadShell["squire"];
+  readonly configKnown: boolean;
+}): boolean {
+  return (
+    !allowsThreadRouteControl(input.controls, "environment-dictation") ||
+    (input.squire?.role === "home" && !input.configKnown)
+  );
+}
+
 export type ThreadRouteHeaderAction =
   | { readonly kind: "decisions"; readonly label: string }
   | { readonly kind: "fork"; readonly label: string }

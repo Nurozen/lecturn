@@ -1,4 +1,4 @@
-import { VoiceTranscriptionDestination } from "@lecturn/contracts";
+import { type EnvironmentId, VoiceTranscriptionDestination } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
 import { randomUUID } from "../lib/utils";
 import {
@@ -38,13 +38,21 @@ export function chooseAudioDestination(
 }
 
 // Bind this recording to this act of consent, even if the user later reselects the same destination.
-export function bindAudioGrant(id: string) {
+// Lecturn: each send also re-reads the environment's owner, so an account change refuses it at once.
+export function bindAudioGrant(
+  id: string,
+  ownerOf: (environmentId: EnvironmentId) => string | null,
+) {
   try {
     const raw = window.localStorage.getItem(AUDIO_KEY);
-    if (!raw || decodeAudioGrant(raw)?.id !== id) return () => false;
+    const grant = raw ? decodeAudioGrant(raw) : null;
+    if (!raw || grant?.id !== id) return () => false;
     return () => {
       try {
-        return window.localStorage.getItem(AUDIO_KEY) === raw;
+        return (
+          window.localStorage.getItem(AUDIO_KEY) === raw &&
+          ownerOf(grant.destination.environmentId) === (grant.accountId ?? null)
+        );
       } catch {
         return false;
       }

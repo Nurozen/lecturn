@@ -23,9 +23,9 @@ import type {
 } from "@lecturn/contracts";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { resolveSpeechVocabulary } from "@lecturn/shared/speech";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { accountByEnvironmentIdAtom } from "../cloud/connectAccounts";
@@ -133,6 +133,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const destination = useVoiceTranscriptionDestination();
   const prepared = destination.prepared;
   const grantId = destination.grantId;
+  const registry = useContext(RegistryContext);
   const originatingEnvironment = useEnvironment(input.environmentId);
   const originatingConnection = Option.getOrNull(usePreparedConnection(input.environmentId));
   const canCleanUp = useEnvironmentScope(input.environmentId, AuthOrchestrationOperateScope);
@@ -211,7 +212,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- owns the recording controller bound to the consented destination; it is disposed with the consent
   useEffect(() => {
     if (!prepared || !grantId || typeof navigator === "undefined") return;
-    const hasAudioConsent = bindAudioGrant(grantId);
+    const hasAudioConsent = bindAudioGrant(
+      grantId,
+      (environmentId) => registry.get(accountByEnvironmentIdAtom).get(environmentId) ?? null,
+    );
     let disposed = false;
     let controller: VoiceInputController;
     let recordingPreferences:
@@ -357,7 +361,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       controller.dispose();
       if (controllerRef.current === controller) controllerRef.current = null;
     };
-  }, [prepared, grantId]);
+  }, [prepared, grantId, registry]);
 
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- probes the chosen environment's speech status once its connection is available
   useEffect(() => {

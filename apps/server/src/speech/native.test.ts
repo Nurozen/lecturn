@@ -50,6 +50,64 @@ it("returns transcription from an isolated process and disposes it", async () =>
   }
 });
 
+it("keeps the server's secrets out of the native worker and passes what native code reads", async () => {
+  const parent = {
+    LECTURN_AUTH_TOKEN: "lecturn-secret",
+    ANTHROPIC_BASE_URL: "https://proxy.test",
+    OPENROUTER_API_KEY: "provider-key",
+    GH_TOKEN: "gh-token",
+    AWS_SECRET_ACCESS_KEY: "aws-secret",
+    TRANSCRIBE_NO_MMAP: "1",
+    GGML_METAL_NO_RESIDENCY: "1",
+    VK_ICD_FILENAMES: "/icd.json",
+    LD_LIBRARY_PATH: "/opt/lib",
+    XAUTHORITY: "/home/me/.Xauthority",
+  };
+  const previous = Object.fromEntries(Object.keys(parent).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, parent);
+  try {
+    const model = await loadNativeSpeechModel(
+      "unused.gguf",
+      new AbortController().signal,
+      fixture(
+        `async () => ({ text: JSON.stringify(Object.fromEntries(${JSON.stringify([
+          ...Object.keys(parent),
+          "PATH",
+          "ELECTRON_RUN_AS_NODE",
+        ])}.map((key) => [key, process.env[key] ?? null]))) })`,
+      ),
+    );
+    try {
+      const { text } = await model.transcribe(
+        new Float32Array([0]),
+        { timestamps: "none", language: "en" },
+        false,
+      );
+      expect(JSON.parse(text)).toEqual({
+        LECTURN_AUTH_TOKEN: null,
+        ANTHROPIC_BASE_URL: null,
+        OPENROUTER_API_KEY: null,
+        GH_TOKEN: null,
+        AWS_SECRET_ACCESS_KEY: null,
+        TRANSCRIBE_NO_MMAP: "1",
+        GGML_METAL_NO_RESIDENCY: "1",
+        VK_ICD_FILENAMES: "/icd.json",
+        LD_LIBRARY_PATH: "/opt/lib",
+        XAUTHORITY: "/home/me/.Xauthority",
+        PATH: process.env.PATH,
+        ELECTRON_RUN_AS_NODE: "1",
+      });
+    } finally {
+      await model.dispose();
+    }
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 it("probes generic vocabulary support and delivers ordered terms to offline inference", async () => {
   for (const supported of [false, true]) {
     const model = await loadNativeSpeechModel(
