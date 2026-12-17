@@ -76,7 +76,7 @@ export function SettingsAddAccountAuthContent({
         <>
           <SafeAreaView edges={["top"]}>
             <View className="border-b border-border px-5 py-3">
-              <AppText className="text-center text-sm text-muted-foreground">
+              <AppText className="text-center text-sm text-foreground-muted">
                 Can't find your verification email? Be sure to check your spam or junk folder for an
                 email from Lecturn.
               </AppText>

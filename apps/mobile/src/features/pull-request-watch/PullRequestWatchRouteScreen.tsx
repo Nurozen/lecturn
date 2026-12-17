@@ -419,7 +419,7 @@ function PullRequestWatchControls({
         </View>
       ) : null}
       {query.error || error ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           {error ?? query.error}
         </Text>
       ) : null}
@@ -582,7 +582,9 @@ function PullRequestWatchControls({
             </GlassCard>
           ) : null}
           {watch.error || watch.authorization?.message ? (
-            <Text className="text-destructive">{watch.error ?? watch.authorization?.message}</Text>
+            <Text className="text-danger-foreground">
+              {watch.error ?? watch.authorization?.message}
+            </Text>
           ) : null}
           {!canOperate ? (
             <Text className="text-foreground-muted">

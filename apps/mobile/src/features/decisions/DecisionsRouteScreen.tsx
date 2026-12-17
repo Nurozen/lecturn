@@ -168,12 +168,12 @@ function DecisionsScreen(params: DecisionsRouteParams) {
         >
           <Text className="text-2xl font-lecturn-bold text-foreground">Decisions</Text>
           {!supported ? (
-            <Text className="text-muted-foreground">
+            <Text className="text-foreground-muted">
               This environment does not support Decisions yet.
             </Text>
           ) : (
             <>
-              <Text className="text-muted-foreground">
+              <Text className="text-foreground-muted">
                 {status.data ? decisionStatusLabel(status.data.processing) : "Loading status"}.
                 Saved decisions remain available to read and share.
               </Text>
@@ -252,15 +252,15 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                 ) : null}
               </View>
               {list.error ? (
-                <Text accessibilityRole="alert" className="text-destructive">
+                <Text accessibilityRole="alert" className="text-danger-foreground">
                   {list.error}
                 </Text>
               ) : null}
               {list.isPending ? (
-                <Text className="text-muted-foreground">Loading decisions…</Text>
+                <Text className="text-foreground-muted">Loading decisions…</Text>
               ) : null}
               {!list.isPending && list.data?.decisions.length === 0 ? (
-                <Text className="text-muted-foreground">
+                <Text className="text-foreground-muted">
                   No matching decisions. Configure tracking and history scans in Lecturn on your
                   computer.
                 </Text>
@@ -270,7 +270,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                   <Text className="text-xl font-lecturn-bold text-foreground" selectable>
                     {note.title}
                   </Text>
-                  <Text className="text-muted-foreground">
+                  <Text className="text-foreground-muted">
                     {note.reviewState} · {note.lifecycle}
                     {note.userEdited ? " · edited" : ""}
                   </Text>
@@ -286,7 +286,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                     {note.body}
                   </Text>
                   {note.rationale ? (
-                    <Text className="text-muted-foreground" selectable>
+                    <Text className="text-foreground-muted" selectable>
                       {note.rationale}
                     </Text>
                   ) : null}
@@ -295,7 +295,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                       Comment: {note.comment}
                     </Text>
                   ) : null}
-                  <Text className="text-muted-foreground">
+                  <Text className="text-foreground-muted">
                     {note.threadTitle ?? "Deleted thread"} ·{" "}
                     {new Date(note.occurredAt).toLocaleString()}
                   </Text>
@@ -310,7 +310,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                       <Text className="text-foreground" selectable>
                         {evidence.quote}
                       </Text>
-                      <Text className="text-muted-foreground">
+                      <Text className="text-foreground-muted">
                         View source · {evidence.availability}
                       </Text>
                     </Pressable>
@@ -364,7 +364,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                     />
                   ) : null}
                   {note.relationships.length ? (
-                    <Text className="text-muted-foreground">
+                    <Text className="text-foreground-muted">
                       {note.relationships
                         .map((relation) => `Replacement ${relation.state}`)
                         .join(" · ")}
@@ -431,7 +431,7 @@ function DecisionSourceModal({
         ) : null}
         <ScrollView contentContainerStyle={{ gap: 12, paddingVertical: 16 }}>
           <Text className="text-xl font-lecturn-bold text-foreground">Decision source</Text>
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             {result?.outcome === "exact"
               ? "Exact passage"
               : result?.outcome === "message-only"
@@ -443,10 +443,10 @@ function DecisionSourceModal({
           <Text selectable className="text-foreground">
             {evidence.quote}
           </Text>
-          {source.error ? <Text className="text-destructive">{source.error}</Text> : null}
+          {source.error ? <Text className="text-danger-foreground">{source.error}</Text> : null}
           {result?.messages.map((message) => (
             <View key={message.id} className="gap-2 border-t border-border py-3">
-              <Text className="text-muted-foreground">{message.role}</Text>
+              <Text className="text-foreground-muted">{message.role}</Text>
               <Text selectable className="text-foreground">
                 {message.id === result.messageId &&
                 result.outcome === "exact" &&
