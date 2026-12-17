@@ -195,6 +195,17 @@ export function NativeStackScreenOptions(props: {
   const latestOptionFunctionsRef = useRef(new Map<string, (...args: unknown[]) => unknown>());
   const optionFunctionWrappersRef = useRef(new Map<string, (...args: unknown[]) => unknown>());
 
+  // A new writer (an inspector pane reused by another route) or any hide and show runs clearing
+  // cleanups such as a toolbar's, so the options must be written again unchanged.
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- forgets the applied signature when cleanups may have cleared the header
+  useLayoutEffect(
+    () => () => {
+      lastAppliedOptionsSignatureRef.current = undefined;
+    },
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new writer is what triggers the cleanup
+    [setOptions],
+  );
+
   // Stabilizing records each factory's latest closure, so it runs in the commit
   // phase: a render React discards must not leak its closures into the header.
   // It runs before the tab check so wrappers already installed in an inactive
