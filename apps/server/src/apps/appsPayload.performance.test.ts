@@ -329,7 +329,12 @@ const measureWorld = Effect.fn(function* (withFixtureApp: boolean) {
         yield* orchestrator.dispatch(workload(step));
         for (;;) {
           const item = yield* Queue.take(received);
-          if (item.kind === "snapshot" || item.kind === "synchronized") continue;
+          if (
+            item.kind === "snapshot" ||
+            item.kind === "synchronized" ||
+            item.kind === "snapshot-required"
+          )
+            continue;
           const id =
             item.kind === "thread.updated"
               ? item.thread.id

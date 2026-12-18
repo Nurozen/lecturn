@@ -106,6 +106,23 @@ describe("thread links", () => {
     ).toBe("[There](lecturn-thread://v2/there/t1) and [Here](lecturn-thread://v2/local/t1)");
   });
 
+  it("reads an angle-bracketed destination as the labeled link, not an autolink", () => {
+    const title = titlesIn({ local: { t1: "Here" }, there: { t1: "There" } });
+    expect(
+      relabelThreadLinks(
+        "[old](<lecturn-thread://v2/there/t1>) and [older](<lecturn-thread://v2/local/t1>)",
+        local,
+        title,
+      ),
+    ).toBe("[There](lecturn-thread://v2/there/t1) and [Here](lecturn-thread://v2/local/t1)");
+    expect(
+      relabelThreadLinks("[Kept label](<lecturn-thread://v2/local/t1>)", local, () => undefined),
+    ).toBe("Kept label");
+    expect(threadLinkRefs("[a](<lecturn-thread://v2/there/t2>)", local)).toEqual([
+      ref("there", "t2"),
+    ]);
+  });
+
   it("turns a v2 link it cannot resolve into plain text, never the raw link", () => {
     expect(
       relabelThreadLinks(

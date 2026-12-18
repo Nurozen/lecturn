@@ -120,7 +120,7 @@ const isEnvironmentCloudApiError = Schema.is(
 function decodedRelayClientError(message: string) {
   return (cause: ManagedRelay.ManagedRelayClientError) => {
     const traceId = "traceId" in cause ? cause.traceId : undefined;
-    const detail = relayClientErrorDetail(cause);
+    const detail = relayClientErrorDetail(cause) ?? cause.message;
     return new CloudEnvironmentLinkError({
       message: detail ? `${message}: ${detail}` : message,
       cause,
@@ -308,10 +308,10 @@ export const unlinkEnvironmentFromCloud: (input: {
         environmentId: input.target.environmentId,
       })
       .pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Could not revoke cloud environment link after local unlink.", {
-            cause,
-          }),
+        Effect.mapError(
+          decodedRelayClientError(
+            "Disconnected locally, but Lecturn Connect did not confirm it removed this environment",
+          ),
         ),
       );
   }

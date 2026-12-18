@@ -1,4 +1,9 @@
-import { isWebhookDedupeTemplate, scheduledTaskThreadMode } from "@lecturn/contracts";
+import {
+  isListedThreadLineage,
+  isWebhookDedupeTemplate,
+  scheduledTaskThreadMode,
+} from "@lecturn/contracts";
+import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell";
 import type {
   ModelSelection,
   ServerConfig,
@@ -8,6 +13,7 @@ import type {
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertSchedule,
   ScheduledTaskWebhookSignature,
+  ThreadId,
 } from "@lecturn/contracts";
 
 import { DEFAULT_SERVER_SETTINGS } from "@lecturn/contracts";
@@ -202,6 +208,7 @@ export type ScheduledTaskDraft = {
   readonly title: string;
   readonly prompt: string;
   readonly projectId: ProjectId | null;
+  readonly threadId: ThreadId | null;
   readonly modelSelection: ModelSelection | null;
   readonly modelSelectionIsExplicit: boolean;
   readonly schedule: ScheduleDraft;
@@ -219,6 +226,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.title,
     draft.prompt,
     draft.projectId,
+    draft.threadId,
     draft.modelSelection?.instanceId,
     draft.modelSelection?.model,
     [...(draft.modelSelection?.options ?? [])]
@@ -251,6 +259,65 @@ export function hasScheduledTaskDraftChanges(
   return draftSignature(initial) !== draftSignature(current);
 }
 
+export function moveDraftToThread(
+  draft: ScheduledTaskDraft,
+  thread: { readonly id: ThreadId; readonly projectId: ProjectId },
+): ScheduledTaskDraft {
+  return {
+    ...draft,
+    threadId: thread.id,
+    projectId: thread.projectId,
+    threadMode: draft.threadMode === "new_thread" ? "continue" : draft.threadMode,
+  };
+}
+
+type MoveTargetShell = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "projectId" | "id" | "archivedAt" | "lineage" | "squire" | "title" | "updatedAt"
+>;
+
+/** Threads in the task's project it can move to, newest first. */
+export function scheduledTaskMoveTargets<T extends MoveTargetShell>(
+  threads: ReadonlyArray<T>,
+  draft: Pick<ScheduledTaskDraft, "projectId" | "threadId" | "threadMode">,
+  environmentId: string | null,
+  search: string,
+): ReadonlyArray<T> {
+  return threads
+    .filter(
+      (thread) =>
+        thread.environmentId === environmentId &&
+        thread.projectId === draft.projectId &&
+        thread.id !== draft.threadId &&
+        thread.archivedAt === null &&
+        isListedThreadLineage(thread.lineage) &&
+        // Lecturn: a Squire-managed thread refuses fresh-session runs (SquireCommandHook).
+        !(draft.threadMode === "fresh_session" && thread.squire != null) &&
+        thread.title.toLocaleLowerCase().includes(search),
+    )
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+}
+
+/** Leaves the thread but keeps the mode. Matches MCP: new threads stay out of the shared checkout. */
+export function unbindDraftFromThread(draft: ScheduledTaskDraft): ScheduledTaskDraft {
+  if (draft.threadId === null) return draft;
+  return {
+    ...draft,
+    threadId: null,
+    ...(draft.workspace === "root"
+      ? { workspace: "worktree" as const, startFromOrigin: true }
+      : {}),
+  };
+}
+
+export function changeDraftProject(
+  draft: ScheduledTaskDraft,
+  projectId: ProjectId,
+): ScheduledTaskDraft {
+  if (projectId === draft.projectId) return draft;
+  return { ...unbindDraftFromThread(draft), projectId };
+}
+
 export function createDraft(
   projectId: ProjectId | null,
   modelSelection: ModelSelection | null,
@@ -260,6 +327,7 @@ export function createDraft(
     title: "",
     prompt: "",
     projectId,
+    threadId: null,
     modelSelection,
     modelSelectionIsExplicit: false,
     schedule: DEFAULT_SCHEDULE,
@@ -279,6 +347,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     title: task.title,
     prompt: task.prompt,
     projectId: task.projectId,
+    threadId: task.threadId,
     modelSelection: task.modelSelection,
     modelSelectionIsExplicit: true,
     schedule: scheduleDraftForTask(task),

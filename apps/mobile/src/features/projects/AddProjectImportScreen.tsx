@@ -15,7 +15,6 @@ import {
 } from "@lecturn/client-runtime/external-session-import";
 import { resolveProviderInstanceDisplayName } from "@lecturn/client-runtime/state/provider-instance-display";
 import {
-  DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   ProjectId,
   type EnvironmentId,
@@ -649,7 +648,6 @@ export function AddProjectImportSessionsScreen(props: {
             worktreePath: null,
             branch: null,
             runtimeMode: DEFAULT_RUNTIME_MODE,
-            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
           });
           return attempt.ok
             ? attempt

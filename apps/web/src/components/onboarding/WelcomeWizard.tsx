@@ -93,6 +93,7 @@ import { connectPairing } from "../../connection/onboarding";
 import { getProviderSummary } from "../settings/providerStatus";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ChatGptWelcomeCoordinator } from "../settings/ChatGptWelcomeCoordinator";
+import { useDesktopCliCommand } from "../settings/CliCommandSettingsRow";
 import { AddManagedCodexAccountDialog, CodexSetupSection } from "../settings/CodexSetupSection";
 import { readCodexSetupMode } from "../settings/CodexSetupSection.logic";
 import { buildProviderInstanceUpdatePatch } from "../settings/SettingsPanels.logic";
@@ -103,7 +104,7 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { LecturnWordmark } from "../LecturnWordmark";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
-import { CommandBlock } from "../CommandBlock";
+import { InstallLecturnCommands } from "../InstallLecturnCommands";
 import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Input } from "../ui/input";
@@ -555,7 +556,7 @@ function ConnectAccountOption({
             <p className="text-sm text-muted-foreground">
               Run this on each computer you want to connect.
             </p>
-            <CommandBlock command="npx lecturn connect" className="mt-3" />
+            <InstallLecturnCommands command="lecturn connect" className="mt-3" />
             <p className="mt-3 text-xs text-muted-foreground">
               Keep Lecturn running. Select the computers you want to set up above.
             </p>
@@ -662,14 +663,12 @@ function PairingForm({
             </Button>
           </div>
           <CollapsiblePanel>
-            <p className="pt-3 text-sm text-muted-foreground">
-              On the computer with your code, start Lecturn or run{" "}
-              <code className="font-mono">npx lecturn serve</code>, then run:
-            </p>
-            <CommandBlock command="npx lecturn pair" className="mt-2" />
+            <p className="pt-3 text-sm text-muted-foreground">On the computer with your code:</p>
+            <InstallLecturnCommands command="lecturn pair" className="mt-2" />
             <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-              On a tailnet, run <code className="font-mono">npx lecturn pair --tailscale</code>{" "}
-              instead.
+              Start Lecturn or run <code className="font-mono">lecturn serve</code> there before{" "}
+              <code className="font-mono">lecturn pair</code>. On a tailnet, run{" "}
+              <code className="font-mono">lecturn pair --tailscale</code> instead.
             </p>
           </CollapsiblePanel>
         </Collapsible>
@@ -731,6 +730,7 @@ function AgentsStep({
           ))}
         </div>
       </ScrollArea>
+      <CliPathSetup />
       <div className="mt-6 flex justify-end">
         <Button autoFocus onClick={onContinue}>
           Continue
@@ -1894,6 +1894,35 @@ function ImportRowMeta({
       <span className="text-right">{threadCount}</span>
       <span className="text-right whitespace-nowrap">{age}</span>
     </span>
+  );
+}
+
+/** The desktop app links `lecturn` on a fresh install; this puts its folder on PATH when it is not. */
+function CliPathSetup() {
+  const { state, busy, run } = useDesktopCliCommand();
+  const setup = state?.pathSetup;
+  if (!setup) return null;
+  return (
+    <div className="mt-5 flex items-center justify-between gap-3">
+      <p className="text-sm text-muted-foreground">
+        {setup.added ? (
+          <>
+            Added to {setup.file}. Open a new terminal to use{" "}
+            <code className="font-mono">lecturn</code>.
+          </>
+        ) : (
+          <>
+            Use <code className="font-mono">lecturn</code> from any terminal. Adds one line to{" "}
+            {setup.file}.
+          </>
+        )}
+      </p>
+      {setup.added ? null : (
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => run("addToPath")}>
+          Add to PATH
+        </Button>
+      )}
+    </div>
   );
 }
 

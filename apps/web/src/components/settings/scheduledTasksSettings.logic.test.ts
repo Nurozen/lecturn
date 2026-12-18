@@ -6,8 +6,10 @@ import {
   ProviderInstanceId,
   ScheduledTaskId,
   type ScheduledTask,
+  ThreadId,
 } from "@lecturn/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/models";
 
 import type {
   SidebarProjectGroupMember,
@@ -20,8 +22,10 @@ import {
   scheduledTaskDefaultModel,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
+  scheduledTaskDestinationThreads,
   scheduleFromDraft,
   taskToDraft,
+  unbindDraftFromThread,
 } from "./scheduledTasksSettings.logic";
 
 const laptopId = EnvironmentId.make("laptop");
@@ -167,6 +171,21 @@ describe("editing scheduled task branch settings", () => {
     const draft = taskToDraft(legacyTask);
     expect(draft.baseRef).toBe("release");
     expect(draft.startFromOrigin).toBe(false);
+  });
+});
+
+describe("scheduled task destination", () => {
+  it("unbinding leaves the shared checkout for a new worktree from the remote", () => {
+    const rootBound = taskToDraft({
+      ...legacyTask,
+      threadId: ThreadId.make("thread:bound"),
+      workspaceStrategy: { type: "root" },
+    });
+    expect(unbindDraftFromThread(rootBound)).toMatchObject({
+      threadId: "",
+      workspaceMode: "worktree",
+      startFromOrigin: true,
+    });
   });
 });
 
@@ -379,4 +398,30 @@ it("rejects dedupe templates without a request placeholder", () => {
   const draft = taskToDraft({ ...legacyTask, schedule: { type: "webhook", signature: null } });
   expect(scheduleFromDraft({ ...draft, replayKey: "literal" })).toBeNull();
   expect(scheduleFromDraft({ ...draft, coalesceKey: "{{body.bad" })).toBeNull();
+});
+
+it("leaves Squire-managed threads out of the move picker for fresh-session tasks", () => {
+  const shell = (id: string, squire?: { squireId: string; role: "home" }) =>
+    ({
+      id: ThreadId.make(id),
+      environmentId: laptopId,
+      projectId: ProjectId.make("project"),
+      title: id,
+      archivedAt: null,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      lineage: { relationshipToParent: null, sideChat: false },
+      ...(squire ? { squire } : {}),
+    }) as unknown as EnvironmentThreadShell;
+  const threads = [shell("plain"), shell("squire-home", { squireId: "squire-1", role: "home" })];
+  const ids = (threadMode: "continue" | "fresh_session") =>
+    scheduledTaskDestinationThreads(threads, {
+      environmentId: laptopId,
+      projectId: "project",
+      currentThreadId: null,
+      query: "",
+      threadMode,
+    }).map((thread) => thread.id);
+  expect(ids("continue")).toEqual(["plain", "squire-home"]);
+  // SquireCommandHook refuses a fresh session on a Squire-managed thread.
+  expect(ids("fresh_session")).toEqual(["plain"]);
 });

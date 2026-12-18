@@ -41,8 +41,11 @@ irm https://raw.githubusercontent.com/Nurozen/lecturn/main/scripts/install.ps1 |
 
 The script downloads the executable from a Lecturn release and is unavailable
 until Lecturn publishes standalone CLI release archives. It puts `lecturn` in
-`~/.local/bin`. If your shell reports `command not found` afterwards, that
-directory is not on your `PATH` yet; the installer prints the line to add. Set
+`~/.local/bin`. If that folder is not on your `PATH` yet, the installer says so
+and, for zsh, bash on Linux, and fish, prints a command to add it. On Windows,
+`lecturn` works in the same PowerShell window right away; add the folder to your
+`PATH` for new windows. If a `lecturn` that the installer or the desktop app did
+not create is already there, it leaves that one alone and stops. Set
 `LECTURN_CHANNEL=nightly` to install the nightly train, or `LECTURN_VERSION` to
 pin an exact version. The executable is built for Apple Silicon Macs, Linux x64,
 and Windows x64; on other platforms the script tells you to use `npx lecturn`
@@ -66,9 +69,11 @@ If `lecturn` or `lecturn start` reports an already running server, connect to
 that server instead. Stop it before starting a replacement, or use a different
 `--base-dir` for an independent server.
 
-With `npx`, run the same commands as `npx lecturn@latest <command>`. Service
-installation and `lecturn update` stay unavailable until a Lecturn runtime is
-published; see [Running in the background](./background-service.md).
+With `npx`, run the same commands as `npx lecturn@latest <command>`. `npx lecturn`
+always runs the version npm picked, even when a `lecturn` is installed. Service
+installation, `lecturn update`, and installing the `lecturn` command from `npx`
+stay unavailable until a Lecturn runtime is published; see
+[Running in the background](./background-service.md).
 
 ### Intel Macs
 
@@ -107,12 +112,14 @@ same way.
 
 ### The `lecturn` command
 
-The desktop app includes the `lecturn` command-line tool. To run it from any
-terminal, open **Settings → About** and choose **Install** next to
-**lecturn command**. On macOS and Linux it adds a `lecturn` link to a folder on your
-`PATH`; on Windows it adds the app's command folder to your `PATH`. Open a new
-terminal afterwards. **Remove** takes it off again. If you already have `lecturn`
-from npm, it stays as it is.
+The desktop app includes the `lecturn` command-line tool. A new install sets it up
+on first launch; after an update, or any time, choose **Install** next to
+**lecturn command** in **Settings → About**. On macOS and Linux it adds a `lecturn` link
+in `~/.local/bin` (or `~/bin`); on Windows it adds the app's command folder to
+your `PATH`. Open a new terminal afterwards. If the folder is not on your
+`PATH`, **Add to PATH** in the welcome setup or **Settings → About** adds one
+line to your shell's startup file. **Remove** takes it off, and the app does not
+add it again. If you already have another `lecturn`, it stays as it is.
 
 ### Windows Subsystem for Linux
 
@@ -199,12 +206,14 @@ on the environment's machine. An unlisted version is unverified.
 
 When a provider CLI is behind its latest release, its provider card shows the
 available version. **Update now** runs the installer that owns the CLI
-(Homebrew, or a global npm, pnpm, Yarn, Bun, Volta, or Vite+ install), or the
-CLI's own update command when Lecturn cannot tell. Update a CLI installed with
-mise through mise. Cursor and Antigravity update with Lecturn. Homebrew and
-Chocolatey installs compare against the version their package manager offers,
-which can trail the npm release; update Claude installed with Chocolatey
-through Chocolatey.
+(Homebrew, mise, or a global npm, pnpm, Yarn, Bun, Volta, or Vite+ install), or
+the CLI's own update command when Lecturn cannot tell. Lecturn runs `mise upgrade`
+only for a tool your mise config requests as `latest` when the provider's binary
+path is a mise shim or under the tool's `installs/<tool>/latest` link; update a
+pinned version, or a path into one version's directory, through mise yourself.
+Cursor and Antigravity update with Lecturn. Homebrew and Chocolatey installs
+compare against the version their package manager offers, which can trail the
+npm release; update Claude installed with Chocolatey through Chocolatey.
 
 Add another provider instance for a separate account or configuration. Each
 instance can have its own environment variables, such as API keys or a custom

@@ -3,7 +3,7 @@ import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
-import type { EnvironmentPresentation } from "../../state/environments";
+import { type EnvironmentPresentation, useEnvironment } from "../../state/environments";
 import { useEnvironmentSessionState } from "../../state/session";
 import { OnePasswordIcon, type Icon } from "../Icons";
 import {
@@ -241,7 +241,10 @@ function SecretProviderUses({
   readonly id: SecretProviderId;
   readonly label: string;
 }) {
-  const uses = secretProviderUses(useEnvironmentSettings(environmentId), id);
+  const cloudVoice =
+    useEnvironment(environmentId)?.serverConfig?.environment.capabilities
+      .cloudVoiceTranscription === true;
+  const uses = secretProviderUses(useEnvironmentSettings(environmentId), id, { cloudVoice });
   if (uses.length === 0) {
     return (
       <AlertDialogDescription>

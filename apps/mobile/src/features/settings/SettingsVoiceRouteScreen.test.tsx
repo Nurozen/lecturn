@@ -8,6 +8,7 @@ const { Children, mocks } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
   mocks: {
     values: new Map<unknown, unknown>(),
+    capabilities: {} as Record<string, boolean>,
     choose: vi.fn(),
     confirm: vi.fn(),
     atoms: {
@@ -59,6 +60,7 @@ vi.mock("../../state/environments", () => ({
         label: "Relay host",
         displayUrl: "relay.test",
         connection: { phase: "connected" },
+        serverConfig: { environment: { capabilities: { ...mocks.capabilities } } },
       },
     ],
   }),
@@ -89,6 +91,11 @@ vi.mock("../../components/ui/ListChoiceRow", () => ({
   ),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: () => {}, confirm: mocks.confirm }));
+vi.mock("./CloudVoiceSection", () => ({
+  CloudVoiceSection: ({ environment }: { environment: { label: string } }) => (
+    <p>Cloud dictation on {environment.label}</p>
+  ),
+}));
 vi.mock("./VoiceModelSection", () => ({
   VoiceModelSection: ({ label }: { label: string }) => <p>Models on {label}</p>,
 }));
@@ -119,6 +126,7 @@ beforeEach(() => {
     [mocks.atoms.connection, {}],
     [mocks.atoms.status, AsyncResult.success({ supported: true, state: "ready" })],
   ]);
+  mocks.capabilities = { voiceTranscription: true };
   mocks.choose.mockReset();
   mocks.confirm.mockReset();
 });
@@ -159,4 +167,20 @@ it("marks the environment chosen while its grant is in effect", () => {
   expect(radio("Relay host").getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).not.toContain("Dictation on this device needs");
   expect(container.textContent).toContain("Models on Relay host");
+});
+
+it("offers no cloud dictation without the capability, even with a stored cloud grant", () => {
+  mocks.values.set(mocks.atoms.raw, {
+    id: "grant-cloud",
+    destination: { kind: "cloud", environmentId: "relay-host", provider: "openai" },
+    accountId: "account-a",
+  });
+  mocks.values.set(mocks.atoms.active, null);
+  act(() => root.render(<SettingsVoiceRouteScreen />));
+  expect(container.textContent).not.toContain("Cloud dictation on");
+  expect(radio("This device").getAttribute("aria-checked")).toBe("true");
+
+  mocks.capabilities = { voiceTranscription: true, cloudVoiceTranscription: true };
+  act(() => root.render(<SettingsVoiceRouteScreen />));
+  expect(container.textContent).toContain("Cloud dictation on Relay host");
 });
