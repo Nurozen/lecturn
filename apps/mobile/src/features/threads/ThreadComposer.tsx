@@ -1256,7 +1256,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 ...providerOptionValueLabels(providerOptionDescriptors),
                 RUNTIME_MODE_CHOICES.find((choice) => choice.mode === currentRuntimeMode)?.label ??
                   currentRuntimeMode,
-                props.selectedThread.interactionMode === "plan" ? "Plan mode" : "Chat mode",
+                ...(props.selectedThread.interactionMode === "plan" ? ["Plan mode"] : []),
               ].join(", ")}
               onPress={openSettings}
               disabled={voiceInput.isBusy}

@@ -288,9 +288,12 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
           Effect.map((result) => (result.isError ? JSON.stringify(result.content) : undefined)),
         );
     const fullAccess = { ...scope, thread: { ...scope.thread!, threadId: fullAccessThreadId } };
+    // Lecturn: a Squire caller is refused a path even on a full-access thread.
+    const squire = { ...fullAccess, capabilities: new Set(["orchestration", "squire"] as const) };
     for (const name of ["html_preview", "html_render"]) {
       expect(yield* byPath(name, scope), name).toContain("only full-access threads");
       expect(yield* byPath(name, fullAccess), name).toContain("not a readable HTML document");
+      expect(yield* byPath(name, squire), name).toContain("cannot read local files");
     }
   }).pipe(
     Effect.provide(

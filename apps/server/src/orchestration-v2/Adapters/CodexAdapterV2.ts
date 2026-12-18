@@ -2285,6 +2285,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Queue.offer(events, event).pipe(Effect.asVoid);
 
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
+        const promptSuggestionsAllowed =
+          input.promptSuggestionsAllowed ?? (() => Effect.succeed(true));
         // Best effort: older Codex lacks thread/sample, and a sample fails once the user sends again.
         // Delegated threads share this session but have no one typing, so they never sample.
         const samplePromptSuggestion = Effect.fn("CodexAdapterV2.samplePromptSuggestion")(
@@ -2295,7 +2297,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ) {
             if (
               isDelegatedAppThread(context.input.appThread) ||
-              !(yield* promptSuggestionsEnabled)
+              !(yield* promptSuggestionsEnabled) ||
+              !(yield* promptSuggestionsAllowed(context.projectionThreadId))
             ) {
               return;
             }

@@ -32,8 +32,9 @@ import * as SpeechService from "./SpeechService.ts";
 const MAX_TRANSCRIBE_BODY_BYTES = SpeechService.MAX_SPEECH_BYTES + SPEECH_MAX_OPTIONS_BYTES + 4;
 const parseAudio = Option.liftThrowable(decodeSpeechPcmRequest);
 
-// Lecturn ships cloud dictation off (`LECTURN_CLOUD_DICTATION`). Off, each cloud route answers
-// as if it did not exist, after auth and before it reads a body or a saved key.
+// Lecturn ships cloud dictation off (`LECTURN_CLOUD_DICTATION`). Off, each cloud route answers 404
+// before it reads a body or a saved key; transcribeCloud does so in its body-limit middleware,
+// before the scope check the other three run first.
 const cloudDictationOff = HttpServerResponse.empty({ status: 404 });
 const cloudDictationEnabled = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;

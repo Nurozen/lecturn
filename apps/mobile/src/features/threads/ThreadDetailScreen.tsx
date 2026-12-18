@@ -382,7 +382,7 @@ function SettledThreadMetadata({
         model?.label ?? thread.modelSelection.model,
         ...optionLabels,
         mode,
-        thread.interactionMode === "plan" ? "Plan mode" : "Chat mode",
+        ...(thread.interactionMode === "plan" ? ["Plan mode"] : []),
       ].join(", ")}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -392,11 +392,9 @@ function SettledThreadMetadata({
         </Text>
       </View>
       <Text className="text-xs text-foreground-muted" style={{ textAlign: "center" }}>
-        {[
-          ...optionLabels,
-          mode,
-          thread.interactionMode === "plan" ? "Plan mode" : "Chat mode",
-        ].join(" · ")}
+        {[...optionLabels, mode, ...(thread.interactionMode === "plan" ? ["Plan mode"] : [])].join(
+          " · ",
+        )}
       </Text>
     </View>
   );

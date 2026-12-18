@@ -1942,6 +1942,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-cloud-dictation-" });
         const secretReads: Array<string> = [];
+        const vaultKey = { provider: SecretProviderId.make("personal"), reference: "op://V/xai" };
         const settingsLayer = (cloudDictationEnabled: boolean) =>
           ServerSettingsModule.layer.pipe(
             Layer.provideMerge(
@@ -1972,8 +1973,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         // Saved by a build that had it on.
         yield* Effect.gen(function* () {
           const service = yield* ServerSettingsModule.ServerSettingsService;
+          yield* decodeServerSettingsPatch({
+            secretProviders: {
+              personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
+            },
+          }).pipe(Effect.flatMap(service.updateSettings));
           const saved = yield* service.updateSettings({
-            cloudSpeechCredentials: { openai: "sk-fixture-cloud-key" },
+            cloudSpeechCredentials: { openai: "sk-fixture-cloud-key", xai: vaultKey },
           });
           assert.equal(saved.cloudSpeechCredentials.openai, "sk-fixture-cloud-key");
         }).pipe(Effect.provide(settingsLayer(true)));
@@ -1984,6 +1990,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           assert.equal((yield* service.getSettings).cloudSpeechCredentials.openai, "");
           for (const cloudSpeechCredentials of [
             { xai: "sk-fixture-other-key" },
+            // The redacted marker into the empty slot would store the marker as a key.
+            { openrouter: SECRET_REDACTED },
             { openrouter: { provider: SecretProviderId.make("personal"), reference: "op://V/k" } },
             { openai: "" },
           ]) {
@@ -2001,7 +2009,23 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           assert.notInclude(secretReads, "voice-cloud-openai");
           const store = yield* ServerSecretStore.ServerSecretStore;
           assert.isTrue(Option.isSome(yield* store.get("voice-cloud-openai")));
+          // Clients see neither a stored key nor a vault reference.
+          assert.deepEqual((yield* service.getSettings).cloudSpeechCredentials, {
+            openai: "",
+            xai: "",
+            openrouter: "",
+          });
+          // Removing its secret provider leaves the key as saved; the Secrets dialog hides it too.
+          const removed = yield* service.updateSettings({
+            secretProviders: { [SecretProviderId.make("personal")]: null },
+          });
+          assert.deepEqual(Object.keys(removed.secretProviders), []);
         }).pipe(Effect.provide(settingsLayer(false)));
+
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          assert.deepEqual((yield* service.getSettings).cloudSpeechCredentials.xai, vaultKey);
+        }).pipe(Effect.provide(settingsLayer(true)));
       }).pipe(Effect.scoped),
   );
 

@@ -338,6 +338,20 @@ describe("HtmlRender", () => {
       expect(yield* mcpSessions.takeHtmlRender(threadId, { ...page, html: null })).toEqual(first);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(second);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
+
+      // Lecturn: a locked (Squire) page is refused a path before any read; a missing file
+      // would otherwise fail as HtmlRenderFileError.
+      const missing = path.join(directory, "missing.html");
+      for (const source of [file, missing]) {
+        const published = yield* htmlRender
+          .publish({ threadId, path: source, title: "X", height: 200, locked: true })
+          .pipe(Effect.flip);
+        expect(published, source).toBeInstanceOf(HtmlRender.HtmlRenderLocalReferencesError);
+        const previewed = yield* htmlRender
+          .preview({ path: source, locked: true })
+          .pipe(Effect.flip);
+        expect(previewed, source).toBeInstanceOf(HtmlRender.HtmlRenderLocalReferencesError);
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 

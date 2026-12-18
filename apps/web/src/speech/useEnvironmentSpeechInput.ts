@@ -129,12 +129,11 @@ export function useVoiceTranscriptionDestination() {
       ? granted
       : null;
   const ownedEnvironment = useEnvironment(ownedId);
-  // Lecturn: a cloud grant counts as no grant once the environment's config shows no cloud dictation.
-  const ownedConfig = ownedEnvironment?.serverConfig;
+  // Lecturn: a cloud grant counts only while the environment's config shows cloud dictation,
+  // as on mobile; unknown or disconnected reads as no grant.
   const cloudRefused =
     stored?.destination.kind === "cloud" &&
-    ownedConfig != null &&
-    ownedConfig.environment.capabilities.cloudVoiceTranscription !== true;
+    ownedEnvironment?.serverConfig?.environment.capabilities.cloudVoiceTranscription !== true;
   const grant = cloudRefused ? null : stored;
   const environmentId = cloudRefused ? null : ownedId;
   const environment = cloudRefused ? null : ownedEnvironment;

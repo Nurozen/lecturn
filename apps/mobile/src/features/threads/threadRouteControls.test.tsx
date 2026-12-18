@@ -47,7 +47,6 @@ const EVERY_CONTROL: Record<ThreadRouteControl, true> = {
   "project-scripts": true,
   "model-picker": true,
   "runtime-mode": true,
-  "interaction-mode": true,
   attachments: true,
   compact: true,
   "usage-limits": true,

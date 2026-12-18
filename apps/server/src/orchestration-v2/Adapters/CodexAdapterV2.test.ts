@@ -1832,6 +1832,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
     onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"],
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
+    promptSuggestionsAllowed?: (threadId: ThreadId) => Effect.Effect<boolean>,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1908,6 +1909,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
         promptSuggestions,
+        ...(promptSuggestionsAllowed ? { promptSuggestionsAllowed } : {}),
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
@@ -2424,7 +2426,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["subagent", "remote", "toggled-off"] as const)(
+  it.effect.each(["subagent", "remote", "toggled-off", "fork-gated"] as const)(
     "never samples a suggestion for a %s thread",
     (delegation) =>
       Effect.gen(function* () {
@@ -2470,6 +2472,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           undefined,
           undefined,
           Ref.get(enabled),
+          // Lecturn: a Squire, side-chat or App thread on a session an ordinary thread opened.
+          delegation === "fork-gated" ? () => Effect.succeed(false) : undefined,
         );
         // The flag is read per turn: turning it off after the session opened stops sampling.
         if (delegation === "toggled-off") yield* Ref.set(enabled, false);
@@ -2484,7 +2488,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const turn = {
           ...base,
           appThread:
-            delegation === "toggled-off"
+            delegation === "toggled-off" || delegation === "fork-gated"
               ? base.appThread
               : delegation === "subagent"
                 ? {
@@ -2584,6 +2588,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           },
         ],
       });
+      // Lecturn: the gate refuses while the session opens (a gated thread opened it) and is
+      // asked again for this turn's own thread, which may sample.
+      const allowed = yield* Ref.make(false);
+      const asked: Array<ThreadId> = [];
       const harness = yield* makeCodexReplayHarness(
         transcript,
         undefined,
@@ -2592,7 +2600,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         undefined,
         undefined,
         Effect.succeed(true),
+        (threadId) =>
+          Effect.sync(() => asked.push(threadId)).pipe(Effect.andThen(Ref.get(allowed))),
       );
+      assert.deepEqual(asked, []);
+      yield* Ref.set(allowed, true);
       const turnInput = makeCodexTestTurnInput({
         threadId: harness.threadId,
         providerThread: harness.providerThread,
@@ -2616,6 +2628,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           },
         ],
       );
+      assert.deepEqual(asked, [harness.threadId]);
     }).pipe(
       Effect.scoped,
       Effect.provide(

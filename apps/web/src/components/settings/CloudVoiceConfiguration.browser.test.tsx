@@ -12,8 +12,9 @@ import { SettingsScopeProvider } from "./SettingsScopeContext";
 
 const mocks = vi.hoisted(() => ({
   cloudVoice: true,
-  // Off keeps the real single-environment lookup, as the upstream cases expect.
-  lookUpLaptop: false,
+  // Lecturn: a cloud grant counts only where the config proves cloud dictation, so every case
+  // looks the laptop up with its config.
+  lookUpLaptop: true,
   laptop: () => ({
     environmentId: "voice-host",
     label: "Laptop",
@@ -241,10 +242,8 @@ it("OpenRouter needs an exact model, and changing it writes no credential", asyn
 it("offers no cloud dictation and ignores a stored cloud grant without the server capability", async () => {
   using cleanup = new DisposableStack();
   mocks.cloudVoice = false;
-  mocks.lookUpLaptop = true;
   cleanup.defer(() => {
     mocks.cloudVoice = true;
-    mocks.lookUpLaptop = false;
     chooseAudioDestination(null);
   });
   chooseAudioDestination({

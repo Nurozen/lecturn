@@ -430,6 +430,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => false),
           );
       // Lecturn: Squire, side-chat and Lecturn App threads never sample a suggestion either.
+      // Asked per turn by the adapter: one Codex session serves many threads.
       const projectRows = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
       const promptSuggestionsFor = Effect.fn("ProviderSessionManagerV2.promptSuggestionsFor")(
         function* (threadId: ThreadId) {
@@ -440,7 +441,6 @@ export const layerWithOptions = (
           return Option.isSome(project) && project.value.appBinding === undefined;
         },
         Effect.orElseSucceed(() => false),
-        Effect.map((eligible) => (eligible ? promptSuggestionsEnabled : Effect.succeed(false))),
       );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
@@ -2584,7 +2584,8 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
-                    promptSuggestions: yield* promptSuggestionsFor(input.threadId),
+                    promptSuggestions: promptSuggestionsEnabled,
+                    promptSuggestionsAllowed: promptSuggestionsFor,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),

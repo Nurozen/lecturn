@@ -535,8 +535,13 @@ const make = Effect.gen(function* () {
     return HTML_DOCUMENT_START.test(html) ? html : yield* unreadable;
   });
 
-  const readSource = (input: HtmlRenderSource) =>
-    "path" in input ? readPageFile(input.path) : Effect.succeed(input.html);
+  // Lecturn: a locked (Squire) page cannot load local files, so it cannot be one either.
+  const readSource = (input: HtmlRenderSource, locked: boolean) =>
+    "path" in input
+      ? locked
+        ? Effect.fail(new HtmlRenderLocalReferencesError({ references: [input.path] }))
+        : readPageFile(input.path)
+      : Effect.succeed(input.html);
 
   // The bootstrap goes in first so its head scan never runs over inlined image data.
   const inline = (html: string) =>
@@ -580,7 +585,7 @@ const make = Effect.gen(function* () {
       readonly locked: boolean;
     },
   ) {
-    const source = yield* readSource(input);
+    const source = yield* readSource(input, input.locked);
     const title = input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML";
     const { document: html, page: measured } = input.locked
       ? yield* prepareLocked(source, title)
@@ -649,7 +654,7 @@ const make = Effect.gen(function* () {
       Math.max(MIN_PREVIEW_WIDTH, Math.round(input.width ?? HTML_RENDER_COLUMN_WIDTH)),
     );
     const appearance = input.appearance ?? "dark";
-    const source = yield* readSource(input);
+    const source = yield* readSource(input, input.locked);
     yield* rejectViewportHeight(source);
     if (input.locked) yield* refuseLocalReferences(source);
     const inlined = input.locked

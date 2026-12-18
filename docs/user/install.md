@@ -39,8 +39,7 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/Nurozen/lecturn/main/scripts/install.ps1 | iex
 ```
 
-The script downloads the executable from a Lecturn release and is unavailable
-until Lecturn publishes standalone CLI release archives. It puts `lecturn` in
+The script downloads the executable from a Lecturn release. It puts `lecturn` in
 `~/.local/bin`. If that folder is not on your `PATH` yet, the installer says so
 and, for zsh, bash on Linux, and fish, prints a command to add it. On Windows,
 `lecturn` works in the same PowerShell window right away; add the folder to your

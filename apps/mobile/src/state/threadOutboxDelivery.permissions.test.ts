@@ -405,6 +405,27 @@ describe("queued task operation access", () => {
     expect(remaining()).toEqual([]);
   });
 
+  it("delivers a message queued in plan mode before plan mode left the app", async () => {
+    setOperateGrant("secondary", true);
+    const queued = message({ runtimeMode: "approval-required", interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(remaining()).toEqual([]);
+  });
+
+  it("moves a thread left in plan mode to build mode before the next send", async () => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
+    await state.manager.enqueue(message({ interactionMode: "default" }));
+    await runDrain();
+    expect(state.interaction).toHaveBeenCalledOnce();
+    expect(state.interaction.mock.calls[0]?.[0]).toMatchObject({
+      input: { interactionMode: "default" },
+    });
+    expect(state.start).toHaveBeenCalledOnce();
+  });
+
   it("backs off instead of redelivering at once when a delivery hits a defect", async () => {
     setOperateGrant("secondary", true);
     const queued = message();

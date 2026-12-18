@@ -41,8 +41,6 @@ export type ThreadRouteControl =
   /** The model and reasoning settings row, and its "Model unavailable" prompt. */
   | "model-picker"
   | "runtime-mode"
-  /** Plan and default modes, including `/plan` and `/default`. */
-  | "interaction-mode"
   /** Attach buttons and pasted images or files. */
   | "attachments"
   | "compact"

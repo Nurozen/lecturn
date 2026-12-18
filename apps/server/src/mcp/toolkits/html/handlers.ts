@@ -33,10 +33,10 @@ const toFailure = (error: { readonly _tag: string; readonly message: string }) =
 
 // The server reads the file for the caller, so only a thread that reads files without asking may
 // pass a path; a supervised thread passes the HTML its provider already let it read.
-const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
-  readonly html?: string | undefined;
-  readonly path?: string | undefined;
-}) {
+const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (
+  input: { readonly html?: string | undefined; readonly path?: string | undefined },
+  locked: boolean,
+) {
   if (input.html !== undefined && input.path === undefined) {
     return { html: input.html } satisfies HtmlRender.HtmlRenderSource;
   }
@@ -44,6 +44,13 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message: "Pass exactly one of html or path.",
+    });
+  }
+  // Lecturn: a locked (Squire) page never reads local files.
+  if (locked) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Pass html instead of path: a Squire's page cannot read local files.",
     });
   }
   const { limits } = yield* loadCaller();
@@ -62,7 +69,7 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const htmlRender = yield* HtmlRender.HtmlRender;
-      const source = yield* pageSource(input);
+      const source = yield* pageSource(input, lockedFor(scope));
       const { png, ...preview } = yield* htmlRender
         .preview({
           ...source,
@@ -87,7 +94,7 @@ const handlers = {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
       const htmlRender = yield* HtmlRender.HtmlRender;
-      const source = yield* pageSource(input);
+      const source = yield* pageSource(input, lockedFor(scope));
       const reference = yield* htmlRender
         .publish({
           ...source,

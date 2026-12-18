@@ -210,7 +210,7 @@ const sameSecretValue = Schema.toEquivalence(SettingsSecretValue);
 
 /**
  * Lecturn ships cloud dictation off (`LECTURN_CLOUD_DICTATION`). Off, a cloud speech key can be
- * neither saved nor changed; echoing the redacted marker or the current value is allowed.
+ * neither saved nor changed; echoing the current value, or the marker over a saved one, is allowed.
  */
 function ensureCloudSpeechWritesAllowed(
   current: ServerSettings,
@@ -219,15 +219,13 @@ function ensureCloudSpeechWritesAllowed(
   cloudDictationEnabled: boolean,
 ): Effect.Effect<void, ServerSettingsError> {
   if (cloudDictationEnabled || patch.cloudSpeechCredentials === undefined) return Effect.void;
-  const changed = Object.entries(patch.cloudSpeechCredentials).some(
-    ([provider, value]) =>
-      value !== undefined &&
-      value !== SECRET_REDACTED &&
-      !sameSecretValue(
-        value,
-        current.cloudSpeechCredentials[provider as keyof ServerSettings["cloudSpeechCredentials"]],
-      ),
-  );
+  const changed = Object.entries(patch.cloudSpeechCredentials).some(([provider, value]) => {
+    const saved =
+      current.cloudSpeechCredentials[provider as keyof ServerSettings["cloudSpeechCredentials"]];
+    // The redacted marker echoes a saved value; into an empty slot it would store one.
+    if (value === undefined || (value === SECRET_REDACTED && saved !== "")) return false;
+    return !sameSecretValue(value, saved);
+  });
   return changed
     ? Effect.fail(
         new ServerSettingsError({
@@ -1004,7 +1002,7 @@ const make = Effect.gen(function* () {
           Option.isSome(value) ? textDecoder.decode(value.value) : "",
         );
       }
-      return mapSettingsSecrets(settings, (secret) =>
+      const resolved = mapSettingsSecrets(settings, (secret) =>
         unread(secret)
           ? { value: "", redacted: false }
           : {
@@ -1015,6 +1013,10 @@ const make = Effect.gen(function* () {
               redacted: secret.sensitive && secret.kind === "environment" && secret.redacted,
             },
       );
+      // Vault references skip the mapping above; off, clients see no cloud speech key of any kind.
+      return cloudDictationEnabled
+        ? resolved
+        : { ...resolved, cloudSpeechCredentials: DEFAULT_SERVER_SETTINGS.cloudSpeechCredentials };
     },
   );
 
@@ -1273,9 +1275,13 @@ const make = Effect.gen(function* () {
           });
         }
         // After vetting, which can keep stored variables a policy hides from clients.
+        const unset = withoutRemovedSecretProviderReferences(current, vettedProviders.settings);
+        // Off, cloud speech keys stay as saved, so the Secrets dialog (which hides them) is right.
         const persisted = yield* persistSettingsSecrets(
           current,
-          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+          cloudDictationEnabled
+            ? unset
+            : { ...unset, cloudSpeechCredentials: vettedProviders.settings.cloudSpeechCredentials },
         );
         const next = yield* normalizeServerSettings(persisted.settings);
         const materializedNext = yield* Effect.uninterruptibleMask(() =>

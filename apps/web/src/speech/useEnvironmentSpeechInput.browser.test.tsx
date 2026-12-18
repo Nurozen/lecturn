@@ -21,7 +21,10 @@ import {
 import { act, render, stubGlobal } from "../../test/render";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
-import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
+import {
+  useEnvironmentSpeechInput,
+  useVoiceTranscriptionDestination,
+} from "./useEnvironmentSpeechInput";
 import {
   chooseAudioDestination,
   chooseTranscriptCleanup,
@@ -746,6 +749,39 @@ it("treats a stored cloud grant as no grant while the environment offers no clou
   await act(() => mocks.voice.start());
   expectNoAudioSent();
   expect(screen.router?.state.location).toMatchObject({ pathname: "/settings/voice" });
+});
+
+it("shows no cloud destination for a stored cloud grant on a disconnected environment", async () => {
+  setup();
+  mocks.connected.delete("env-b");
+  window.localStorage.setItem(
+    "lecturn:voice-audio-grant:v1",
+    JSON.stringify({
+      id: "cloud",
+      destination: { kind: "cloud", environmentId: "env-b", provider: "openai" },
+    }),
+  );
+  function DestinationProbe() {
+    const destination = useVoiceTranscriptionDestination();
+    const { environmentId, grantId, label, prepared } = destination;
+    const shown = {
+      environmentId,
+      grantId,
+      label,
+      prepared,
+      cloud: "cloudProvider" in destination,
+    };
+    return <output data-testid="destination">{JSON.stringify(shown)}</output>;
+  }
+  await using screen = await render(<DestinationProbe />);
+  const text = screen.getByTestId("destination").element().textContent ?? "";
+  expect(JSON.parse(text)).toEqual({
+    environmentId: null,
+    grantId: null,
+    label: null,
+    prepared: null,
+    cloud: false,
+  });
 });
 
 it("uses neither destination when the cloud save marker cannot be read", async () => {
