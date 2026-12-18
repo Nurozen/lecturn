@@ -78,7 +78,12 @@ class LecturnReviewDiffModule : Module() {
       AsyncFunction("scrollToTop") { view: LecturnReviewDiffView, animated: Boolean ->
         view.scrollToTop(animated)
       }
-      AsyncFunction("setRowsJson") { view: LecturnReviewDiffView, rowsJson: String ->
+      AsyncFunction("setRowsJson") {
+          view: LecturnReviewDiffView,
+          rowsJson: String,
+          resetKey: String
+        ->
+        view.setContentResetKey(resetKey)
         view.setRowsJson(rowsJson)
       }
       AsyncFunction("setTokensJson") { view: LecturnReviewDiffView, tokensJson: String ->

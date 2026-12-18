@@ -36,6 +36,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import type { useThreadActions } from "../../hooks/useThreadActions";
@@ -158,6 +159,8 @@ export function SidebarDragScope(props: {
   actions: ReturnType<typeof useThreadActions>;
   lists: SidebarLists;
   enabled: boolean;
+  /** Project folders own their order, so rows only drag out to a composer as context. */
+  contextOnly?: boolean;
   /** Working beta shelf; its rows are neither drag sources nor destinations. */
   workingExpanded?: boolean;
   /** Working beta: the inbox is time-ordered, so drops there only change lifecycle. */
@@ -352,17 +355,7 @@ export function SidebarDragScope(props: {
       activeTimeOrdered: sortInbox !== undefined,
     });
   };
-  // Dragged threads: the multi-selection when the picked-up row is part of it.
-  const contextDragThreads = (): ReadonlyArray<ScopedThreadRef> => {
-    const key = contextDragRef.current?.key ?? null;
-    if (key === null) return [];
-    const selected = useThreadSelectionStore.getState().selectedThreadKeys;
-    const keys = selected.has(key) ? [...selected] : [key];
-    return keys.flatMap((candidate) => {
-      const ref = parseScopedThreadKey(candidate);
-      return ref ? [ref] : [];
-    });
-  };
+  const contextDragThreads = () => contextDragThreadRefs(contextDragRef.current?.key ?? null);
   const pointerOutsideList = (point: { x: number; y: number }) => {
     const bounds = contextDragRef.current;
     return bounds !== null && (point.x < bounds.left || point.x > bounds.right);
@@ -402,9 +395,10 @@ export function SidebarDragScope(props: {
       onDrop: dropContextDrag,
     }),
   );
+  const contextOnly = props.contextOnly === true;
   const strategyInput = {
     items,
-    enabled: !contextDrag,
+    enabled: !contextDrag && !contextOnly,
     ...drag?.geometry,
     settledOrder: sortSettledThreads(
       drag && canonical.has(drag.key)
@@ -432,7 +426,7 @@ export function SidebarDragScope(props: {
   };
   const strategy = createSidebarSortingStrategy(strategyInput);
   const end = (event: DragEndEvent) => {
-    if (hold || !event.over) return;
+    if (contextOnly || hold || !event.over) return;
     const activeKey = String(event.active.id);
     const overId = String(event.over.id);
     const source = canonical.get(activeKey);
@@ -563,7 +557,7 @@ export function SidebarDragScope(props: {
   return (
     <DndContext
       sensors={sensors}
-      autoScroll={contextDrag ? false : SIDEBAR_AUTO_SCROLL}
+      autoScroll={contextDrag || contextOnly ? false : SIDEBAR_AUTO_SCROLL}
       modifiers={[restrictToVerticalAxis, restrictBelowPins, restrictToFirstScrollableAncestor]}
       collisionDetection={collisionDetection}
       onDragStart={(event) => {
@@ -574,7 +568,14 @@ export function SidebarDragScope(props: {
         const viewport = rowNode?.closest('[data-slot="scroll-area-viewport"]');
         dragScrollRef.current = viewport ? { viewport, top: viewport.scrollTop } : null;
         const section = sectionOf(key);
-        if (!props.enabled || hold || !section || section === "working" || !draggableKeys.has(key))
+        if (
+          contextOnly ||
+          !props.enabled ||
+          hold ||
+          !section ||
+          section === "working" ||
+          !draggableKeys.has(key)
+        )
           return;
         // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
         const occurredAt = new Date().toISOString();
@@ -653,7 +654,7 @@ export function SidebarDragScope(props: {
       }}
       onDragOver={(event) =>
         setDestination(
-          contextDrag
+          contextDrag || contextOnly
             ? null
             : event.over && planFor(String(event.active.id), String(event.over.id)).kind !== "none"
               ? (resolveSidebarDropTarget(items, String(event.active.id), String(event.over.id))
@@ -677,7 +678,7 @@ export function SidebarDragScope(props: {
             items.filter((item) => item.kind === "thread" && item.section === "settled").length
           }
           registerNode={registerNode}
-          contextDrag={contextDrag}
+          contextDrag={contextDrag || contextOnly}
         >
           {props.children(lists)}
         </SidebarDragProvider>
@@ -889,5 +890,66 @@ export function SidebarMotionList(props: { children: ReactNode; className?: stri
     <ul ref={attach} className={cn("relative flex flex-col gap-px", props.className)}>
       {props.children}
     </ul>
+  );
+}
+
+/** Dragged threads: the multi-selection when the picked-up row is part of it. */
+function contextDragThreadRefs(key: string | null): ReadonlyArray<ScopedThreadRef> {
+  if (key === null) return [];
+  const selected = useThreadSelectionStore.getState().selectedThreadKeys;
+  const keys = selected.has(key) ? [...selected] : [key];
+  return keys.flatMap((candidate) => {
+    const ref = parseScopedThreadKey(candidate);
+    return ref ? [ref] : [];
+  });
+}
+
+/** Search results only drag out to a composer as context; nothing drops in the list. */
+export function SidebarContextDragList(
+  props: ComponentProps<"ul"> & { titleOf: (key: string) => string },
+) {
+  const { titleOf, children, ...listProps } = props;
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const keyRef = useRef<string | null>(null);
+  const pointerOutsideList = (point: { x: number; y: number }) => {
+    const bounds = listRef.current?.getBoundingClientRect();
+    return bounds !== undefined && (point.x < bounds.left || point.x > bounds.right);
+  };
+  const sensors = useSensors(
+    useSensor(SidebarPointerSensor, {
+      distance: 6,
+      onAttach: () => {},
+      onFinish: () => {
+        keyRef.current = null;
+        endThreadContextDrag();
+      },
+      onMove: (point) => {
+        if (!pointerOutsideList(point)) {
+          endThreadContextDrag();
+          return false;
+        }
+        const count = contextDragThreadRefs(keyRef.current).length;
+        moveThreadContextDragGhost(point, { title: titleOf(keyRef.current ?? ""), count });
+        return true;
+      },
+      onDrop: (point) => {
+        if (!pointerOutsideList(point)) return false;
+        dropThreadContext(point, contextDragThreadRefs(keyRef.current));
+        return true;
+      },
+    }),
+  );
+  return (
+    <DndContext
+      sensors={sensors}
+      autoScroll={false}
+      onDragStart={(event) => {
+        keyRef.current = String(event.active.id);
+      }}
+    >
+      <ul ref={listRef} {...listProps}>
+        {children}
+      </ul>
+    </DndContext>
   );
 }

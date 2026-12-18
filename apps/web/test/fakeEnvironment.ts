@@ -9,6 +9,7 @@ import {
   MessageId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
+  PlanId,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -25,7 +26,9 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2Command,
   type OrchestrationV2TurnItem,
+  type ProviderInteractionMode,
   type TerminalMetadataStreamEvent,
 } from "@lecturn/contracts";
 import type {
@@ -182,12 +185,30 @@ function run(threadId: ThreadId, id: RunId, ordinal: number, userMessageId: stri
   } satisfies OrchestrationV2Run;
 }
 
+export function proposedPlanItem(
+  threadId: ThreadId,
+  runId: RunId,
+  id: string,
+  ordinal: number,
+  markdown: string,
+) {
+  return {
+    ...base(threadId, runId, id, ordinal),
+    type: "proposed_plan",
+    planId: PlanId.make(id),
+    markdown,
+    streaming: false,
+  } satisfies OrchestrationV2TurnItem;
+}
+
 export interface FakeThread {
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   readonly id: ThreadId;
   readonly title: string;
   readonly tags?: ReadonlyArray<string>;
+  /** Defaults to build mode. */
+  readonly interactionMode?: ProviderInteractionMode;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
 }
@@ -224,7 +245,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     providerInstanceId: CODEX,
     modelSelection: MODEL,
     runtimeMode: "full-access",
-    interactionMode: "default",
+    interactionMode: thread.interactionMode ?? "default",
     branch: "main",
     worktreePath: null,
     activeProviderThreadId: null,
@@ -244,7 +265,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
-    hasActionableProposedPlan: false,
+    hasActionableProposedPlan:
+      thread.interactionMode === "plan" && thread.items.some((i) => i.type === "proposed_plan"),
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
@@ -323,6 +345,8 @@ let threads: ReadonlyArray<FakeThread> = [];
 let currentServerConfig: ServerConfig = serverConfig;
 let sequence = 1;
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
+// Off by default: commands then stay pending like every other unanswered call.
+let commandLog: Array<OrchestrationV2Command> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
@@ -386,6 +410,12 @@ const handlers: Record<string, (input: never) => unknown> = {
     }),
   [WS_METHODS.subscribeServerConfig]: () =>
     subscribe([{ version: 1 as const, type: "snapshot" as const, config: currentServerConfig }]),
+  [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) => {
+    if (commandLog === null) return Effect.never;
+    commandLog.push(command);
+    sequence += 1;
+    return Effect.succeed({ sequence });
+  },
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -439,8 +469,10 @@ const encodedDescriptor = Schema.encodeSync(ExecutionEnvironmentDescriptor)(
 export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   serverSettings: Partial<ServerConfig["settings"]> = {},
+  options: { readonly commandLog?: Array<OrchestrationV2Command> } = {},
 ): Disposable {
   threads = fixtures;
+  commandLog = options.commandLog ?? null;
   currentServerConfig = {
     ...serverConfig,
     settings: { ...serverConfig.settings, ...serverSettings },
@@ -466,6 +498,7 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
+      commandLog = null;
       currentServerConfig = serverConfig;
     },
   };

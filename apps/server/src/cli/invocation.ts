@@ -16,6 +16,27 @@ import packageJson from "../../package.json" with { type: "json" };
 export const resolveServerInstallation: Effect.Effect<ServerInstallation | null> =
   Effect.succeed(null);
 
+export type CliRunner = "npx" | "pnpm dlx" | "bunx";
+
+/** Tells runner caches apart from installs (`lecturn install`); command text never uses it. */
+export function detectCliRunner(entryPath: string): CliRunner | null {
+  const path = entryPath.replaceAll("\\", "/");
+  if (path.includes("/_npx/")) {
+    return "npx";
+  }
+  if (
+    path.includes("/pnpm/dlx/") ||
+    path.includes("/.pnpm/dlx/") ||
+    path.includes("/pnpm-cache/dlx/")
+  ) {
+    return "pnpm dlx";
+  }
+  if (path.includes("/.bun/install/cache/") || path.includes("/bunx-")) {
+    return "bunx";
+  }
+  return null;
+}
+
 /**
  * The Node entry script of a build run from source, or the path of a standalone
  * executable, which has none. Lecturn ships no npm launcher, so upstream's

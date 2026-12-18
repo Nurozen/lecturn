@@ -131,6 +131,7 @@ import {
   resolveThreadRouteControls,
   squireComposerPlaceholder,
   threadRouteHeaderActions,
+  threadWithDraftSettings,
   type ThreadRouteControl,
   type ThreadRouteControls,
 } from "./threadRouteControls";
@@ -583,12 +584,7 @@ function ThreadRouteContent(
     selectedThread,
   );
   const selectedThreadWithDraftSettings = selectedThread
-    ? {
-        ...selectedThread,
-        modelSelection: composer.modelSelection ?? selectedThread.modelSelection,
-        runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
-        interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
-      }
+    ? threadWithDraftSettings(selectedThread, composer)
     : null;
 
   const usesNativeHeaderGlass = NATIVE_LIQUID_GLASS_SUPPORTED;
@@ -1286,7 +1282,6 @@ function ThreadRouteContent(
           offersSideChat={composer.sideChatUnavailableReason === null}
           onReconnectEnvironment={handleReconnectEnvironment}
           canSwitchThreadProvider={composer.canSwitchThreadProvider}
-          onUpdateThreadInteractionMode={composer.onUpdateInteractionMode}
           onRespondToApproval={requests.onRespondToApproval}
           onSelectUserInputOption={requests.onSelectUserInputOption}
           onChangeUserInputCustomAnswer={requests.onChangeUserInputCustomAnswer}

@@ -14,6 +14,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { newMessageId, randomUUID } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { DEFAULT_INTERACTION_MODE } from "../../types";
 
 /**
  * The persisted turn-start intent. Same fields as the V1 `thread.turn.start`
@@ -105,7 +106,8 @@ export function useQuickSteer() {
           message: { messageId: newMessageId(), role: "user", text, attachments: [] },
           modelSelection: thread.modelSelection,
           runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
+          // Plan mode is not offered: a steer moves a thread left in it to the default mode.
+          interactionMode: DEFAULT_INTERACTION_MODE,
           createdAt: new Date().toISOString(),
         };
       },
@@ -118,7 +120,8 @@ export function useQuickSteer() {
             message: command.message,
             ...(command.modelSelection ? { modelSelection: command.modelSelection } : {}),
             runtimeMode: command.runtimeMode,
-            interactionMode: command.interactionMode,
+            // A steer saved in plan mode before the removal still sends in the default mode.
+            interactionMode: DEFAULT_INTERACTION_MODE,
             createdAt: command.createdAt,
           },
         });

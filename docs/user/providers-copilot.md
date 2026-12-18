@@ -58,10 +58,7 @@ You can switch models in a running thread. Reasoning effort is not adjustable fo
 | **Auto-accept edits** | File edits proceed. Other actions ask for approval.       |
 | **Full access**       | All actions proceed without approval.                     |
 
-Copilot supports Lecturn's **Plan** mode control. In Plan mode, Copilot writes a plan before it
-changes anything, and Lecturn shows that plan as the proposed plan. If Copilot answers without
-writing a plan, its reply is shown instead. See [Permission modes](./permission-modes.md) for how
-approvals appear.
+See [Permission modes](./permission-modes.md) for how approvals appear.
 
 Copilot cannot ask you questions mid-turn in Lecturn. It proceeds on its own judgment instead.
 

@@ -9,15 +9,10 @@ import type {
   ExternalSessionSummary,
   ModelSelection,
   ProviderInstanceId,
-  ProviderInteractionMode,
   RuntimeMode,
   ServerProvider,
 } from "@lecturn/contracts";
-import {
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  DEFAULT_RUNTIME_MODE,
-  EXTERNAL_SESSIONS_LIST_MAX_LIMIT,
-} from "@lecturn/contracts";
+import { DEFAULT_RUNTIME_MODE, EXTERNAL_SESSIONS_LIST_MAX_LIMIT } from "@lecturn/contracts";
 import { normalizeProjectPathForComparison } from "@lecturn/shared/path";
 
 import type { ModelOption } from "../../lib/modelOptions";
@@ -312,24 +307,15 @@ export function resolveImportModelSelection(input: {
 
 /**
  * Resolves like the new task's send path: the draft's choice, then the flow's current
- * selection, Plan only while the flow offers the toggle, contract defaults last.
+ * selection, the contract default last. Imports always run in Build mode.
  */
 export function resolveImportThreadModes(input: {
   readonly draftRuntimeMode: RuntimeMode | null | undefined;
   readonly flowRuntimeMode: RuntimeMode | null | undefined;
-  readonly draftInteractionMode: ProviderInteractionMode | null | undefined;
-  readonly flowInteractionMode: ProviderInteractionMode | null | undefined;
-  readonly planModeEnabled: boolean;
 }): {
   readonly runtimeMode: RuntimeMode;
-  readonly interactionMode: ProviderInteractionMode;
 } {
   return {
     runtimeMode: input.draftRuntimeMode ?? input.flowRuntimeMode ?? DEFAULT_RUNTIME_MODE,
-    interactionMode: input.planModeEnabled
-      ? (input.draftInteractionMode ??
-        input.flowInteractionMode ??
-        DEFAULT_PROVIDER_INTERACTION_MODE)
-      : DEFAULT_PROVIDER_INTERACTION_MODE,
   };
 }

@@ -887,7 +887,7 @@ describe("app HTTP authorization", () => {
         SPEECH_STREAM_PATH,
         "/api/auth/websocket-ticket/media",
       ];
-      expect(voicePaths).toHaveLength(13);
+      expect(voicePaths).toHaveLength(17);
       for (const path of voicePaths) {
         for (const subject of [appSession, embedSession]) {
           expect(yield* httpAllowed(subject, path), path).toBe(false);

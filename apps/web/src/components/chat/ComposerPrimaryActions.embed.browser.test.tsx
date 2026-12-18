@@ -44,8 +44,6 @@ it("paints the running turn's stop button in the host's --destructive", async ()
       pendingAction={null}
       isRunning
       canInterrupt
-      showPlanFollowUpPrompt={false}
-      promptHasText={false}
       isSendBusy={false}
       sendDisabledReason={null}
       isEnvironmentUnavailable={false}
@@ -53,7 +51,6 @@ it("paints the running turn's stop button in the host's --destructive", async ()
       hasSendableContent={false}
       onPreviousPendingQuestion={() => undefined}
       onInterrupt={() => undefined}
-      onImplementPlanInNewThread={() => undefined}
     />,
   );
 
@@ -82,8 +79,6 @@ async function renderHeldTurn(width: number, embedded: boolean) {
       isRunning
       canInterrupt
       approvalPending
-      showPlanFollowUpPrompt={false}
-      promptHasText={false}
       isSendBusy={false}
       sendDisabledReason="Approve or decline the app tool above to send."
       isEnvironmentUnavailable={false}
@@ -91,7 +86,6 @@ async function renderHeldTurn(width: number, embedded: boolean) {
       hasSendableContent={false}
       onPreviousPendingQuestion={() => undefined}
       onInterrupt={() => undefined}
-      onImplementPlanInNewThread={() => undefined}
     />
   );
   await testScreen.rerender(

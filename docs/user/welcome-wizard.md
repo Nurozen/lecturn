@@ -4,7 +4,8 @@ Lecturn shows a setup flow when you open a new installation. Existing
 workspaces skip this flow.
 
 The hosted app at lecturn.cloudgatherer.net does not open setup. With no computer connected,
-it asks you to sign in to Lecturn Connect, then to run `npx lecturn connect` on your
+it asks you to sign in to Lecturn Connect, then shows the
+[install command](./install.md#command-line) and `lecturn connect` to run on your
 computer. From home, it adds compatible computers linked to your account and
 opens the app.
 

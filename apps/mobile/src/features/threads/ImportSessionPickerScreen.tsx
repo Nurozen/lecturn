@@ -165,7 +165,7 @@ export function ImportSessionPickerRouteScreen() {
   });
 
   const project = flow.selectedProject;
-  const { draftKey, interactionMode, planModeEnabled, runtimeMode } = flow;
+  const { draftKey, runtimeMode } = flow;
   const environmentId = project?.environmentId ?? null;
   const availability = useThreadImportAvailability(environmentId);
   const instances = availability.available ? availability.providers : null;
@@ -297,9 +297,6 @@ export function ImportSessionPickerRouteScreen() {
       ...resolveImportThreadModes({
         draftRuntimeMode: draft?.runtimeMode,
         flowRuntimeMode: runtimeMode,
-        draftInteractionMode: draft?.interactionMode,
-        flowInteractionMode: interactionMode,
-        planModeEnabled,
       }),
     }).finally(() => {
       importingRef.current = false;

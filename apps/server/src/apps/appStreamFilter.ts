@@ -91,6 +91,7 @@ export const filterShellItem = <E, R>(
       );
     }
     case "synchronized":
+    case "snapshot-required":
     case "project.removed":
     case "thread.removed":
       return Effect.succeedSome(item);

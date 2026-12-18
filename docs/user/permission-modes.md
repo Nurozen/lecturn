@@ -55,11 +55,10 @@ Antigravity can still send native approval requests in **Full access**. It only 
 approvals for actions that support them.
 
 GitHub Copilot asks for approval in **Supervised** and **Auto**, allows file edits in
-**Auto-accept edits**, and allows all actions in **Full access**. Copilot supports Lecturn's Plan
-mode control. See [GitHub Copilot](./providers-copilot.md).
+**Auto-accept edits**, and allows all actions in **Full access**. See
+[GitHub Copilot](./providers-copilot.md).
 
-Antigravity's native `/plan` command requests a plan. It does not change the permission mode.
-Lecturn's separate Plan mode control is not available for Antigravity. See
+Antigravity's native `/plan` command requests a plan. It does not change the permission mode. See
 [Antigravity](./providers-antigravity.md) for setup and thread limits.
 
 Kiro offers only **Supervised** and **Full access**. In **Supervised** Kiro also asks you to
