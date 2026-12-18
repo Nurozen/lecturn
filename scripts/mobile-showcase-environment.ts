@@ -4,12 +4,71 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
+import * as NodeZlib from "node:zlib";
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
-const SHOWCASE_PROJECT_ID = "lecturn";
-const SHOWCASE_THREAD_ID = "remote-command-center";
-const SHOWCASE_WATCH_ID = "showcase-remote-handoff";
+export const SHOWCASE_PROJECT_ID = "lecturn";
+export const SHOWCASE_THREAD_ID = "remote-command-center";
+export const SHOWCASE_TERMINAL_ID = "term-1";
+export const SHOWCASE_WATCH_ID = "showcase-remote-handoff";
+// Capture-only (batch-001704): a ZIP attachment on the showcase request (#19463).
+export const SHOWCASE_ZIP_ATTACHMENT_ID = "remote-command-center-5a1d0c3e-0b7e-4f2a-9c41-7d2e8b6f1a90-zip";
+export const SHOWCASE_ZIP_NAME = "handoff-logs.zip";
+const SHOWCASE_ZIP_ENTRIES: ReadonlyArray<readonly [string, string]> = [
+  ["handoff-logs/README.md", "# Handoff logs\n\nCaptured from the remote command center run.\n"],
+  ["handoff-logs/terminal/term-1.log", "vpr dev\nVITE ready in 1.24s\n612 passed, 2 warnings, 0 failed\n"],
+  ["handoff-logs/diff/remote-handoff.patch", "--- a/apps/mobile/src/Stack.tsx\n+++ b/apps/mobile/src/Stack.tsx\n@@ -42 +42 @@\n-  handoff()\n+  handoff(thread)\n"],
+  ["handoff-logs/notes/checklist.txt", "1. Keep the terminal\n2. Keep the diff\n3. Land before the train of thought wanders\n"],
+];
+
+/** Capture-only: a stored (uncompressed) ZIP archive, enough for the archive reader. */
+export function showcaseZipArchive(): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of SHOWCASE_ZIP_ENTRIES) {
+    const nameBytes = Buffer.from(name, "utf8");
+    const data = Buffer.from(text, "utf8");
+    const crc = NodeZlib.crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0x5a21, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    local.writeUInt16LE(0, 28);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0x5a21, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, nameBytes, data);
+    centrals.push(central, nameBytes);
+    offset += 30 + nameBytes.length + data.length;
+  }
+  const centralDirectory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(SHOWCASE_ZIP_ENTRIES.length, 8);
+  end.writeUInt16LE(SHOWCASE_ZIP_ENTRIES.length, 10);
+  end.writeUInt32LE(centralDirectory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, centralDirectory, end]);
+}
 
 export const SHOWCASE_SCENES = [
   "threads",
@@ -19,6 +78,97 @@ export const SHOWCASE_SCENES = [
   "environments",
   "pr-watch",
   "agent-activity",
+  "settings",
+  "apps",
+  "pulls",
+  "usage",
+  "scheduled-tasks",
+  "scheduled-task-new",
+  "environment-detail",
+  "maintenance",
+  "pull-request",
+  "usage-tab",
+  "new-task",
+  "draft",
+  "add-project",
+  "add-import",
+  "add-stave",
+  "app-threads",
+  "undo",
+  "drafts-swipe",
+  "add-account",
+  "settings-back",
+  "settings-select",
+  "search-back",
+  "thread-open",
+  "thread-back",
+  "decisions",
+  "decisions-back",
+  "pr-watch-back",
+  "settings-search",
+  "composer-long",
+  "composer-open",
+  "settings-appearance",
+  "settings-notifications",
+  "settings-threads",
+  "settings-providers",
+  "settings-about",
+  "settings-navigation",
+  "settings-projects",
+  "git-sheet",
+  "draft-long",
+  "settings-end",
+  "settings-threads-end",
+  "settings-general",
+  "settings-labs",
+  "settings-microphone",
+  "settings-environments",
+  "connections",
+  "zip",
+  "settings-labs-on",
+  "connections-end",
+  "pr-actions",
+  "thread-menu",
+  "composer-mic",
+  // Capture-only (batch-93ac95): bar-refactor scenes (AppBar menus, sheets, fork pages).
+  "home-filter",
+  "thread-git",
+  "thread-terminal",
+  "thread-actions",
+  "review-comment",
+  "git-branches",
+  "git-confirm",
+  "browser",
+  "settings-voice",
+  "settings-voice-models",
+  "settings-legal",
+  "add-folders",
+  "add-sessions",
+  "squire",
+  "squire-room",
+  "thread-settings",
+  "pr-files",
+  "add-environment",
+  "review-files",
+  "pr-reviewers",
+  "contextual",
+  "decisions",
+  // Capture-only (batch-a6f2ac): lexer scenes.
+  "code-thread",
+  "code-file",
+  "code-file-py",
+  // Capture-only (batch-89fa7d): native Markdown, review section switch, filter pills, scheduled task.
+  "md-thread",
+  "md-media",
+  "md-image",
+  "review-switch",
+  "home-pill",
+  "home-pill-closed",
+  "pulls-pill",
+  "pulls-pill-closed",
+  "settings-scheduled-new",
+  // Capture-only (batch-89fa7d v4): the fixture thread whose server interaction mode is plan.
+  "plan-thread",
 ] as const;
 export type ShowcaseScene = (typeof SHOWCASE_SCENES)[number];
 
@@ -82,6 +232,60 @@ export function RemoteHandoffCard(props: { machine: string; latencyMs: number })
     </View>
   );
 }
+`;
+
+// Capture-only (batch-89fa7d): a small committed PNG for the Markdown image (#29598 long-press).
+function showcaseHandoffMapPng(): Buffer {
+  const [width, height] = [320, 160];
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const node = [60, 160, 260].some((cx) => (x - cx) ** 2 + (y - 80) ** 2 < 26 ** 2);
+      const link = Math.abs(y - 80) < 3 && x > 60 && x < 260;
+      const o = y * (width * 3 + 1) + 1 + x * 3;
+      raw[o] = node ? 240 : link ? 200 : 30 + Math.round((x / width) * 60);
+      raw[o + 1] = node ? 170 : link ? 200 : 40 + Math.round((y / height) * 50);
+      raw[o + 2] = node ? 60 : link ? 210 : 90;
+    }
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, "ascii");
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(NodeZlib.crc32(Buffer.concat([head.subarray(4), data])), 0);
+    return Buffer.concat([head, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", NodeZlib.deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+// Capture-only (batch-a6f2ac): a committed Python source for the lexer's file view.
+const HANDOFF_REPORT_PY = `"""Summarize remote handoffs for the release notes."""
+from dataclasses import dataclass
+
+
+@dataclass
+class Handoff:
+    machine: str
+    latency_ms: int = 0
+
+    def ready(self) -> bool:
+        return self.latency_ms < 250  # under a quarter second
+
+
+def report(handoffs: list[Handoff]) -> str:
+    fast = [h.machine for h in handoffs if h.ready()]
+    return f"{len(fast)}/{len(handoffs)} handoffs felt instant"
 `;
 
 const PROJECT_FAVICONS = {
@@ -154,9 +358,9 @@ export const SHOWCASE_THREADS = [
     branch: "feat/remote-command-center",
     minutesAgo: 3,
     request:
-      "Give Lecturn a remote-first command center. Make three machines feel one tap away, keep agent work in sync, and make every handoff feel instant.",
+      "Give Lecturn a remote-first command center. Make three machines feel one tap away, keep agent work in sync, and make every handoff feel instant. Start from [Terminal 1](t3-context://v1/terminal/term-1).",
     response:
-      "Lecturn now treats every machine like it is right here in the room. ✦\n\n- Moonbase, Suspense Station, and Kernel Cabin stay live together\n- Terminal state follows you without losing a single line\n- Agent work remains perfectly in sync across devices\n- Handoffs land before your train of thought can wander\n\nI also ran the changed workspace: **612 tests passed**.",
+      "## Remote command center\n\nEvery machine now feels **one tap away**. The handoff keeps the terminal and diff:\n\n```ts\nexport function handoff(thread: Thread): Handoff {\n  const terminal = thread.terminals.at(-1);\n  return { threadId: thread.id, terminal, at: Date.now() };\n}\n```\n\n### Checks\n\n- `pnpm test` in [README.md](README.md)\n- See [the docs](https://example.com/docs) for setup\n- Log: C:\\Users\\alex\\.lecturn\\_build\\handoff.log\n\nI touched `apps/mobile/src/Stack.tsx:42`: **612 tests passed**.",
   },
   {
     id: "pocket-command-center",
@@ -238,6 +442,42 @@ export const SHOWCASE_THREADS = [
     response:
       "The shell now flushes on first byte and the data boundaries hydrate underneath it, so the first paint no longer waits on the slowest query.",
   },
+  // Capture-only (batch-a6f2ac): a settled thread with fenced code in four languages for the lexer.
+  {
+    id: "lexer-tour",
+    projectId: "lecturn",
+    title: "Show the handoff helpers in four languages",
+    branch: "docs/lexer-tour",
+    minutesAgo: 3 * 24 * 60,
+    settled: true,
+    request: "Show the handoff helpers in Python, TSX, shell and a diff.",
+    response:
+      "Here they are:\n\n```python\ndef handoff(thread: dict, latency_ms: int = 42) -> str:\n    # Report the machine that took over.\n    return f\"{thread['id']} ready in {latency_ms} ms\"\n```\n\n```tsx\nexport const Badge = ({ count }: { count: number }) => (\n  <Text className=\"text-success\">{count} ready</Text>\n);\n```\n\n```bash\npnpm --filter mobile test && echo \"handoff ok\" # 612 passed\n```\n\n```diff\n-  return `${count} environments`;\n+  const pulse = PULSE[frame % PULSE.length];\n+  return `${pulse} ${connected}/${total} ready`;\n```",
+  },
+  // Capture-only (batch-89fa7d): settled threads for native Markdown: table cells with line
+  // breaks (#29355), Mermaid and math fences (#32190), and an inline workspace image (#29598).
+  {
+    id: "md-tour",
+    projectId: "lecturn",
+    title: "Map the handoff in a table and a diagram",
+    branch: "docs/md-tour",
+    minutesAgo: 3 * 24 * 60 + 30,
+    settled: true,
+    request: "Summarize the machines in a table, then draw the handoff.",
+    response:
+      "| Machine | Handoff state |\n| --- | --- |\n| Moonbase | Terminal kept<br>Diff kept |\n| Kernel Cabin | Waiting<br>for review<br>since 9:40 |\n| Suspense Station | Ready |\n\n```mermaid\ngraph LR\n  Phone --> Moonbase\n  Moonbase --> Review\n  Review --> Merge\n```",
+  },
+  {
+    id: "md-media",
+    projectId: "lecturn",
+    title: "Explain the handoff budget",
+    branch: "docs/md-media",
+    minutesAgo: 3 * 24 * 60 + 60,
+    settled: true,
+    request: "Give the latency budget as a formula, a helper and the map.",
+    response:
+      "The budget:\n\n```math\nT_{handoff} = t_{accept} - t_{send} \\le 250\\,\\mathrm{ms}\n```\n\n```ts\nconst ready = (ms: number) => ms <= 250;\n```\n\n![Handoff map](docs/handoff-map.png)",
+  },
   {
     id: "quieter-oom",
     projectId: "linux",
@@ -292,6 +532,10 @@ async function seedLecturnWorkspace(workspaceRoot: string): Promise<void> {
     NodePath.join(workspaceRoot, "apps/mobile/src/features/home/environmentPresence.ts"),
     BASE_ENVIRONMENT_PRESENCE,
   );
+  await NodeFSP.mkdir(NodePath.join(workspaceRoot, "scripts"), { recursive: true });
+  await NodeFSP.writeFile(NodePath.join(workspaceRoot, "scripts/handoff_report.py"), HANDOFF_REPORT_PY);
+  await NodeFSP.mkdir(NodePath.join(workspaceRoot, "docs"), { recursive: true });
+  await NodeFSP.writeFile(NodePath.join(workspaceRoot, "docs/handoff-map.png"), showcaseHandoffMapPng());
   await initializeRepository({
     workspaceRoot,
     repositoryUrl: "https://github.com/nurozen/lecturn.git",
@@ -500,8 +744,17 @@ function seedDatabase(
       `INSERT INTO projection_thread_messages (
         message_id, thread_id, turn_id, role, text, is_streaming, attachments_json,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
     );
+    const zipAttachments = JSON.stringify([
+      {
+        type: "file",
+        id: SHOWCASE_ZIP_ATTACHMENT_ID,
+        name: SHOWCASE_ZIP_NAME,
+        mimeType: "application/zip",
+        sizeBytes: showcaseZipArchive().length,
+      },
+    ]);
     for (const thread of threads) {
       const turnId = `${thread.id}-turn`;
       const requestTime = minutesBefore(now, thread.minutesAgo + 5);
@@ -511,6 +764,7 @@ function seedDatabase(
         turnId,
         "user",
         thread.request,
+        thread.id === SHOWCASE_THREAD_ID ? zipAttachments : null,
         requestTime,
         requestTime,
       );
@@ -522,6 +776,7 @@ function seedDatabase(
           turnId,
           "assistant",
           thread.response,
+          null,
           responseTime,
           responseTime,
         );
@@ -630,6 +885,12 @@ export async function seedShowcaseEnvironment(input: {
   const dbPath = NodePath.join(input.baseDir, "userdata", "statev2.sqlite");
   if (primaryProject.id === SHOWCASE_PROJECT_ID) {
     await seedLecturnWorkspace(workspaceRoot);
+    const attachmentsDirectory = NodePath.join(input.baseDir, "userdata", "attachments");
+    await NodeFSP.mkdir(attachmentsDirectory, { recursive: true });
+    await NodeFSP.writeFile(
+      NodePath.join(attachmentsDirectory, `${SHOWCASE_ZIP_ATTACHMENT_ID}.zip`),
+      showcaseZipArchive(),
+    );
   }
   await Promise.all(
     projects
