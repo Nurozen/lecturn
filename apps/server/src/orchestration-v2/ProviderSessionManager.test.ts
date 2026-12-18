@@ -4741,7 +4741,7 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
 );
 
 // Lecturn: the next-prompt suggestion gate the manager hands each provider session.
-const promptSuggestionGate = (promptSuggestionsEnabled: boolean) =>
+const promptSuggestionGate = (promptSuggestionsEnabled: boolean, withProjectStore = true) =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     const opened = yield* Ref.make<
@@ -4809,14 +4809,18 @@ const promptSuggestionGate = (promptSuggestionsEnabled: boolean) =>
           serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled }).pipe(
             Layer.orDie,
           ),
-          projectStoreLayer: Layer.mock(ProjectStore.ProjectStoreV2)({
-            get: (projectId) =>
-              Effect.succeedSome(
-                (projectId === appProjectId
-                  ? { projectId, appBinding: { appId: "fixture-app" } }
-                  : { projectId }) as unknown as ProjectStore.ProjectRow,
-              ),
-          }),
+          ...(withProjectStore
+            ? {
+                projectStoreLayer: Layer.mock(ProjectStore.ProjectStoreV2)({
+                  get: (projectId) =>
+                    Effect.succeedSome(
+                      (projectId === appProjectId
+                        ? { projectId, appBinding: { appId: "fixture-app" } }
+                        : { projectId }) as unknown as ProjectStore.ProjectRow,
+                    ),
+                }),
+              }
+            : {}),
         }),
       ),
     );
@@ -4836,4 +4840,17 @@ it.effect(
       });
       assert.isFalse((yield* promptSuggestionGate(false)).enabled);
     }),
+);
+
+it.effect("ProviderSessionManagerV2 offers no suggestion when it has no project store", () =>
+  Effect.gen(function* () {
+    assert.deepEqual(yield* promptSuggestionGate(true, false), {
+      enabled: true,
+      ordinary: false,
+      squire: false,
+      side: false,
+      app: false,
+      unreadable: false,
+    });
+  }),
 );

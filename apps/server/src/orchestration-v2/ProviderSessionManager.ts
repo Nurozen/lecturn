@@ -436,7 +436,8 @@ export const layerWithOptions = (
         function* (threadId: ThreadId) {
           const thread = yield* projectionStore.getThread(threadId);
           if (thread.squire !== undefined || thread.lineage.sideChat === true) return false;
-          if (Option.isNone(projectRows)) return true;
+          // Without the project store an App project cannot be ruled out.
+          if (Option.isNone(projectRows)) return false;
           const project = yield* projectRows.value.get(thread.projectId);
           return Option.isSome(project) && project.value.appBinding === undefined;
         },
