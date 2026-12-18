@@ -51,8 +51,8 @@ export type ThreadImportDispatchResult =
 
 /**
  * Shared by every web entry point, without toasts or navigation. Carries the viewed thread's
- * runtime and interaction mode, so importing from a restricted thread never yields a
- * full-access one. A refused import materializes nothing server-side.
+ * runtime mode, so importing from a restricted thread never yields a full-access one. A
+ * refused import materializes nothing server-side.
  */
 export function useDispatchThreadImport() {
   const importThreadCommand = useAtomCommand(threadEnvironment.import, { reportFailure: false });

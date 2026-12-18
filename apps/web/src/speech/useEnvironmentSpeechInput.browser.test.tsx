@@ -751,7 +751,7 @@ it("treats a stored cloud grant as no grant while the environment offers no clou
   expect(screen.router?.state.location).toMatchObject({ pathname: "/settings/voice" });
 });
 
-it("shows no cloud destination for a stored cloud grant on a disconnected environment", async () => {
+it("keeps the mic unavailable and offers no setup for a cloud grant on a disconnected environment", async () => {
   setup();
   mocks.connected.delete("env-b");
   window.localStorage.setItem(
@@ -770,6 +770,7 @@ it("shows no cloud destination for a stored cloud grant on a disconnected enviro
       label,
       prepared,
       cloud: "cloudProvider" in destination,
+      setup: destination.offerFirstRunSetup === true,
     };
     return <output data-testid="destination">{JSON.stringify(shown)}</output>;
   }
@@ -781,6 +782,7 @@ it("shows no cloud destination for a stored cloud grant on a disconnected enviro
     label: null,
     prepared: null,
     cloud: false,
+    setup: false,
   });
 });
 

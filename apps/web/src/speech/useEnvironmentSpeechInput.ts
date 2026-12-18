@@ -130,10 +130,11 @@ export function useVoiceTranscriptionDestination() {
       : null;
   const ownedEnvironment = useEnvironment(ownedId);
   // Lecturn: a cloud grant counts only while the environment's config shows cloud dictation,
-  // as on mobile; unknown or disconnected reads as no grant.
+  // as on mobile. Unknown or disconnected, the mic waits; setup is offered once it is known off.
+  const ownedCapabilities = ownedEnvironment?.serverConfig?.environment.capabilities;
   const cloudRefused =
-    stored?.destination.kind === "cloud" &&
-    ownedEnvironment?.serverConfig?.environment.capabilities.cloudVoiceTranscription !== true;
+    stored?.destination.kind === "cloud" && ownedCapabilities?.cloudVoiceTranscription !== true;
+  const cloudKnownOff = cloudRefused && ownedCapabilities !== undefined;
   const grant = cloudRefused ? null : stored;
   const environmentId = cloudRefused ? null : ownedId;
   const environment = cloudRefused ? null : ownedEnvironment;
@@ -147,7 +148,7 @@ export function useVoiceTranscriptionDestination() {
       provider ? "cloudVoiceTranscription" : "voiceTranscription"
     ] === true;
   return {
-    ...(hydrated && !embedded && (choice === null || cloudRefused)
+    ...(hydrated && !embedded && (choice === null || cloudKnownOff)
       ? { offerFirstRunSetup: true }
       : {}),
     environmentId,

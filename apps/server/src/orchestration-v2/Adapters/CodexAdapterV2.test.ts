@@ -2426,7 +2426,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["subagent", "remote", "toggled-off", "fork-gated"] as const)(
+  it.effect.each(["subagent", "remote", "toggled-off", "fork-gated", "unchecked"] as const)(
     "never samples a suggestion for a %s thread",
     (delegation) =>
       Effect.gen(function* () {
@@ -2472,8 +2472,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           undefined,
           undefined,
           Ref.get(enabled),
-          // Lecturn: a Squire, side-chat or App thread on a session an ordinary thread opened.
-          delegation === "fork-gated" ? () => Effect.succeed(false) : undefined,
+          // Lecturn: a Squire, side-chat or App thread on a session an ordinary thread opened;
+          // a session opened without the check never samples.
+          delegation === "unchecked"
+            ? undefined
+            : () => Effect.succeed(delegation !== "fork-gated"),
         );
         // The flag is read per turn: turning it off after the session opened stops sampling.
         if (delegation === "toggled-off") yield* Ref.set(enabled, false);
@@ -2488,7 +2491,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const turn = {
           ...base,
           appThread:
-            delegation === "toggled-off" || delegation === "fork-gated"
+            delegation === "toggled-off" ||
+            delegation === "fork-gated" ||
+            delegation === "unchecked"
               ? base.appThread
               : delegation === "subagent"
                 ? {

@@ -5288,7 +5288,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const promptSuggestionsAllowed =
-          input.promptSuggestionsAllowed ?? (() => Effect.succeed(true));
+          input.promptSuggestionsAllowed ?? (() => Effect.succeed(false));
         const sessionScope = yield* Effect.scope;
         const now = yield* DateTime.now;
         const session = providerSession({

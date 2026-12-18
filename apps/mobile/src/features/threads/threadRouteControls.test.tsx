@@ -12,12 +12,15 @@ import { beforeAll, describe, expect, it } from "vite-plus/test";
 import * as Cn from "../../lib/cn";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import * as WideMarkdownBlocks from "../../lib/wideMarkdownBlocks";
+import { makeThreadShellFixture } from "../../test-fixtures";
 import {
   allowsThreadRouteControl,
   dictationStaysOnDevice,
   resolveThreadRouteControls,
   SQUIRE_THREAD_CONTROLS,
+  threadModeLabels,
   threadRouteHeaderActions,
+  threadWithDraftSettings,
   type ThreadRouteControl,
 } from "./threadRouteControls";
 import * as UserMessageIntentBadge from "./userMessageIntentBadge";
@@ -300,6 +303,21 @@ const LABEL_CONTROL: Record<string, ThreadRouteControl> = {
   "Edit pending message": "edit-pending-message",
   "Fork from this response": "fork-from-response",
 };
+
+describe("thread mode label", () => {
+  it("says Plan mode only for a thread the server still has in plan mode", () => {
+    const draft = { modelSelection: null, runtimeMode: "approval-required" as const };
+    const plan = threadWithDraftSettings(
+      makeThreadShellFixture({ interactionMode: "plan" }),
+      draft,
+    );
+    const normal = threadWithDraftSettings(makeThreadShellFixture(), draft);
+    expect(plan).toMatchObject({ interactionMode: "plan", runtimeMode: "approval-required" });
+    expect(threadModeLabels(plan)).toEqual(["Plan mode"]);
+    expect(threadModeLabels(normal)).toEqual([]);
+    expect([...threadModeLabels(plan), ...threadModeLabels(normal)]).not.toContain("Chat mode");
+  });
+});
 
 describe("thread feed controls", () => {
   it("compiles ThreadFeed as Metro ships it", () => {

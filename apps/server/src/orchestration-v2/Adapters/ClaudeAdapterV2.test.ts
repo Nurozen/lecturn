@@ -3759,6 +3759,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly forkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
     readonly allocateSessionId?: Effect.Effect<string>;
     readonly promptSuggestions?: boolean;
+    readonly promptSuggestionsAllowed?: (threadId: ThreadId) => Effect.Effect<boolean>;
   }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -3930,6 +3931,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         modelSelection: CLAUDE_TEST_MODEL_SELECTION,
         runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
         promptSuggestions: Effect.succeed(options?.promptSuggestions === true),
+        ...(options?.promptSuggestionsAllowed
+          ? { promptSuggestionsAllowed: options.promptSuggestionsAllowed }
+          : {}),
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
@@ -8627,11 +8631,21 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect.each(["root", "mcp", "subagent", "remote"] as const)(
+  it.effect.each(["root", "mcp", "subagent", "remote", "fork-gated", "unchecked"] as const)(
     "asks Claude for suggestions only on threads a person drives (%s)",
     (lineage) =>
       Effect.gen(function* () {
-        const harness = yield* makeWakeHarnessWithOptions({ promptSuggestions: true });
+        // Lecturn: the per-turn check sees the turn's thread; without one, nothing is offered.
+        const asked: Array<ThreadId> = [];
+        const harness = yield* makeWakeHarnessWithOptions({
+          promptSuggestions: true,
+          ...(lineage === "unchecked"
+            ? {}
+            : {
+                promptSuggestionsAllowed: (threadId: ThreadId) =>
+                  Effect.sync(() => asked.push(threadId)).pipe(Effect.as(lineage !== "fork-gated")),
+              }),
+        });
         const base = makeClaudeTestTurnInput({
           threadId: harness.threadId,
           providerThread: harness.providerThread,
@@ -8644,7 +8658,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         // MCP-launched root threads carry `delegatedFrom: null` at runtime.
         const offered = lineage === "root" || lineage === "mcp";
         const input =
-          lineage === "root"
+          lineage === "root" || lineage === "fork-gated" || lineage === "unchecked"
             ? base
             : lineage === "mcp"
               ? {
@@ -8685,6 +8699,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* Queue.take(harness.terminalReceipts);
         // Delegated threads have no one typing, so the SDK is never asked for suggestions.
         assert.equal(harness.getOpenedOptions()?.promptSuggestions, offered);
+        if (lineage === "root" || lineage === "fork-gated") {
+          assert.deepEqual(asked, [harness.threadId]);
+        }
         if (!offered) return;
         yield* Queue.offer(
           harness.sdkMessages,

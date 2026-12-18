@@ -80,6 +80,7 @@ import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import {
   allowsThreadRouteControl,
   dictationStaysOnDevice,
+  threadModeLabels,
   type ThreadRouteControl,
   type ThreadRouteControls,
 } from "./threadRouteControls";
@@ -1256,7 +1257,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 ...providerOptionValueLabels(providerOptionDescriptors),
                 RUNTIME_MODE_CHOICES.find((choice) => choice.mode === currentRuntimeMode)?.label ??
                   currentRuntimeMode,
-                ...(props.selectedThread.interactionMode === "plan" ? ["Plan mode"] : []),
+                ...threadModeLabels(props.selectedThread),
               ].join(", ")}
               onPress={openSettings}
               disabled={voiceInput.isBusy}

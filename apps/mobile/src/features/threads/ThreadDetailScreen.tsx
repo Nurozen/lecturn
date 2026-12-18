@@ -231,6 +231,7 @@ import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import { SquireThreadBanners } from "../squires/SquireThreadBanners";
 import {
   allowsThreadRouteControl,
+  threadModeLabels,
   type ThreadRouteControl,
   type ThreadRouteControls,
 } from "./threadRouteControls";
@@ -382,7 +383,7 @@ function SettledThreadMetadata({
         model?.label ?? thread.modelSelection.model,
         ...optionLabels,
         mode,
-        ...(thread.interactionMode === "plan" ? ["Plan mode"] : []),
+        ...threadModeLabels(thread),
       ].join(", ")}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -392,9 +393,7 @@ function SettledThreadMetadata({
         </Text>
       </View>
       <Text className="text-xs text-foreground-muted" style={{ textAlign: "center" }}>
-        {[...optionLabels, mode, ...(thread.interactionMode === "plan" ? ["Plan mode"] : [])].join(
-          " · ",
-        )}
+        {[...optionLabels, mode, ...threadModeLabels(thread)].join(" · ")}
       </Text>
     </View>
   );

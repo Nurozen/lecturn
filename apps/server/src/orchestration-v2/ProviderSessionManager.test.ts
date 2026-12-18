@@ -52,6 +52,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -236,6 +237,7 @@ function makeThreadCreatedEvent(input: {
   readonly projectId?: ProjectId;
   readonly squire?: SquireThreadMarker;
   readonly delegatedBy?: ThreadId;
+  readonly sideChat?: boolean;
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -262,7 +264,12 @@ function makeThreadCreatedEvent(input: {
       activeProviderThreadId: providerThreadId,
       lineage:
         input.delegatedBy === undefined
-          ? { parentThreadId: null, relationshipToParent: null, rootThreadId: input.threadId }
+          ? {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: input.threadId,
+              ...(input.sideChat === undefined ? {} : { sideChat: input.sideChat }),
+            }
           : {
               parentThreadId: input.delegatedBy,
               relationshipToParent: "subagent",
@@ -436,10 +443,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly mcpConfigs?: Ref.Ref<
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >;
-    readonly beforeOpen?: (input: {
-      readonly providerSessionId: ProviderSessionId;
-      readonly initialProviderItemIdentityVersion?: 2;
-    }) => Effect.Effect<void>;
+    readonly beforeOpen?: (
+      input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+    ) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
@@ -590,10 +596,9 @@ function layerTest(input: {
   readonly mcpConfigs?: Ref.Ref<
     ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
   >;
-  readonly beforeOpen?: (input: {
-    readonly providerSessionId: ProviderSessionId;
-    readonly initialProviderItemIdentityVersion?: 2;
-  }) => Effect.Effect<void>;
+  readonly beforeOpen?: (
+    input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+  ) => Effect.Effect<void>;
   readonly failReleaseEventWrites?: boolean;
   readonly flakyReleaseWrites?: FlakyReleaseWrites;
   readonly pauseAttachWrite?: Parameters<typeof layerPausingAttachEventSink>[0];
@@ -613,6 +618,7 @@ function layerTest(input: {
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
+  readonly projectStoreLayer?: Layer.Layer<ProjectStore.ProjectStoreV2>;
   /** Lecturn: device automation and server paths for the agent-device PATH shim. */
   readonly deviceLayer?: Layer.Layer<DeviceService.DeviceService | ServerConfig.ServerConfig>;
   /** Lecturn: report the instance's enabled flag through registry metadata. */
@@ -723,6 +729,7 @@ function layerTest(input: {
           layerTestStores,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
+          ...(input.projectStoreLayer === undefined ? [] : [input.projectStoreLayer]),
           ...(input.deviceLayer === undefined ? [] : [input.deviceLayer]),
         ),
       ),
@@ -4731,4 +4738,102 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
     });
     assert.isTrue(child?.capabilities?.has("device"));
   }),
+);
+
+// Lecturn: the next-prompt suggestion gate the manager hands each provider session.
+const promptSuggestionGate = (promptSuggestionsEnabled: boolean) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const opened = yield* Ref.make<
+      ReadonlyArray<ProviderAdapter.ProviderAdapterV2OpenSessionInput>
+    >([]);
+    const appProjectId = ProjectId.make("project-prompt-suggestion-app");
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const thread = (name: string) => ThreadId.make(`thread-prompt-suggestion-${name}`);
+      const created = [
+        yield* makeThreadCreatedEvent({ idAllocator, threadId: thread("ordinary"), now }),
+        yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId: thread("squire"),
+          now,
+          squire: { squireId: SquireId.make("release"), role: "home" },
+        }),
+        yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId: thread("side"),
+          now,
+          sideChat: true,
+        }),
+        yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId: thread("app"),
+          now,
+          projectId: appProjectId,
+        }),
+      ];
+      yield* eventSink.write({ events: created });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId: thread("ordinary"),
+      });
+      yield* manager.open({
+        threadId: thread("ordinary"),
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const [input] = yield* Ref.get(opened);
+      const allowed = input?.promptSuggestionsAllowed;
+      assert.isDefined(allowed);
+      const verdicts = {
+        enabled: yield* input!.promptSuggestions!,
+        ordinary: yield* allowed!(thread("ordinary")),
+        squire: yield* allowed!(thread("squire")),
+        side: yield* allowed!(thread("side")),
+        app: yield* allowed!(thread("app")),
+        unreadable: yield* allowed!(thread("missing")),
+      };
+      yield* manager.close(providerSessionId);
+      return verdicts;
+    });
+    return yield* effect.pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 1_000,
+          beforeOpen: (input) => Ref.update(opened, (inputs) => [...inputs, input]),
+          serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled }).pipe(
+            Layer.orDie,
+          ),
+          projectStoreLayer: Layer.mock(ProjectStore.ProjectStoreV2)({
+            get: (projectId) =>
+              Effect.succeedSome(
+                (projectId === appProjectId
+                  ? { projectId, appBinding: { appId: "fixture-app" } }
+                  : { projectId }) as unknown as ProjectStore.ProjectRow,
+              ),
+          }),
+        }),
+      ),
+    );
+  });
+
+it.effect(
+  "ProviderSessionManagerV2 offers suggestions only on ordinary threads, while the Labs setting is on",
+  () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* promptSuggestionGate(true), {
+        enabled: true,
+        ordinary: true,
+        squire: false,
+        side: false,
+        app: false,
+        unreadable: false,
+      });
+      assert.isFalse((yield* promptSuggestionGate(false)).enabled);
+    }),
 );
