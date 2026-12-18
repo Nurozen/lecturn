@@ -193,6 +193,8 @@ const make = Effect.gen(function* () {
                   })
                 : unavailable("Could not create the app project")(error),
             ),
+          ProjectInvalidError: (error) =>
+            Effect.fail(new AppsError({ code: "invalid", message: error.detail })),
           ProjectNotFoundError: unavailable("Could not create the app project"),
           ProjectNotEmptyError: unavailable("Could not create the app project"),
         }),

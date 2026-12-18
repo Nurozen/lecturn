@@ -10,6 +10,7 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { parseThreadKey, threadKey } from "@lecturn/client-runtime/state/entities";
 import {
   createThreadVisitTracker,
@@ -80,6 +81,7 @@ import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
   type BackgroundWorkStopRequest,
   isBackgroundWorkStopPending,
+  limitRecoveryOwnsSnooze,
   presentPendingBackgroundWork,
   presentProviderGoal,
 } from "@lecturn/client-runtime/state/thread-execution";
@@ -233,6 +235,7 @@ import {
   type ThreadRouteControl,
   type ThreadRouteControls,
 } from "./threadRouteControls";
+import type { OrchestrationV2ProviderSession } from "@lecturn/contracts";
 
 export interface ThreadDetailScreenProps {
   readonly header?: React.ReactNode;
@@ -265,6 +268,7 @@ export interface ThreadDetailScreenProps {
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
   readonly providerSubagentStatus?: ProviderSubagentStatus | null;
+  readonly extensionStatuses?: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>;
   readonly isCompacting: boolean;
   readonly creationState:
     | {
@@ -603,6 +607,10 @@ function ThreadDetailBody(
     threadId: props.selectedThread.id,
   });
   const composerError = useAtomValue(threadComposerErrorsAtom)[selectedThreadKey]?.message ?? null;
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const toolCallVisibility = AsyncResult.isSuccess(preferences)
+    ? (preferences.value.toolCallVisibility ?? "showAll")
+    : "showAll";
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
   const agentsSegment = resolveSubagentPillSegment(turnSubagents);
@@ -766,6 +774,19 @@ function ThreadDetailBody(
   // Lecturn: the settled card above the composer owns Unsettle, so the floating status only
   // reports snoozed and woke threads; settlement still decides whether a wake is unseen.
   const lifecycleSettled = configLoaded && props.selectedThread.settledOverride === "settled";
+  // The usage-limit recovery card shows this snooze and its Wake now.
+  const lifecycleSnoozed =
+    snoozed &&
+    !limitRecoveryOwnsSnooze({
+      runId:
+        props.selectedThread.runtime?.status === "failed" &&
+        props.selectedThread.runtime.lastErrorClass === "usage_limit"
+          ? props.selectedThread.latestRun?.runId
+          : null,
+      resetAt: props.selectedThread.runtime?.usageLimitResetAt,
+      recovery: props.selectedThread.limitRecovery,
+      snoozedUntil,
+    });
   const wokeAt = configLoaded ? threadWokeAt(props.selectedThread, { now: lifecycleNow }) : null;
   const woke = isThreadWokeUnseen({
     wokeAt,
@@ -837,6 +858,13 @@ function ThreadDetailBody(
   const pendingBackgroundWork = presentPendingBackgroundWork(
     props.selectedThread.pendingBackgroundTasks,
   );
+  const extensionStatus = props.extensionStatuses?.length
+    ? {
+        label: `Pi · ${props.extensionStatuses.map((status) => status.text).join(" · ")}`,
+        onPress: () =>
+          Dialog.alert("Pi", props.extensionStatuses?.map((status) => status.text).join("\n\n")),
+      }
+    : null;
   const floatingStatus = ((): FloatingWorkingStatus | null => {
     const connectionStatus = connectionFloatingStatus({
       connectionError: connectionRetrying ? retryConnectionError : props.connectionError,
@@ -932,21 +960,25 @@ function ThreadDetailBody(
           : null,
       };
     }
-    if (contentPresentationKind === "ready" && allows("thread-actions") && (snoozed || woke)) {
+    if (
+      contentPresentationKind === "ready" &&
+      allows("thread-actions") &&
+      (lifecycleSnoozed || woke)
+    ) {
       const label =
-        snoozed && snoozedUntil !== null
+        lifecycleSnoozed && snoozedUntil !== null
           ? `Snoozed, wakes in ${snoozeWakeLabel(snoozedUntil, { now: lifecycleNow })}`
           : "Woke from snooze";
-      const actionLabel = snoozed ? "Wake now" : "Dismiss";
+      const actionLabel = lifecycleSnoozed ? "Wake now" : "Dismiss";
       return {
         kind: "lifecycle",
-        state: snoozed ? "snoozed" : "woke",
+        state: lifecycleSnoozed ? "snoozed" : "woke",
         label,
         action: {
-          label: statusPending ? (snoozed ? "Waking..." : "Dismissing...") : actionLabel,
+          label: statusPending ? (lifecycleSnoozed ? "Waking..." : "Dismissing...") : actionLabel,
           accessibilityLabel: actionLabel,
           disabled: !props.canOperateThread || statusPending,
-          onPress: () => void runStatusAction(snoozed ? "wake" : "dismiss"),
+          onPress: () => void runStatusAction(lifecycleSnoozed ? "wake" : "dismiss"),
         },
       };
     }
@@ -957,6 +989,9 @@ function ThreadDetailBody(
         label: goal.title,
         accessibilityLabel: `${goal.title}: ${goal.objective}`,
       };
+    }
+    if (extensionStatus !== null && contentPresentationKind === "ready") {
+      return { kind: "extension", ...extensionStatus };
     }
     return null;
   })();
@@ -1593,6 +1628,7 @@ function ThreadDetailBody(
           >
             <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
               <ThreadFeed
+                toolCallVisibility={toolCallVisibility}
                 environmentId={props.environmentId}
                 threadId={props.selectedThread.id}
                 detailRef={props.selectedThreadDetailRef}
@@ -1737,6 +1773,16 @@ function ThreadDetailBody(
                   <FloatingWorkingControl
                     colorScheme={isDarkMode ? "dark" : "light"}
                     status={floatingStatus}
+                    extensionStatus={
+                      floatingStatus !== null &&
+                      (floatingStatus.kind === "working" ||
+                        floatingStatus.kind === "compacting" ||
+                        floatingStatus.kind === "background" ||
+                        floatingStatus.kind === "goal" ||
+                        floatingStatus.kind === "lifecycle")
+                        ? extensionStatus
+                        : null
+                    }
                     lift={floatingControlLift}
                     devicePreview={
                       devicePreviews.length > 0 && allows("previews")
@@ -1788,13 +1834,13 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
-                    {allows("usage-limits") ? (
-                      <UsageLimitRecoveryCard
-                        key={props.selectedThread.latestRun?.runId}
-                        thread={props.selectedThread}
-                        environmentId={props.environmentId}
-                      />
-                    ) : null}
+                    {/* Lecturn (D71): the shared atom drops the limit rows, so a gated thread still shows why. */}
+                    <UsageLimitRecoveryCard
+                      key={props.selectedThread.latestRun?.runId}
+                      thread={props.selectedThread}
+                      environmentId={props.environmentId}
+                      readOnly={!allows("usage-limits")}
+                    />
                     {/* Lecturn: subagent approvals follow the agents gate a Squire's home thread denies. */}
                     {allows("agents") ? (
                       <ChildThreadApprovals

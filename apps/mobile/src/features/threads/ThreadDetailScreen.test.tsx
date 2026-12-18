@@ -29,6 +29,7 @@ const rendered = {
   turnDiffEnabled: undefined as boolean | undefined,
   renderFeedItem: null as ((info: { item: unknown; index: number }) => React.ReactNode) | null,
   labels: [] as string[],
+  usageLimitCard: null as { readonly readOnly?: boolean } | null,
 };
 
 // What the screens read but these tests do not look at: hook results, config, and helpers.
@@ -103,6 +104,12 @@ beforeAll(() => {
           return null;
         },
       },
+      "./UsageLimitRecoveryCard": {
+        UsageLimitRecoveryCard: (props: { readonly readOnly?: boolean }) => {
+          rendered.usageLimitCard = props;
+          return null;
+        },
+      },
     }),
     expose: ["ThreadDetailBody"],
   }).exports.ThreadDetailBody as never;
@@ -161,6 +168,7 @@ function renderDetailScreen(input: {
     },
   );
   rendered.composer = null;
+  rendered.usageLimitCard = null;
   renderWith(DetailScreen, {
     controls: input.controls,
     draftMode: undefined,
@@ -347,5 +355,21 @@ describe("side chats and fresh sessions", () => {
     const { composer } = renderDetailScreen({ controls: homeControls, fields });
     expect(composer.offersSideChat).toBe(false);
     expect(composer.onFreshSession).toBeUndefined();
+  });
+});
+
+// Lecturn (D71): the shared thread atom drops usage-limit rows, so the card must still say why.
+describe("usage-limit card", () => {
+  const homeControls = resolveThreadRouteControls({
+    squire: { squireId: SquireId.make("release"), role: "home" },
+    squireSupported: true,
+  });
+
+  it("shows read-only on a Squire's home thread and with actions elsewhere", () => {
+    expect(SQUIRE_THREAD_CONTROLS.has("usage-limits")).toBe(false);
+    renderDetailScreen({ controls: homeControls });
+    expect(rendered.usageLimitCard?.readOnly).toBe(true);
+    renderDetailScreen({});
+    expect(rendered.usageLimitCard?.readOnly).toBe(false);
   });
 });

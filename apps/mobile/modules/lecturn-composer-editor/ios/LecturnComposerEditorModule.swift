@@ -132,6 +132,9 @@ public class LecturnComposerEditorModule: Module {
       AsyncFunction("setSelection") { (view: LecturnComposerEditorView, start: Int, end: Int) in
         view.setSelection(start: start, end: end)
       }
+      AsyncFunction("readState") { (view: LecturnComposerEditorView) -> [String: Any] in
+        view.readState()
+      }
     }
   }
 }

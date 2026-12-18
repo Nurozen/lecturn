@@ -16,6 +16,10 @@ public class LecturnTerminalModule: Module {
         view.writeOutput(data, reset: reset)
       }
 
+      AsyncFunction("resetInput") { (view: LecturnTerminalView) in
+        view.resetInputField()
+      }
+
       Prop("terminalKey") { (view: LecturnTerminalView, terminalKey: String) in
         view.terminalKey = terminalKey
       }

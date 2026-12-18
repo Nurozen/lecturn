@@ -36,7 +36,7 @@ import { dedupeRemoteBranchesWithLocalMatches } from "@lecturn/shared/git";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { compactTraceAttributes } from "@lecturn/shared/observability";
 import { decodeJsonResult } from "@lecturn/shared/schemaJson";
-import { resolveSpawnCommand } from "@lecturn/shared/shell";
+import { resolveSpawnCommand, runsGitWithoutConsole } from "@lecturn/shared/shell";
 import { resolveProjectFileBackedSetting } from "@lecturn/shared/projectSettings";
 import { isPathSegmentDescendant } from "@lecturn/shared/stave";
 import { parseLecturnProjectFile } from "@lecturn/shared/lecturnProjectFile";
@@ -65,6 +65,7 @@ const branchBaseConfigKey = (branch: string) => `branch.${branch}.lecturn-merge-
  */
 const legacyBranchBaseConfigKey = (branch: string) => `branch.${branch}.gh-merge-base`;
 const gitProcesses = Semaphore.makeUnsafe(8);
+const backgroundGitProcesses = Semaphore.makeUnsafe(2);
 const WORKTREE_REMOVE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
@@ -1057,6 +1058,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               cwd: commandInput.cwd,
               env: spawnEnv,
               forceKillAfter: input.forceKillAfterMs,
+              ...(runsGitWithoutConsole(hostPlatform, executable, commandInput.args)
+                ? { detached: true, windowsHide: true }
+                : {}),
             }),
           )
           .pipe(
@@ -1184,7 +1188,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       (execution) =>
         input.timeoutMs === null || (input.timeoutMs ?? DEFAULT_TIMEOUT_MS) > DEFAULT_TIMEOUT_MS
           ? execution
-          : gitProcesses.withPermits(1)(execution),
+          : Effect.gen(function* () {
+              const lane = (yield* GitVcsDriver.BackgroundGitWork)
+                ? backgroundGitProcesses
+                : gitProcesses;
+              return yield* lane.withPermits(1)(execution);
+            }),
       Effect.withSpan(input.operation, {
         kind: "client",
         attributes: {

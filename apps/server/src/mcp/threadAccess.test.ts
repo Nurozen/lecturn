@@ -109,6 +109,38 @@ const asCaller = (scope: McpInvocationContext.McpInvocationScope) =>
   );
 
 describe("thread access for a connected app's thread", () => {
+  // Lecturn (D72): the bare-uuid hint must not confirm a thread outside the app's project.
+  it.effect("hints an mcp: thread only within the caller's reach", () =>
+    Effect.gen(function* () {
+      const bareAppMcp = ThreadId.make("7a1c2e3f-0b4d-4e5f-8a9b-0c1d2e3f4a5b");
+      const bareOtherMcp = ThreadId.make("9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d");
+      const mcpShells = new Map([
+        [`mcp:${bareAppMcp}`, inProject(ThreadId.make(`mcp:${bareAppMcp}`), appProject)],
+        [`mcp:${bareOtherMcp}`, inProject(ThreadId.make(`mcp:${bareOtherMcp}`), otherProject)],
+      ]);
+      const mcpThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (threadId) =>
+          Effect.succeed(shells.get(threadId) ?? mcpShells.get(threadId) ?? null),
+      });
+      const message = (threadId: ThreadId, scope: McpInvocationContext.McpInvocationScope) =>
+        readThread(threadId).pipe(
+          Effect.as(""),
+          Effect.catchTags({
+            OrchestratorMcpFailure: (failure) => Effect.succeed(failure.message),
+          }),
+          Effect.provide(
+            Layer.mergeAll(
+              mcpThreads,
+              Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+            ),
+          ),
+        );
+      expect(yield* message(bareAppMcp, appCaller)).toContain(`mcp:${bareAppMcp}`);
+      expect(yield* message(bareOtherMcp, appCaller)).toBe("The thread was not found.");
+      expect(yield* message(bareOtherMcp, plainCaller)).toContain(`mcp:${bareOtherMcp}`);
+    }),
+  );
+
   it.effect("reads threads of its own project only", () =>
     Effect.gen(function* () {
       expect(yield* outcome(readThread(appSibling)).pipe(asCaller(appCaller))).toBe("ok");

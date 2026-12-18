@@ -1,17 +1,23 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-project(lecturnhighlights LANGUAGES C)
+project(lecturnhighlights LANGUAGES C CXX)
 
-set(LECTURN_HIGHLIGHTS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(LECTURN_HIGHLIGHTS_ROOT "${CMAKE_SOURCE_DIR}/..")
 
 add_library(
   lecturnhighlights SHARED
-  lecturn_highlights_jni.c
+  src/main/cpp/cpp-adapter.cpp
+  "${LECTURN_HIGHLIGHTS_ROOT}/cpp/HybridLecturnHighlights.cpp"
+  "${LECTURN_HIGHLIGHTS_ROOT}/cpp/Utf16ToUtf8.cpp"
   "${LECTURN_HIGHLIGHTS_ROOT}/cpp/lecturn_highlights.c"
   "${LECTURN_HIGHLIGHTS_ROOT}/Vendor/highlights/highlights.c"
   "${LECTURN_HIGHLIGHTS_ROOT}/Vendor/wasm2c/wasm-rt-impl.c"
   "${LECTURN_HIGHLIGHTS_ROOT}/Vendor/wasm2c/wasm-rt-mem-impl.c"
 )
+
+include(${CMAKE_SOURCE_DIR}/../nitrogen/generated/android/lecturnhighlights+autolinking.cmake)
 
 target_include_directories(
   lecturnhighlights

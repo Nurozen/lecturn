@@ -11,6 +11,7 @@ import {
   workEntryIndicatesToolFailure,
   workEntryDisplayIndicatesToolFailure,
   workEntryIndicatesToolSuccess,
+  workEntryHiddenByToolCallVisibility,
 } from "./presentation.js";
 
 function commandItem(
@@ -227,5 +228,33 @@ describe("resolveWorkEntryToolPresentation", () => {
         toolData: { server: "another-server", tool: "preview_click" },
       }),
     ).toBeNull();
+  });
+});
+
+describe("workEntryHiddenByToolCallVisibility", () => {
+  const entry = (fields: Partial<WorkLogPresentationEntry>): WorkLogPresentationEntry => ({
+    id: "row",
+    createdAt: "2026-11-06T00:00:00.000Z",
+    tone: "tool",
+    label: "Ran command",
+    toolLifecycleStatus: "completed",
+    itemType: "command_execution",
+    ...fields,
+  });
+
+  it("hides ordinary and built-in tool calls but never Lecturn App rows", () => {
+    const command = entry({});
+    const lecturnTool = entry({ label: "Lecturn.lecturn_project_clone", itemType: "dynamic_tool" });
+    const appTool = entry({
+      label: "acme_lookup",
+      itemType: "dynamic_tool",
+      toolSource: { key: "app:acme", name: "Acme", kind: "integration" },
+    });
+    for (const visibility of ["hideSuccessful", "hideAll", "zen"] as const) {
+      expect(workEntryHiddenByToolCallVisibility(command, visibility)).toBe(true);
+      expect(workEntryHiddenByToolCallVisibility(lecturnTool, visibility)).toBe(true);
+      expect(workEntryHiddenByToolCallVisibility(appTool, visibility)).toBe(false);
+    }
+    expect(workEntryHiddenByToolCallVisibility(command, "showAll")).toBe(false);
   });
 });

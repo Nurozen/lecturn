@@ -24,17 +24,20 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
  */
 export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")(function* (
   threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadShell">,
+  scope: McpInvocationContext.McpInvocationScope,
   threadId: ThreadId,
   message: string,
 ) {
   const prefixed = ThreadId.make(`mcp:${threadId}`);
   const shell = yield* threads.getThreadShell(prefixed).pipe(Effect.orElseSucceed(() => null));
+  // Lecturn: an app credential learns nothing about threads outside its app's project.
+  const reachable =
+    shell !== null &&
+    shell.deletedAt === null &&
+    (scope.app === undefined || scope.app.projectId === shell.projectId);
   return yield* new OrchestratorMcpFailure({
     code: "thread_not_found",
-    message:
-      shell === null || shell.deletedAt !== null
-        ? message
-        : `${message} Did you mean \`${prefixed}\`?`,
+    message: reachable ? `${message} Did you mean \`${prefixed}\`?` : message,
   });
 });
 
@@ -196,7 +199,12 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
   const targetId = yield* resolveThreadId(context, threadId);
   const shell = yield* context.threads.getThreadShell(targetId).pipe(Effect.mapError(unavailable));
   if (shell === null || shell.deletedAt !== null) {
-    return yield* threadNotFound(context.threads, targetId, "The thread was not found.");
+    return yield* threadNotFound(
+      context.threads,
+      context.scope,
+      targetId,
+      "The thread was not found.",
+    );
   }
   yield* McpInvocationContext.assertProjectReach(context.scope, shell.projectId);
   const projection = yield* context.threads

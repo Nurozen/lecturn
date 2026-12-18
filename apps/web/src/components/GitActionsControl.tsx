@@ -1765,39 +1765,41 @@ export default function GitActionsControl({
           onClick={onOpenChanges}
         >
           <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-          <span className={cn("shrink-0", THREAD_DETAILS_PANEL_LABEL_CLASS)}>Changes</span>
-          {changesBaseLabel ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <span className="pointer-events-auto min-w-0 truncate text-2xs text-muted-foreground redesign:text-xs" />
+          <span className="flex min-w-0 flex-1 items-baseline gap-2.5 redesign:gap-1.5">
+            <span className={cn("shrink-0", THREAD_DETAILS_PANEL_LABEL_CLASS)}>Changes</span>
+            {changesBaseLabel ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span className="pointer-events-auto min-w-0 truncate text-2xs text-muted-foreground redesign:text-xs redesign:font-normal" />
+                  }
+                >
+                  {changesBaseLabel}
+                </TooltipTrigger>
+                <TooltipPopup side="top" className="max-w-96 break-words">
+                  {changesBaseLabel}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
+            <span className="ml-auto flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums redesign:items-baseline redesign:gap-2 redesign:ps-2 redesign:text-xs">
+              <span
+                className={
+                  changesTotals.insertions
+                    ? "text-diff-addition redesign:text-diff-addition-foreground"
+                    : "text-diff-addition redesign:text-muted-foreground"
                 }
               >
-                {changesBaseLabel}
-              </TooltipTrigger>
-              <TooltipPopup side="top" className="max-w-96 break-words">
-                {changesBaseLabel}
-              </TooltipPopup>
-            </Tooltip>
-          ) : null}
-          <span className="ml-auto flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums redesign:gap-1.5 redesign:text-xs">
-            <span
-              className={
-                changesTotals.insertions
-                  ? "text-diff-addition redesign:text-diff-addition-foreground"
-                  : "text-diff-addition redesign:text-muted-foreground"
-              }
-            >
-              +{formatDiffCount(changesTotals.insertions)}
-            </span>
-            <span
-              className={
-                changesTotals.deletions
-                  ? "text-diff-deletion redesign:text-diff-deletion-foreground"
-                  : "text-diff-deletion redesign:text-muted-foreground"
-              }
-            >
-              -{formatDiffCount(changesTotals.deletions)}
+                +{formatDiffCount(changesTotals.insertions)}
+              </span>
+              <span
+                className={
+                  changesTotals.deletions
+                    ? "text-diff-deletion redesign:text-diff-deletion-foreground"
+                    : "text-diff-deletion redesign:text-muted-foreground"
+                }
+              >
+                -{formatDiffCount(changesTotals.deletions)}
+              </span>
             </span>
           </span>
         </ThreadDetailsControl>

@@ -13,7 +13,8 @@
       "expo.modules.lecturnnativecontrols.LecturnNativeControlsModule",
       "expo.modules.lecturnnativecontrols.LecturnWorkspaceNavigationModule",
       "expo.modules.lecturnnativecontrols.LecturnKeyboardCommandsModule",
-      "expo.modules.lecturnnativecontrols.LecturnFoldPostureModule"
+      "expo.modules.lecturnnativecontrols.LecturnFoldPostureModule",
+      "expo.modules.lecturnnativecontrols.LecturnSecretInputModule"
     ]
   }
 }
