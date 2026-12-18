@@ -151,7 +151,10 @@ function ThemeCard(props: {
   );
 
   return (
-    <View className="min-w-36 flex-1 basis-[47%] gap-3 rounded-[24px] border border-border bg-grouped-card/55 px-2 py-4">
+    // Yoga keeps a percentage flex-basis from a card's first layout, so a pane that first lays out
+    // wider (a new iPad column starts at the full window) would keep one card per row. A
+    // percentage width is resolved against the pane's current width on every layout.
+    <View className="w-[47%] min-w-36 grow gap-3 rounded-[24px] border border-border bg-grouped-card/55 px-2 py-4">
       <Pressable
         accessibilityHint="Sets both light and dark appearances"
         accessibilityLabel={`${props.label} theme`}
