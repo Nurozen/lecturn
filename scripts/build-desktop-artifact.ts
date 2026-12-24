@@ -1125,7 +1125,8 @@ export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
   // ffi-rs declares its ia32 addon for x64 hosts too; no build runs ia32.
   "**/node_modules/@yuuang/ffi-rs-win32-ia32-msvc",
   "**/node_modules/@yuuang/ffi-rs-win32-ia32-msvc/**",
-  // node-pty loads conpty.dll beside prebuilds/win32-<arch>/conpty.node; these are its sources.
+  // Spare copies of conpty.dll. node-pty would load only the one beside
+  // prebuilds/win32-<arch>/conpty.node, and only with `useConptyDll`, which nothing here sets.
   "**/node_modules/node-pty/build/Release/conpty",
   "**/node_modules/node-pty/build/Release/conpty/**",
   "**/node_modules/node-pty/third_party/conpty",
@@ -1140,6 +1141,7 @@ export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type)
 }
 
 // Electron runtime, app natives, Cursor helpers, Stave, legal files, and the WSL archive.
+// validateWindowsPackagedPayload warns when a real build ships more.
 export const WINDOWS_PAYLOAD_FILES_OUTSIDE_SERVER = 44;
 // Loose files slow NSIS installs. An x64 build ships 86: the 44 above, 21 server natives (13 for
 // speech, nine of them CPU variants), and 21 compile-cache files (one per startup chunk and a
@@ -3878,6 +3880,17 @@ export const validateWindowsPackagedPayload = Effect.fn(
     });
   }
 
+  // scripts/check-windows-payload.ts assumes this count, so a stale constant would let a pull
+  // request pass and the release build fail.
+  const filesOutsideServer = payloadFiles.filter(
+    (file) => !/^resources\/(server\.asar\.unpacked|server-compile-cache)\//.test(file),
+  ).length;
+  if (filesOutsideServer > WINDOWS_PAYLOAD_FILES_OUTSIDE_SERVER) {
+    yield* Effect.logWarning(
+      `[desktop-artifact] ${String(filesOutsideServer)} files ship outside the server; update WINDOWS_PAYLOAD_FILES_OUTSIDE_SERVER (${String(WINDOWS_PAYLOAD_FILES_OUTSIDE_SERVER)}).`,
+    );
+  }
+
   yield* verifyWindowsPackagedRuntime({
     packagedAppDir,
     appExecutableName: input.appExecutableName,
@@ -3886,9 +3899,9 @@ export const validateWindowsPackagedPayload = Effect.fn(
   });
 
   yield* Effect.log(
-    `[desktop-artifact] Validated Windows payload (${String(fileCount)} files, ${String(unpackedFiles.length)} sidecar natives). Files per group: ${describePayloadFileGroups(payloadFiles)}.`,
+    `[desktop-artifact] Validated Windows payload (${String(fileCount)} files, ${String(filesOutsideServer)} outside the server, ${String(unpackedFiles.length)} sidecar natives). Files per group: ${describePayloadFileGroups(payloadFiles)}.`,
   );
-  return { packagedAppDir, fileCount, unpackedFiles } as const;
+  return { packagedAppDir, fileCount, filesOutsideServer, unpackedFiles } as const;
 });
 
 export class MacPackagedAppMissingError extends Schema.TaggedError<MacPackagedAppMissingError>()(

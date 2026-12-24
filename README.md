@@ -120,7 +120,7 @@ Managed notifications and Live Activities are included in the paid **Lecturn Con
 
 - **Desktop:** use a Lecturn installer from [Lecturn releases](https://github.com/Nurozen/lecturn/releases). Follow [Install Lecturn](./docs/user/lecturn-installation.md) for application identity, data isolation, and first connection instructions.
 - **Web:** [lecturn.cloudgatherer.net](https://lecturn.cloudgatherer.net). Sign in and connect to a computer hosting Lecturn.
-- **iPhone and iPad:** TestFlight access is invitation-only. There is no public Lecturn App Store release yet.
+- **iPhone and iPad:** join the [public TestFlight beta](https://testflight.apple.com/join/AY9PU516). There is no App Store release yet.
 - **Android:** source is included in [`apps/mobile`](./apps/mobile); distribution is currently source-only.
 
 Lecturn stores its runtime data in `~/.lecturn/userdata`. See the installation guide for application identity and data-directory configuration.

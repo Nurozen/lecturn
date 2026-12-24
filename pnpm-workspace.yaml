@@ -252,6 +252,9 @@ patchedDependencies:
   # Fork: hand pending notification responses to delegates registering mid-delivery; keep responses received during replay.
   expo-notifications@58.1.5: patches/expo-notifications@58.1.5.patch
   "@ff-labs/fff-node@0.11.0": patches/@ff-labs__fff-node@0.11.0.patch
+  # Web: measuring many short rows after a tall one mounts one row per nested commit, and React
+  # unmounts the list at 50. Stops at 8 and goes on next frame (MessagesTimeline.browser.test.tsx).
+  "@legendapp/list@3.7.2": patches/@legendapp__list@3.7.2.patch
   # Exports the dependency-light subpaths mobile and the web diff parser import, and keeps
   # measured wrapped-row heights above an edit (fileEditorVirtualization.test.ts).
   "@pierre/diffs@1.6.1": patches/@pierre%2Fdiffs@1.6.1.patch

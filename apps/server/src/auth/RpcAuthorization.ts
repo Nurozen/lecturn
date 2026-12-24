@@ -5,7 +5,6 @@ import {
   clientRpcRequiredScopes,
   authScopeRequiredResponse,
   AssetCreateUrlInput,
-  ListTextGeneratorModelsInput,
   AuthAccessReadScope,
   ServerSettingsPatch,
   ProviderInstanceMutation,
@@ -313,9 +312,6 @@ const requiredScopesForSettingsUpdate = (payload: unknown) => {
 };
 
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
-const decodeListTextGeneratorModels = Schema.decodeUnknownSync(
-  Schema.toType(ListTextGeneratorModelsInput),
-);
 const decodeAssetCreateUrlInput = Schema.decodeUnknownSync(AssetCreateUrlInput);
 
 const requiredScopesForRpcCall = (
@@ -336,13 +332,6 @@ const requiredScopesForRpcCall = (
     ];
   }
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
-  // Lecturn: unsaved settings name the URL to call and may resolve a stored secret, so checking
-  // them needs the grant that saving them needs.
-  if (method === WS_METHODS.serverListTextGeneratorModels) {
-    return decodeListTextGeneratorModels(payload).config === undefined
-      ? [AuthSettingsWriteScope]
-      : [AuthSettingsWriteScope, AuthProvidersManageScope];
-  }
   if (method === WS_METHODS.projectsMutate) {
     return requiredScopesForProjectMutation(decodeProjectMutation(payload));
   }

@@ -14,7 +14,8 @@ const desktop = {
 
 it.each([
   ["the desktop app's own backend", desktop, "here"],
-  ["a saved computer in the desktop app", { ...desktop, linkableHere: false }, "on-host"],
+  // An SSH port forward looks like loopback, so only the server can tell it from its own session.
+  ["a saved or SSH computer in the desktop app", { ...desktop, linkableHere: false }, "on-host"],
   // The server signs a link proof for a browser on its own machine, never for a remote one.
   [
     "a browser on the host",

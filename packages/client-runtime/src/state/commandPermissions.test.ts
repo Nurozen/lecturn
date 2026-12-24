@@ -258,6 +258,43 @@ describe("command permissions", () => {
     ),
   );
 
+  it.effect(
+    "also requires the destination provider grant to check unsaved generator settings",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const registry = yield* setup;
+          const list = createCommandPermissions(runtime, WS_METHODS.serverListTextGeneratorModels);
+          const saved = { id: "router" };
+          // A half-typed form is not valid settings yet, and still needs the stricter grant.
+          const unsaved = { ...saved, config: { baseUrl: "" } };
+          registry.set(
+            sessions(env),
+            AsyncResult.success({
+              ...grant(false),
+              scopes: [AuthSettingsWriteScope],
+              permissions: [AuthSettingsWriteScope],
+            }),
+          );
+          yield* list.authorize(registry, env, saved);
+          yield* list.authorize(registry, env, { ...saved, config: undefined });
+          expect(registry.get(list.permissionAtom(env, unsaved))).toBe(false);
+          expect(
+            (yield* list.authorize(registry, env, unsaved).pipe(Effect.flip)).requiredPermission,
+          ).toBe(AuthProvidersManageScope);
+          registry.set(
+            sessions(env),
+            AsyncResult.success({
+              ...grant(false),
+              scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
+              permissions: [AuthSettingsWriteScope, AuthProvidersManageScope],
+            }),
+          );
+          yield* list.authorize(registry, env, unsaved);
+        }),
+      ),
+  );
+
   it.effect.each([WS_METHODS.scheduledTasksDelete, ORCHESTRATION_V2_WS_METHODS.stopWorkflow])(
     "uses the target grant for both availability and execution of %s",
     (method) =>

@@ -48,7 +48,8 @@ export type LecturnConnectTurnOn =
 
 /**
  * Settings and the MCP wizard share this, so a Turn on control shows only where linking works.
- * `linkableHere` is the environment's own answer for the desktop app's session (its link state).
+ * `linkableHere` is the environment's own answer for the desktop app's session (its link state). It
+ * is false over SSH: a link made there would point the tunnel at the forwarded port on this computer.
  * `localBrowser` is a browser on the host itself: the server signs link proofs for that address too.
  */
 export function resolveLecturnConnectTurnOn(input: {

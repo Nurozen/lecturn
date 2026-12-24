@@ -419,7 +419,7 @@ describe("MessagesTimeline work rows", () => {
 });
 
 describe("MessagesTimeline messages", () => {
-  it("settles when equally long messages have very different rendered heights", async () => {
+  const settlesUnequalHeights = async (windowHeight: number) => {
     const props = baseProps();
     // ~1,800 chars each, so all rows share one size estimate, yet the tall row renders ~20,000px
     // and the collapsed ones a line each. Kept small enough to settle on loaded CI runners.
@@ -443,9 +443,11 @@ describe("MessagesTimeline messages", () => {
       </Profiler>
     );
     await using screen = await renderElement(timeline([tall]));
-    await vi.waitFor(() =>
-      expect(props.listRef.current?.getState().sizeAtIndex(0)).toBeGreaterThan(10_000),
-    );
+    screen.container.style.height = `${windowHeight}px`;
+    await vi.waitFor(() => {
+      expect(props.listRef.current?.getState().sizeAtIndex(0)).toBeGreaterThan(10_000);
+      expect(props.listRef.current?.getState().scrollLength).toBeGreaterThan(windowHeight - 300);
+    });
     const viewport = props.listRef.current!.getScrollableNode()!;
     await act(() => {
       viewport.scrollTop = 0;
@@ -463,10 +465,15 @@ describe("MessagesTimeline messages", () => {
       expect(screen.text().includes("Reply 0")).toBe(true);
       expect(props.listRef.current!.getState().sizeAtIndex(0)).toBeGreaterThan(0);
     });
-    // The list stops revealing after 24 synchronous passes, which a loaded machine reaches (26 commits
-    // seen); React gives up at 50.
-    expect(maxNestedCommits).toBeLessThan(30);
-  });
+    // One row mounts per nested commit, so without the list patch's cap the count follows the window
+    // height and React unmounts the list at 50.
+    expect(maxNestedCommits).toBeLessThan(20);
+  };
+
+  it("settles when equally long messages have very different rendered heights", () =>
+    settlesUnequalHeights(1200));
+
+  it("settles unequal message heights in a tall window", () => settlesUnequalHeights(2100));
 
   it("keeps the first and last message headings reachable from either end", async () => {
     setup();

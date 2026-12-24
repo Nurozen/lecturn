@@ -188,7 +188,8 @@ export const filterProjectSnapshotForSubject =
 
 /**
  * Settings are host-wide, but the embed's chat view reads only its own project's overrides.
- * Other projects' overrides and scripts, and the saved SSH device hosts, stay on the host.
+ * Other projects' overrides and scripts, the saved SSH device hosts, and the text generators'
+ * API addresses stay on the host.
  */
 export const filterServerSettingsForSubject = (subject: string) => {
   const app = parseAppSubject(subject);
@@ -204,5 +205,6 @@ export const filterServerSettingsForSubject = (subject: string) => {
     projectAutoPullOverrides: ownEntry(settings.projectAutoPullOverrides),
     projectAgentBrowserAccessOverrides: ownEntry(settings.projectAgentBrowserAccessOverrides),
     deviceHosts: [],
+    textGenerators: {},
   });
 };
