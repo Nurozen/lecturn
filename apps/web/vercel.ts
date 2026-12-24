@@ -47,6 +47,8 @@ export const config: VercelConfig = {
       "/.well-known/apple-app-site-association",
       "/.well-known/apple-app-site-association.json",
     ),
-    routes.rewrite("/(.*)", "/index.html"),
+    // Environments read this file as a promise that agent sign-ins can be approved here. A build
+    // without it must answer 404, never the app.
+    routes.rewrite("/((?!\\.well-known/lecturn-agent-approval\\.json$).*)", "/index.html"),
   ],
 };

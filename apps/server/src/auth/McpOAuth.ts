@@ -30,7 +30,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { HttpServerRequest } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse, HttpServerRequest } from "effect/http";
 
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -60,6 +60,13 @@ const DEFAULT_CLIENT_NAME = "MCP client";
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const CODE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/;
+
+export const HOSTED_APPROVAL_PATH = "/approve-agent";
+/** Static file the hosted app publishes only while its approval page is switched on. */
+const HOSTED_APPROVAL_MARKER_PATH = "/.well-known/lecturn-agent-approval.json";
+const decodeHostedApprovalMarker = HttpClientResponse.schemaBodyJson(
+  Schema.Struct({ approvalPath: Schema.Literal(HOSTED_APPROVAL_PATH) }),
+);
 
 const MCP_OAUTH_SCOPES = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
 
@@ -172,7 +179,9 @@ export class McpOAuthPageError extends Schema.TaggedError<McpOAuthPageError>()(
   {
     description: Schema.String,
     /** Set when only a one-time code can approve, so the page can say why. */
-    reason: Schema.optionalKey(Schema.Literals(["full-access-needs-code", "link-needs-code"])),
+    reason: Schema.optionalKey(
+      Schema.Literals(["approval-needs-code", "full-access-needs-code", "link-needs-code"]),
+    ),
   },
 ) {
   override get message(): string {
@@ -256,6 +265,8 @@ export class McpOAuth extends Context.Service<
       readonly decision: ApprovalDecision;
     }) => Effect.Effect<string, EnvironmentAuth.ServerAuthMcpApprovalCodeError | McpOAuthPageError>;
     readonly deny: (authorization: AuthorizationRequest) => string;
+    /** Whether the hosted app publishes its approval page now; without it only a code or this page approves. */
+    readonly hostedApprovalAvailable: Effect.Effect<boolean>;
     /** A managed policy's runtime-mode ceiling, shown on the approval page. */
     readonly runtimeModeCeiling:
       | { readonly organization: string; readonly maxRuntimeMode: RuntimeMode }
@@ -301,6 +312,26 @@ const make = Effect.gen(function* () {
   );
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32).pipe(Effect.orDie),
+  );
+  const httpClient = yield* HttpClient.HttpClient;
+  const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
+    Effect.orElseSucceed(() => DEFAULT_HOSTED_APP_URL),
+  );
+  // The marker is the switch for hosted approval, so any answer but a clear yes means off.
+  const [hostedApprovalProbe, forgetHostedApproval] = yield* Effect.cachedInvalidateWithTTL(
+    httpClient.get(new URL(HOSTED_APPROVAL_MARKER_PATH, hostedAppUrl)).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatus((status) => status === 200)),
+      Effect.flatMap(decodeHostedApprovalMarker),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+      Effect.timeout("3 seconds"),
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    ),
+    "1 minute",
+  );
+  // A caller that hangs up mid-probe must not leave its interruption cached for the next one.
+  const hostedApprovalAvailable = hostedApprovalProbe.pipe(
+    Effect.onInterrupt(() => forgetHostedApproval),
   );
   const codes = yield* Ref.make<ReadonlyMap<string, PendingCode>>(new Map());
 
@@ -440,8 +471,14 @@ const make = Effect.gen(function* () {
   });
 
   const approvingSession: McpOAuth["Service"]["approvingSession"] = (request, authorization) =>
-    environmentAuth.authenticateHttpRequest(request).pipe(
-      Effect.flatMap((session) =>
+    environmentAuth.authenticateBrowserSession(request).pipe(
+      Effect.map((session) => ({ session, remote: false })),
+      Effect.catch(() =>
+        environmentAuth
+          .authenticateHttpRequest(request)
+          .pipe(Effect.map((session) => ({ session, remote: true }))),
+      ),
+      Effect.flatMap(({ session, remote }) =>
         // Approving manages access, and a session may only hand out scopes it holds.
         session.scopes.includes(AuthAccessWriteScope) &&
         session.scopes.includes(AuthOrchestrationReadScope)
@@ -455,7 +492,7 @@ const make = Effect.gen(function* () {
               Effect.map((token) => ({
                 csrfToken: token,
                 scopes: session.scopes,
-                remote: session.method !== "browser-session-cookie",
+                remote,
               })),
             )
           : Effect.undefined,
@@ -520,16 +557,20 @@ const make = Effect.gen(function* () {
           description: "Your session cannot approve this request. Enter a pairing code instead.",
         });
       }
-      const reason = session.remote
-        ? codeOnlyReason(input.authorization, decision.access)
-        : undefined;
+      const reason = !session.remote
+        ? undefined
+        : (yield* hostedApprovalAvailable)
+          ? codeOnlyReason(input.authorization, decision.access)
+          : "approval-needs-code";
       if (reason !== undefined) {
         return yield* new McpOAuthPageError({
           reason,
           description:
-            reason === "link-needs-code"
-              ? "Linking another environment needs a pairing code from this environment."
-              : "Full access for an app on another computer needs a one-time code from this environment.",
+            reason === "approval-needs-code"
+              ? "This environment needs a sign-in code to approve an agent."
+              : reason === "link-needs-code"
+                ? "Linking another environment needs a pairing code from this environment."
+                : "Full access for an app on another computer needs a one-time code from this environment.",
         });
       }
     }
@@ -629,6 +670,7 @@ const make = Effect.gen(function* () {
     approvingSession,
     approve,
     deny,
+    hostedApprovalAvailable,
     exchangeCode,
   });
 });

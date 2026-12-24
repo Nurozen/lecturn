@@ -3555,7 +3555,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       const releasePr = {
         number: 43,
         title: "Release",
-        url: "https://github.com/pingdotgg/codething-mvp/pull/43",
+        url: "https://github.com/nurozen/codething-mvp/pull/43",
         baseRefName: "release",
         headRefName: "main",
       };
@@ -3601,7 +3601,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
                 {
                   number: 506,
                   title: "Feature",
-                  url: "https://github.com/pingdotgg/codething-mvp/pull/506",
+                  url: "https://github.com/nurozen/codething-mvp/pull/506",
                   baseRefName: "develop",
                   headRefName: "lecturn/feature",
                 },
@@ -4491,7 +4491,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* configureVisibleRemoteUrlWithLocalRewrite(
         repoDir,
         "origin",
-        "git@github.com:pingdotgg/codething-mvp.git",
+        "git@github.com:nurozen/codething-mvp.git",
         originDir,
       );
       yield* configureVisibleRemoteUrlWithLocalRewrite(
@@ -4516,7 +4516,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
                 {
                   number: 189,
                   title: "Contribute from main",
-                  url: "https://github.com/pingdotgg/codething-mvp/pull/189",
+                  url: "https://github.com/nurozen/codething-mvp/pull/189",
                   baseRefName: "main",
                   headRefName: "main",
                   state: "open",

@@ -173,6 +173,8 @@ export function backgroundWorkNowItem(input: {
   readonly threadId: ThreadId;
   readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
   readonly turnItems: ThreadStructure["turnItems"];
+  /** Lecturn: false where the chat denies the "background-work-details" control. */
+  readonly showDetails: boolean;
   readonly stopDisabled: boolean;
   readonly stopping: boolean;
   readonly onStop: () => Promise<void>;
@@ -248,13 +250,15 @@ export function backgroundWorkNowItem(input: {
             className="tabular-nums"
           />
         )}
-        <BackgroundWorkDetails
-          environmentId={input.environmentId}
-          threadId={input.threadId}
-          tasks={input.tasks}
-          turnItems={input.turnItems}
-          onOpenThread={onOpenThread}
-        />
+        {input.showDetails ? (
+          <BackgroundWorkDetails
+            environmentId={input.environmentId}
+            threadId={input.threadId}
+            tasks={input.tasks}
+            turnItems={input.turnItems}
+            onOpenThread={onOpenThread}
+          />
+        ) : null}
         {onlyThreadId === undefined ? null : (
           <InlineButton tone="muted" onClick={() => onOpenThread(onlyThreadId)}>
             Open

@@ -25,6 +25,7 @@ import {
   loadRepoEnv,
 } from "../../scripts/lib/public-config";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
+import { hostedAgentApprovalEnabled, hostedAgentApprovalPlugin } from "./vite/hostedAgentApproval";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 
@@ -55,6 +56,7 @@ const configuredDesktopUpdateRepository =
   process.env.GITHUB_REPOSITORY?.trim() ||
   "";
 const configuredFeatureSecrets = process.env.LECTURN_FEATURE_SECRETS?.trim() || "";
+const hostedAgentApproval = hostedAgentApprovalEnabled(process.env.LECTURN_HOSTED_AGENT_APPROVAL);
 const configuredHostedAppUrl = (() => {
   const explicitHostedAppUrl = process.env.VITE_HOSTED_APP_URL?.trim();
   if (explicitHostedAppUrl) {
@@ -280,6 +282,7 @@ export default defineConfig(({ command }) => {
     plugins: [
       devCompressionPlugin(),
       chunkCycleGuardPlugin(),
+      hostedAgentApprovalPlugin(hostedAgentApproval),
       builtDev
         ? undefined
         : thirdPartyLicensesPlugin({
@@ -330,6 +333,9 @@ export default defineConfig(({ command }) => {
         configuredDesktopUpdateRepository,
       ),
       "import.meta.env.LECTURN_FEATURE_SECRETS": JSON.stringify(configuredFeatureSecrets),
+      "import.meta.env.LECTURN_HOSTED_AGENT_APPROVAL": JSON.stringify(
+        hostedAgentApproval ? "1" : "",
+      ),
       "import.meta.env.VITE_RELEASE_CHANNEL": JSON.stringify(configuredReleaseChannel),
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
     },

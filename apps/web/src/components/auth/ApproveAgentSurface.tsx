@@ -31,7 +31,12 @@ import { useConnectSignOut } from "../clerk/useConnectSignOut";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { StandalonePageHeader } from "../ui/standalone-page";
-import { approveAgentStep, codePageLink, pageIsFramed } from "./ApproveAgentSurface.logic";
+import {
+  approvalIsOn,
+  approveAgentStep,
+  codePageLink,
+  pageIsFramed,
+} from "./ApproveAgentSurface.logic";
 import { AuthSurfaceShell } from "./AuthSurfaceShell";
 import {
   type McpApprovalAnswer,
@@ -97,6 +102,19 @@ function connectTransport(
  * Lecturn Connect here and approves with that session, so no sign-in code is needed.
  */
 export function ApproveAgentSurface() {
+  // Off, nothing below mounts, so no link can load a request, open sign-in or send a decision.
+  if (!approvalIsOn()) {
+    return (
+      <Message
+        title="Approval is not available here"
+        description="Lecturn Connect cannot approve agent sign-ins yet. Go back to the page on your environment that sent you here and use a sign-in code."
+      />
+    );
+  }
+  return <HostedApproval />;
+}
+
+function HostedApproval() {
   const [environmentId] = useState(readEnvironmentId);
   const [authorization] = useState(readAuthorizationRequest);
   // Another site could frame this page and steer a click onto Approve.

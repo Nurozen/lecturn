@@ -9,13 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientResponse,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
@@ -28,12 +22,6 @@ import * as McpOAuth from "./McpOAuth.ts";
 import { renderErrorPage } from "./mcpOAuthHtml.ts";
 
 const APPROVAL_PAGE_PATH = "/connect-agent";
-const HOSTED_APPROVAL_PATH = "/approve-agent";
-/** Static file the hosted app publishes with its approval page (`apps/web/public/.well-known`). */
-const HOSTED_APPROVAL_MARKER_PATH = "/.well-known/lecturn-agent-approval.json";
-const decodeHostedApprovalMarker = HttpClientResponse.schemaBodyJson(
-  Schema.Struct({ approvalPath: Schema.Literal(HOSTED_APPROVAL_PATH) }),
-);
 
 const PAGE_HEADERS = {
   "content-security-policy":
@@ -82,25 +70,8 @@ export const layer = HttpApiBuilder.group(
     const oauth = yield* McpOAuth.McpOAuth;
     const cloudLink = yield* CloudLink.CloudLink;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
-    const httpClient = yield* HttpClient.HttpClient;
     const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
       Effect.orElseSucceed(() => DEFAULT_HOSTED_APP_URL),
-    );
-    // The hosted app deploys on its own schedule, so its page is offered only once its marker answers.
-    const [hostedApprovalProbe, forgetHostedApproval] = yield* Effect.cachedInvalidateWithTTL(
-      httpClient.get(new URL(HOSTED_APPROVAL_MARKER_PATH, hostedAppUrl)).pipe(
-        Effect.flatMap(HttpClientResponse.filterStatus((status) => status === 200)),
-        Effect.flatMap(decodeHostedApprovalMarker),
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-        Effect.timeout("3 seconds"),
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      ),
-      "1 minute",
-    );
-    // A caller that hangs up mid-probe must not leave its interruption cached for the next one.
-    const hostedApprovalAvailable = hostedApprovalProbe.pipe(
-      Effect.onInterrupt(() => forgetHostedApproval),
     );
     // An extra button on this environment's own page, for an owner who is signed in to Lecturn Connect.
     // Built from config and the validated request only; a link needs a code, so it gets none.
@@ -112,11 +83,11 @@ export const layer = HttpApiBuilder.group(
           !state.linked ||
           state.linkRevoked ||
           state.tunnelHostname !== new URL(authorization.issuer).hostname ||
-          !(yield* hostedApprovalAvailable)
+          !(yield* oauth.hostedApprovalAvailable)
         ) {
           return undefined;
         }
-        const url = new URL(HOSTED_APPROVAL_PATH, hostedAppUrl);
+        const url = new URL(McpOAuth.HOSTED_APPROVAL_PATH, hostedAppUrl);
         url.search = new URLSearchParams({
           response_type: "code",
           client_id: authorization.client.clientId,
@@ -198,7 +169,9 @@ export const layer = HttpApiBuilder.group(
               ? {}
               : { runtimeModeCeiling: oauth.runtimeModeCeiling }),
             ...(hostedUrl === undefined ? {} : { hostedApprovalUrl: hostedUrl }),
-            ...(session === undefined || (session.remote && resolved.client.peerLink)
+            ...(session === undefined ||
+            (session.remote &&
+              (resolved.client.peerLink || !(yield* oauth.hostedApprovalAvailable)))
               ? {}
               : {
                   csrfToken: session.csrfToken,

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 
 const mocks = vi.hoisted(() => ({
+  approvalOn: true,
   signedIn: true,
   accountIds: ["user_a"],
   approval: vi.fn(),
@@ -76,6 +77,7 @@ vi.mock("../ui/standalone-page", () => ({
 vi.mock(import("./ApproveAgentSurface.logic"), async (original) => ({
   ...(await original()),
   pageIsFramed: () => false,
+  approvalIsOn: () => mocks.approvalOn,
 }));
 
 import { ApproveAgentSurface } from "./ApproveAgentSurface";
@@ -99,6 +101,7 @@ const QUERY = "?client_id=c1&resource=https%3A%2F%2Fevil.example%2Fmcp&environme
 /** One signed-in account and an environment that answers, at `search`. */
 function setup(search: string): Disposable {
   vi.clearAllMocks();
+  mocks.approvalOn = true;
   mocks.signedIn = true;
   mocks.accountIds = ["user_a"];
   mocks.approval.mockResolvedValue(answered({ kind: "details", details }));
@@ -200,6 +203,28 @@ describe("the hosted approval page", () => {
     expect(mocks.addAccount).toHaveBeenCalledOnce();
     expect(mocks.requestSignOut).not.toHaveBeenCalled();
   });
+});
+
+describe("the hosted approval page with hosted approval off", () => {
+  it.each([true, false])(
+    "ignores a full link, sends nothing and points to a code (signed in: %s)",
+    async (signedIn) => {
+      using _setup = setup(
+        `${QUERY}&redirect_uri=https%3A%2F%2Fagent.example%2Fcb&response_type=code&code_challenge=abc&code_challenge_method=S256&scope=mcp&state=s1`,
+      );
+      mocks.approvalOn = false;
+      mocks.signedIn = signedIn;
+      await using screen = await openPage();
+      await expect
+        .element(screen.getByRole("heading"))
+        .toHaveTextContent("Approval is not available here");
+      await expect.element(screen.getByText(/use a sign-in code/)).toBeVisible();
+      expect(screen.container.querySelectorAll("a, button, input, [role=radio]")).toHaveLength(0);
+      expect(mocks.approval).not.toHaveBeenCalled();
+      expect(mocks.primary).not.toHaveBeenCalled();
+      expect(mocks.openSignIn).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("the environment's own page", () => {

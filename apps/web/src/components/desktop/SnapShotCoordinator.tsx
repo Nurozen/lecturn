@@ -18,12 +18,12 @@ import {
   lastUsedProjectKeySchema,
   useHandleNewThread,
 } from "../../hooks/useHandleNewThread";
-import { parseScopedProjectKey, scopedProjectKey } from "@lecturn/client-runtime/environment";
+import { scopedProjectKey, scopeProjectRef } from "@lecturn/client-runtime/environment";
 import { isAppProject } from "@lecturn/client-runtime/state/app-projects";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { getClientSettings, useClientSettings } from "../../hooks/useSettings";
-import { readProject, readThreadShell } from "../../state/entities";
+import { readThreadShell, useProject } from "../../state/entities";
 import { resolveThreadActionProjectRef } from "../../lib/chatThreadActions";
 import {
   beginSnapShotAnimation,
@@ -245,24 +245,22 @@ export function SnapShotCoordinator() {
   );
   // Lecturn: a hidden Squire thread is not a project the user picked.
   const currentProject = activeThread?.squire ? null : (activeThread ?? activeDraftThread);
-  const currentProjectKey = currentProject
-    ? scopedProjectKey({
-        environmentId: currentProject.environmentId,
-        projectId: currentProject.projectId,
-      })
+  const currentProjectRef = currentProject
+    ? scopeProjectRef(currentProject.environmentId, currentProject.projectId)
     : null;
+  const currentProjectKey = currentProjectRef ? scopedProjectKey(currentProjectRef) : null;
+  const loadedProject = useProject(currentProjectRef);
+  // Lecturn: an app project or archived space is never a default target, so it must not replace
+  // the last real one. A thread can load before its project; until then its kind is unknown.
+  const rememberable =
+    loadedProject !== null && !isAppProject(loadedProject) && loadedProject.archivedAt == null;
   const rememberProject = useEffectEvent((projectKey: string) => {
-    if (projectKey === lastUsedProjectKey) return;
-    // Lecturn: an app project is never a default target, so it must not replace the last real one.
-    const projectRef = parseScopedProjectKey(projectKey);
-    const project = projectRef === null ? null : readProject(projectRef);
-    if (project !== null && isAppProject(project)) return;
-    setLastUsedProjectKey(projectKey);
+    if (projectKey !== lastUsedProjectKey) setLastUsedProjectKey(projectKey);
   });
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- Persist route changes without overwriting project choices from other tabs.
   useEffect(() => {
-    if (currentProjectKey) rememberProject(currentProjectKey);
-  }, [currentProjectKey]);
+    if (currentProjectKey && rememberable) rememberProject(currentProjectKey);
+  }, [currentProjectKey, rememberable]);
   const captureSound = useClientSettings((settings) =>
     settings.snapShotPlaySound ? settings.snapShotSound : null,
   );

@@ -2741,6 +2741,7 @@ export default function ChatView(props: ChatViewProps) {
     isWorking,
     pendingBackgroundTasks,
     turnItems: serverProjection?.turnItems ?? EMPTY_TURN_ITEMS,
+    showBackgroundWorkDetails: allows("background-work-details"),
     activePendingApproval,
     activePendingUserInput,
     localCheckoutBranchMismatch,

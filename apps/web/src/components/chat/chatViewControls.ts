@@ -56,7 +56,9 @@ export type ChatViewControl =
    * Settled turns' "Worked for" labels and raw event-batch labels. Denied, a Squire's delivered
    * event batch reads as one "Squire update" row and a turn's fold as "Tool calls (N)".
    */
-  | "turn-details";
+  | "turn-details"
+  /** "Details" on running background work: raw commands, live output and child thread links. */
+  | "background-work-details";
 
 export type ChatViewControls = ReadonlySet<ChatViewControl>;
 

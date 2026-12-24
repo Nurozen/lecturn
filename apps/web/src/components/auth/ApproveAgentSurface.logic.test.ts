@@ -1,10 +1,19 @@
-// @effect-diagnostics nodeBuiltinImport:off - reads the static file the hosted app serves.
-import * as NodeFS from "node:fs";
+// @effect-diagnostics nodeBuiltinImport:off - builds to a temporary folder and loads Vercel's own router.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
+import { build } from "vite-plus";
 import { describe, expect, it } from "vite-plus/test";
 
 import { routeTree } from "../../routeTree.gen";
 import { config as vercelConfig } from "../../../vercel";
+import {
+  hostedAgentApprovalEnabled,
+  hostedAgentApprovalPlugin,
+} from "../../../vite/hostedAgentApproval";
 import { approveAgentStep, codePageLink } from "./ApproveAgentSurface.logic";
 import { hostedApprovalRefusal } from "./ConnectAgentSurface.logic";
 
@@ -20,20 +29,106 @@ const one = {
 };
 const several = { ...one, knownAccountIds: ["user_a", "user_b"] };
 
+const MARKER_PATH = "/.well-known/lecturn-agent-approval.json";
+
+/** The marker in the output of a small build with the app's own `public/`, or null without one. */
+async function builtMarker(enabled: boolean): Promise<string | null> {
+  const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "lecturn-marker-"));
+  try {
+    const entry = NodePath.join(directory, "entry.js");
+    await NodeFSP.writeFile(entry, "console.log(1);\n");
+    const outDir = NodePath.join(directory, "dist");
+    await build({
+      configFile: false,
+      root: directory,
+      publicDir: NodeURL.fileURLToPath(new URL("../../../public", import.meta.url)),
+      logLevel: "silent",
+      plugins: [hostedAgentApprovalPlugin(enabled)],
+      build: { outDir, rolldownOptions: { input: entry } },
+    });
+    // The folder's other files prove that `public/` was copied.
+    const files = await NodeFSP.readdir(NodePath.join(outDir, ".well-known"));
+    expect(files).toContain("apple-app-site-association.json");
+    return files.includes(NodePath.basename(MARKER_PATH))
+      ? await NodeFSP.readFile(NodePath.join(outDir, MARKER_PATH), "utf8")
+      : null;
+  } finally {
+    await NodeFSP.rm(directory, { recursive: true, force: true });
+  }
+}
+
+interface VercelRoute {
+  readonly src?: string;
+  readonly dest?: string;
+  readonly handle?: string;
+  readonly continue?: boolean;
+}
+
+// @vercel/config depends on the package Vercel's CLI uses to turn a config into its route table.
+const { getTransformedRoutes } = NodeModule.createRequire(
+  NodeModule.createRequire(import.meta.url).resolve("@vercel/config/v1"),
+)("@vercel/routing-utils") as {
+  readonly getTransformedRoutes: (config: unknown) => {
+    readonly routes: ReadonlyArray<VercelRoute>;
+    readonly error: unknown;
+  };
+};
+
+/** The file Vercel serves for `path` when the deployment holds `files`, or "404". */
+function vercelAnswer(path: string, files: ReadonlyArray<string>): string {
+  const { routes, error } = getTransformedRoutes(vercelConfig);
+  expect(error).toBeNull();
+  for (const route of routes) {
+    if (route.handle === "filesystem" && files.includes(path)) return path;
+    if (route.src === undefined || route.continue === true) continue;
+    if (new RegExp(route.src).test(path)) return route.dest ?? "redirect";
+  }
+  return "404";
+}
+
 describe("hosted agent approval", () => {
-  // The server offers the hosted page only when it can read this file from the hosted app.
-  it("publishes a marker that names the approval route", () => {
-    const marker: unknown = JSON.parse(
-      NodeFS.readFileSync(
-        new URL("../../../public/.well-known/lecturn-agent-approval.json", import.meta.url),
-        "utf8",
-      ),
-    );
-    expect(marker).toEqual({ approvalPath: "/approve-agent" });
+  it.each([
+    [undefined, false],
+    ["", false],
+    ["0", false],
+    ["false", false],
+    ["yes", false],
+    ["1", true],
+    [" TRUE ", true],
+  ])("reads LECTURN_HOSTED_AGENT_APPROVAL=%j as %s", (value, enabled) => {
+    expect(hostedAgentApprovalEnabled(value)).toBe(enabled);
+  });
+
+  // The server lets the hosted page approve only while it can read this file from the hosted app.
+  it("publishes the marker only in a build with approval on", async () => {
+    expect(await builtMarker(false)).toBeNull();
+    const marker = await builtMarker(true);
+    expect(JSON.parse(marker ?? "")).toEqual({ approvalPath: "/approve-agent" });
     const paths = Object.values(routeTree.children ?? {}).map(
       (route: { readonly options: { readonly path?: string } }) => route.options.path,
     );
     expect(paths).toContain("/approve-agent");
+  });
+
+  it("answers 404 for a missing marker on Vercel, and changes no other path", () => {
+    expect(vercelAnswer(MARKER_PATH, [])).toBe("404");
+    expect(vercelAnswer(MARKER_PATH, [MARKER_PATH])).toBe(MARKER_PATH);
+    for (const path of [
+      "/",
+      "/approve-agent",
+      "/connect-agent",
+      "/threads/env-1/thread-1",
+      "/.well-known/other.json",
+      "/.well-known/lecturn-agent-approval",
+      "/x/.well-known/lecturn-agent-approval.json",
+    ]) {
+      expect(vercelAnswer(path, []), path).toBe("/index.html");
+    }
+    const appleFile = "/.well-known/apple-app-site-association.json";
+    expect(vercelAnswer("/.well-known/apple-app-site-association", [appleFile])).toBe(appleFile);
+    expect(vercelAnswer("/privacy-policy", ["/privacy-policy/index.html"])).toBe(
+      "/privacy-policy/index.html",
+    );
   });
 
   it("refuses frames for the approval route only, and still serves the app there", () => {

@@ -1,3 +1,10 @@
+import { isHostedAgentApprovalEnabled } from "../../env";
+
+/** Whether this build may approve agent sign-ins at all. */
+export function approvalIsOn(): boolean {
+  return isHostedAgentApprovalEnabled;
+}
+
 /** Whether another page holds this one in a frame and could steer a click onto it. */
 export function pageIsFramed(): boolean {
   return window.top !== window.self;

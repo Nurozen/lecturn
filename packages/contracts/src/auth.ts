@@ -586,7 +586,9 @@ export class AuthMcpApprovalError extends Schema.TaggedError<AuthMcpApprovalErro
   {
     message: Schema.String,
     /** Set when only a one-time code can approve. */
-    reason: Schema.optionalKey(Schema.Literals(["full-access-needs-code", "link-needs-code"])),
+    reason: Schema.optionalKey(
+      Schema.Literals(["approval-needs-code", "full-access-needs-code", "link-needs-code"]),
+    ),
   },
   { httpApiStatus: 400 },
 ) {}

@@ -786,27 +786,131 @@ it.live("offers the hosted page for a sign-in on the linked address, a gateway o
   }),
 );
 
+const markerAnswer = (body: unknown, status = 200) => Response.json(body, { status });
+/** Every way the hosted app can fail to say that its approval page is on. */
+const hostedAppsSwitchedOff: Record<string, HostedApp> = {
+  offline: () => Promise.reject(new Error("offline")),
+  "app shell HTML": () =>
+    Promise.resolve(new Response("<!doctype html>", { headers: { "content-type": "text/html" } })),
+  "not found": () => Promise.resolve(new Response("Not found", { status: 404 })),
+  "marker with 404": () => Promise.resolve(markerAnswer({ approvalPath: "/approve-agent" }, 404)),
+  "another success status": () =>
+    Promise.resolve(markerAnswer({ approvalPath: "/approve-agent" }, 203)),
+  "another origin": () =>
+    Promise.resolve(markerAnswer({ approvalPath: "https://evil.example/approve" })),
+  "another path": () => Promise.resolve(markerAnswer({ approvalPath: "/other" })),
+  "unexpected JSON": () => Promise.resolve(markerAnswer({})),
+};
+
 it.live("offers no hosted page until the hosted app answers with its marker", () =>
   Effect.gen(function* () {
-    const answers = (body: unknown, status = 200) => Response.json(body, { status });
-    const withoutPage: Record<string, HostedApp> = {
-      offline: () => Promise.reject(new Error("offline")),
-      "app shell HTML": () =>
-        Promise.resolve(
-          new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
-        ),
-      "not found": () => Promise.resolve(answers({ approvalPath: "/approve-agent" }, 404)),
-      "another success status": () =>
-        Promise.resolve(answers({ approvalPath: "/approve-agent" }, 203)),
-      "another origin": () =>
-        Promise.resolve(answers({ approvalPath: "https://evil.example/approve" })),
-      "another path": () => Promise.resolve(answers({ approvalPath: "/other" })),
-      "unexpected JSON": () => Promise.resolve(answers({})),
-    };
-    for (const [name, hostedApp] of Object.entries(withoutPage)) {
+    for (const [name, hostedApp] of Object.entries(hostedAppsSwitchedOff)) {
       expect((yield* offeredHostedPage({ hostedApp })).hostedApprovalUrl, name).toBeUndefined();
     }
   }),
+);
+
+/** A browser cookie session of this environment, as its own approval page uses. */
+const ownerCookie = (handler: Handler, auth: EnvironmentAuth.EnvironmentAuth["Service"]) =>
+  Effect.gen(function* () {
+    const pairing = yield* auth.issuePairingCredential({ scopes: [...AuthStandardClientScopes] });
+    const response = yield* handler(
+      postJson("/api/auth/browser-session", { credential: pairing.credential }),
+    );
+    return response.headers.getSetCookie()[0]!.split(";", 1)[0]!;
+  });
+
+it.effect(
+  "without the marker a Connect session approves nothing; a code and a cookie still do",
+  () =>
+    Effect.gen(function* () {
+      const off: Record<string, HostedApp> = {
+        ...hostedAppsSwitchedOff,
+        "no answer": () => new Promise<Response>(() => {}),
+      };
+      for (const [name, switchedOff] of Object.entries(off)) {
+        let hostedApp = hostedAppWithPage;
+        let asked = 0;
+        yield* withRoutes(
+          (handler, auth) =>
+            Effect.gen(function* () {
+              const params = authorizeParams(yield* registeredClientId(handler));
+              const connect = `Bearer ${(yield* auth.issueSession({ scopes: [...AuthStandardClientScopes] })).token}`;
+              // Correct for this request and session, whatever page or script sends it later.
+              const { csrfToken } = yield* approvalDetails(handler, params, connect);
+              expect(csrfToken, name).toEqual(expect.any(String));
+              const approve = (access: string, token: string, credential: string) =>
+                decide(
+                  handler,
+                  params,
+                  { _tag: "browser-session", access, csrfToken: token },
+                  credential,
+                );
+              expect((yield* approve("read-only", csrfToken!, connect)).status, name).toBe(200);
+
+              hostedApp = switchedOff;
+              yield* TestClock.adjust("2 minutes");
+              for (const access of AuthMcpClientAccess.literals) {
+                const refused = yield* Effect.raceFirst(
+                  approve(access, csrfToken!, connect),
+                  Effect.forever(TestClock.adjust("1 second")),
+                );
+                expect(refused, `${name} ${access}`).toMatchObject({
+                  status: 400,
+                  reason: "approval-needs-code",
+                });
+                expect(refused.redirectTo, `${name} ${access}`).toBeUndefined();
+              }
+              const details = yield* approvalDetails(handler, params, connect);
+              expect(details.hostedApprovalUrl, name).toBeUndefined();
+              expect(details.csrfToken, name).toBeUndefined();
+              expect(details.oneClickAccess, name).toBeUndefined();
+
+              // This environment's own page never asks the hosted app before it approves.
+              const cookie = yield* ownerCookie(handler, auth);
+              yield* TestClock.adjust("2 minutes");
+              const askedBefore = asked;
+              const own = yield* Effect.raceFirst(
+                approvalDetails(handler, params, cookie),
+                Effect.forever(TestClock.adjust("1 second")),
+              );
+              expect(own.oneClickAccess, name).toEqual([...AuthMcpClientAccess.literals]);
+              const askedByPage = asked;
+              expect(askedByPage, name).toBeLessThanOrEqual(askedBefore + 1);
+              yield* TestClock.adjust("2 minutes");
+              for (const access of AuthMcpClientAccess.literals) {
+                expect(
+                  (yield* approve(access, own.csrfToken!, cookie)).status,
+                  `${name} ${access}`,
+                ).toBe(200);
+                const withCode = yield* decide(handler, params, {
+                  _tag: "pairing-code",
+                  access,
+                  code: (yield* auth.issuePairingCredential()).credential,
+                });
+                expect(withCode.status, `${name} ${access}`).toBe(200);
+              }
+              expect(asked, name).toBe(askedByPage);
+
+              // The cookie's token counts as this page's session only when it arrives as the cookie.
+              const asBearer = yield* Effect.raceFirst(
+                approve(
+                  "read-only",
+                  own.csrfToken!,
+                  `Bearer ${cookie.slice(cookie.indexOf("=") + 1)}`,
+                ),
+                Effect.forever(TestClock.adjust("1 second")),
+              );
+              expect(asBearer, name).toMatchObject({ status: 400, reason: "approval-needs-code" });
+            }),
+          linkedOn("box.example.ts.net"),
+          (url, init) => {
+            asked += 1;
+            return hostedApp(url, init);
+          },
+        );
+      }
+    }),
 );
 
 it.effect("gives up on a hosted app that never answers", () =>
@@ -1173,6 +1277,34 @@ it.live("one-click approves only access the browser session holds the scopes for
     }),
   ),
 );
+
+it("needs a code for any link, and for full access that leaves this machine", () => {
+  const reasons = (redirectUri: string, peerLink: boolean) =>
+    AuthMcpClientAccess.literals.map((access) =>
+      McpOAuth.codeOnlyReason(
+        {
+          client: { clientId: "client", name: "Agent", redirectUris: [redirectUri], peerLink },
+          redirectUri,
+          codeChallenge: challenge,
+          state: undefined,
+          resource: `${ORIGIN}/mcp`,
+          issuer: ORIGIN,
+        },
+        access,
+      ),
+    );
+  const anyLevel = AuthMcpClientAccess.literals.map(() => "link-needs-code");
+  expect(reasons("http://localhost:1/callback", true)).toEqual(anyLevel);
+  expect(reasons("https://bot.example/callback", true)).toEqual(anyLevel);
+  for (const local of ["http://localhost:1/cb", "http://127.0.0.1:1/cb", "http://[::1]:1/cb"]) {
+    expect(reasons(local, false), local).toEqual(anyLevel.map(() => undefined));
+  }
+  expect(reasons("https://bot.example/callback", false)).toEqual(
+    AuthMcpClientAccess.literals.map((access) =>
+      access === "full-access" ? "full-access-needs-code" : undefined,
+    ),
+  );
+});
 
 it("matches loopback redirects on everything but the port, and https redirects exactly", () => {
   const matches = McpOAuth.redirectMatches;

@@ -152,6 +152,7 @@ import {
   resolveMarkdownFileHostPath,
 } from "../markdownFileHostPath";
 import { isMarkdownFileLinkLabel } from "@lecturn/shared/markdownLinks";
+import { isEmbedLocation } from "../embed/embedAuth";
 import { isElectron } from "../env";
 import { readLocalApi } from "../localApi";
 import { cn } from "../lib/utils";
@@ -832,7 +833,10 @@ function useChatMarkdownState({
         cwd,
         findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta),
       });
-    const isAppBundle = isMacOS && fileLinkMeta.filePath.endsWith(".app");
+    const isAppPath = isMacOS && fileLinkMeta.filePath.endsWith(".app");
+    // The server refuses an embed the app's icon and every shell action, so its link stays plain.
+    const isAppBundle = isAppPath && !isEmbedLocation();
+    const offersShellActions = canUseShellActions && (isAppBundle || !isAppPath);
     const canOpenApp =
       environmentId !== null &&
       isAppBundle &&
@@ -881,7 +885,7 @@ function useChatMarkdownState({
                   environmentId,
                   input: { cwd: (await resolveHostPath()).absolutePath, editor: "file-manager" },
                 })
-            : canUseShellActions
+            : offersShellActions
               ? async () =>
                   openInPreferredEditor(
                     markdownFileEditorTarget(fileLinkMeta, await resolveHostPath()),
@@ -899,7 +903,7 @@ function useChatMarkdownState({
         }
         openInEditorMenuLabel={canOpenApp ? "Open app" : preferredEditorMenuLabel}
         onReveal={
-          canUseShellActions && revealInFileManagerLabel !== undefined
+          offersShellActions && revealInFileManagerLabel !== undefined
             ? async () => revealFileInFileManager((await resolveHostPath()).absolutePath)
             : undefined
         }

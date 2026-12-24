@@ -417,6 +417,28 @@ function seedHomeThread() {
   ]);
 }
 
+/** Leaves a background command running after the last turn. */
+function seedBackgroundCommand() {
+  const projection = fixture.projection as { providerThreads: [object] };
+  fixture.projection = {
+    ...projection,
+    providerThreads: [
+      {
+        ...projection.providerThreads[0],
+        pendingBackgroundTasks: [
+          {
+            taskId: "background-command",
+            kind: "command",
+            description: "Watch the release",
+            command: "gh run watch 42",
+            awaited: true,
+          },
+        ],
+      },
+    ],
+  };
+}
+
 async function mount(controls?: ChatViewControls, draftId?: DraftId) {
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;inset:0;display:flex;";
@@ -460,8 +482,7 @@ function interactiveNames(): string[] {
   return elements.map(
     (element) =>
       element.getAttribute("aria-label") ??
-      element.getAttribute("data-slot") ??
-      (element.textContent?.trim() || element.tagName),
+      (element.textContent?.trim() || element.getAttribute("data-slot") || element.tagName),
   );
 }
 
@@ -481,6 +502,7 @@ const DENIED_NAMES = new Set([
   "Fork from this response",
   "Edit from here",
   "Open diff",
+  "Details",
   "Expand all folders",
   "Permissions: Full access",
   "Attach files",
@@ -518,6 +540,22 @@ describe("ChatView controls", () => {
     // A wake that said nothing to the user leaves no row in the chat.
     expect(document.body.textContent).not.toContain("Squire update");
     expect(document.querySelector('[data-resting-block="mode"]')).toBeNull();
+  });
+
+  it("offers background work details only without the Squire allowlist", async () => {
+    seedHomeThread();
+    seedBackgroundCommand();
+    {
+      await using _screen = await mount(SQUIRE_THREAD_CONTROLS);
+      await waitForTimeline();
+      // The work itself and its Stop stay.
+      await vi.waitFor(() => expect(interactiveNames()).toContain("Stop"));
+      expect(document.body.textContent).toContain("Watch the release");
+      expect(interactiveNames().filter((name) => allowlistedControl(name) === null)).toEqual([]);
+    }
+    await using _screen = await mount();
+    await waitForTimeline();
+    await vi.waitFor(() => expect(interactiveNames()).toContain("Details"));
   });
 
   it("keeps today's controls when no allowlist is given", async () => {
