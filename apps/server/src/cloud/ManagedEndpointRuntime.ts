@@ -64,7 +64,7 @@ export type CloudManagedEndpointRuntimeStatus =
 export interface ConnectorFacts {
   readonly pid: number;
   readonly readyConnections: number | null;
-  /** The public tunnel hostname from the remote config cloudflared receives once it connects. */
+  /** The hostname other devices reach, from the config cloudflared receives once it connects. */
   readonly hostname: string | null;
   readonly protocol: string | null;
 }
@@ -127,13 +127,39 @@ const RELAY_CLIENT_PROTOCOL = /\bprotocol=(\w+)/u;
 // cloudflared's metrics server: `/ready` answers 200 or 503 with this body, and
 // `/config` holds the ingress rules the edge pushed after the first connection.
 const ConnectorReadyBody = Schema.Struct({ readyConnections: Schema.Number });
+const ConnectorIngressRule = Schema.Struct({
+  hostname: Schema.optional(Schema.String),
+  originRequest: Schema.optional(
+    Schema.NullOr(Schema.Struct({ httpHostHeader: Schema.optional(Schema.NullOr(Schema.String)) })),
+  ),
+});
 const ConnectorConfigBody = Schema.Struct({
   config: Schema.Struct({
-    ingress: Schema.optional(
-      Schema.NullOr(Schema.Array(Schema.Struct({ hostname: Schema.optional(Schema.String) }))),
-    ),
+    ingress: Schema.optional(Schema.NullOr(Schema.Array(ConnectorIngressRule))),
   }),
 });
+const DNS_HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u;
+const GATEWAY_ORIGIN_PREFIX = "gw-origin-";
+const parentDomain = (hostname: string) => hostname.slice(hostname.indexOf(".") + 1);
+
+// The relay answers 403 on a gateway tunnel's ingress hostname and puts the public one, a
+// sibling under the same domain, in the Host header override. A gateway rule without it has
+// no usable address. A direct tunnel's ingress hostname is public, and its override is not.
+function publicTunnelHostname(
+  ingress: ReadonlyArray<typeof ConnectorIngressRule.Type> | null | undefined,
+): string | null {
+  const rule = ingress?.find((candidate) => candidate.hostname);
+  if (!rule?.hostname) return null;
+  const origin = rule.hostname.toLowerCase();
+  if (!origin.startsWith(GATEWAY_ORIGIN_PREFIX)) return rule.hostname;
+  const publicHostname = rule.originRequest?.httpHostHeader?.toLowerCase() ?? "";
+  return DNS_HOSTNAME.test(publicHostname) &&
+    !publicHostname.startsWith(GATEWAY_ORIGIN_PREFIX) &&
+    parentDomain(publicHostname) === parentDomain(origin)
+    ? publicHostname
+    : null;
+}
+
 // Registration resets cloudflared's own fallback, even when QUIC stalls again
 // immediately. Keep that evidence across registrations and connector restarts.
 const QUIC_STALLS_BEFORE_HTTP2 = 30;
@@ -944,7 +970,7 @@ export const make = Effect.gen(function* () {
     return {
       pid,
       readyConnections: ready?.readyConnections ?? null,
-      hostname: config?.config.ingress?.find((rule) => rule.hostname)?.hostname ?? null,
+      hostname: publicTunnelHostname(config?.config.ingress),
       protocol,
     } satisfies ConnectorFacts;
   });
