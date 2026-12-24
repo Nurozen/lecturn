@@ -30,7 +30,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { HttpClient } from "effect/http";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import type { RelayManagedEndpointRuntimeConfig } from "@lecturn/contracts/relay";
 import * as RelayClient from "@lecturn/shared/relayClient";
 
@@ -442,6 +442,73 @@ describe("CloudManagedEndpointRuntime", () => {
       expect(fixture.killed).toContain(800);
       expect(yield* runtime.restartConnector(800, Effect.succeed(true))).toBe(false);
       expect(yield* runtime.inspectConnector).toMatchObject({ pid: 801 });
+    }),
+  );
+
+  // cloudflared fills in every `originRequest` field, so an unset override arrives as "".
+  it.effect.each([
+    {
+      tunnel: "a gateway tunnel",
+      ingress: "gw-origin-test-0a1b.example.test",
+      hostHeader: "0a1b-g-test.example.test",
+      expected: "0a1b-g-test.example.test",
+    },
+    {
+      tunnel: "a direct tunnel",
+      ingress: "test-0a1b.example.test",
+      hostHeader: "",
+      expected: "test-0a1b.example.test",
+    },
+    {
+      tunnel: "a tunnel without origin settings",
+      ingress: "test-0a1b.example.test",
+      hostHeader: undefined,
+      expected: "test-0a1b.example.test",
+    },
+    {
+      tunnel: "a tunnel whose Host override is not a hostname",
+      ingress: "test-0a1b.example.test",
+      hostHeader: "evil.example.test/path#",
+      expected: "test-0a1b.example.test",
+    },
+  ])("reports the public hostname of $tunnel", ({ ingress, hostHeader, expected }) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeTransportSpawner();
+      const config = {
+        ingress: [
+          {
+            hostname: ingress,
+            service: "http://127.0.0.1:3773",
+            ...(hostHeader === undefined ? {} : { originRequest: { httpHostHeader: hostHeader } }),
+          },
+          { hostname: "", service: "http_status:404", originRequest: { httpHostHeader: "" } },
+        ],
+      };
+      const runtime = yield* buildCloudManagedEndpointRuntime(
+        fixture.spawner,
+        layerRelayClientAvailable,
+        undefined,
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json(
+                request.url.endsWith("/config") ? { version: 1, config } : { readyConnections: 4 },
+              ),
+            ),
+          ),
+        ),
+      );
+      yield* runtime.applyConfig(tunnelConfig);
+      yield* fixture.observe(
+        runtime,
+        0,
+        "2026-10-16T20:29:40Z INF Starting metrics server on 127.0.0.1:20241/metrics\n",
+      );
+      expect(yield* runtime.inspectConnector).toMatchObject({
+        readyConnections: 4,
+        hostname: expected,
+      });
     }),
   );
 

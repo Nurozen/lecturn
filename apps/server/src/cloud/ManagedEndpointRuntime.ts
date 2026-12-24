@@ -64,7 +64,7 @@ export type CloudManagedEndpointRuntimeStatus =
 export interface ConnectorFacts {
   readonly pid: number;
   readonly readyConnections: number | null;
-  /** The public tunnel hostname from the remote config cloudflared receives once it connects. */
+  /** The hostname other devices reach, from the config cloudflared receives once it connects. */
   readonly hostname: string | null;
   readonly protocol: string | null;
 }
@@ -127,13 +127,30 @@ const RELAY_CLIENT_PROTOCOL = /\bprotocol=(\w+)/u;
 // cloudflared's metrics server: `/ready` answers 200 or 503 with this body, and
 // `/config` holds the ingress rules the edge pushed after the first connection.
 const ConnectorReadyBody = Schema.Struct({ readyConnections: Schema.Number });
+const ConnectorIngressRule = Schema.Struct({
+  hostname: Schema.optional(Schema.String),
+  originRequest: Schema.optional(
+    Schema.NullOr(Schema.Struct({ httpHostHeader: Schema.optional(Schema.NullOr(Schema.String)) })),
+  ),
+});
 const ConnectorConfigBody = Schema.Struct({
   config: Schema.Struct({
-    ingress: Schema.optional(
-      Schema.NullOr(Schema.Array(Schema.Struct({ hostname: Schema.optional(Schema.String) }))),
-    ),
+    ingress: Schema.optional(Schema.NullOr(Schema.Array(ConnectorIngressRule))),
   }),
 });
+const PUBLIC_HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/iu;
+
+// Behind the managed gateway the ingress hostname is an origin that answers 403 to everyone
+// else, and the relay puts the public hostname in the Host header override. Direct tunnels
+// have no override (cloudflared reports it as ""), so their ingress hostname is public.
+function publicTunnelHostname(
+  ingress: ReadonlyArray<typeof ConnectorIngressRule.Type> | null | undefined,
+): string | null {
+  const rule = ingress?.find((candidate) => candidate.hostname);
+  const hostHeader = rule?.originRequest?.httpHostHeader;
+  return hostHeader && PUBLIC_HOSTNAME.test(hostHeader) ? hostHeader : (rule?.hostname ?? null);
+}
+
 // Registration resets cloudflared's own fallback, even when QUIC stalls again
 // immediately. Keep that evidence across registrations and connector restarts.
 const QUIC_STALLS_BEFORE_HTTP2 = 30;
@@ -944,7 +961,7 @@ export const make = Effect.gen(function* () {
     return {
       pid,
       readyConnections: ready?.readyConnections ?? null,
-      hostname: config?.config.ingress?.find((rule) => rule.hostname)?.hostname ?? null,
+      hostname: publicTunnelHostname(config?.config.ingress),
       protocol,
     } satisfies ConnectorFacts;
   });
