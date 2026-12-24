@@ -2139,6 +2139,11 @@ ids above them.
   tilde range). Keep the exact pin: `scripts/release-smoke.ts` re-resolves a fresh lockfile, and a
   newer patch release makes pnpm reject the unused `patches/expo-audio@<version>.patch`. When
   upstream bumps expo-audio and its patch, take theirs and pin the new exact version.
+- `WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT` is Lecturn's own count (94 for 86 files), not upstream's:
+  our Windows job builds on Windows, so it ships a compile cache file per server startup chunk, plus
+  Stave and legal files. Keep `WINDOWS_FILE_EXCLUSIONS` and `scripts/check-windows-payload.ts`.
+  When a sync adds native packages or startup chunks, recount from the check's group list and
+  exclude unused copies before raising the limit.
 
 **Test fixtures.** Incoming fixtures may hardcode upstream product names and
 domains. The fork's copies expect Lecturn strings. Take upstream's assertion _logic_, keep

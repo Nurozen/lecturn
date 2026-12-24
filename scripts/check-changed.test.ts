@@ -198,6 +198,15 @@ describe("check:changed", () => {
     });
   });
 
+  it("applies the Windows payload budget to server changes, which add startup chunks", () => {
+    const packages = readWorkspace();
+    const smokes = (file: string) => decide([file], packages, false).outputs.release_smoke;
+
+    assert.isTrue(smokes("apps/server/src/bin.ts"));
+    assert.isTrue(smokes("packages/shared/src/HostProcess.ts"));
+    assert.isFalse(smokes("apps/web/src/main.tsx"));
+  });
+
   it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
     const packages = readWorkspace();
     const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;
