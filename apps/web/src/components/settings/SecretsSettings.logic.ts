@@ -1,4 +1,6 @@
 import {
+  CLOUD_SPEECH_LABELS,
+  CloudSpeechProvider,
   EasDeviceHostConfig,
   isSecretReference,
   secretReferencesInSettings,
@@ -18,6 +20,7 @@ export const SECRET_PROVIDER_USE_GROUPS = [
   "usageLimitSources",
   "easDeviceHosts",
   "simlockDeviceHosts",
+  "cloudSpeechCredentials",
 ] as const;
 
 type SecretUseSettings = Pick<ServerSettings, (typeof SECRET_PROVIDER_USE_GROUPS)[number]>;
@@ -31,6 +34,7 @@ interface SecretProviderUse {
 export function secretProviderUses(
   settings: SecretUseSettings,
   providerId: string,
+  options: { readonly cloudVoice?: boolean } = {},
 ): ReadonlyArray<SecretProviderUse> {
   const uses = (
     definition: SettingsFormDefinition,
@@ -96,5 +100,14 @@ export function secretProviderUses(
     ...settings.simlockDeviceHosts.flatMap((host) =>
       uses({ settingsSchema: SimlockDeviceHostConfig }, `simlock:${host.id}`, host.label, host),
     ),
+    // Lecturn: cloud dictation keys show only where the environment offers cloud dictation.
+    ...(options.cloudVoice !== true
+      ? []
+      : CloudSpeechProvider.literals.flatMap((provider) => {
+          const credential = settings.cloudSpeechCredentials[provider];
+          return isSecretReference(credential) && credential.provider === providerId
+            ? [{ id: `voice:${provider}`, label: `Voice · ${CLOUD_SPEECH_LABELS[provider]}` }]
+            : [];
+        })),
   ];
 }

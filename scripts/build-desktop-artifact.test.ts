@@ -67,6 +67,7 @@ import {
   WindowsDesktopBuildPrerequisitesMissingError,
   WindowsPackagedPayloadValidationError,
   stageCursorSdkPlatformPackages,
+  WINDOWS_FILE_EXCLUSIONS,
   WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT,
   WINDOWS_SERVER_ASAR_IGNORE_GLOBS,
   WINDOWS_SERVER_ASAR_RESOURCE,
@@ -79,6 +80,7 @@ import {
   DESKTOP_EXTRA_RESOURCES,
   LINUX_CAPTURE_EXTRA_RESOURCES,
   LINUX_BROWSER_SECRET_EXTRA_RESOURCES,
+  describePayloadFileGroups,
   LINUX_FILE_EXCLUSIONS,
   MAC_FILE_EXCLUSIONS,
   resolveDesktopRuntimeDependencies,
@@ -651,6 +653,33 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
   });
 
+  it.effect("declares Calendar access for hosted commands in macOS builds", () =>
+    Effect.gen(function* () {
+      for (const version of ["0.1.0", "0.1.1-nightly.20261019.1"]) {
+        for (const signed of [false, true]) {
+          const config = yield* createBuildConfig(
+            "mac",
+            "dmg",
+            version,
+            signed,
+            false,
+            undefined,
+            undefined,
+          );
+          const mac = config.mac as { extendInfo: Record<string, unknown> };
+          for (const key of [
+            "NSCalendarsUsageDescription",
+            "NSCalendarsFullAccessUsageDescription",
+            "NSCalendarsWriteOnlyAccessUsageDescription",
+          ]) {
+            assert.isString(mac.extendInfo[key], `${version}, signed=${signed}: ${key}`);
+            assert.isNotEmpty(mac.extendInfo[key]);
+          }
+        }
+      }
+    }),
+  );
+
   // pnpm writes "set this to true or false" placeholders into allowBuilds when a
   // tarball changes. pnpm ignores them, but the release build decode rejects them.
   it.effect("decodes the repo allowBuilds and every file: tarball it names exists", () =>
@@ -823,6 +852,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         "**/node_modules/.bin",
         "**/node_modules/.bin/**",
         "**/*.map",
+        "**/node_modules/@yuuang/ffi-rs-win32-ia32-msvc",
+        "**/node_modules/@yuuang/ffi-rs-win32-ia32-msvc/**",
+        "**/node_modules/node-pty/build/Release/conpty",
+        "**/node_modules/node-pty/build/Release/conpty/**",
+        "**/node_modules/node-pty/third_party/conpty",
+        "**/node_modules/node-pty/third_party/conpty/**",
       ]);
       assert.deepStrictEqual(mac.dmg, {
         title: "Lecturn 1.2.3 Installer",
@@ -858,7 +893,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.notProperty(win, "toolsets");
       assert.deepStrictEqual(mac.files, [...DESKTOP_FILE_EXCLUSIONS, ...MAC_FILE_EXCLUSIONS]);
       assert.deepStrictEqual(linux.files, [...DESKTOP_FILE_EXCLUSIONS, ...LINUX_FILE_EXCLUSIONS]);
-      assert.deepStrictEqual(win.files, DESKTOP_FILE_EXCLUSIONS);
+      assert.deepStrictEqual(win.files, [...DESKTOP_FILE_EXCLUSIONS, ...WINDOWS_FILE_EXCLUSIONS]);
       assert.deepStrictEqual(winWithoutWslRuntime.files, win.files);
       assert.notProperty(mac.mac as Record<string, unknown>, "sign");
       assert.propertyVal(
@@ -1010,6 +1045,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "node_modules/node-pty/prebuilds/win32-arm64/conpty/OpenConsole.exe",
           "node_modules/node-pty/third_party/conpty/1.0.0/win10-x64/OpenConsole.exe",
           "node_modules/node-pty/third_party/conpty/1.0.0/win10-arm64/OpenConsole.exe",
+          "node_modules/node-pty/build/Release/conpty/OpenConsole.exe",
+          "node_modules/@yuuang/ffi-rs-win32-ia32-msvc/ffi-rs.win32-ia32-msvc.node",
           "node_modules/node-pty/prebuilds/win32-x64/pty.node",
           "node_modules/node-pty/prebuilds/linux-x64/pty.node",
         ];
@@ -1050,11 +1087,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.isFalse(
           yield* fs.exists(path.join(unpackedRoot, "node_modules/node-pty/prebuilds/win32-arm64")),
         );
-        assert.isFalse(
-          yield* fs.exists(
-            path.join(unpackedRoot, "node_modules/node-pty/third_party/conpty/1.0.0/win10-arm64"),
-          ),
-        );
+        // node-pty resolves conpty.dll beside the prebuilt addon, so the other copies stay out.
+        for (const unused of [
+          "node_modules/node-pty/third_party/conpty",
+          "node_modules/node-pty/build/Release/conpty",
+          "node_modules/@yuuang/ffi-rs-win32-ia32-msvc",
+        ]) {
+          assert.isFalse(yield* fs.exists(path.join(unpackedRoot, unused)), unused);
+        }
       }),
     ),
   );
@@ -1785,9 +1825,28 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.instanceOf(error, WindowsPackagedPayloadValidationError);
         assert.equal(error.reason, "file-limit-exceeded");
         assert.isAbove(error.fileCount ?? 0, 2);
+        assert.include(error.message, "1 server.asar.unpacked/native");
+        assert.include(error.message, "1 resource-monitor");
       }),
     ),
   );
+
+  it("names the package or directory behind each group of payload files", () => {
+    assert.equal(
+      describePayloadFileGroups([
+        "lecturn.exe",
+        "locales/en-US.pak",
+        "resources/app.asar",
+        "resources/server-compile-cache/manifest.json",
+        "resources/server-compile-cache/138b9bbf",
+        "resources/server.asar.unpacked/node_modules/@scope/addon/bin/a.dll",
+        "resources/server.asar.unpacked/node_modules/@scope/addon/b.dll",
+        "resources/server.asar.unpacked/node_modules/@scope/addon/c.dll",
+        "resources/server.asar.unpacked/node_modules/plain/d.node",
+      ]),
+      "3 server.asar.unpacked/@scope/addon, 2 server-compile-cache, 1 app root, 1 locales, 1 resources, 1 server.asar.unpacked/plain",
+    );
+  });
 
   it.effect("rejects a sidecar whose extracted server bundle cannot resolve", () =>
     Effect.scoped(

@@ -35,12 +35,13 @@ const settings = Schema.decodeSync(ServerSettings)({
   simlockDeviceHosts: [
     {
       kind: "simlock",
-      id: "lab",
-      label: "Simlock Lab",
-      gatewayUrl: "https://gateway.test:4700",
+      id: "pool",
+      label: "Simlock Pool",
+      gatewayUrl: "https://simlock.test",
       agentToken: personal("op://simlock"),
     },
   ],
+  cloudSpeechCredentials: { openai: personal("op://voice"), xai: "" },
 });
 
 it.each([
@@ -52,13 +53,22 @@ it.each([
       "GitHub · github.com",
       "https://hub.test · Management Key",
       "EAS Simulator · Access Token",
-      "Simlock Lab · Agent Token",
+      "Simlock Pool · Agent Token",
+      "Voice · OpenAI",
     ],
   ],
   ["work", ["Antigravity Work · OTHER_TOKEN", "GitHub · ghe.acme.test"]],
   ["unused", []],
 ])("lists what reads from secret provider %s", (providerId, uses) => {
-  expect(secretProviderUses(settings, providerId).map((use) => use.label)).toEqual(uses);
+  expect(
+    secretProviderUses(settings, providerId, { cloudVoice: true }).map((use) => use.label),
+  ).toEqual(uses);
+});
+
+it("lists no cloud dictation key where the environment does not offer cloud dictation", () => {
+  expect(secretProviderUses(settings, "personal").map((use) => use.label)).not.toContain(
+    "Voice · OpenAI",
+  );
 });
 
 // Whether a schema can hold a secret provider reference anywhere below it.

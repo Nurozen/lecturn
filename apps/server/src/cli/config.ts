@@ -183,6 +183,7 @@ const EnvServerConfig = Config.all({
   ),
   lan: Config.Boolean("LECTURN_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
   pruneCoveredEventsEnabled: ServerConfig.PruneCoveredEventsConfig,
+  cloudDictationEnabled: ServerConfig.CloudDictationConfig,
 });
 
 const DevAuthTokenConfig = Config.Redacted("LECTURN_DEV_AUTH_TOKEN").pipe(
@@ -542,6 +543,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     staveEnabled: env.staveEnabled,
     squireEnabledOverride: env.squireEnabledOverride,
     ...(env.pruneCoveredEventsEnabled ? { pruneCoveredEventsEnabled: true } : {}),
+    ...(env.cloudDictationEnabled ? { cloudDictationEnabled: true } : {}),
   };
 
   return config;

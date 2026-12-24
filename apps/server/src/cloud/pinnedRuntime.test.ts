@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - node:path.win32 stands in for a Windows host in one test.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -6,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
+import * as NodePath from "node:path";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -17,6 +19,7 @@ import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as ProcessRunner from "../processRunner.ts";
 import {
   ensurePinnedRuntimeInstalled as installRuntime,
+  isVersionExecutable,
   isUnpublishedRelease,
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
@@ -443,6 +446,21 @@ it.effect("refuses an unpublished Lecturn runtime before touching disk or the ne
     assert.deepEqual(yield* fs.readDirectory(baseDir), []);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it("isVersionExecutable accepts only <version>/lecturn, never another drive or program", () => {
+  const win32 = NodePath.win32 as unknown as Path.Path;
+  assert.isTrue(
+    isVersionExecutable(
+      win32,
+      "C:\\lecturn\\versions",
+      "C:\\lecturn\\versions\\1.0.0\\lecturn.exe",
+    ),
+  );
+  assert.isFalse(isVersionExecutable(win32, "C:\\lecturn\\versions", "D:\\lecturn.exe"));
+  assert.isFalse(
+    isVersionExecutable(win32, "C:\\lecturn\\versions", "C:\\lecturn\\versions\\1.0.0\\node.exe"),
+  );
+});
 
 it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
   const lsofRunner = (stdout: string) =>

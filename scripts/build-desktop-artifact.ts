@@ -818,12 +818,13 @@ export class WindowsPackagedPayloadValidationError extends Schema.TaggedError<Wi
     missingFiles: Schema.optionalKey(Schema.Array(Schema.String)),
     fileCount: Schema.optionalKey(Schema.Int),
     fileLimit: Schema.optionalKey(Schema.Int),
+    fileGroups: Schema.optionalKey(Schema.String),
     cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {
   override get message(): string {
     if (this.reason === "file-limit-exceeded") {
-      return `Windows packaged payload contains ${String(this.fileCount)} files; expected at most ${String(this.fileLimit)}.`;
+      return `Windows packaged payload contains ${String(this.fileCount)} files; expected at most ${String(this.fileLimit)}. Files per group: ${this.fileGroups ?? "unknown"}.`;
     }
     if (this.reason === "unpacked-native-missing") {
       return `Windows server sidecar is missing ${String(this.missingFiles?.length ?? 0)} unpacked native files.`;
@@ -1090,6 +1091,16 @@ export function resolveMacFileExclusions(arch?: typeof BuildArch.Type) {
   const unusedArch = arch === "arm64" ? "x64" : "arm64";
   return [...MAC_FILE_EXCLUSIONS, `!**/node_modules/**/prebuilds/darwin-${unusedArch}/**/*`];
 }
+// Unpacked copies the Windows app never loads: executables that extraResources emits once, an
+// ia32 addon, and platform packages whose addon staging copies beside its loader.
+export const WINDOWS_FILE_EXCLUSIONS = [
+  "!apps/desktop/resources/resource-monitor/**/*",
+  "!apps/desktop/prod-resources/resource-monitor/**/*",
+  "!apps/desktop/resources/stave/**/*",
+  "!**/node_modules/@yuuang/ffi-rs-win32-ia32-msvc/**/*",
+  "!**/node_modules/@clerk/electron-passkeys-win32-*/**/*",
+  "!**/node_modules/@napi-rs/keyring-win32-*/**/*",
+] as const;
 // Large ASAR sidecars avoid NSIS extracting thousands of loose files during installs and updates.
 export const WINDOWS_SERVER_ASAR_RESOURCE = "server.asar";
 // Native modules and executables need real paths, so place them in ASAR's .unpacked sibling.
@@ -1111,23 +1122,29 @@ export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
   "**/node_modules/.bin",
   "**/node_modules/.bin/**",
   "**/*.map",
+  // ffi-rs declares its ia32 addon for x64 hosts too; no build runs ia32.
+  "**/node_modules/@yuuang/ffi-rs-win32-ia32-msvc",
+  "**/node_modules/@yuuang/ffi-rs-win32-ia32-msvc/**",
+  // node-pty loads conpty.dll beside prebuilds/win32-<arch>/conpty.node; these are its sources.
+  "**/node_modules/node-pty/build/Release/conpty",
+  "**/node_modules/node-pty/build/Release/conpty/**",
+  "**/node_modules/node-pty/third_party/conpty",
+  "**/node_modules/node-pty/third_party/conpty/**",
 ] as const;
 
 export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type) {
   const unusedArch = arch === "arm64" ? "x64" : "arm64";
   const unusedPrebuild = `**/node_modules/node-pty/prebuilds/win32-${unusedArch}`;
-  const unusedConpty = `**/node_modules/node-pty/third_party/conpty/*/win10-${unusedArch}`;
 
-  return [
-    ...WINDOWS_SERVER_ASAR_IGNORE_GLOBS,
-    unusedPrebuild,
-    `${unusedPrebuild}/**`,
-    unusedConpty,
-    `${unusedConpty}/**`,
-  ];
+  return [...WINDOWS_SERVER_ASAR_IGNORE_GLOBS, unusedPrebuild, `${unusedPrebuild}/**`];
 }
 
-export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 80;
+// Electron runtime, app natives, Cursor helpers, Stave, legal files, and the WSL archive.
+export const WINDOWS_PAYLOAD_FILES_OUTSIDE_SERVER = 44;
+// Loose files slow NSIS installs. An x64 build ships 86: the 44 above, 21 server natives (13 for
+// speech, nine of them CPU variants), and 21 compile-cache files (one per startup chunk and a
+// manifest). 8 are headroom.
+export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 94;
 export const WINDOWS_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/windows-server";
 export const WINDOWS_SERVER_EXTRA_RESOURCES = [
   {
@@ -1871,7 +1888,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   } satisfies ResolvedBuildOptions;
 });
 
-const runCommand = Effect.fn("runCommand")(function* (
+export const runCommand = Effect.fn("runCommand")(function* (
   command: ChildProcess.Command,
   options: {
     readonly label: string;
@@ -3021,7 +3038,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         ? resolveMacFileExclusions(arch)
         : platform === "linux"
           ? LINUX_FILE_EXCLUSIONS
-          : []),
+          : WINDOWS_FILE_EXCLUSIONS),
     ],
     directories: {
       buildResources: "apps/desktop/resources",
@@ -3072,6 +3089,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
         NSLocalNetworkUsageDescription:
           "Lecturn connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
+        NSCalendarsUsageDescription:
+          "Commands you run in Lecturn may need access to your calendars.",
+        NSCalendarsFullAccessUsageDescription:
+          "Commands you run in Lecturn may need to read and write your calendar events.",
+        NSCalendarsWriteOnlyAccessUsageDescription:
+          "Commands you run in Lecturn may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
           "Lecturn captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
@@ -3452,11 +3475,33 @@ function collectUnpackedAsarFiles(
   return output;
 }
 
-const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(function* (root: string) {
+/** Names what fills the payload: "13 server.asar.unpacked/@transcribe-cpp/win32-x64-cpu-vulkan, ...". */
+export function describePayloadFileGroups(files: ReadonlyArray<string>): string {
+  const counts = new Map<string, number>();
+  for (const file of files) {
+    const segments = file.replace(/^resources\//, "").split("/");
+    const packageStart = segments.lastIndexOf("node_modules") + 1;
+    const packageEnd = packageStart + (segments[packageStart]?.startsWith("@") ? 2 : 1);
+    const group =
+      packageStart > 0
+        ? [...segments.slice(0, packageStart - 1), ...segments.slice(packageStart, packageEnd)]
+        : segments.slice(0, -1);
+    const name = group.join("/") || (file.startsWith("resources/") ? "resources" : "app root");
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts]
+    .sort(([a, countA], [b, countB]) => countB - countA || (a < b ? -1 : 1))
+    .map(([name, count]) => `${String(count)} ${name}`)
+    .join(", ");
+}
+
+export const listPayloadFiles = Effect.fn("desktopArtifact.listPayloadFiles")(function* (
+  root: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const pendingDirectories = [root];
-  let count = 0;
+  const files: string[] = [];
 
   while (pendingDirectories.length > 0) {
     const directory = pendingDirectories.pop();
@@ -3468,12 +3513,12 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
       if (stat.type === "Directory") {
         pendingDirectories.push(entryPath);
       } else if (stat.type === "File") {
-        count += 1;
+        files.push(path.relative(root, entryPath).split(path.sep).join("/"));
       }
     }
   }
 
-  return count;
+  return files.sort();
 });
 
 export const verifyWindowsPrimaryFffNativeLoad = Effect.fn(
@@ -3821,13 +3866,15 @@ export const validateWindowsPackagedPayload = Effect.fn(
     }
   }
 
-  const fileCount = yield* countPayloadFiles(packagedAppDir);
+  const payloadFiles = yield* listPayloadFiles(packagedAppDir);
+  const fileCount = payloadFiles.length;
   if (fileCount > fileLimit) {
     return yield* new WindowsPackagedPayloadValidationError({
       reason: "file-limit-exceeded",
       packagedAppDir,
       fileCount,
       fileLimit,
+      fileGroups: describePayloadFileGroups(payloadFiles),
     });
   }
 
@@ -3839,7 +3886,7 @@ export const validateWindowsPackagedPayload = Effect.fn(
   });
 
   yield* Effect.log(
-    `[desktop-artifact] Validated Windows payload (${String(fileCount)} files, ${String(unpackedFiles.length)} sidecar natives).`,
+    `[desktop-artifact] Validated Windows payload (${String(fileCount)} files, ${String(unpackedFiles.length)} sidecar natives). Files per group: ${describePayloadFileGroups(payloadFiles)}.`,
   );
   return { packagedAppDir, fileCount, unpackedFiles } as const;
 });

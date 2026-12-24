@@ -56,6 +56,25 @@ describe("clientPersistenceStorage", () => {
     },
   );
 
+  it("reads settings saved with the removed plan mode and context meter toggles", async () => {
+    const testWindow = getTestWindow();
+    testWindow.localStorage.setItem(
+      "lecturn:client-settings:v1",
+      JSON.stringify({
+        ...DEFAULT_CLIENT_SETTINGS,
+        planModeEnabled: true,
+        contextWindowMeterEnabled: true,
+        legacySidebarEnabled: true,
+      }),
+    );
+    const { readBrowserClientSettings } = await import("./clientPersistenceStorage");
+
+    const settings = readBrowserClientSettings();
+    expect(settings).not.toHaveProperty("planModeEnabled");
+    expect(settings).not.toHaveProperty("contextWindowMeterEnabled");
+    expect(settings?.legacySidebarEnabled).toBe(true);
+  });
+
   it("preserves saved settings across a transient read failure", async () => {
     const testWindow = getTestWindow();
     const settings = { ...DEFAULT_CLIENT_SETTINGS, timestampFormat: "12-hour" as const };

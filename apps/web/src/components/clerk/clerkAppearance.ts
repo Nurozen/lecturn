@@ -27,7 +27,7 @@ export const clerkAppearance = {
   },
   // The dialog-style card is the new design's; the Lecturn look keeps Clerk's own card.
   elements: {
-    modalBackdrop: "redesign:dialog-backdrop",
+    modalBackdrop: "redesign:dialog-backdrop redesign:z-50",
     cardBox: "redesign:dialog-glass redesign:rounded-2xl redesign:border",
     card: "redesign:border-0 redesign:bg-transparent redesign:shadow-none",
     footer: "redesign:bg-transparent redesign:bg-none",

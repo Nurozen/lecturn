@@ -51,6 +51,21 @@ const BUILD_ONLY_DEPS = { lecturn: ["@lecturn/web"] };
 const MOBILE_NATIVE =
   /^apps\/mobile\/.*\.(swift|kt|kts)$|^apps\/mobile\/(\.swiftlint\.yml|detekt\.yml|\.editorconfig|Brewfile)$|^scripts\/mobile-native-static-check\.ts$|^package\.json$|^\.github\/workflows\/ci\.yml$|^\.github\/scripts\/ci-changes\.cjs$|^\.github\/actions\/ci-changes\//;
 
+// Startup, migration, settlement, and sidebar paths that decide whether an upgraded user's
+// threads show after launch. Upstream's Build runs scripts/smoke-desktop-app.ts for them;
+// Lecturn's ci.yml does not yet (see desktop_launch below).
+const DESKTOP_LAUNCH = [
+  /^apps\/desktop\/src\/((main|boot|compileCache|serverCompileCache)\.ts$|(app|backend|window)\/)/,
+  /^apps\/desktop\/src\/electron\/(ElectronApp|ElectronProtocol|ElectronWindow)\.ts$/,
+  /^apps\/web\/src\/((main|AppRoot|appInit)\.tsx|(bootstrap|router)\.ts)$/,
+  /^apps\/web\/src\/.*sidebar/i,
+  /^apps\/server\/src\/(bin|binMain|server|serverRuntimeStartup)\.ts$/,
+  /^apps\/server\/src\/persistence\/Migrations/,
+  /^apps\/server\/src\/orchestration-v2\/((ThreadSettlementService|ProjectionStore)\.ts$|legacy\/)/,
+  /^packages\/contracts\/src\/settings\.ts$/,
+  /^scripts\/(smoke-desktop-app\.ts|fixtures\/desktop-launch\/)/,
+];
+
 const OWN_TEST_JOB = new Set(["lecturn", "@lecturn/web", "@lecturn/monorepo"]);
 
 function readWorkspace() {
@@ -126,8 +141,9 @@ function decide(files, packages, full) {
     }
   }
 
-  // Release smoke reads scripts/ itself, not what the scripts tests read.
-  let scriptsChanged = everything;
+  // Release smoke reads scripts/ itself, not what the scripts tests read. It also counts the
+  // server's startup chunks against the Windows payload budget.
+  let releaseSmoke = everything;
   if (everything) {
     affected = all;
   } else {
@@ -141,7 +157,7 @@ function decide(files, packages, full) {
         }
       }
     }
-    scriptsChanged = affected.has("@lecturn/scripts");
+    releaseSmoke = affected.has("@lecturn/scripts") || affected.has("lecturn");
     for (const [name, deps] of Object.entries(TEST_ONLY_DEPS)) {
       if (deps.some((dep) => affected.has(dep))) affected.add(name);
     }
@@ -151,19 +167,26 @@ function decide(files, packages, full) {
     (pkg) => pkg.hasTest && !OWN_TEST_JOB.has(pkg.name) && affected.has(pkg.name),
   );
   const has = (name) => affected.has(name);
+  const desktopLaunch =
+    everything ||
+    files.some(
+      (file) => !/\.test\.tsx?$/.test(file) && DESKTOP_LAUNCH.some((pattern) => pattern.test(file)),
+    );
 
   return {
     affected: [...affected].sort(),
     outputs: {
       typecheck: affected.size > 0,
       build: has("@lecturn/desktop") || has("lecturn") || has("@lecturn/web"),
+      // Lecturn: ci.yml runs no launch check until a Lecturn fixture exists, so it forces no Build.
+      desktop_launch: desktopLaunch,
       test: tested.length > 0,
       // Empty means every package the Test job covers.
       test_packages: everything ? "" : tested.map((pkg) => pkg.name).join(" "),
       test_web: has("@lecturn/web"),
       test_server: has("lecturn"),
       rust: everything || rust,
-      release_smoke: scriptsChanged,
+      release_smoke: releaseSmoke,
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),
     },
   };

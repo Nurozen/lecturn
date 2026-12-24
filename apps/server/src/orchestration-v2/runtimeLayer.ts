@@ -151,6 +151,8 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
       ProjectionStore.layer,
       // Lecturn: a Squire home thread's MCP credential follows its record's role.
       SquireRepository.layer,
+      // Lecturn: next-prompt suggestions skip Lecturn App projects.
+      ProjectStore.layer,
     ),
   ),
 );

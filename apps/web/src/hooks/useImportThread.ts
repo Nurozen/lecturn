@@ -51,8 +51,8 @@ export type ThreadImportDispatchResult =
 
 /**
  * Shared by every web entry point, without toasts or navigation. Carries the viewed thread's
- * runtime and interaction mode, so importing from a restricted thread never yields a
- * full-access one. A refused import materializes nothing server-side.
+ * runtime mode, so importing from a restricted thread never yields a full-access one. A
+ * refused import materializes nothing server-side.
  */
 export function useDispatchThreadImport() {
   const importThreadCommand = useAtomCommand(threadEnvironment.import, { reportFailure: false });
@@ -89,7 +89,8 @@ export function useDispatchThreadImport() {
         sessionId: session.sessionId,
         modelSelection,
         runtimeMode: carried.runtimeMode ?? DEFAULT_RUNTIME_MODE,
-        interactionMode: carried.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+        // Plan mode is not offered, so an import never starts a thread in it.
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
         branch: input.branch,
         worktreePath: input.worktreePath,
         createdAt: new Date().toISOString(),

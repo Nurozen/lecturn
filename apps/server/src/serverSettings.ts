@@ -20,6 +20,7 @@ import {
   globalIdleCompaction,
   isSecretReference,
   type SecretReference,
+  SettingsSecretValue,
   withIdleCompaction,
 } from "@lecturn/contracts";
 import * as Cache from "effect/Cache";
@@ -63,6 +64,7 @@ import {
 } from "./sourceControl/sourceControlHostSecrets.ts";
 
 import {
+  isCloudSpeechSecretName,
   mapSettingsSecrets,
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
@@ -204,6 +206,37 @@ const secretProviderConfigGuards = new Map(
 );
 
 // Rejects a kind this server has not loaded rather than storing a config it cannot check.
+const sameSecretValue = Schema.toEquivalence(SettingsSecretValue);
+
+/**
+ * Lecturn ships cloud dictation off (`LECTURN_CLOUD_DICTATION`). Off, a cloud speech key can be
+ * neither saved nor changed; echoing the current value, or the marker over a saved one, is allowed.
+ */
+function ensureCloudSpeechWritesAllowed(
+  current: ServerSettings,
+  patch: ServerSettingsPatch,
+  settingsPath: string,
+  cloudDictationEnabled: boolean,
+): Effect.Effect<void, ServerSettingsError> {
+  if (cloudDictationEnabled || patch.cloudSpeechCredentials === undefined) return Effect.void;
+  const changed = Object.entries(patch.cloudSpeechCredentials).some(([provider, value]) => {
+    const saved =
+      current.cloudSpeechCredentials[provider as keyof ServerSettings["cloudSpeechCredentials"]];
+    // The redacted marker echoes a saved value; into an empty slot it would store one.
+    if (value === undefined || (value === SECRET_REDACTED && saved !== "")) return false;
+    return !sameSecretValue(value, saved);
+  });
+  return changed
+    ? Effect.fail(
+        new ServerSettingsError({
+          settingsPath,
+          operation: "write-secret",
+          cause: new Error("Cloud dictation is not enabled in this Lecturn build."),
+        }),
+      )
+    : Effect.void;
+}
+
 function ensureSecretProviderWritesAllowed(
   patch: ServerSettingsPatch,
   settingsPath: string,
@@ -668,7 +701,7 @@ function foldLegacyProjectSettings(
 }
 
 const make = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const { settingsPath, cloudDictationEnabled = false } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -942,8 +975,13 @@ const make = Effect.gen(function* () {
     function* (settings: ServerSettings): Effect.fn.Return<ServerSettings, ServerSettingsError> {
       const storedSecrets = new Map<string, string>();
       const pending = new Map<string, SettingsSecret>();
+      // Off, a cloud speech key saved earlier is never read; the raw file still keeps its slot.
+      const unread = (secret: SettingsSecret) =>
+        !cloudDictationEnabled && isCloudSpeechSecretName(secret.secretName);
       mapSettingsSecrets(settings, (secret) => {
-        if (secret.sensitive && secret.redacted) pending.set(secret.secretName, secret);
+        if (secret.sensitive && secret.redacted && !unread(secret)) {
+          pending.set(secret.secretName, secret);
+        }
         return secret;
       });
       for (const secret of pending.values()) {
@@ -964,13 +1002,21 @@ const make = Effect.gen(function* () {
           Option.isSome(value) ? textDecoder.decode(value.value) : "",
         );
       }
-      return mapSettingsSecrets(settings, (secret) => ({
-        value:
-          secret.sensitive && secret.redacted
-            ? (storedSecrets.get(secret.secretName) ?? "")
-            : secret.value,
-        redacted: secret.sensitive && secret.kind === "environment" && secret.redacted,
-      }));
+      const resolved = mapSettingsSecrets(settings, (secret) =>
+        unread(secret)
+          ? { value: "", redacted: false }
+          : {
+              value:
+                secret.sensitive && secret.redacted
+                  ? (storedSecrets.get(secret.secretName) ?? "")
+                  : secret.value,
+              redacted: secret.sensitive && secret.kind === "environment" && secret.redacted,
+            },
+      );
+      // Vault references skip the mapping above; off, clients see no cloud speech key of any kind.
+      return cloudDictationEnabled
+        ? resolved
+        : { ...resolved, cloudSpeechCredentials: DEFAULT_SERVER_SETTINGS.cloudSpeechCredentials };
     },
   );
 
@@ -1027,13 +1073,22 @@ const make = Effect.gen(function* () {
 
   const persistSettingsSecrets = (current: ServerSettings, next: ServerSettings) =>
     Effect.sync(() => {
+      // Only sensitive rows own a stored secret; a plain duplicate must not hide one from cleanup.
       const previous = new Map<string, SettingsSecret>();
+      const inlineValues = new Map<string, string>();
       mapSettingsSecrets(current, (secret) => {
+        if (!secret.sensitive) return secret;
         previous.set(secret.secretName, secret);
+        if (!secret.redacted && secret.value.length > 0) {
+          inlineValues.set(secret.secretName, secret.value);
+        }
         return secret;
       });
       const changes: SecretChange[] = [];
       const nextSecretNames = new Set<string>();
+      const keptSecretNames = new Set<string>();
+      const writtenSecretNames = new Set<string>();
+      const inlineWrites = new Map<string, SecretChange>();
       const settings = mapSettingsSecrets(withEchoedSecretReferences(current, next), (secret) => {
         const metadata = {
           secretName: secret.secretName,
@@ -1048,24 +1103,34 @@ const make = Effect.gen(function* () {
           changes.push({ ...metadata, kind: "remove", operation: "remove-secret" });
           return { value: secret.value, redacted: false };
         }
-        const old = previous.get(secret.secretName);
-        const inlineValue =
-          old?.sensitive && !old.redacted && old.value.length > 0 ? old.value : undefined;
-        const value = secret.redacted ? inlineValue : secret.value;
-        if (value === undefined) {
+        if (secret.redacted) {
+          keptSecretNames.add(secret.secretName);
           nextSecretNames.add(secret.secretName);
+          const inlineValue = inlineValues.get(secret.secretName);
+          if (inlineValue !== undefined) {
+            inlineWrites.set(secret.secretName, {
+              ...metadata,
+              kind: "write",
+              value: textEncoder.encode(inlineValue),
+            });
+          }
           return { value: "", redacted: true };
         }
-        if (value.length === 0) {
+        if (secret.value.length === 0) {
           changes.push({ ...metadata, kind: "remove", operation: "remove-secret" });
           return { value: "", redacted: false };
         }
         nextSecretNames.add(secret.secretName);
-        changes.push({ ...metadata, kind: "write", value: textEncoder.encode(value) });
+        writtenSecretNames.add(secret.secretName);
+        changes.push({ ...metadata, kind: "write", value: textEncoder.encode(secret.value) });
         return { value: "", redacted: true };
       });
+      // A legacy inline value only moves to the store when no row in this save replaces it.
+      for (const [secretName, change] of inlineWrites) {
+        if (!writtenSecretNames.has(secretName)) changes.push(change);
+      }
       for (const secret of previous.values()) {
-        if (!secret.sensitive || nextSecretNames.has(secret.secretName)) continue;
+        if (nextSecretNames.has(secret.secretName)) continue;
         if (changes.some((change) => change.secretName === secret.secretName)) continue;
         changes.push({
           kind: "remove",
@@ -1079,7 +1144,13 @@ const make = Effect.gen(function* () {
             : {}),
         });
       }
-      return { settings, changes };
+      return {
+        settings,
+        // A redacted row still claims its stored secret, so a duplicate row must not remove it.
+        changes: changes.filter(
+          (change) => change.kind === "write" || !keptSecretNames.has(change.secretName),
+        ),
+      };
     });
 
   const rollbackSettingsSecretWrites = (
@@ -1204,9 +1275,13 @@ const make = Effect.gen(function* () {
           });
         }
         // After vetting, which can keep stored variables a policy hides from clients.
+        const unset = withoutRemovedSecretProviderReferences(current, vettedProviders.settings);
+        // Off, cloud speech keys stay as saved, so the Secrets dialog (which hides them) is right.
         const persisted = yield* persistSettingsSecrets(
           current,
-          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+          cloudDictationEnabled
+            ? unset
+            : { ...unset, cloudSpeechCredentials: vettedProviders.settings.cloudSpeechCredentials },
         );
         const next = yield* normalizeServerSettings(persisted.settings);
         const materializedNext = yield* Effect.uninterruptibleMask(() =>
@@ -1345,6 +1420,9 @@ const make = Effect.gen(function* () {
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+          Effect.andThen(
+            ensureCloudSpeechWritesAllowed(current, patch, settingsPath, cloudDictationEnabled),
+          ),
           Effect.as(applyServerSettingsPatch(current, patch)),
         ),
       ),
@@ -1352,6 +1430,12 @@ const make = Effect.gen(function* () {
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+          yield* ensureCloudSpeechWritesAllowed(
+            current,
+            patch,
+            settingsPath,
+            cloudDictationEnabled,
+          );
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);

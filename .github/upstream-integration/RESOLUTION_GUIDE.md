@@ -1502,7 +1502,8 @@ from upstream's side.
   `sidebarThreadPreviewCount` and the exports #21039 removed for it. The boring sidebar takes
   #21039's project folders inside the fork `Sidebar`: folders per account segment (via
   `ownsEnvironment`), off under saga nesting. New-thread commands check only
-  `legacySidebarEnabled` since sync 57ca5ccb (#26495).
+  `legacySidebarEnabled` since sync 57ca5ccb (#26495). #33131 deletes the setting and its Labs
+  row again: keep both (sync 357fb754).
 - **Composer (#25869, #26255).** Resting/scroll collapse and the model strip go in both
   looks. The Lecturn look keeps controls left, attach beside send, chevrons
   (`redesign:hidden`), hover boxes and the notched context drawer; the new design takes the
@@ -2072,6 +2073,51 @@ commits after fb9f1c6f: Nitro lexer, commit batching, tool-call visibility, mark
 - **Lockfile.** After a fresh resolve, pin new transitives to upstream's locked versions by
   editing the lock, then `pnpm install --frozen-lockfile`.
 
+**Upstream changes taken in a Lecturn shape (sync to upstream 357fb754).** 121 first-parent
+commits after 240446e2: cloud dictation, Labs cleanup, CLI install offer, iOS socket compression.
+
+- **Cloud dictation off (D73).** `LECTURN_CLOUD_DICTATION` (Effect Config, on only for `1`/`true`)
+  sets `ServerConfig.cloudDictationEnabled`. Off: no `cloudVoiceTranscription` capability; the
+  four cloud speech routes answer 404 before a body or key is read (`transcribeCloud` in
+  `EnvironmentVoiceBodyLimit` by `endpoint.identifier`, key save via `handleRaw`). Settings
+  refuses new `voice-cloud-*` values (the redacted marker passes only over a saved value),
+  `materializeSettingsSecrets` blanks `cloudSpeechCredentials`, and removing a secret provider
+  leaves saved cloud speech references as they were. Web gates: `useVoiceTranscriptionDestination`
+  (`cloudRefused` unless the config advertises the capability), `secretProviderUses(..., {
+  cloudVoice })`, the `cloudVoiceOnly` search flag and `VoiceSettingsPanel`'s capability check.
+  Mobile: `activeVoiceGrantAtom` honors a stored cloud grant only with the capability. Keep every
+  gate when upstream edits voice settings.
+- **Labs cleanup (D74, #33131).** Plan mode, the context window meter and the tool-call setting
+  move are taken on web, desktop and mobile; server `interactionMode` stays, plan cards render,
+  and a thread left in plan mode moves to build on its next send. Stored `planModeEnabled` /
+  `contextWindowMeterEnabled` keys still decode. Imports start in the default mode. Labs keeps
+  `LegacyFeaturesSection` (legacy sidebar only) and the `legacy-features` moved anchor.
+- **Prompt suggestions (#28047, D80).** Never for Squire, side chats or Lecturn App projects.
+  Server: `ProviderSessionManager.promptSuggestionsFor` is asked per turn through the adapter's
+  `promptSuggestionsAllowed`, because Codex threads share one session. Web: `ChatView`
+  `promptSuggestionAllowed`; add new restricted thread kinds in both.
+- **HTML `path` source (D81, #32833).** A locked (Squire) caller may not pass `path`: the html
+  toolkit refuses it and `HtmlRender.publish`/`preview` refuse it again before reading.
+- **CLI install (D76).** Command `lecturn`, home `~/.lecturn`, `LECTURN_INSTALL_BIN_DIR`. The
+  `cli/install.ts` offer stays inert (no npm launcher); hints and the web install commands use
+  `Nurozen/lecturn` `scripts/install.{sh,ps1}` (D78), never `t3.codes`, and never replace
+  another program's `lecturn`.
+- **iOS socket compression (D77).** `modules/lecturn-web-socket`, pod/module `LecturnWebSocket`,
+  class `LecturnWebSocketModule`; JS falls back to the stock socket when the binary lacks it.
+  Git rename detection can put an upstream `t3-X` hunk in the wrong `lecturn-Y` twin (a
+  composer-editor `build.gradle` hunk landed in review-diff): check every module file against
+  its upstream path, not only the conflicted ones.
+- **Desktop launch CI (D79, #33146).** Not wired into `ci.yml`, and `ci-changes.cjs`
+  `desktop_launch` forces no Build, until a Lecturn fixture replaces
+  `scripts/fixtures/desktop-launch/statev2.sqlite`. Web icons come from
+  `export-lecturn-icons.ts` (never upstream's T3 PNGs, #30420).
+- **Composer.** Only `/fork` is a standalone slash command; other lone slash text sends as a
+  message. Sidebar context drag outside the reorder scope goes through
+  `SidebarContextDragList`; reorder-locked scopes use `SidebarDragScope` `contextOnly`.
+- **Fixtures and deps.** New upstream replay fixtures use `<lecturn_instructions>` in
+  registry/codex transcripts. `apps/mobile/deps/README.md` names the external enriched-markdown
+  fork (`fork/t3-mobile`, `t3-fork.json`, `pack-t3.mjs`, `-t3.N` tarballs): keep verbatim.
+
 ## Recurring mechanical conflicts
 
 **Published migration identities are persistent data.** The fork's
@@ -2100,6 +2146,11 @@ ids above them.
   `flex-1 basis-[47%]` (fix PR #225): Yoga keeps a percentage flex-basis from the first layout,
   which left one card per row in a new iPad split column. Keep it when upstream touches the card,
   and avoid percentage flex-basis in mobile layouts.
+- `WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT` is Lecturn's own count (94 for 86 files), not upstream's:
+  our Windows job builds on Windows, so it ships a compile cache file per server startup chunk, plus
+  Stave and legal files. Keep `WINDOWS_FILE_EXCLUSIONS` and `scripts/check-windows-payload.ts`.
+  When a sync adds native packages or startup chunks, recount from the check's group list and
+  exclude unused copies before raising the limit.
 
 **Test fixtures.** Incoming fixtures may hardcode upstream product names and
 domains. The fork's copies expect Lecturn strings. Take upstream's assertion _logic_, keep

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
+import { ExecutionEnvironmentCapabilities } from "./environment.ts";
 import {
   ProviderDriverKind,
   ProviderInstanceEnvironment,
@@ -38,6 +39,7 @@ const decodeStringOnlyEnvironment = Schema.decodeUnknownSync(
   ),
 );
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
+const decodeCapabilities = Schema.decodeUnknownSync(ExecutionEnvironmentCapabilities);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
@@ -661,6 +663,36 @@ describe("voice settings", () => {
       speechModelId: "handy-computer/parakeet-unified-en-0.6b-gguf",
       speechAcceleration: "auto",
       speechModelUnloadTimeout: "min_15",
+    });
+  });
+});
+
+describe("Labs cleanup", () => {
+  it("decodes stored plan mode and context meter toggles away and keeps the legacy sidebar", () => {
+    const stored = {
+      planModeEnabled: true,
+      contextWindowMeterEnabled: true,
+      legacySidebarEnabled: true,
+    };
+    const decoded = decodeClientSettings(stored);
+    expect(decoded).not.toHaveProperty("planModeEnabled");
+    expect(decoded).not.toHaveProperty("contextWindowMeterEnabled");
+    expect(decoded.legacySidebarEnabled).toBe(true);
+    expect(decodeClientSettingsPatch(stored)).toEqual({ legacySidebarEnabled: true });
+  });
+
+  it("auto-settles inactive threads after seven days by default", () => {
+    expect(DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterDays).toBe(7);
+  });
+});
+
+describe("cloud dictation contract", () => {
+  it("leaves the capability unset and stores no cloud speech key by default", () => {
+    expect(decodeCapabilities({})).not.toHaveProperty("cloudVoiceTranscription");
+    expect(DEFAULT_SERVER_SETTINGS.cloudSpeechCredentials).toEqual({
+      openai: "",
+      xai: "",
+      openrouter: "",
     });
   });
 });

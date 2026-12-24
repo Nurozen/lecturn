@@ -116,7 +116,6 @@ describe("searchSettings", () => {
       hasCloudPublicConfig: false,
       hasEnvironment: true,
       hasProviderSettingsEnvironment: true,
-      hasMacProviderSettingsEnvironment: false,
       canManageLocalBackend: true,
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: false,
@@ -135,7 +134,6 @@ describe("searchSettings", () => {
       hasCloudPublicConfig: false,
       hasEnvironment: false,
       hasProviderSettingsEnvironment: false,
-      hasMacProviderSettingsEnvironment: false,
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: false,
@@ -148,7 +146,6 @@ describe("searchSettings", () => {
       "network-access",
       "publish-agent-activity",
       "provider-health-check-interval",
-      "cursor-keychain-usage",
       "source-control-writer-model",
       "review-guide-model",
       "review-guide-instructions",
@@ -165,8 +162,30 @@ describe("searchSettings", () => {
       "stave-binary-path",
       "stave-config-path",
       "linked-environments",
+      "voice-cloud-dictation",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
+  });
+
+  it("offers cloud dictation only where an environment advertises it", () => {
+    const base = {
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: true,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+      hasStave: false,
+    };
+    const cloudIds = (hasCloudVoiceEnvironment: boolean) =>
+      filterAvailableSettingsSearchItems({ ...base, hasCloudVoiceEnvironment })
+        .map((item) => item.id)
+        .filter((id) => id === "voice-cloud-dictation");
+    expect(cloudIds(false)).toEqual([]);
+    expect(cloudIds(true)).toEqual(["voice-cloud-dictation"]);
+    expect(searchSettings("OpenRouter").map((item) => item.id)).not.toContain(
+      "voice-transcription-destination",
+    );
   });
 
   it("offers the Connect account actions only where the account menu exists", () => {
@@ -174,7 +193,6 @@ describe("searchSettings", () => {
       hasCloudPublicConfig: true,
       hasEnvironment: true,
       hasProviderSettingsEnvironment: false,
-      hasMacProviderSettingsEnvironment: false,
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: false,
@@ -213,7 +231,6 @@ describe("searchSettings", () => {
       hasCloudPublicConfig: false,
       hasEnvironment: false,
       hasProviderSettingsEnvironment: false,
-      hasMacProviderSettingsEnvironment: false,
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: false,
@@ -236,7 +253,6 @@ describe("searchSettings", () => {
       hasCloudPublicConfig: false,
       hasEnvironment: true,
       hasProviderSettingsEnvironment: true,
-      hasMacProviderSettingsEnvironment: false,
       canManageLocalBackend: false,
       localEnvironmentDisabled: true,
       isWslSettingsRowVisible: false,
@@ -325,12 +341,7 @@ describe("settings search targets", () => {
     for (const scope of ["all", "environment", "project"] as const) {
       expect(isSettingsSearchScopeAvailable("project-defaults", scope)).toBe(true);
     }
-    for (const id of [
-      "legacy-plan-mode",
-      "legacy-context-window-indicator",
-      "legacy-sidebar",
-      "boring-sidebar",
-    ]) {
+    for (const id of ["tool-call-visibility", "legacy-sidebar", "boring-sidebar"]) {
       expect(getSettingsSearchTargetScope(id)!.scope).toBeNull();
     }
   });
@@ -357,7 +368,6 @@ describe("auto-settlement search availability", () => {
       hasCloudPublicConfig: false,
       hasEnvironment: true,
       hasProviderSettingsEnvironment: true,
-      hasMacProviderSettingsEnvironment: false,
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: availability.eligibleEnvironmentIds.length > 0,
@@ -399,7 +409,6 @@ it("only exposes lifecycle search targets whose conditional rows are visible", (
     hasCloudPublicConfig: false,
     hasEnvironment: true,
     hasProviderSettingsEnvironment: false,
-    hasMacProviderSettingsEnvironment: false,
     canManageLocalBackend: false,
     isWslSettingsRowVisible: false,
     hasThreadAutoSettlement: false,

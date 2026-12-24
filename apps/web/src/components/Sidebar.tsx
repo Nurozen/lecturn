@@ -1,6 +1,7 @@
 import {
   SidebarDragScope,
   ScopedSortableThreadRow,
+  SidebarContextDragList,
   SidebarDragBoundary,
   SidebarMotionList,
 } from "./sidebar/SidebarDragScope";
@@ -3006,7 +3007,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 closeDelay={0}
                 timeout={400}
               >
-                <ul
+                <SidebarContextDragList
+                  titleOf={(key) =>
+                    threadSearchResults
+                      .find(
+                        (thread) =>
+                          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === key,
+                      )
+                      ?.title.trim() || "Thread"
+                  }
                   id="sidebar-thread-search-results"
                   role="listbox"
                   aria-label="Thread search results"
@@ -3056,7 +3065,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       />
                     );
                   })}
-                </ul>
+                </SidebarContextDragList>
               </TooltipProvider>
             ) : (
               <p
@@ -3131,11 +3140,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         thread={thread}
                         // The Working shelf (beta) follows live status: never a drag source.
                         // Operate scope is enforced per row inside ScopedSortableThreadRow.
-                        dragDisabled={
-                          projectFolders !== null ||
-                          renamingThreadKey === threadKey ||
-                          section === "working"
-                        }
+                        dragDisabled={renamingThreadKey === threadKey || section === "working"}
                       >
                         {(sortable, dropVerb, dragOverPinned) => (
                           <SidebarThreadRow
@@ -3753,6 +3758,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         settled: settledThreads,
                       }}
                       enabled={!("collapsed" in segment && segment.collapsed)}
+                      contextOnly={projectFolders !== null}
                       workingExpanded={workingShelfExpanded}
                       {...(workingShelfEnabled ? { sortInbox: sortInboxForSidebar } : {})}
                       snoozedExpanded={snoozedShelfExpanded}

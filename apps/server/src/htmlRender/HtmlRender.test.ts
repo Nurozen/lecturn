@@ -4,6 +4,7 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@lecturn/contracts";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@lecturn/shared/HostProcess";
+import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -296,6 +297,134 @@ describe("HtmlRender", () => {
       yield* htmlRender.publish({ locked: false, threadId, ...page });
       yield* mcpSessions.clear(threadId);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("publishes a page from an .html file as a snapshot that path calls recover", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const threadId = ThreadId.make("thread-html-path");
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-html-page-" });
+      const file = path.join(directory, "report.html");
+      yield* fileSystem.writeFileString(file, "<!doctype html><p>First draft</p>");
+      const page = { path: file, title: "Report", height: 300 };
+
+      const first = yield* htmlRender.publish({ threadId, ...page, locked: false });
+      yield* fileSystem.writeFileString(file, "<!doctype html><p>Second draft</p>");
+      const second = yield* htmlRender.publish({ threadId, ...page, locked: false });
+      const inline = { html: "<!doctype html><p>First draft</p>", title: "Report", height: 300 };
+      const inlineReference = yield* htmlRender.publish({ threadId, ...inline, locked: false });
+
+      const stored = yield* fileSystem.readFileString(
+        resolveAttachmentPathById({
+          attachmentsDir: config.attachmentsDir,
+          attachmentId: first.attachmentId,
+        }) ?? "",
+      );
+      expect(stored).toContain("<p>First draft</p>");
+      expect(yield* mcpSessions.takeHtmlRender(threadId, { ...page, path: `${file}x` })).toBe(
+        undefined,
+      );
+      for (const html of [inline.html, false]) {
+        expect(yield* mcpSessions.takeHtmlRender(threadId, { ...page, html })).toBe(undefined);
+      }
+      expect(yield* mcpSessions.takeHtmlRender(threadId, { ...inline, path: null })).toEqual(
+        inlineReference,
+      );
+      expect(yield* mcpSessions.takeHtmlRender(threadId, { ...page, html: null })).toEqual(first);
+      expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(second);
+      expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
+
+      // Lecturn: a locked (Squire) page is refused a path before any read; a missing file
+      // would otherwise fail as HtmlRenderFileError.
+      const missing = path.join(directory, "missing.html");
+      for (const source of [file, missing]) {
+        const published = yield* htmlRender
+          .publish({ threadId, path: source, title: "X", height: 200, locked: true })
+          .pipe(Effect.flip);
+        expect(published, source).toBeInstanceOf(HtmlRender.HtmlRenderLocalReferencesError);
+        const previewed = yield* htmlRender
+          .preview({ path: source, locked: true })
+          .pipe(Effect.flip);
+        expect(previewed, source).toBeInstanceOf(HtmlRender.HtmlRenderLocalReferencesError);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("refuses anything but a regular, singly linked .html file of at most 25 MiB", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const threadId = ThreadId.make("thread-html-path-guard");
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-html-page-" });
+      const secret = path.join(directory, "id_rsa");
+      yield* fileSystem.writeFileString(secret, "PRIVATE KEY");
+      const page = path.join(directory, "page.html");
+      yield* fileSystem.writeFileString(page, "<!doctype html><p>linked</p>");
+      const hardLinked = path.join(directory, "linked.html");
+      yield* fileSystem.link(page, hardLinked);
+      // `mv .env renamed.html` keeps one link and an .html name; only its bytes give it away.
+      const renamed = path.join(directory, "renamed.html");
+      yield* fileSystem.writeFileString(renamed, "API_KEY=abc123\n");
+      const folder = path.join(directory, "folder.html");
+      yield* fileSystem.makeDirectory(folder);
+      const internal = path.join(config.secretsDir, "page.html");
+      yield* fileSystem.makeDirectory(config.secretsDir, { recursive: true });
+      yield* fileSystem.writeFileString(internal, "<!doctype html><p>internal</p>");
+
+      for (const file of [
+        "page.html",
+        "//attacker/share/page.html",
+        path.join(directory, "missing.html"),
+        secret,
+        hardLinked,
+        renamed,
+        folder,
+        internal,
+      ]) {
+        const error = yield* htmlRender
+          .publish({ threadId, path: file, title: "X", height: 200, locked: false })
+          .pipe(Effect.flip);
+        expect(error, file).toBeInstanceOf(HtmlRender.HtmlRenderFileError);
+      }
+      const huge = path.join(directory, "huge.html");
+      yield* fileSystem.writeFileString(huge, "");
+      yield* fileSystem.truncate(huge, 25 * 1024 * 1024 + 1);
+      const tooLarge = yield* htmlRender
+        .publish({ threadId, path: huge, title: "X", height: 200, locked: false })
+        .pipe(Effect.flip);
+      expect(tooLarge).toBeInstanceOf(HtmlRender.HtmlRenderFileTooLargeError);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.skipIf(!symlinksSupported)("refuses an .html symlink to another file", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-html-page-" });
+      const secret = path.join(directory, "id_rsa");
+      yield* fileSystem.writeFileString(secret, "PRIVATE KEY");
+      const symlinked = path.join(directory, "symlinked.html");
+      yield* fileSystem.symlink(secret, symlinked);
+
+      const error = yield* htmlRender
+        .publish({
+          threadId: ThreadId.make("thread-html-path-link"),
+          path: symlinked,
+          title: "X",
+          height: 200,
+          locked: false,
+        })
+        .pipe(Effect.flip);
+
+      expect(error).toBeInstanceOf(HtmlRender.HtmlRenderFileError);
     }).pipe(Effect.provide(layerTest)),
   );
 

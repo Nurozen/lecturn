@@ -44,6 +44,7 @@ export interface ServerDerivedPaths {
   readonly environmentThemesDir: string;
   readonly providerStatusCacheDir: string;
   readonly worktreesDir: string;
+  readonly worktreeCheckoutCacheDir: string;
   readonly attachmentsDir: string;
   readonly browserArtifactsDir: string;
   readonly logsDir: string;
@@ -145,6 +146,11 @@ export class ServerConfig extends Context.Service<
      * projections cover once a day old. Off, it deletes only superseded events.
      */
     readonly pruneCoveredEventsEnabled?: boolean | undefined;
+    /**
+     * `LECTURN_CLOUD_DICTATION` (default off): cloud dictation ships off in Lecturn builds. Off,
+     * the capability is not advertised and every cloud speech route and key write refuses.
+     */
+    readonly cloudDictationEnabled?: boolean | undefined;
   }
 >()("lecturn/config/ServerConfig") {
   static readonly layerTest = (
@@ -158,6 +164,12 @@ export const make = (config: ServerConfig["Service"]) => ServerConfig.of(config)
 /** Read by the server's config and by `doctor`, which prunes with no server config. */
 export const PruneCoveredEventsConfig = Config.Boolean("LECTURN_PRUNE_COVERED_EVENTS").pipe(
   Config.withDefault(false),
+);
+
+/** On only for `1` or `true`; anything else, or unset, keeps cloud dictation off. */
+export const CloudDictationConfig = Config.String("LECTURN_CLOUD_DICTATION").pipe(
+  Config.withDefault(""),
+  Config.map((value) => ["1", "true"].includes(value.trim().toLowerCase())),
 );
 
 export const otlpResource = (
@@ -202,6 +214,7 @@ export const deriveServerPaths = Effect.fn(function* (
     environmentThemesDir: join(stateDir, "themes"),
     providerStatusCacheDir,
     worktreesDir: join(baseDir, "worktrees"),
+    worktreeCheckoutCacheDir: join(providerStatusCacheDir, "worktree-checkouts"),
     attachmentsDir,
     browserArtifactsDir: join(stateDir, "browser-artifacts"),
     logsDir,

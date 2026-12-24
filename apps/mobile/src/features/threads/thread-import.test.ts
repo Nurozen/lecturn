@@ -1,5 +1,4 @@
 import {
-  DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -508,49 +507,19 @@ describe("filterSessionRows", () => {
 describe("resolveImportThreadModes", () => {
   it("prefers the draft's choices, with the flow's current selection behind them", () => {
     expect(
-      resolveImportThreadModes({
-        draftRuntimeMode: "approval-required",
-        flowRuntimeMode: "auto",
-        draftInteractionMode: "plan",
-        flowInteractionMode: "default",
-        planModeEnabled: true,
-      }),
-    ).toEqual({ runtimeMode: "approval-required", interactionMode: "plan" });
+      resolveImportThreadModes({ draftRuntimeMode: "approval-required", flowRuntimeMode: "auto" }),
+    ).toEqual({ runtimeMode: "approval-required" });
     expect(
       resolveImportThreadModes({
         draftRuntimeMode: undefined,
         flowRuntimeMode: "auto-accept-edits",
-        draftInteractionMode: undefined,
-        flowInteractionMode: "plan",
-        planModeEnabled: true,
       }),
-    ).toEqual({ runtimeMode: "auto-accept-edits", interactionMode: "plan" });
-  });
-
-  it("builds while the flow offers no Plan toggle, whatever the draft still holds", () => {
-    expect(
-      resolveImportThreadModes({
-        draftRuntimeMode: "approval-required",
-        flowRuntimeMode: "auto",
-        draftInteractionMode: "plan",
-        flowInteractionMode: "plan",
-        planModeEnabled: false,
-      }),
-    ).toEqual({ runtimeMode: "approval-required", interactionMode: "default" });
+    ).toEqual({ runtimeMode: "auto-accept-edits" });
   });
 
   it("falls back to the contract defaults only when nothing was chosen", () => {
-    expect(
-      resolveImportThreadModes({
-        draftRuntimeMode: null,
-        flowRuntimeMode: null,
-        draftInteractionMode: null,
-        flowInteractionMode: null,
-        planModeEnabled: true,
-      }),
-    ).toEqual({
+    expect(resolveImportThreadModes({ draftRuntimeMode: null, flowRuntimeMode: null })).toEqual({
       runtimeMode: DEFAULT_RUNTIME_MODE,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
     });
   });
 });

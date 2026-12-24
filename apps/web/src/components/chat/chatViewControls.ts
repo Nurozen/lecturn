@@ -35,11 +35,8 @@ export type ChatViewControl =
   | "diff"
   | "model-picker"
   | "runtime-mode"
-  | "interaction-mode"
   /** Attach button, pasted or dropped files, and long pastes folded into files. */
   | "attachments"
-  /** Plan follow-up and "implement in a new thread". */
-  | "plan"
   | "compact"
   /** `/clear`: the next send starts a fresh provider session. */
   | "fresh-session"

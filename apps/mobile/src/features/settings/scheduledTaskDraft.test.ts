@@ -7,6 +7,7 @@ import {
   ProjectId,
 } from "@lecturn/contracts";
 import {
+  scheduledTaskMoveTargets,
   scheduledTaskDefaultModel,
   DEFAULT_SCHEDULE,
   scheduleDraftForTask,
@@ -206,4 +207,33 @@ it("rejects dedupe keys without valid request placeholders", () => {
   expect(
     scheduleFromDraft({ ...DEFAULT_SCHEDULE, mode: "webhook", coalesceKey: "{{body.bad" }),
   ).toBeNull();
+});
+
+describe("scheduledTaskMoveTargets", () => {
+  const thread = (id: string, squire: boolean, updatedAt: string) =>
+    ({
+      environmentId: "env",
+      projectId: ProjectId.make("project"),
+      id,
+      archivedAt: null,
+      lineage: { relationshipToParent: null, sideChat: false },
+      squire: squire ? { squireId: "squire-1" } : null,
+      title: `Thread ${id}`,
+      updatedAt,
+    }) as unknown as Parameters<typeof scheduledTaskMoveTargets>[0][number];
+  const threads = [thread("a", false, "2026-01-01"), thread("b", true, "2026-01-02")];
+  const draft = { projectId: ProjectId.make("project"), threadId: null };
+
+  it("never offers a Squire-managed thread to a fresh-session task", () => {
+    expect(
+      scheduledTaskMoveTargets(threads, { ...draft, threadMode: "fresh_session" }, "env", "").map(
+        (target) => target.id,
+      ),
+    ).toEqual(["a"]);
+    expect(
+      scheduledTaskMoveTargets(threads, { ...draft, threadMode: "continue" }, "env", "").map(
+        (target) => target.id,
+      ),
+    ).toEqual(["b", "a"]);
+  });
 });

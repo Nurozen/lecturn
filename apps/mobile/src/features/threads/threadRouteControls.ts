@@ -41,8 +41,6 @@ export type ThreadRouteControl =
   /** The model and reasoning settings row, and its "Model unavailable" prompt. */
   | "model-picker"
   | "runtime-mode"
-  /** Plan and default modes, including `/plan` and `/default`. */
-  | "interaction-mode"
   /** Attach buttons and pasted images or files. */
   | "attachments"
   | "compact"
@@ -118,6 +116,31 @@ export type ThreadRouteHeaderAction =
       readonly label: string;
       readonly squireId: string;
     };
+
+/**
+ * The thread the route shows: draft model and access over the shell. The mode stays the
+ * server's, so a thread left in plan mode still says so; every send uses the default mode.
+ */
+export function threadWithDraftSettings(
+  thread: EnvironmentThreadShell,
+  draft: {
+    readonly modelSelection: EnvironmentThreadShell["modelSelection"] | null | undefined;
+    readonly runtimeMode: EnvironmentThreadShell["runtimeMode"] | null | undefined;
+  },
+): EnvironmentThreadShell {
+  return {
+    ...thread,
+    modelSelection: draft.modelSelection ?? thread.modelSelection,
+    runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+  };
+}
+
+/** "Plan mode" for a thread the server still has in plan mode; nothing for any other. */
+export function threadModeLabels(
+  thread: Pick<EnvironmentThreadShell, "interactionMode">,
+): ReadonlyArray<string> {
+  return thread.interactionMode === "plan" ? ["Plan mode"] : [];
+}
 
 /** The thread actions both platforms offer, in menu order, less what `controls` leaves out. */
 /**

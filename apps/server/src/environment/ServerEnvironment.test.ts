@@ -342,6 +342,60 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
     }),
   );
 
+  it.effect("advertises cloud dictation only when LECTURN_CLOUD_DICTATION turns it on", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "lecturn-server-environment-cloud-dictation-test-",
+      });
+      const serverConfig = yield* makeServerConfig(baseDir);
+      yield* fileSystem.makeDirectory(serverConfig.stateDir, { recursive: true });
+      const describeWith = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =>
+        Effect.gen(function* () {
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          return yield* serverEnvironment.getDescriptor;
+        }).pipe(
+          Effect.provide(
+            ServerEnvironment.layer.pipe(
+              Layer.provide(ServerSecretStore.layer),
+              Layer.provide(SquireSwitch.layerTest(false)),
+              Layer.provide(ServerConfig.layer({ ...serverConfig, ...overrides })),
+            ),
+          ),
+        );
+
+      const unset = yield* describeWith({});
+      expect(unset.capabilities).not.toHaveProperty("cloudVoiceTranscription");
+      const on = yield* describeWith({ cloudDictationEnabled: true });
+      expect(on.capabilities.cloudVoiceTranscription).toBe(true);
+    }),
+  );
+
+  it.effect.each([
+    [undefined, false],
+    ["", false],
+    ["0", false],
+    ["false", false],
+    ["yes", false],
+    ["on", false],
+    ["1", true],
+    ["true", true],
+    [" TRUE ", true],
+  ] as const)("reads LECTURN_CLOUD_DICTATION=%j as %s", ([value, expected]) =>
+    Effect.gen(function* () {
+      const enabled = yield* ServerConfig.CloudDictationConfig.pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: value === undefined ? {} : { LECTURN_CLOUD_DICTATION: value },
+            }),
+          ),
+        ),
+      );
+      expect(enabled).toBe(expected);
+    }),
+  );
+
   it.effect("reads the Squire capability from the live switch on every descriptor", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
