@@ -97,6 +97,11 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
      */
     readonly renewDpopBeforeExpiry: (input: {
       readonly expectedEnvironmentId: EnvironmentId;
+      /**
+       * The Connect account the relay target is tagged with, when it has one.
+       * Read at each renewal: a live target can be tagged after its socket opened.
+       */
+      readonly accountId: Effect.Effect<string | undefined>;
       readonly expiresAtEpochMs: number;
     }) => Effect.Effect<void, ConnectionBlockedError>;
   }
@@ -649,8 +654,10 @@ export const make = Effect.gen(function* () {
         yield* Effect.sleep(
           Math.max(5_000, expiresAtEpochMs - DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS - now),
         );
+        const accountId = yield* input.accountId;
         const renewed = yield* getDpopToken({
           expectedEnvironmentId: input.expectedEnvironmentId,
+          ...(accountId === undefined ? {} : { accountId }),
         }).pipe(
           Effect.map(({ token }) => token.expiresAtEpochMs),
           Effect.withSpan("environment.authorization.renewSocket"),

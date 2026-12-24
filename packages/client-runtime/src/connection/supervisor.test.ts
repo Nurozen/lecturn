@@ -228,6 +228,7 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
     sequence: 0,
     reason: "application-active",
   });
+  const relayAccountIds = yield* Ref.make<ReadonlyArray<Effect.Effect<string | undefined>>>([]);
   const closedSessions = yield* Ref.make<
     ReadonlyArray<Deferred.Deferred<never, ConnectionTransientError>>
   >([]);
@@ -292,7 +293,9 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
   const connect = Effect.fn("TestConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>,
+    relayAccountId: Effect.Effect<string | undefined>,
   ) {
+    yield* Ref.update(relayAccountIds, (current) => [...current, relayAccountId]);
     yield* reportProgress({ stage: "preparing" });
     return yield* ConnectionDriver.connectOverRoutes(entry, checkRoute, (route) =>
       connectRoute(route.target, entry, reportProgress),
@@ -337,6 +340,7 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
     prepareCount,
     sessionCount,
     releaseCount,
+    relayAccountIds,
     setNetworkStatus: (status: NetworkStatus) => SubscriptionRef.set(networkStatus, status),
     wake: (reason: ConnectionWakeups.ConnectionWakeup) =>
       SubscriptionRef.update(wakeups, (event) => ({
@@ -588,7 +592,11 @@ describe("EnvironmentSupervisor", () => {
       }).pipe(Effect.provide(harness.dependencies));
 
       yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      const [relayAccountId] = yield* Ref.get(harness.relayAccountIds);
+      expect(yield* relayAccountId!).toBeUndefined();
       yield* supervisor.retarget(RETAGGED_RELAY_ENTRY);
+      // The kept lease renews its credential as the account it is now tagged with.
+      expect(yield* relayAccountId!).toBe("account-a");
       // Long enough for a teardown and a reconnect to have run if one had started.
       yield* TestClock.adjust("1 minute");
 

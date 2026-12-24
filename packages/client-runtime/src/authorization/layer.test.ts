@@ -17,12 +17,14 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import * as RpcHttp from "../rpc/http.ts";
+import * as RpcSession from "../rpc/session.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as RemoteEnvironmentAuthorization from "./service.ts";
 import * as TokenStore from "./tokenStore.ts";
 import { BearerConnectionCredential, BearerConnectionProfile } from "../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
-import { BearerConnectionTarget } from "../connection/model.ts";
+import * as ConnectionDriver from "../connection/driver.ts";
+import { BearerConnectionTarget, RelayConnectionTarget } from "../connection/model.ts";
 import * as ConnectionProfileStore from "../connection/profileStore.ts";
 import * as ConnectionResolver from "../connection/resolver.ts";
 
@@ -842,6 +844,7 @@ describe("RemoteEnvironmentAuthorization", () => {
         yield* remote
           .renewDpopBeforeExpiry({
             expectedEnvironmentId: ENVIRONMENT_ID,
+            accountId: Effect.undefined,
             expiresAtEpochMs: 3_600_000,
           })
           .pipe(Effect.forkScoped);
@@ -859,6 +862,103 @@ describe("RemoteEnvironmentAuthorization", () => {
         yield* Queue.take(puts);
         expect(yield* Ref.get(harness.bootstrapCalls)).toBe(3);
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(harness.layer, TestClock.layer())));
+    }),
+  );
+
+  // Opens a live connection an hour before its credential expires, then
+  // reports the Clerk tokens the renewal in the last minute asked the relay with.
+  const renewLiveConnection = Effect.fn("test.renewLiveConnection")(function* (input: {
+    readonly otherAccountIds?: ReadonlyArray<string>;
+    readonly openedAs?: string;
+    readonly taggedLater?: string;
+  }) {
+    const cached = persistedToken({ expiresAtEpochMs: 3_600_000 });
+    const puts = yield* Queue.unbounded<void>();
+    const harness = yield* makeHarness({
+      initialToken: cached,
+      responses: [Response.json(DESCRIPTOR), accessToken("renewed")],
+      beforePut: Queue.offer(puts, undefined).pipe(Effect.asVoid),
+      ...(input.otherAccountIds === undefined ? {} : { otherAccountIds: input.otherAccountIds }),
+    });
+    const target = new RelayConnectionTarget({
+      environmentId: ENVIRONMENT_ID,
+      label: DESCRIPTOR.label,
+      ...(input.openedAs === undefined ? {} : { accountId: input.openedAs }),
+    });
+    const owner = yield* Ref.make(input.openedAs);
+    const layer = ConnectionDriver.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          harness.layer,
+          RpcHttp.layerRemoteHttpClient(harness.fetch.fetchFn),
+          Layer.mock(ConnectionResolver.ConnectionResolver)({
+            prepare: () =>
+              Effect.succeed({
+                environmentId: ENVIRONMENT_ID,
+                label: DESCRIPTOR.label,
+                httpBaseUrl: ENDPOINT.httpBaseUrl,
+                socketUrl: `${ENDPOINT.wsBaseUrl}/ws`,
+                httpAuthorization: {
+                  _tag: "Dpop",
+                  accessToken: cached.accessToken,
+                  expiresAtEpochMs: cached.expiresAtEpochMs,
+                },
+                target,
+              }),
+          }),
+          Layer.succeed(RpcSession.RpcSessionFactory, {
+            connect: () =>
+              Effect.succeed({ ready: Effect.void } as unknown as RpcSession.RpcSession),
+          }),
+        ),
+      ),
+    );
+    return yield* Effect.gen(function* () {
+      const driver = yield* ConnectionDriver.ConnectionDriver;
+      yield* driver.connect(
+        { target, profile: Option.none(), enabled: true },
+        () => Effect.void,
+        Ref.get(owner),
+      );
+      yield* TestClock.adjust(3_540_000 - 1);
+      expect(yield* Ref.get(harness.bootstrapCalls)).toBe(0);
+      if (input.taggedLater !== undefined) yield* Ref.set(owner, input.taggedLater);
+      yield* TestClock.adjust(1);
+      expect(yield* Ref.get(harness.bootstrapCalls)).toBe(1);
+      yield* Queue.take(puts);
+      const renewed = (yield* Ref.get(harness.tokens)).get(ENVIRONMENT_ID);
+      expect(renewed?.accessToken).toBe("renewed");
+      return {
+        clerkTokens: (yield* Ref.get(harness.relayInputs)).map((request) => request.clerkToken),
+        owner: renewed?.accountId,
+      };
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, TestClock.layer())));
+  });
+
+  it.effect("renews a live connection as its own account when several are signed in", () =>
+    Effect.gen(function* () {
+      const renewed = yield* renewLiveConnection({
+        otherAccountIds: ["account-2"],
+        openedAs: "account-2",
+      });
+      expect(renewed).toEqual({ clerkTokens: ["clerk-session:account-2"], owner: "account-2" });
+    }),
+  );
+
+  it.effect("renews a live connection as the account it was tagged with after it opened", () =>
+    Effect.gen(function* () {
+      const renewed = yield* renewLiveConnection({
+        otherAccountIds: ["account-2"],
+        taggedLater: "account-1",
+      });
+      expect(renewed).toEqual({ clerkTokens: ["clerk-session"], owner: "account-1" });
+    }),
+  );
+
+  it.effect("renews an untagged live connection as the only signed-in account", () =>
+    Effect.gen(function* () {
+      const renewed = yield* renewLiveConnection({});
+      expect(renewed).toEqual({ clerkTokens: ["clerk-session"], owner: "account-1" });
     }),
   );
 

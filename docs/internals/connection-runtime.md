@@ -55,6 +55,8 @@ last minute. The server then moves the socket to the newer session for the same
 DPoP key, subject, and scopes
 ([`SessionStore.awaitInvalidation`](../../apps/server/src/auth/SessionStore.ts)).
 If renewal fails, the socket closes at expiry and the supervisor reconnects.
+The renewal reads the target's account each time, because a live target can be
+tagged with its owner after the socket opened.
 
 A relay credential belongs to one Connect account. The authorization service
 picks that account for socket upgrades and HTTP renewals alike: the account the

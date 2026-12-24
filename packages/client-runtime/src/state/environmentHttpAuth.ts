@@ -1,17 +1,24 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import {
+  EnvironmentHttpCommonError,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
 } from "@lecturn/contracts";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { withRelayClientTracing } from "@lecturn/shared/relayTracing";
-import { FetchHttpClient, type HttpMethod } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse, type HttpMethod } from "effect/http";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
-import type { PreparedConnection, PreparedHttpAuthorization } from "../connection/model.ts";
+import {
+  ConnectionBlockedError,
+  type PreparedConnection,
+  type PreparedHttpAuthorization,
+} from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   executeEnvironmentHttpRequest,
@@ -21,6 +28,8 @@ import {
   RemoteEnvironmentAuthTimeoutError,
   type RemoteEnvironmentRequestError,
 } from "../rpc/http.ts";
+
+const isConnectionBlockedError = Schema.is(ConnectionBlockedError);
 
 export interface EnvironmentHttpAuthHeaders {
   readonly authorization?: string;
@@ -56,39 +65,39 @@ const withEnvironmentRequestInit = <A, E, R>(
   );
 };
 
-export const buildEnvironmentAuthHeaders = Effect.fn(
-  "environmentHttpAuth.buildEnvironmentAuthHeaders",
-)(function* (
-  authorization: PreparedHttpAuthorization | null,
-  method: HttpMethod.HttpMethod,
-  url: string,
-  signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>,
-): Effect.fn.Return<EnvironmentHttpAuthHeaders, RemoteEnvironmentAuthFetchError> {
-  if (authorization === null) {
-    return {};
-  }
-  if (authorization._tag === "Bearer") {
-    return { authorization: `Bearer ${authorization.token}` };
-  }
-  if (Option.isNone(signer)) {
-    return yield* new RemoteEnvironmentAuthFetchError({
-      message: "No DPoP signer is available to authorize the environment request.",
-      cause: authorization._tag,
-    });
-  }
-  const proof = yield* signer.value
-    .createProof({ method, url, accessToken: authorization.accessToken })
-    .pipe(
-      Effect.mapError(
-        (cause) =>
-          new RemoteEnvironmentAuthFetchError({
-            message: "Could not create the environment request authorization proof.",
-            cause,
-          }),
-      ),
-    );
-  return { authorization: `DPoP ${authorization.accessToken}`, dpop: proof };
-});
+const buildEnvironmentAuthHeaders = Effect.fn("environmentHttpAuth.buildEnvironmentAuthHeaders")(
+  function* (
+    authorization: PreparedHttpAuthorization | null,
+    method: HttpMethod.HttpMethod,
+    url: string,
+    signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>,
+  ): Effect.fn.Return<EnvironmentHttpAuthHeaders, RemoteEnvironmentAuthFetchError> {
+    if (authorization === null) {
+      return {};
+    }
+    if (authorization._tag === "Bearer") {
+      return { authorization: `Bearer ${authorization.token}` };
+    }
+    if (Option.isNone(signer)) {
+      return yield* new RemoteEnvironmentAuthFetchError({
+        message: "No DPoP signer is available to authorize the environment request.",
+        cause: authorization._tag,
+      });
+    }
+    const proof = yield* signer.value
+      .createProof({ method, url, accessToken: authorization.accessToken })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new RemoteEnvironmentAuthFetchError({
+              message: "Could not create the environment request authorization proof.",
+              cause,
+            }),
+        ),
+      );
+    return { authorization: `DPoP ${authorization.accessToken}`, dpop: proof };
+  },
+);
 
 /**
  * A DPoP request is Lecturn Connect work, so its span starts an exported trace that
@@ -137,6 +146,54 @@ export const executeConnectedEnvironmentHttpRequest = Effect.fn(
   });
 });
 
+/**
+ * Starts a file download from a route outside the HTTP contract, on the supervised
+ * environment. The caller reads the body, so it also bounds the whole download.
+ */
+export const openConnectedEnvironmentDownload = Effect.fn(
+  "clientRuntime.state.openConnectedEnvironmentDownload",
+)(function* (input: { readonly path: string; readonly timeoutMs: number }) {
+  return yield* executeConnectedEnvironmentHttpRequest({
+    // The path is not in any group, so the group's client goes unused.
+    group: "auth",
+    method: "GET",
+    url: (_urls, httpBaseUrl) => environmentEndpointUrl(httpBaseUrl, input.path),
+    timeoutMs: input.timeoutMs,
+    requestInit: { credentials: "omit", cache: "no-store", redirect: "error" },
+    request: Effect.fnUntraced(function* ({ url, headers }) {
+      const client = yield* HttpClient.HttpClient;
+      const response = yield* client.get(url, { headers: { ...headers } });
+      if (response.status >= 200 && response.status < 300) return response;
+      // A declared error says whether the credential was rejected and can be renewed.
+      const declared = yield* HttpClientResponse.schemaBodyJson(EnvironmentHttpCommonError)(
+        response,
+      ).pipe(Effect.option);
+      if (Option.isSome(declared)) return yield* declared.value;
+      return yield* HttpClientResponse.filterStatusOk(response);
+    }),
+  });
+});
+
+/** Why a download did not start, so each export can say it in its own words. */
+export function environmentDownloadFailure(
+  error: RemoteEnvironmentRequestError,
+): "not-found" | "refused" | "unreachable" {
+  switch (error._tag) {
+    case "RemoteEnvironmentAuthUndeclaredStatusError":
+      return error.status === 404 ? "not-found" : "refused";
+    case "EnvironmentResourceNotFoundError":
+      return "not-found";
+    case "RemoteEnvironmentAuthFetchError":
+      // The account cannot authorize the environment, so nothing was sent.
+      return isConnectionBlockedError(error.cause) ? "refused" : "unreachable";
+    case "RemoteEnvironmentAuthInvalidJsonError":
+    case "RemoteEnvironmentAuthTimeoutError":
+      return "unreachable";
+    default:
+      return "refused";
+  }
+}
+
 const ENVIRONMENT_REQUEST_SPAN = "clientRuntime.state.executeAuthenticatedEnvironmentHttpRequest";
 
 const executeEnvironmentRequest = Effect.fnUntraced(function* <
@@ -154,9 +211,12 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
   /**
    * The URL to sign, from the group's contract URL builder. It encodes path
    * params exactly like the request client, so the DPoP proof matches the
-   * URL actually sent.
+   * URL actually sent. A route outside the contract builds on `httpBaseUrl`.
    */
-  readonly url: (urls: ReturnType<typeof makeEnvironmentHttpApiUrlBuilder>[Group]) => string;
+  readonly url: (
+    urls: ReturnType<typeof makeEnvironmentHttpApiUrlBuilder>[Group],
+    httpBaseUrl: string,
+  ) => string;
   readonly timeoutMs: number;
   /** Extra fetch options, such as refusing redirects for credentialed audio uploads. */
   readonly requestInit?: RequestInit;
@@ -164,6 +224,8 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
   readonly request: (input: {
     readonly client: Effect.Success<ReturnType<typeof makeEnvironmentHttpApiGroupClient<Group>>>;
     readonly headers: EnvironmentHttpAuthHeaders;
+    /** The signed URL, for a route the client does not cover. */
+    readonly url: string;
   }) => Effect.Effect<A, E, R>;
   /** Some endpoints report rejected credentials in a successful response. */
   readonly isUnauthorizedResponse?: (response: NoInfer<A>) => boolean;
@@ -174,7 +236,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
 > {
   let httpBaseUrl = input.prepared.httpBaseUrl;
   const requestUrlFor = (baseUrl: string) =>
-    input.url(makeEnvironmentHttpApiUrlBuilder(baseUrl)[input.group]);
+    input.url(makeEnvironmentHttpApiUrlBuilder(baseUrl)[input.group], baseUrl);
   return yield* Effect.gen(function* () {
     let rejectedAccessToken: string | undefined;
     for (;;) {
@@ -227,7 +289,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
         withEnvironmentRequestInit(
           authorization,
           input.requestInit,
-          input.request({ client, headers }),
+          input.request({ client, headers, url: requestUrl }),
         ),
       ).pipe(Effect.result);
 

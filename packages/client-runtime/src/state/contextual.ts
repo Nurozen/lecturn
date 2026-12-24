@@ -1,4 +1,4 @@
-import { HttpClient, FetchHttpClient } from "effect/http";
+import { FetchHttpClient } from "effect/http";
 import {
   ContextualError,
   ExtensionFeatureId,
@@ -9,9 +9,10 @@ import {
   type ExtensionFundingChallengeResult,
 } from "@lecturn/contracts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
-import { ManagedRelayDpopSigner } from "../relay/managedRelay.ts";
-import { environmentEndpointUrl } from "../environment/endpoint.ts";
-import { buildEnvironmentAuthHeaders } from "./environmentHttpAuth.ts";
+import {
+  environmentDownloadFailure,
+  openConnectedEnvironmentDownload,
+} from "./environmentHttpAuth.ts";
 import { WS_METHODS, type EnvironmentId, type ContextualEffectiveState } from "@lecturn/contracts";
 import { Effect, Option, Stream, SubscriptionRef } from "effect";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
@@ -248,35 +249,28 @@ export function createContextualEnvironmentAtoms<R, E>(
             message: "Invalid export artifact",
           });
         const supervisor = yield* EnvironmentSupervisor;
-        const prepared = yield* SubscriptionRef.get(supervisor.prepared);
-        if (Option.isNone(prepared))
+        if (Option.isNone(yield* SubscriptionRef.get(supervisor.prepared)))
           return yield* new ContextualError({
             code: "unavailable",
             message: "Reconnect this environment to download the export.",
           });
-        const connection = prepared.value;
-        const url = environmentEndpointUrl(
-          connection.httpBaseUrl,
-          `/api/contextual/exports/${encodeURIComponent(artifactId)}`,
-        );
-        const signer = yield* Effect.serviceOption(ManagedRelayDpopSigner);
-        const headers = yield* buildEnvironmentAuthHeaders(
-          connection.httpAuthorization,
-          "GET",
-          url,
-          signer,
-        );
         const request = Effect.gen(function* () {
-          const client = yield* HttpClient.HttpClient;
-          const response = yield* client.get(url, { headers: { ...headers } });
-          if (response.status !== 200)
-            return yield* new ContextualError({
-              code: response.status === 404 ? "not-found" : "unavailable",
-              message:
-                response.status === 404
-                  ? "This export expired or was forgotten. Create a new export."
-                  : "The export could not be downloaded with this connection.",
-            });
+          const response = yield* openConnectedEnvironmentDownload({
+            path: `/api/contextual/exports/${encodeURIComponent(artifactId)}`,
+            timeoutMs: 60_000,
+          }).pipe(
+            Effect.mapError((error) => {
+              const failure = environmentDownloadFailure(error);
+              return new ContextualError({
+                code: failure === "not-found" ? "not-found" : "unavailable",
+                message: {
+                  "not-found": "This export expired or was forgotten. Create a new export.",
+                  refused: "The export could not be downloaded with this connection.",
+                  unreachable: "Could not download the export.",
+                }[failure],
+              });
+            }),
+          );
           const content = yield* response.stream.pipe(
             Stream.runFoldEffect(
               () => ({ chunks: [] as Uint8Array[], length: 0 }),
@@ -301,14 +295,7 @@ export function createContextualEnvironmentAtoms<R, E>(
             offset += chunk.length;
           }
           return result.buffer;
-        }).pipe(
-          Effect.provideService(FetchHttpClient.RequestInit, {
-            credentials: connection.httpAuthorization === null ? "include" : "omit",
-            cache: "no-store",
-            redirect: "error",
-          }),
-          Effect.provide(FetchHttpClient.layer),
-        );
+        }).pipe(Effect.provide(FetchHttpClient.layer));
         return yield* request.pipe(
           Effect.mapError((error) =>
             error._tag === "ContextualError"

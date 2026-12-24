@@ -57,6 +57,8 @@ export class ConnectionDriver extends Context.Service<
     readonly connect: (
       entry: ConnectionCatalogEntry,
       reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
+      /** The account the relay target is tagged with now, which can change while the lease is live. */
+      relayAccountId: Effect.Effect<string | undefined>,
     ) => Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope>;
     readonly preflight: (
       entry: ConnectionCatalogEntry,
@@ -187,6 +189,7 @@ export const make = Effect.gen(function* () {
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
+    relayAccountId: Effect.Effect<string | undefined>,
   ) {
     const target = entry.target;
     yield* Effect.annotateCurrentSpan({
@@ -209,6 +212,7 @@ export const make = Effect.gen(function* () {
           yield* remote
             .renewDpopBeforeExpiry({
               expectedEnvironmentId: prepared.environmentId,
+              accountId: relayAccountId,
               expiresAtEpochMs: prepared.httpAuthorization.expiresAtEpochMs,
             })
             .pipe(
