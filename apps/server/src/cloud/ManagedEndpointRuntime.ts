@@ -138,17 +138,26 @@ const ConnectorConfigBody = Schema.Struct({
     ingress: Schema.optional(Schema.NullOr(Schema.Array(ConnectorIngressRule))),
   }),
 });
-const PUBLIC_HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/iu;
+const DNS_HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u;
+const GATEWAY_ORIGIN_PREFIX = "gw-origin-";
+const parentDomain = (hostname: string) => hostname.slice(hostname.indexOf(".") + 1);
 
-// Behind the managed gateway the ingress hostname is an origin that answers 403 to everyone
-// else, and the relay puts the public hostname in the Host header override. Direct tunnels
-// have no override (cloudflared reports it as ""), so their ingress hostname is public.
+// The relay answers 403 on a gateway tunnel's ingress hostname and puts the public one, a
+// sibling under the same domain, in the Host header override. A gateway rule without it has
+// no usable address. A direct tunnel's ingress hostname is public, and its override is not.
 function publicTunnelHostname(
   ingress: ReadonlyArray<typeof ConnectorIngressRule.Type> | null | undefined,
 ): string | null {
   const rule = ingress?.find((candidate) => candidate.hostname);
-  const hostHeader = rule?.originRequest?.httpHostHeader;
-  return hostHeader && PUBLIC_HOSTNAME.test(hostHeader) ? hostHeader : (rule?.hostname ?? null);
+  if (!rule?.hostname) return null;
+  const origin = rule.hostname.toLowerCase();
+  if (!origin.startsWith(GATEWAY_ORIGIN_PREFIX)) return rule.hostname;
+  const publicHostname = rule.originRequest?.httpHostHeader?.toLowerCase() ?? "";
+  return DNS_HOSTNAME.test(publicHostname) &&
+    !publicHostname.startsWith(GATEWAY_ORIGIN_PREFIX) &&
+    parentDomain(publicHostname) === parentDomain(origin)
+    ? publicHostname
+    : null;
 }
 
 // Registration resets cloudflared's own fallback, even when QUIC stalls again

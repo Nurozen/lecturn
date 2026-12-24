@@ -449,27 +449,57 @@ describe("CloudManagedEndpointRuntime", () => {
   it.effect.each([
     {
       tunnel: "a gateway tunnel",
-      ingress: "gw-origin-test-0a1b.example.test",
-      hostHeader: "0a1b-g-test.example.test",
-      expected: "0a1b-g-test.example.test",
+      ingress: "gw-origin-prod-0123456789abcdef.connect.example.com",
+      hostHeader: "0123456789abcdef-g-prod.connect.example.com",
+      expected: "0123456789abcdef-g-prod.connect.example.com",
+    },
+    {
+      tunnel: "a mixed-case gateway tunnel",
+      ingress: "GW-Origin-Prod-0123456789ABCDEF.Connect.Example.com",
+      hostHeader: "0123456789ABCDEF-g-prod.connect.EXAMPLE.com",
+      expected: "0123456789abcdef-g-prod.connect.example.com",
+    },
+    {
+      tunnel: "a gateway tunnel with an empty Host override",
+      ingress: "gw-origin-prod-0123456789abcdef.connect.example.com",
+      hostHeader: "",
+      expected: null,
+    },
+    {
+      tunnel: "a gateway tunnel without origin settings",
+      ingress: "gw-origin-prod-0123456789abcdef.connect.example.com",
+      hostHeader: undefined,
+      expected: null,
+    },
+    {
+      tunnel: "a gateway tunnel with a foreign Host override",
+      ingress: "gw-origin-prod-0123456789abcdef.connect.example.com",
+      hostHeader: "0123456789abcdef-g-prod.connect.example.org",
+      expected: null,
+    },
+    {
+      tunnel: "a gateway tunnel with a malformed Host override",
+      ingress: "gw-origin-prod-0123456789abcdef.connect.example.com",
+      hostHeader: "evil/path#.connect.example.com",
+      expected: null,
+    },
+    {
+      tunnel: "a gateway tunnel whose Host override is its guarded origin",
+      ingress: "gw-origin-prod-0123456789abcdef.connect.example.com",
+      hostHeader: "gw-origin-prod-0123456789abcdef.connect.example.com",
+      expected: null,
     },
     {
       tunnel: "a direct tunnel",
-      ingress: "test-0a1b.example.test",
+      ingress: "prod-0123456789abcdef.connect.example.com",
       hostHeader: "",
-      expected: "test-0a1b.example.test",
+      expected: "prod-0123456789abcdef.connect.example.com",
     },
     {
-      tunnel: "a tunnel without origin settings",
-      ingress: "test-0a1b.example.test",
-      hostHeader: undefined,
-      expected: "test-0a1b.example.test",
-    },
-    {
-      tunnel: "a tunnel whose Host override is not a hostname",
-      ingress: "test-0a1b.example.test",
-      hostHeader: "evil.example.test/path#",
-      expected: "test-0a1b.example.test",
+      tunnel: "a direct tunnel with a Host override",
+      ingress: "prod-0123456789abcdef.connect.example.com",
+      hostHeader: "0123456789abcdef-g-prod.connect.example.com",
+      expected: "prod-0123456789abcdef.connect.example.com",
     },
   ])("reports the public hostname of $tunnel", ({ ingress, hostHeader, expected }) =>
     Effect.gen(function* () {

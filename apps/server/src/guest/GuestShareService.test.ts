@@ -32,12 +32,8 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { ChildProcessSpawner } from "effect/process";
-import * as RelayClient from "@lecturn/shared/relayClient";
 
 import {
   createAttachmentId,
@@ -46,8 +42,7 @@ import {
   sweepStalePendingAttachments,
 } from "../attachmentStore.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import { DeviceRelayReservation } from "../cloud/DeviceRelayReservation.ts";
-import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
+import { CloudManagedEndpointRuntime } from "../cloud/ManagedEndpointRuntime.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -61,7 +56,6 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ResourceCleanupService from "../orchestration-v2/ResourceCleanupService.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
@@ -90,7 +84,7 @@ const layerOrchestration = Layer.mergeAll(
 
 // The Connect hostname the fake tunnel reports. Tests set it to null to simulate an unlink.
 const hostname = Ref.makeUnsafe<string | null>("env.lecturn.test");
-const layerConnect = Layer.mock(ManagedEndpointRuntime.CloudManagedEndpointRuntime)({
+const layerConnect = Layer.mock(CloudManagedEndpointRuntime)({
   inspectConnector: Effect.map(Ref.get(hostname), (value) => ({
     pid: 1,
     readyConnections: 1,
@@ -147,7 +141,7 @@ const layerAnalytics = Layer.effectContext(
     );
   }),
 );
-const layerGuestShares = GuestShareService.layer.pipe(
+const layerTest = GuestShareService.layer.pipe(
   Layer.provideMerge(
     CommandOutputHub.layer.pipe(
       Layer.provideMerge(layerOrchestration.pipe(Layer.provide(layerCleanup))),
@@ -155,82 +149,11 @@ const layerGuestShares = GuestShareService.layer.pipe(
   ),
   Layer.provide(layerProviders),
   Layer.provideMerge(ServerSettings.layerTest({ guestSharingEnabled: true })),
+  Layer.provide(layerConnect),
   Layer.provideMerge(layerAnalytics),
-);
-const layerPlatform = ServerSecretStore.layer.pipe(
+  Layer.provide(ServerSecretStore.layer),
   Layer.provideMerge(layerConfig),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
-const layerTest = layerGuestShares.pipe(
-  Layer.provide(layerConnect),
-  Layer.provideMerge(layerPlatform),
-);
-
-// The real Connect runtime over a fake cloudflared that a managed-gateway tunnel configured.
-const layerGatewayConnect = ManagedEndpointRuntime.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ManagedPolicy.layerTest(),
-      Layer.succeed(DeviceRelayReservation, {
-        acquire: Effect.succeed({ port: 0, release: async () => {} }),
-      }),
-      Layer.mock(RelayClient.RelayClient)({
-        resolve: Effect.succeed({
-          status: "available",
-          executablePath: "cloudflared",
-          source: "path",
-          version: RelayClient.CLOUDFLARED_VERSION,
-        }),
-        pruneManagedVersions: Effect.void,
-      }),
-      Layer.succeed(
-        ChildProcessSpawner.ChildProcessSpawner,
-        ChildProcessSpawner.make(() =>
-          Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(1),
-              exitCode: Effect.never,
-              isRunning: Effect.succeed(true),
-              kill: () => Effect.void,
-              unref: Effect.succeed(Effect.void),
-              stdin: Sink.drain,
-              stdout: Stream.empty,
-              stderr: Stream.empty,
-              all: Stream.make(
-                new TextEncoder().encode(
-                  "2026-10-16T20:29:40Z INF Starting metrics server on 127.0.0.1:20241/metrics\n" +
-                    "2026-10-16T20:29:41Z INF Registered tunnel connection connIndex=0\n",
-                ),
-              ),
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-            }),
-          ),
-        ),
-      ),
-      Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Effect.succeed(
-            HttpClientResponse.fromWeb(
-              request,
-              Response.json({
-                readyConnections: 4,
-                config: {
-                  ingress: [
-                    {
-                      hostname: "gw-origin-test-0a1b.lecturn.test",
-                      originRequest: { httpHostHeader: "env.lecturn.test" },
-                    },
-                  ],
-                },
-              }),
-            ),
-          ),
-        ),
-      ),
-    ),
-  ),
 );
 
 const threadId = ThreadId.make("thread:guest-share-service");
@@ -285,25 +208,6 @@ it.effect("spends an invite once and ends the guest stream when the owner stops 
     assert.isTrue(Exit.isFailure(yield* Effect.exit(guestShares.stream(session))));
     assert.isTrue(Exit.isFailure(yield* Effect.exit(guestShares.check(session))));
   }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("links guests to the public address of a managed-gateway tunnel", () =>
-  Effect.gen(function* () {
-    const connect = yield* ManagedEndpointRuntime.CloudManagedEndpointRuntime;
-    yield* connect.applyConfig({ providerKind: "cloudflare_tunnel", connectorToken: "token" });
-    yield* Stream.runHead(connect.tunnelConnected);
-    // `shareThread` checks that the link opens `env.lecturn.test`.
-    const { guestShares, credential } = yield* shareThread;
-    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
-    yield* guestShares.check(session);
-  }).pipe(
-    Effect.provide(
-      layerGuestShares.pipe(
-        Layer.provideMerge(layerGatewayConnect),
-        Layer.provideMerge(layerPlatform),
-      ),
-    ),
-  ),
 );
 
 it.effect("counts a guest joining and sending, without their name or text", () =>

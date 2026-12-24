@@ -124,6 +124,13 @@ export function classifyReachability(
       "Restart Lecturn so the tunnel uses the port the server listens on.",
     );
   }
+  if (endpoint === null && connector.readyConnections) {
+    return fail(
+      "connector_not_ready",
+      "The tunnel is connected, but it has no public Lecturn Connect address.",
+      restart,
+    );
+  }
   if (endpoint === null || connector.readyConnections === 0) {
     return fail(
       "connector_not_ready",
