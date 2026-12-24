@@ -141,8 +141,9 @@ function decide(files, packages, full) {
     }
   }
 
-  // Release smoke reads scripts/ itself, not what the scripts tests read.
-  let scriptsChanged = everything;
+  // Release smoke reads scripts/ itself, not what the scripts tests read. It also counts the
+  // server's startup chunks against the Windows payload budget.
+  let releaseSmoke = everything;
   if (everything) {
     affected = all;
   } else {
@@ -156,7 +157,7 @@ function decide(files, packages, full) {
         }
       }
     }
-    scriptsChanged = affected.has("@lecturn/scripts");
+    releaseSmoke = affected.has("@lecturn/scripts") || affected.has("lecturn");
     for (const [name, deps] of Object.entries(TEST_ONLY_DEPS)) {
       if (deps.some((dep) => affected.has(dep))) affected.add(name);
     }
@@ -185,7 +186,7 @@ function decide(files, packages, full) {
       test_web: has("@lecturn/web"),
       test_server: has("lecturn"),
       rust: everything || rust,
-      release_smoke: scriptsChanged,
+      release_smoke: releaseSmoke,
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),
     },
   };

@@ -2139,6 +2139,18 @@ ids above them.
   tilde range). Keep the exact pin: `scripts/release-smoke.ts` re-resolves a fresh lockfile, and a
   newer patch release makes pnpm reject the unused `patches/expo-audio@<version>.patch`. When
   upstream bumps expo-audio and its patch, take theirs and pin the new exact version.
+- `apps/mobile/.editorconfig` keeps `ktlint_standard_blank-line-before-declaration = disabled`
+  (fix PR #224): unpinned Homebrew ktlint 2.0.0 began failing 19 unchanged Kotlin files. Keep the
+  line when upstream edits the file; drop it only once upstream's Kotlin passes or ktlint is pinned.
+- `ThemeAppearanceSection.tsx` theme cards use `w-[47%] min-w-36 grow`, not
+  `flex-1 basis-[47%]` (fix PR #225): Yoga keeps a percentage flex-basis from the first layout,
+  which left one card per row in a new iPad split column. Keep it when upstream touches the card,
+  and avoid percentage flex-basis in mobile layouts.
+- `WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT` is Lecturn's own count (94 for 86 files), not upstream's:
+  our Windows job builds on Windows, so it ships a compile cache file per server startup chunk, plus
+  Stave and legal files. Keep `WINDOWS_FILE_EXCLUSIONS` and `scripts/check-windows-payload.ts`.
+  When a sync adds native packages or startup chunks, recount from the check's group list and
+  exclude unused copies before raising the limit.
 
 **Test fixtures.** Incoming fixtures may hardcode upstream product names and
 domains. The fork's copies expect Lecturn strings. Take upstream's assertion _logic_, keep

@@ -150,6 +150,7 @@
       // mobile-native-client.ts runs directly for native client verification (AGENTS.md),
       // setup-worktree.ts runs directly from the lecturn.json setup action,
       // smoke-pack-install.ts runs by hand against a built vendoring kit,
+      // check-windows-payload.ts is spawned by release-smoke.ts,
       // verify-windows-desktop-artifact.ts checks a Windows payload built on another host,
       // electron-builder loads the macOS signer (sign-macos.ts), the server compile-cache
       // afterPack hook and the Linux afterPack hook by path, mobile-e2e.ts runs
@@ -159,6 +160,7 @@
       "entry": [
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
+        "check-windows-payload.ts",
         "export-android-icons.ts",
         "export-brand-icons.ts",
         "export-provider-emblems.ts",
