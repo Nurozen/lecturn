@@ -40,7 +40,6 @@ const noProjects: readonly never[] = [];
 const noInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const enabledTabs = ["threads", "settings"] as const;
 const controlSizing = { scale: 1, fabSize: 56 };
-const keyboardContext = { reanimated: { progress: { value: 0 } } };
 
 function Passthrough(props: { readonly children?: React.ReactNode }) {
   return <>{props.children}</>;
@@ -177,20 +176,10 @@ const stubModules: Record<string, unknown> = {
   "./workspace-inspector-pane": { WorkspaceInspectorPane: InspectorPaneStub },
   "./workspace-inspector-sheet": { WorkspaceInspectorSheet: () => null },
   "./workspace/WorkspaceThreadSidebar": { WorkspaceThreadSidebar: () => null },
-  "../keyboard/useSoftKeyboardShowing": { useSoftKeyboardShowing: () => false },
-  "../../components/ui/useToolbarLayout": {
-    useToolbarLayout: () => ({ height: 64, paddingTop: 0, paddingBottom: 0 }),
-  },
   "../../components/ui/Pane": { PaneContext: React.createContext(null) },
   "./workspace-content-width": {
     WorkspaceContentWidthContext: React.createContext(null),
     WorkspaceSettledContentWidthContext: React.createContext(null),
-  },
-  "react-native-keyboard-controller": {
-    KeyboardController: { dismiss: () => Promise.resolve() },
-    useKeyboardContext: () => keyboardContext,
-    useKeyboardState: (select: (state: { readonly isVisible: boolean }) => unknown) =>
-      select({ isVisible: false }),
   },
   "../../native/v5-workspace-context": {
     NativeWorkspaceModeContext: React.createContext(false),
@@ -258,6 +247,7 @@ function InspectorScreen(props: { readonly initialPane: () => React.ReactNode })
 function ContextReader() {
   readerRenders += 1;
   layout.useAdaptiveWorkspaceLayout();
+  layout.useWorkspacePaneState();
   return null;
 }
 

@@ -57,11 +57,10 @@ vi.mock("../../state/vcs", () => ({
 }));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({
-    composerKeyboardActive: false,
     layout: { usesSplitView: false },
-    panes: { auxiliaryPaneVisible: false },
     toggleAuxiliaryPane: vi.fn(),
   }),
+  useWorkspacePaneState: () => ({ panes: { auxiliaryPaneVisible: false } }),
 }));
 vi.mock("../pull-requests/pullRequestGlyphs", () => ({ PullRequestGlyph: () => null }));
 vi.mock("./ThreadGitControls", () => ({

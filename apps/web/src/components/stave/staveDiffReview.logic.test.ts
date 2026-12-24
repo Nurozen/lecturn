@@ -17,7 +17,7 @@ const fileDiff = parsePatchFiles(
     "-old",
     "+new",
   ].join("\n"),
-  "space-review-test",
+  { cacheKeyPrefix: "space-review-test" },
 )[0]!.files[0]!;
 const files = [{ filePath: "src/main.ts", fileDiff, fileKey: "same-diff" }];
 const scope = (repositoryRoot: string, workspaceRoot = "/space", sectionId = "unstaged") =>

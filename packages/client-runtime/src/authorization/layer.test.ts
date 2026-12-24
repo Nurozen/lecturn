@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ManagedRelay from "../relay/managedRelay.ts";
@@ -25,6 +26,7 @@ import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import * as ConnectionProfileStore from "../connection/profileStore.ts";
 import * as ConnectionResolver from "../connection/resolver.ts";
+import { createConnectMcpApprovalCommand } from "../state/connectMcpApproval.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 const ENDPOINT = {
@@ -1593,6 +1595,50 @@ describe("RemoteEnvironmentAuthorization", () => {
         yield* Deferred.succeed(release, undefined);
         expect((yield* Fiber.join(pending)).httpAuthorization.accessToken).toBe("account-2-token");
       }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("approves an agent sign-in as the chosen account, also after a renewal", () =>
+    Effect.gen(function* () {
+      const details = {
+        clientName: "Agent",
+        redirectHost: "agent.example.test",
+        environmentHost: "environment.example.test",
+      };
+      const harness = yield* makeHarness({
+        otherAccountIds: ["account-2"],
+        responses: [
+          Response.json(DESCRIPTOR),
+          accessToken("first-token"),
+          // No CSRF token means a stale credential, which asks for a renewal.
+          Response.json(details),
+          Response.json(DESCRIPTOR),
+          accessToken("second-token"),
+          Response.json({ ...details, csrfToken: "csrf-1" }),
+        ],
+      });
+      const approve = createConnectMcpApprovalCommand(Atom.runtime(harness.layer));
+      const registry = AtomRegistry.make();
+      const call = { kind: "approval", payload: {} } as const;
+
+      const unchosen = yield* Effect.promise(() =>
+        approve.run(registry, { environmentId: ENVIRONMENT_ID, call }),
+      );
+      expect(unchosen._tag).toBe("Failure");
+      expect(yield* Ref.get(harness.relayInputs)).toEqual([]);
+
+      const chosen = yield* Effect.promise(() =>
+        approve.run(registry, { environmentId: ENVIRONMENT_ID, accountId: "account-2", call }),
+      );
+      expect(chosen).toMatchObject({
+        _tag: "Success",
+        value: { answer: { kind: "details", details: { csrfToken: "csrf-1" } } },
+      });
+      expect((yield* Ref.get(harness.relayInputs)).map((request) => request.clerkToken)).toEqual([
+        "clerk-session:account-2",
+        "clerk-session:account-2",
+      ]);
+      registry.dispose();
     }),
   );
 });

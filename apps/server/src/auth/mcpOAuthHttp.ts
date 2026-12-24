@@ -6,16 +6,34 @@ import {
   mcpClientScopes,
 } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientResponse,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import { DEFAULT_HOSTED_APP_URL } from "@lecturn/shared/connectAuth";
+
+import * as CloudLink from "../cloud/CloudLink.ts";
+import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpOAuth from "./McpOAuth.ts";
 import { renderErrorPage } from "./mcpOAuthHtml.ts";
 
 const APPROVAL_PAGE_PATH = "/connect-agent";
+const HOSTED_APPROVAL_PATH = "/approve-agent";
+/** Static file the hosted app publishes with its approval page (`apps/web/public/.well-known`). */
+const HOSTED_APPROVAL_MARKER_PATH = "/.well-known/lecturn-agent-approval.json";
+const decodeHostedApprovalMarker = HttpClientResponse.schemaBodyJson(
+  Schema.Struct({ approvalPath: Schema.Literal(HOSTED_APPROVAL_PATH) }),
+);
 
 const PAGE_HEADERS = {
   "content-security-policy":
@@ -62,6 +80,59 @@ export const layer = HttpApiBuilder.group(
   "mcpOAuth",
   Effect.fnUntraced(function* (handlers) {
     const oauth = yield* McpOAuth.McpOAuth;
+    const cloudLink = yield* CloudLink.CloudLink;
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+    const httpClient = yield* HttpClient.HttpClient;
+    const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
+      Effect.orElseSucceed(() => DEFAULT_HOSTED_APP_URL),
+    );
+    // The hosted app deploys on its own schedule, so its page is offered only once its marker answers.
+    const [hostedApprovalProbe, forgetHostedApproval] = yield* Effect.cachedInvalidateWithTTL(
+      httpClient.get(new URL(HOSTED_APPROVAL_MARKER_PATH, hostedAppUrl)).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatus((status) => status === 200)),
+        Effect.flatMap(decodeHostedApprovalMarker),
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+        Effect.timeout("3 seconds"),
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      ),
+      "1 minute",
+    );
+    // A caller that hangs up mid-probe must not leave its interruption cached for the next one.
+    const hostedApprovalAvailable = hostedApprovalProbe.pipe(
+      Effect.onInterrupt(() => forgetHostedApproval),
+    );
+    // An extra button on this environment's own page, for an owner who is signed in to Lecturn Connect.
+    // Built from config and the validated request only; a link needs a code, so it gets none.
+    const hostedApprovalUrl = Effect.fnUntraced(
+      function* (authorization: McpOAuth.AuthorizationRequest) {
+        if (authorization.client.peerLink) return undefined;
+        const state = yield* cloudLink.linkState();
+        if (
+          !state.linked ||
+          state.linkRevoked ||
+          state.tunnelHostname !== new URL(authorization.issuer).hostname ||
+          !(yield* hostedApprovalAvailable)
+        ) {
+          return undefined;
+        }
+        const url = new URL(HOSTED_APPROVAL_PATH, hostedAppUrl);
+        url.search = new URLSearchParams({
+          response_type: "code",
+          client_id: authorization.client.clientId,
+          redirect_uri: authorization.redirectUri,
+          code_challenge: authorization.codeChallenge,
+          code_challenge_method: "S256",
+          ...(authorization.state === undefined
+            ? {}
+            : { state: Redacted.value(authorization.state) }),
+          resource: authorization.resource,
+          environment: yield* serverEnvironment.getEnvironmentId,
+        }).toString();
+        return url.toString();
+      },
+      Effect.orElseSucceed(() => undefined),
+    );
     const protectedResource = () =>
       requestUrls.pipe(Effect.map(McpOAuth.protectedResourceMetadata));
 
@@ -115,7 +186,9 @@ export const layer = HttpApiBuilder.group(
           const resolved = yield* forwardedAuthorization(oauth, payload);
           if ("redirectTo" in resolved) return resolved;
           const urls = yield* requestUrls;
-          const session = yield* oauth.approvingBrowserSession(request, resolved);
+          const session = yield* oauth.approvingSession(request, resolved);
+          // Someone approving through Lecturn Connect is already on the hosted page.
+          const hostedUrl = session?.remote ? undefined : yield* hostedApprovalUrl(resolved);
           yield* noStore;
           return {
             clientName: resolved.client.name,
@@ -124,12 +197,15 @@ export const layer = HttpApiBuilder.group(
             ...(oauth.runtimeModeCeiling === undefined
               ? {}
               : { runtimeModeCeiling: oauth.runtimeModeCeiling }),
-            ...(session === undefined
+            ...(hostedUrl === undefined ? {} : { hostedApprovalUrl: hostedUrl }),
+            ...(session === undefined || (session.remote && resolved.client.peerLink)
               ? {}
               : {
                   csrfToken: session.csrfToken,
-                  oneClickAccess: AuthMcpClientAccess.literals.filter((access) =>
-                    mcpClientScopes(access).every((scope) => session.scopes.includes(scope)),
+                  oneClickAccess: AuthMcpClientAccess.literals.filter(
+                    (access) =>
+                      mcpClientScopes(access).every((scope) => session.scopes.includes(scope)) &&
+                      !(session.remote && McpOAuth.codeOnlyReason(resolved, access)),
                   ),
                 }),
           };
@@ -144,7 +220,15 @@ export const layer = HttpApiBuilder.group(
           if (decision._tag === "deny") return { redirectTo: oauth.deny(resolved) };
           return yield* oauth.approve({ request, authorization: resolved, decision }).pipe(
             Effect.map((redirectTo) => ({ redirectTo })),
-            Effect.mapError((error) => new AuthMcpApprovalError({ message: error.message })),
+            Effect.mapError(
+              (error) =>
+                new AuthMcpApprovalError({
+                  message: error.message,
+                  ...(error._tag === "McpOAuthPageError" && error.reason !== undefined
+                    ? { reason: error.reason }
+                    : {}),
+                }),
+            ),
           );
         }),
       )

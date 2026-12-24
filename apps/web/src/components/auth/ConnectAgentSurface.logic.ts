@@ -5,6 +5,7 @@ import {
   isRuntimeModeAbove,
   parseMcpApprovalCode,
 } from "@lecturn/contracts";
+import { isLoopbackHost } from "@lecturn/shared/preview";
 
 /**
  * The picker's access, lowered to a managed ceiling: the user's choice, else Auto for a typed
@@ -44,4 +45,45 @@ export function resolveApprovalDecision(input: {
   return csrfToken !== undefined && (oneClickAccess ?? []).includes(input.access)
     ? { _tag: "browser-session", access: input.access, csrfToken }
     : null;
+}
+
+/**
+ * The address to send the window to after a decision, or null. Only https, or http on this
+ * computer, can carry a sign-in to an agent; anything else, such as `javascript:`, is refused.
+ */
+export function agentRedirectUrl(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  return parsed.protocol === "https:" ||
+    (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))
+    ? parsed.toString()
+    : null;
+}
+
+export function redirectsToThisComputer(redirectHost: string): boolean {
+  return isLoopbackHost(new URL(`http://${redirectHost}`).hostname);
+}
+
+/**
+ * Why the signed-in Lecturn Connect account cannot approve `access` on the hosted page, or null.
+ * The environment enforces the same rules; saying it here keeps Approve from looking broken.
+ */
+export function hostedApprovalRefusal(
+  details: AuthMcpApprovalDetails,
+  access: AuthMcpClientAccess | null,
+): string | null {
+  if (details.csrfToken === undefined) {
+    return "This account cannot approve agents on this environment. Use another account, or go back and use a sign-in code.";
+  }
+  if (access === null) return null;
+  if (access === "full-access" && !redirectsToThisComputer(details.redirectHost)) {
+    return "Full access for an app on another computer needs a sign-in code. Pick another level, or go back and use a code.";
+  }
+  return (details.oneClickAccess ?? []).includes(access)
+    ? null
+    : "This account cannot give an agent that level. Pick another level, or go back and use a sign-in code.";
 }

@@ -140,7 +140,8 @@ function RootRouteBranch() {
     pathname === "/pair" ||
     pathname === "/connect" ||
     pathname.startsWith("/connect/") ||
-    pathname === "/connect-agent"
+    pathname === "/connect-agent" ||
+    pathname === "/approve-agent"
   ) {
     return <Outlet />;
   }

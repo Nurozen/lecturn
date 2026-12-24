@@ -340,7 +340,6 @@ const config: ExpoConfig = {
           ] as NonNullable<ExpoConfig["plugins"]>[number],
         ]
       : []),
-    "react-native-pdf-jsi",
     [
       "expo-font",
       {

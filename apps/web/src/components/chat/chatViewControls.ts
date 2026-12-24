@@ -83,6 +83,7 @@ const SHORTCUT_CONTROLS: Partial<Record<KeybindingCommand, ChatViewControl>> = {
   "thread.copyReference": "thread-actions",
   "thread.settle": "thread-actions",
   "thread.pin": "thread-actions",
+  "thread.regenerateTitle": "thread-actions",
   "terminal.toggle": "terminal",
   "terminal.split": "terminal",
   "terminal.splitVertical": "terminal",

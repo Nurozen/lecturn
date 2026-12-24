@@ -9,6 +9,7 @@ export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "LECTURN_RELEASE_BASE_URL";
 
 // Every platform scripts/build-cli-archive.ts can name; release.yml builds only CLI_PUBLISHED_ARCHIVE_PLATFORM_KEYS.
+// Keep aligned with the SSH runner's host check in packages/ssh/src/tunnel.ts.
 // Node single-executables do not support darwin-x64 and segfault at startup.
 const CLI_ARCHIVE_PLATFORM_KEYS = [
   "darwin-arm64",

@@ -18,7 +18,12 @@ import { useComposerHandleContext } from "../composerHandleContext";
 import { assistantCitationNavigation } from "../lib/assistantCitationNavigation";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { useRightPanelStore } from "../rightPanelStore";
-import { useServerConfigs, useThreadProjection, useThreadShell } from "../state/entities";
+import {
+  readThreadShell,
+  useServerConfigs,
+  useThreadProjection,
+  useThreadShell,
+} from "../state/entities";
 import {
   setActiveThreadNote,
   threadNoteScopeKey,
@@ -149,7 +154,12 @@ function SavedNotesPanel({
       useRightPanelStore.getState().close(threadRef);
       useRightPanelStore.getState().close(dest);
     } else useRightPanelStore.getState().open(dest, "notes");
-    void navigate(assistantCitationNavigation(threadNoteToCitation(note, threadRef.environmentId)));
+    void navigate(
+      assistantCitationNavigation(
+        threadNoteToCitation(note, threadRef.environmentId),
+        readThreadShell(dest),
+      ),
+    );
   }
   const action = (label: string, icon: React.ReactNode, onClick: () => void, disabled = false) => (
     <Tooltip key={label}>

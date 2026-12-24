@@ -445,6 +445,12 @@ describe("app RPC allowlist", () => {
         true,
       );
       expect(
+        yield* asset({
+          _tag: "native-app-icon",
+          app: { _tag: "app-path", path: "/private/Secret.app" },
+        }),
+      ).toBe(false);
+      expect(
         yield* asset({ _tag: "github-media", cwd: "/work/rocket", url: "https://github.com/x" }),
       ).toBe(false);
       expect(
@@ -905,7 +911,7 @@ describe("app HTTP authorization", () => {
         SPEECH_STREAM_PATH,
         "/api/auth/websocket-ticket/media",
       ];
-      expect(voicePaths).toHaveLength(17);
+      expect(voicePaths).toHaveLength(18);
       for (const path of voicePaths) {
         for (const subject of [appSession, embedSession]) {
           expect(yield* httpAllowed(subject, path), path).toBe(false);

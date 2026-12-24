@@ -43,7 +43,7 @@ import { useRelativeTimeState } from "../../../hooks/useRelativeTimeState";
 import { useClientSettings } from "../../../hooks/useSettings";
 import { assistantCitationNavigation } from "../../../lib/assistantCitationNavigation";
 import { randomUUID } from "../../../lib/utils";
-import { useQuietThreadShell } from "../../../state/entities";
+import { readThreadShell, useQuietThreadShell } from "../../../state/entities";
 import { useEnvironmentProviders } from "../../../state/environments";
 import { useEnvironmentQuery } from "../../../state/query";
 import { squireEnvironment, useSquireEnvironmentState } from "../../../state/squires";
@@ -538,7 +538,12 @@ function SquireApprovalActions(props: {
     if (target === null) return;
     void navigate(
       target.type === "citation"
-        ? assistantCitationNavigation(target.citation)
+        ? assistantCitationNavigation(
+            target.citation,
+            readThreadShell(
+              scopeThreadRef(target.citation.environmentId, target.citation.threadId),
+            ),
+          )
         : { to: "/$environmentId/$threadId", params: { environmentId, threadId: target.threadId } },
     );
   };

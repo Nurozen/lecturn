@@ -310,7 +310,7 @@ vi.mock("../features/apps/useThreadAppReferences", async () => ({
   useThreadAppRefPrefixes: () => [],
 }));
 vi.mock("../features/layout/AdaptiveWorkspaceLayout", () => ({
-  useAdaptiveWorkspaceLayout: () => ({ fileInspector: { supported: false } }),
+  useWorkspacePaneState: () => ({ fileInspector: { supported: false } }),
 }));
 vi.mock("../features/threads/thread-workflow-opening", () => ({ useWorkflowOpening: () => null }));
 vi.mock("../features/threads/useFileChipShare", () => ({ useFileChipShare: () => vi.fn() }));

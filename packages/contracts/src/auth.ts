@@ -552,6 +552,8 @@ export const AuthMcpApprovalDetails = Schema.Struct({
   runtimeModeCeiling: Schema.optionalKey(
     Schema.Struct({ organization: Schema.String, maxRuntimeMode: RuntimeMode }),
   ),
+  /** The hosted app's page for this same request; absent when it cannot approve it. */
+  hostedApprovalUrl: Schema.optionalKey(Schema.String),
 });
 export type AuthMcpApprovalDetails = typeof AuthMcpApprovalDetails.Type;
 
@@ -581,7 +583,11 @@ export type AuthMcpApprovalDecisionRequest = typeof AuthMcpApprovalDecisionReque
 
 export class AuthMcpApprovalError extends Schema.TaggedError<AuthMcpApprovalError>()(
   "AuthMcpApprovalError",
-  { message: Schema.String },
+  {
+    message: Schema.String,
+    /** Set when only a one-time code can approve. */
+    reason: Schema.optionalKey(Schema.Literals(["full-access-needs-code", "link-needs-code"])),
+  },
   { httpApiStatus: 400 },
 ) {}
 

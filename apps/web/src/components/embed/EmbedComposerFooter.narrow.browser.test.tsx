@@ -10,7 +10,7 @@ import {
   type ServerProvider,
 } from "@lecturn/contracts";
 import type { EmbedHostContext } from "@lecturn/contracts/embedBridge";
-import { BrainIcon, LockOpenIcon, PaperclipIcon, SendIcon, SparklesIcon } from "lucide-react";
+import { BrainIcon, LockOpenIcon, PaperclipIcon, SendIcon, LibraryIcon } from "lucide-react";
 import { createRef, useLayoutEffect, useState } from "react";
 import { describe, expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -185,7 +185,7 @@ function EmbedComposer({ labels }: { labels: Labels }) {
               stacked
               contextual={
                 <ComposerControl size="sm">
-                  <SparklesIcon className="size-3.5" />
+                  <LibraryIcon className="size-3.5" />
                   <span data-composer-control-label>Contextual · Off</span>
                 </ComposerControl>
               }

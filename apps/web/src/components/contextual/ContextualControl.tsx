@@ -1,7 +1,7 @@
 import { randomUUID } from "../../lib/utils";
 import { useState } from "react";
 import type { EnvironmentId, ThreadId } from "@lecturn/contracts";
-import { SparklesIcon } from "lucide-react";
+import { LibraryIcon } from "lucide-react";
 import { contextualStateLabel } from "@lecturn/client-runtime/state/contextual";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
 import {
@@ -110,7 +110,7 @@ export function ContextualControl({
             />
           }
         >
-          <SparklesIcon className="size-3.5" />
+          <LibraryIcon className="size-3.5" />
           <span data-composer-control-label>
             Contextual · {data?.thread.enabled ? "On" : "Off"}
           </span>

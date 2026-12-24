@@ -98,3 +98,14 @@ it("product opt-out disables relay tracing with either built-in or runtime crede
     null,
   );
 });
+
+it.effect("no release or preview build points agent approval at an upstream host", () =>
+  Effect.gen(function* () {
+    // What each build bakes in: an empty value (nightly, preview, source) or the release variable.
+    for (const buildTime of ["", "https://lecturn.cloudgatherer.net"]) {
+      const hosted = yield* makeHostedAppUrlConfig(buildTime || undefined).pipe(provideEnv({}));
+      assert.equal(hosted, "https://lecturn.cloudgatherer.net");
+      assert.notMatch(new URL(hosted).hostname, /(^|\.)t3\.codes$/);
+    }
+  }),
+);

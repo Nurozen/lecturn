@@ -12,6 +12,15 @@ export const config: VercelConfig = {
   installCommand:
     "npm install -g vite-plus && vp install --ignore-scripts --filter '@lecturn/scripts...' --filter '@lecturn/web...'",
   routes: [
+    // Another site must not frame the agent approval page and steer a click onto Approve.
+    {
+      src: "/approve-agent/?",
+      headers: {
+        "Content-Security-Policy": "frame-ancestors 'none'",
+        "X-Frame-Options": "DENY",
+      },
+      continue: true,
+    },
     // Keep the existing client endpoint compatible. Channels redirect to their
     // own deployments; the primary host serves its local static files directly.
     {

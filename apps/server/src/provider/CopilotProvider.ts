@@ -29,8 +29,9 @@ import {
   AUTH_PROBE_TIMEOUT_MS,
   buildServerProvider,
   isCommandMissingCause,
-  parseGenericCliVersion,
+  parseCliVersionResult,
   providerModelsFromSettings,
+  providerProbeEnvironment,
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@lecturn/provider-core/server/snapshotProbe";
@@ -268,7 +269,8 @@ export const checkCopilotProviderStatus = Effect.fn("checkCopilotProviderStatus"
     });
   }
 
-  const versionResult = yield* runCopilotCliCommand(settings, ["--version"], environment).pipe(
+  const probeEnvironment = providerProbeEnvironment(environment);
+  const versionResult = yield* runCopilotCliCommand(settings, ["--version"], probeEnvironment).pipe(
     Effect.timeoutOption(VERSION_PROBE_TIMEOUT_MS),
     Effect.result,
   );
@@ -297,7 +299,7 @@ export const checkCopilotProviderStatus = Effect.fn("checkCopilotProviderStatus"
     });
   }
   const versionOutput = versionResult.success.value;
-  const version = parseGenericCliVersion(`${versionOutput.stdout}\n${versionOutput.stderr}`);
+  const version = parseCliVersionResult(versionOutput);
   if (versionOutput.code !== 0) {
     yield* Effect.logWarning("GitHub Copilot CLI version probe exited with a non-zero status.", {
       exitCode: versionOutput.code,
@@ -314,11 +316,11 @@ export const checkCopilotProviderStatus = Effect.fn("checkCopilotProviderStatus"
   // `help config` lists the models this CLI build accepts without starting the agent.
   const [helpResult, auth] = yield* Effect.all(
     [
-      runCopilotCliCommand(settings, ["help", "config"], environment).pipe(
+      runCopilotCliCommand(settings, ["help", "config"], probeEnvironment).pipe(
         Effect.timeoutOption(AUTH_PROBE_TIMEOUT_MS),
         Effect.result,
       ),
-      resolveCopilotAuth(settings, environment),
+      resolveCopilotAuth(settings, probeEnvironment),
     ],
     { concurrency: "unbounded" },
   );
