@@ -96,6 +96,17 @@ describe("classifyReachability", () => {
     ).toMatchObject({ cause: "connector_not_ready" });
   });
 
+  it("waits on a connected tunnel whose public address is unknown", () => {
+    const result = classifyReachability(
+      facts({ connector: { ...connected, hostname: null }, edgeReachable: true }),
+      checkedAt,
+    );
+    expect(result).toMatchObject({
+      cause: "connector_not_ready",
+      reason: expect.stringContaining("public address is not available yet"),
+    });
+  });
+
   it("does not point an unlinked server at a background service it may not have", () => {
     // Desktop and `lecturn serve` run the server without a background service.
     const result = classifyReachability(facts({ managedTunnelConfigured: false }), checkedAt);
