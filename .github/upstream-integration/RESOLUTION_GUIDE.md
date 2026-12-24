@@ -567,9 +567,13 @@ from upstream's side.
   `@expo/fingerprint` and `@expo/metro-config` patches and pins are gone since
   expo 58.0.23. A patched package without an exact pin fails Release Smoke's
   fresh resolution with `ERR_PNPM_UNUSED_PATCH`.
-  `expo-modules-core` must stay in `buildFromSource` in `apps/mobile/package.json`
-  (D108): otherwise iOS links Expo's prebuilt binary and the permission lock
-  never ships, while the test that compiles the patched source still passes.
+  `expo-modules-core` and `expo-camera` must stay in `buildFromSource` in
+  `apps/mobile/package.json` (D108). Without core, iOS links Expo's prebuilt
+  binary and the permission lock never ships, while the test that compiles the
+  patched source still passes. Without camera, the prebuilt barcode framework
+  still loads `ExpoModulesCore.framework`, which a source-built core leaves out
+  of the app, so the app stops at launch. Expo's resolver does not catch this:
+  on each Expo bump, check that no framework in the built `.app` loads a missing one.
 - **`@react-navigation/core` override.** Keep the `pnpm-workspace.yaml` pin at
   or above the core range that `@react-navigation/native` requires (7.5.1
   needs `^7.24.0`; upstream #20131). An older pinned core makes every native

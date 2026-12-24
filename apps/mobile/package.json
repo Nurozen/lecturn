@@ -172,6 +172,7 @@
         "@expo/ui",
         "expo-ui",
         "expo-modules-core",
+        "expo-camera",
         "expo-notifications",
         "react-native-screens",
         "react-native-reanimated",

@@ -834,7 +834,7 @@ function useChatMarkdownState({
         findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta),
       });
     const isAppPath = isMacOS && fileLinkMeta.filePath.endsWith(".app");
-    // The server refuses an embed the app's icon and every shell action, so its link stays plain.
+    // The server refuses an embed this icon and opening the app, so its link stays plain.
     const isAppBundle = isAppPath && !isEmbedLocation();
     const offersShellActions = canUseShellActions && (isAppBundle || !isAppPath);
     const canOpenApp =

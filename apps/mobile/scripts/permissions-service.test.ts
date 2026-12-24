@@ -9,8 +9,12 @@ import { expect, it } from "vite-plus/test";
 import mobilePackage from "../package.json" with { type: "json" };
 
 // iOS links Expo's prebuilt binary unless the package is listed, and then the patch never ships.
-it("builds the patched permission service from source", () => {
-  expect(mobilePackage.expo.autolinking.buildFromSource).toContain("expo-modules-core");
+// expo-camera must come along: its prebuilt barcode framework loads ExpoModulesCore.framework,
+// which a source-built core no longer puts in the app, so the app would stop at launch.
+it("builds the patched permission service from source, with the camera that links it", () => {
+  expect(mobilePackage.expo.autolinking.buildFromSource).toEqual(
+    expect.arrayContaining(["expo-modules-core", "expo-camera"]),
+  );
 });
 
 // oxlint-disable-next-line lecturn/no-global-process-runtime -- This test compiles against the host Foundation framework.
