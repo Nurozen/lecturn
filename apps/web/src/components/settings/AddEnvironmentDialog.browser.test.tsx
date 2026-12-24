@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@lecturn/contracts";
 import { Atom, AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import type { AtomCommandResult } from "@lecturn/client-runtime/state/runtime";
@@ -13,6 +14,11 @@ const mocks = vi.hoisted(() => ({
     AsyncResult.success(undefined),
   ),
   refresh: () => {},
+  registerEnvironment: vi.fn<(registration: unknown) => Promise<AtomCommandResult<void, Error>>>(
+    async () => AsyncResult.success(undefined),
+  ),
+  relayEnvironments: new Map<string, unknown>(),
+  relayAccountStates: new Map<string, unknown>(),
 }));
 
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
@@ -34,23 +40,44 @@ vi.mock(import("~/state/query"), async (original) => ({
 }));
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
-  useRelayEnvironmentDiscovery: (() => ({ environments: new Map() })) as never,
+  useRelayEnvironmentDiscovery: (() => ({ environments: mocks.relayEnvironments })) as never,
 }));
+vi.mock(import("~/state/relay"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    relayEnvironmentDiscovery: {
+      ...actual.relayEnvironmentDiscovery,
+      accountStatesValueAtom: Atom.make(() => mocks.relayAccountStates) as never,
+    },
+  };
+});
+vi.mock(import("~/connection/catalog"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentCatalog: {
+      ...actual.environmentCatalog,
+      register: mocks.registerEnvironment as never,
+    },
+  };
+});
 vi.mock(import("~/state/server"), async (original) => ({
   ...(await original()),
   primaryServerKeybindingsAtom: Atom.make([]) as never,
 }));
 
+import type { EnvironmentPresentation } from "~/state/environments";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
 
-function Owner() {
+function Owner({ routeTarget = null }: { readonly routeTarget?: EnvironmentPresentation | null }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
     <AppAtomRegistryProvider>
       <AddEnvironmentDialog
         open={open}
-        routeTarget={null}
+        routeTarget={routeTarget}
         error={error}
         savedEnvironments={[]}
         onOpenChange={setOpen}
@@ -83,6 +110,34 @@ async function expectDefaultModeAfterReopen() {
 }
 
 describe("AddEnvironmentDialog", () => {
+  it("adds a Lecturn Connect route as the account that listed the machine", async () => {
+    using _bridge = setup();
+    const environmentId = EnvironmentId.make("environment-1");
+    const environments = new Map([[environmentId, { environment: { environmentId } }]]);
+    mocks.relayEnvironments = environments;
+    mocks.relayAccountStates = new Map([
+      ["account-a", { environments: new Map() }],
+      ["account-b", { environments }],
+    ]);
+    await using _screen = await render(
+      <Owner
+        routeTarget={
+          { environmentId, label: "Devbox", relayManaged: false } as EnvironmentPresentation
+        }
+      />,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(page.getByRole("button", { name: "Add Lecturn Connect" }));
+
+    expect(mocks.registerEnvironment).toHaveBeenCalledOnce();
+    expect(mocks.registerEnvironment.mock.calls[0]![0]).toMatchObject({
+      target: { environmentId, label: "Devbox", accountId: "account-b" },
+    });
+    mocks.relayEnvironments = new Map();
+    mocks.relayAccountStates = new Map();
+  });
+
   it("reopens on Remote link after adding an SSH environment", async () => {
     using _bridge = setup();
     await using _screen = await render(<Owner />);
