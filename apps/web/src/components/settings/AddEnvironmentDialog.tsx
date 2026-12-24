@@ -50,6 +50,7 @@ import {
 import { useEnvironmentQuery } from "~/state/query";
 import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desktopSshHosts";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
+import { relayEnvironmentDiscovery } from "~/state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
@@ -92,6 +93,7 @@ export function AddEnvironmentDialog({
     reportFailure: false,
   });
   const relayDiscoveryState = useRelayEnvironmentDiscovery();
+  const relayAccountStates = useAtomValue(relayEnvironmentDiscovery.accountStatesValueAtom);
   const savedDesktopSshEnvironmentKeys = (() => {
     const keys = new Set<string>();
     for (const environment of savedEnvironments) {
@@ -429,11 +431,16 @@ export function AddEnvironmentDialog({
   const addRelayRoute = async () => {
     if (relayRouteOffer === null || routeTarget === null) return;
     setIsAddingSavedBackend(true);
+    // The owner is the account whose discovery listed the environment.
+    const accountId = [...relayAccountStates].find(([, account]) =>
+      account.environments.has(relayRouteOffer.environmentId),
+    )?.[0];
     const result = await registerEnvironment(
       new RelayConnectionRegistration({
         target: new RelayConnectionTarget({
           environmentId: relayRouteOffer.environmentId,
           label: routeTarget.label,
+          ...(accountId === undefined ? {} : { accountId }),
         }),
       }),
     );
