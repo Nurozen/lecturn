@@ -15,7 +15,6 @@ vi.mock("../../components/ui/AppBar", () => ({
     return null;
   },
 }));
-vi.mock("../../components/ui/ScreenHeaderButton", () => ({ ScreenHeaderButton: () => null }));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({
     composerKeyboardActive: false,
@@ -45,9 +44,7 @@ function renderHeader(fields: Partial<Parameters<typeof ThreadHeader>[0]> = {}) 
       title="Thread"
       subtitle=""
       hasThreadCwd
-      fileInspectorSupported
       inspectorMode={null}
-      onToggleInspector={vi.fn()}
       onOpenFilesInspector={vi.fn()}
       threadActionsMenu={threadActionsMenu}
       gitControls={
@@ -75,7 +72,6 @@ describe("ThreadHeader", () => {
       "Terminal",
       "Thread actions",
     ]);
-    expect(bar.trailing).not.toBeNull();
     expect(bar.onBackToList).toBe(native.workspaceBack);
   });
 
@@ -83,7 +79,6 @@ describe("ThreadHeader", () => {
     const bar = renderHeader({ controls: SQUIRE_THREAD_CONTROLS, threadActionsMenu: null });
     expect(bar.actions).toEqual([]);
     expect(bar.menus).toEqual([]);
-    expect(bar.trailing).toBeNull();
   });
 
   it("returns a draft to where it opened and offers no compose", () => {

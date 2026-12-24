@@ -8,6 +8,7 @@ import {
   type ServerSettings,
   type SettingsSecretValue,
   SimlockDeviceHostConfig,
+  TextGeneratorConfig,
   UsageLimitSourceConfig,
   isSecretReference,
   secretSettingsFields,
@@ -27,6 +28,21 @@ import {
 } from "./sourceControl/sourceControlHostSecrets.ts";
 
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
+
+export const SAVED_KEY_FOR_ANOTHER_API =
+  "Enter the API key again to use it with a different API or URL.";
+
+/**
+ * Whether `next` keeps the saved key, which clients only see redacted, but sends it to another
+ * API or URL than the one it was saved for.
+ */
+export const movesSavedTextGeneratorKey = (
+  saved: TextGeneratorConfig | undefined,
+  next: TextGeneratorConfig | undefined,
+): boolean =>
+  next?.apiKey === SECRET_REDACTED &&
+  saved !== undefined &&
+  (saved.kind !== next.kind || saved.baseUrl !== next.baseUrl);
 
 const CLOUD_SPEECH_SECRET_PREFIX = "voice-cloud-";
 /** The stored-secret slot of a cloud dictation key (`cloudSpeechCredentials`). */
@@ -51,6 +67,7 @@ const providerSecretFields = new Map([
   ),
 ]);
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
+const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
@@ -214,6 +231,19 @@ function mapSecretFieldGroups(
     ]),
   ) as ServerSettings["usageLimitSources"];
 
+  const textGenerators = Object.fromEntries(
+    Object.entries(settings.textGenerators).map(([id, generator]) => [
+      id,
+      mapFields(
+        generator,
+        textGeneratorSecretFields,
+        (field, serverHost) =>
+          `text-generator-${encode(id)}-${encode(field)}` +
+          (serverHost === null ? "" : `-${encode(serverHost)}`),
+      ),
+    ]),
+  ) as ServerSettings["textGenerators"];
+
   const easDeviceHosts = settings.easDeviceHosts.map(
     (host) =>
       mapFields(
@@ -247,6 +277,7 @@ function mapSecretFieldGroups(
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
+    textGenerators,
     easDeviceHosts,
     simlockDeviceHosts,
   };

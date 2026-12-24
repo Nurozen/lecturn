@@ -93,7 +93,7 @@ vi.mock("../../components/ui/AppText", () => ({
     return null;
   },
 }));
-vi.mock("../../components/ui/AndroidScreenHeader", () => ({
+vi.mock("../../components/ui/AndroidScreenHeader.android", () => ({
   AndroidScreenHeader: ({ trailing }: { trailing: ReactNode }) => trailing,
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));

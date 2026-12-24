@@ -7,6 +7,7 @@ import { HIERARCHY_LAYOUT_TRANSITION } from "./hierarchyMotion";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { AccountSurfaceColorContext } from "../../lib/accountTintContext";
 import { useAccountRowColors } from "./useAccountRowColors";
+import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useActiveNewTask } from "../../state/active-new-task";
@@ -348,6 +349,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
+  const contentTopInset = useContentTopInset();
   const emptyTopInset = useWorkspaceListEmptyTopInset();
   const { fabClearance } = useAndroidControlSizing();
   const screenMetrics = useNativeLayoutMetrics();
@@ -446,7 +448,7 @@ export function HomeScreen(props: HomeScreenProps) {
   useSearchScrollRestoration(searchMode, () => {
     if (restoredOffset === undefined) return;
     void listRef.current?.scrollToOffset({
-      offset: restoredOffset - (Platform.OS === "ios" ? insets.top : 0),
+      offset: restoredOffset - contentTopInset,
       animated: false,
     });
   });
@@ -467,7 +469,7 @@ export function HomeScreen(props: HomeScreenProps) {
     if (workspace)
       workspace.recordScrollOffset(
         "threads",
-        Math.max(0, event.nativeEvent.contentOffset.y + (Platform.OS === "ios" ? insets.top : 0)),
+        Math.max(0, event.nativeEvent.contentOffset.y + contentTopInset),
       );
     clearTimeout(activationTimerRef.current);
     activationTimerRef.current = setTimeout(
@@ -1072,7 +1074,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   onTouchCancel={(event) => trackListTouches(event, false)}
                   itemLayoutAnimation={HIERARCHY_LAYOUT_TRANSITION}
                   viewabilityConfig={THREAD_ACTIVITY_VIEWABILITY_CONFIG}
-                  renderScrollComponent={renderHomeScrollView}
+                  renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
                   data={threadListV2Items}
                   renderItem={renderV2Item}
                   keyExtractor={v2KeyExtractor}
@@ -1102,17 +1104,11 @@ export function HomeScreen(props: HomeScreenProps) {
                   }
                   ListEmptyComponent={v2ListEmpty}
                   style={{ flex: 1 }}
-                  automaticallyAdjustsScrollIndicatorInsets
-                  // UIKit owns the bar's inset, so a minimizing bar and a resized column move
-                  // the list in the same frame as the bar.
-                  contentInsetAdjustmentBehavior="automatic"
-                  contentInsetStartAdjustment={Platform.OS === "ios" ? insets.top : 0}
-                  // RN scrollTo clamps against raw insets and ignores the automatic bar inset.
-                  scrollToOverflowEnabled
+                  automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}
+                  contentInsetAdjustmentBehavior="never"
+                  contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
                   initialScrollOffset={
-                    initialScrollOffset > 0
-                      ? initialScrollOffset - (Platform.OS === "ios" ? insets.top : 0)
-                      : undefined
+                    initialScrollOffset > 0 ? initialScrollOffset - contentTopInset : undefined
                   }
                   showsVerticalScrollIndicator={false}
                   keyboardDismissMode="on-drag"
@@ -1128,7 +1124,7 @@ export function HomeScreen(props: HomeScreenProps) {
                       androidListGutter,
                     paddingBottom:
                       Platform.OS === "ios"
-                        ? iosBottomClearance - (columnMetrics?.safeArea.bottom ?? insets.bottom)
+                        ? iosBottomClearance
                         : (workspace?.bottomClearance ??
                           Math.max(insets.bottom, 16) +
                             (Platform.OS === "android" ? fabClearance : 88)),

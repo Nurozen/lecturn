@@ -51,8 +51,7 @@ await Promise.all([
 
 it("leaves tag-hidden threads out of the legacy sidebar's project rows", async () => {
   using _environment = installFakeEnvironment([VISIBLE, TAGGED], {
-    hideTaggedThreads: true,
-    hiddenThreadTags: ["private"],
+    serverSettings: { hideTaggedThreads: true, hiddenThreadTags: ["private"] },
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,

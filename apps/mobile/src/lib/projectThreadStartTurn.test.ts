@@ -5,6 +5,7 @@ import { serializeComposerMessageForServer } from "./composerContext";
 
 import {
   buildProjectThreadStartTurnInput,
+  buildWorkLocallyStartTurnInput,
   type ProjectThreadStartTurnSpec,
 } from "./projectThreadStartTurn";
 
@@ -68,5 +69,43 @@ describe("project thread title", () => {
     expect(relaunched.titleSeed).toBe(title);
     expect(relaunched.message.text).toBe(wire.text);
     expect(relaunched.message.attachments).toEqual(uploadedAttachments);
+  });
+});
+
+describe("buildWorkLocallyStartTurnInput", () => {
+  it("relaunches the first message locally in the default interaction mode", () => {
+    const planThread = {
+      projectId: ProjectId.make("project"),
+      title: "Fix the build",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+    } as const;
+    const input = buildWorkLocallyStartTurnInput({
+      metadata: {
+        threadId: "local-thread",
+        commandId: "local-command",
+        messageId: "local-message",
+        createdAt: "2026-09-04T00:00:00Z",
+      },
+      thread: planThread,
+      projectCwd: "/workspace",
+      message: { text: "Fix the build", attachments: [] },
+    });
+
+    expect(input).toMatchObject({
+      threadId: "local-thread",
+      interactionMode: "default",
+      message: { text: "Fix the build" },
+      bootstrap: {
+        createThread: {
+          title: "Fix the build",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        },
+      },
+    });
+    expect(input.bootstrap).not.toHaveProperty("prepareWorktree");
   });
 });

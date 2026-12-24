@@ -6,6 +6,7 @@ import * as Result from "effect/Result";
 import {
   squireSummaryExpectedFixture,
   squireSummaryInputFixture,
+  squireSummaryReplyFixture,
 } from "./squireSummaryTestFixtures.ts";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -17,6 +18,7 @@ import { ProviderInstanceId } from "@lecturn/contracts";
 import { createModelSelection } from "@lecturn/shared/model";
 
 import type { ProviderInstance } from "@lecturn/provider-core/server/driver";
+import * as TextGenerationOperations from "@lecturn/provider-core/server/textGenerationOperations";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -198,6 +200,63 @@ describe("makeTextGenerationFromRegistry", () => {
       expect((yield* unsupported.generateSquireTurnSummary(input).pipe(Effect.flip)).detail).toBe(
         "This provider does not support isolated Squire summaries.",
       );
+    }),
+  );
+
+  it.effect("serves fork summaries from a text generator but keeps Decisions on an agent", () =>
+    Effect.gen(function* () {
+      const id = ProviderInstanceId.make("router");
+      const modelSelection = createModelSelection(id, "some/model");
+      const replies: Record<string, unknown> = {
+        generateContextualSummary: { text: "A display summary" },
+        generateSquireTurnSummary: squireSummaryReplyFixture,
+        generateWorkflowSummary: { summary: "CI pending", stage: "build", confidence: 0.8 },
+      };
+      const asked: string[] = [];
+      const runner: TextGenerationOperations.Runner = (request) => {
+        asked.push(request.operation);
+        return TextGenerationOperations.decodeJsonReply(
+          request,
+          "Router",
+          JSON.stringify(replies[request.operation]),
+        );
+      };
+      const service = TextGeneration.makeTextGenerationFromRegistry(
+        makeStubRegistry([]),
+        noLinkSourceControl,
+        undefined,
+        { runner: (candidate) => Effect.succeed(candidate === id ? runner : undefined) },
+      );
+      expect(
+        yield* service.generateContextualSummary({ cwd: "/", message: "Evidence", modelSelection }),
+      ).toEqual({ text: "A display summary" });
+      expect(
+        yield* service.generateSquireTurnSummary({
+          cwd: "/",
+          summaryInput: squireSummaryInputFixture,
+          outcome: "finished",
+          modelSelection,
+        }),
+      ).toEqual(squireSummaryExpectedFixture);
+      const workflow = yield* service.generateWorkflowSummary({
+        cwd: "/",
+        message:
+          '{"priorSummary":null,"turns":[{"question":"Build the API","response":"Built; CI pending."}]}',
+        modelSelection,
+      });
+      expect(workflow.summary).toBe("CI pending");
+      const served = Object.keys(replies);
+      expect(asked).toEqual(served);
+
+      // Decisions need a writer the server can isolate, which a model API is not.
+      const decision = { ...decisionWriterInputFixture, cwd: "/", modelSelection };
+      const check = yield* service.checkDecisionWriter(decision).pipe(Effect.flip);
+      const notes = yield* service.generateDecisionNotes(decision).pipe(Effect.flip);
+      expect([check.detail, notes.detail]).toEqual([
+        expect.stringContaining("No enabled provider"),
+        expect.stringContaining("No enabled provider"),
+      ]);
+      expect(asked).toEqual(served);
     }),
   );
 

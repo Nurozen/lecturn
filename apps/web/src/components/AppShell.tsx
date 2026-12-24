@@ -35,6 +35,7 @@ import { DesktopWebLinkCoordinator } from "./desktop/DesktopWebLinkCoordinator";
 import { RunningThreadKeepAlive } from "./desktop/RunningThreadKeepAlive";
 import { SnapShotCoordinator } from "./desktop/SnapShotCoordinator";
 import { SshPasswordPromptDialog } from "./desktop/SshPasswordPromptDialog";
+import { UseInAnotherAppDialogHost } from "./mcp/UseInAnotherAppDialog";
 import { FirstRunGate } from "./onboarding/FirstRunGate";
 import { ChatGptWelcomeCoordinator } from "./settings/ChatGptWelcomeCoordinator";
 import { ThemeEditorHost } from "./settings/ThemeEditorHost";
@@ -60,23 +61,41 @@ export default function AppShell({
   // A sync IPC read; the setting only changes across a relaunch.
   const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
 
-  if (pathname === "/welcome") {
-    return (
-      <>
-        <CustomSnoozeDialogHost />
-        <GuestShareDialogHost />
-        <CommandPalette>
-          <AppSidebarLayout>
-            <Outlet />
-          </AppSidebarLayout>
-        </CommandPalette>
-      </>
-    );
-  }
+  const isWelcome = pathname === "/welcome";
 
+  // Settings can reopen /welcome mid-session, so it mounts everything the app does except the
+  // first-run gate and the event router, whose first navigation would leave the page.
+  const appHosts = (
+    <>
+      {primaryEnvironmentAuthenticated ? <DesktopAppActivationCoordinator /> : null}
+      {primaryEnvironmentAuthenticated || localEnvironmentDisabled ? (
+        <DesktopWebLinkCoordinator />
+      ) : null}
+      {isElectron ? <RunningThreadKeepAlive /> : null}
+      <RelayClientInstallDialog />
+      <ConnectOnboardingDialog />
+      {primaryEnvironmentAuthenticated ? <AppPairingPromptCoordinator /> : null}
+      <SshPasswordPromptDialog />
+      <SnapShotCoordinator />
+      <ReopenClosedViewShortcut />
+      <ConfirmDialogHost />
+      <StaveWizardDialog />
+      <SquireSetupHost />
+      <SquireRoomCreateHost />
+      <SquireKnockCoordinator />
+      <ImportFolderSessionsDialog />
+      <CustomSnoozeDialogHost />
+      <GuestShareDialogHost />
+      <ProjectCloneToastCoordinator />
+      <AddProjectToMachineDialogHost />
+      <UseInAnotherAppDialogHost />
+      {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}
+    </>
+  );
   const appShell = (
     <CommandPalette>
-      <AppSidebarLayout>
+      {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
+      <AppSidebarLayout showSidebar={!isWelcome}>
         <Outlet />
       </AppSidebarLayout>
     </CommandPalette>
@@ -85,43 +104,29 @@ export default function AppShell({
   return (
     <>
       <ChatGptWelcomeCoordinator />
-      <FirstRunGate
-        enabled={primaryEnvironmentAuthenticated}
-        hostedStatic={authGateState.status === "hosted-static"}
-      >
-        {primaryEnvironmentAuthenticated ? <DesktopAppActivationCoordinator /> : null}
-        {primaryEnvironmentAuthenticated || localEnvironmentDisabled ? (
-          <DesktopWebLinkCoordinator />
-        ) : null}
-        {isElectron ? <RunningThreadKeepAlive /> : null}
-        <RelayClientInstallDialog />
-        <ConnectOnboardingDialog />
-        {primaryEnvironmentAuthenticated ? <AppPairingPromptCoordinator /> : null}
-        <SshPasswordPromptDialog />
-        <SnapShotCoordinator />
-        <ReopenClosedViewShortcut />
-        <ConfirmDialogHost />
-        <StaveWizardDialog />
-        <SquireSetupHost />
-        <SquireRoomCreateHost />
-        <SquireKnockCoordinator />
-        <ImportFolderSessionsDialog />
-        <CustomSnoozeDialogHost />
-        <GuestShareDialogHost />
-        <ProjectCloneToastCoordinator />
-        <AddProjectToMachineDialogHost />
-        {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}
-        {primaryEnvironmentAuthenticated ? (
-          <EventRouter skipInitialBootstrapNavigation={returningFromWelcome} />
-        ) : null}
-        {/* Hosted Nightly is "hosted-static", not authenticated, and needs it too. */}
-        <NightlyMobileBetaNotice />
-        {appShell}
-        {primaryEnvironmentAuthenticated ? <ProviderDetectionProgress /> : null}
-        {/* Above the router: a theme draft is judged by walking the app, so the
-            editor has to survive navigation away from settings. */}
-        <ThemeEditorHost />
-      </FirstRunGate>
+      {isWelcome ? (
+        <>
+          {appHosts}
+          {appShell}
+        </>
+      ) : (
+        <FirstRunGate
+          enabled={primaryEnvironmentAuthenticated}
+          hostedStatic={authGateState.status === "hosted-static"}
+        >
+          {appHosts}
+          {primaryEnvironmentAuthenticated ? (
+            <EventRouter skipInitialBootstrapNavigation={returningFromWelcome} />
+          ) : null}
+          {/* Hosted Nightly is "hosted-static", not authenticated, and needs it too. */}
+          <NightlyMobileBetaNotice />
+          {appShell}
+          {primaryEnvironmentAuthenticated ? <ProviderDetectionProgress /> : null}
+        </FirstRunGate>
+      )}
+      {/* Above both shells and the router: a theme draft is judged by walking the app, so the
+          editor has to survive navigation, including to /welcome. */}
+      <ThemeEditorHost />
     </>
   );
 }

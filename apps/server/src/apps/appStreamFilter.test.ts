@@ -304,6 +304,7 @@ describe("app server settings filter", () => {
     projectAutoPullOverrides: { [rocketProject]: true, [normalProject]: false },
     projectAgentBrowserAccessOverrides: { [normalProject]: true },
     deviceHosts: [{ id: "lab", label: "Lab Mac", target: "me@lab.example" }],
+    textGenerators: { router: { kind: "openaiCompatible", baseUrl: "http://10.0.0.8:8000/v1" } },
   });
 
   it("shows an embed only its own project's settings and no saved SSH hosts", () => {
@@ -315,6 +316,7 @@ describe("app server settings filter", () => {
     expect(Object.keys(forEmbed.projectAutoPullOverrides)).toEqual([rocketProject]);
     expect(forEmbed.projectAgentBrowserAccessOverrides).toEqual({});
     expect(forEmbed.deviceHosts).toEqual([]);
+    expect(forEmbed.textGenerators).toEqual({});
     // The embed's chat view resolves its project exactly as before.
     expect(resolveProjectSettings(forEmbed, rocketProject).overrides).toEqual(
       resolveProjectSettings(hostSettings, rocketProject).overrides,
@@ -326,6 +328,7 @@ describe("app server settings filter", () => {
     const forApp = filterServerSettingsForSubject(formatAppSubject(rocketwright))(hostSettings);
     expect(forApp.projectSettingsOverrides).toEqual({});
     expect(forApp.deviceHosts).toEqual([]);
+    expect(forApp.textGenerators).toEqual({});
     expect(filterServerSettingsForSubject("owner")(hostSettings)).toBe(hostSettings);
   });
 });

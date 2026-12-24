@@ -88,27 +88,21 @@ function DialogPopup({
   children,
   showCloseButton = true,
   bottomStickOnMobile = true,
-  viewportRef,
   variant = "default",
   surface = "default",
-  layout = "default",
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   bottomStickOnMobile?: boolean;
-  viewportRef?: React.Ref<HTMLDivElement>;
   variant?: "default" | "media";
   /** Lecturn glass treatment; see DIALOG_SURFACE_CLASS. */
   surface?: DialogSurface;
-  /** "phone-setup" pads for the phone's safe area (components/settings/phone-settings.css). */
-  layout?: "default" | "phone-setup";
 }) {
   return (
     <DialogPortal>
       {/* Media opens from inside other overlays (a composer chip, a popover), so it sits above them. */}
       <DialogBackdrop className={variant === "media" ? "z-[60]" : undefined} variant={variant} />
       <DialogViewport
-        ref={viewportRef}
         className={cn(
           bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12",
           variant === "media" &&
@@ -122,7 +116,6 @@ function DialogPopup({
             variant === "default" && "max-h-full max-w-lg",
             bottomStickOnMobile && DIALOG_MOBILE_SHEET_CLASS,
             DIALOG_SURFACE_CLASS[surface],
-            layout === "phone-setup" && "phone-setup-viewport",
             className,
           )}
           data-slot="dialog-popup"

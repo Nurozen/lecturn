@@ -13,13 +13,4 @@
   .phone-settings-viewport [data-slot="settings-row"] button {
     max-width: 100%;
   }
-
-  .phone-setup-viewport {
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-
-  .phone-setup-viewport main {
-    overscroll-behavior-y: contain;
-    scroll-padding-block: 1rem;
-  }
 }

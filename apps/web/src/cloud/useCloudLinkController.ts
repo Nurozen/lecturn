@@ -1,11 +1,5 @@
-import {
-  AuthRelayReadScope,
-  AuthRelayWriteScope,
-  type EnvironmentCloudLinkStateResult,
-  type EnvironmentId,
-} from "@lecturn/contracts";
+import { AuthRelayReadScope, AuthRelayWriteScope, type EnvironmentId } from "@lecturn/contracts";
 import { ManagedRelay } from "@lecturn/client-runtime/relay";
-import type { RelayManagedEndpointProviderKind } from "@lecturn/contracts/relay";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";
 import { threadDecisionEnvironment } from "../state/threadDecisions";
@@ -42,6 +36,7 @@ import {
   updateEnvironmentPreferences as updateEnvironmentPreferencesAtom,
 } from "./linkEnvironmentAtoms";
 import { readCachedCloudLinkState, useCloudLinkState } from "./cloudLinkState";
+import { isManagedTunnelActive } from "./lecturnConnectState";
 
 export interface CloudLinkDesiredState {
   readonly managedTunnel: boolean;
@@ -49,19 +44,6 @@ export interface CloudLinkDesiredState {
   readonly decisions?: boolean;
   readonly unlink?: boolean;
   readonly holdWebhooksWhileOffline?: boolean;
-}
-
-// Require managed discovery: stale tunnel config after a publish-only switch causes endpoint_provider_not_managed.
-function isManagedTunnelActive(
-  linkState: EnvironmentCloudLinkStateResult,
-  relayProviderKind: RelayManagedEndpointProviderKind | undefined,
-) {
-  const localManagedTunnel = linkState.managedTunnelActive ?? linkState.linked;
-  return (
-    linkState.linkRevoked !== true &&
-    localManagedTunnel &&
-    (relayProviderKind === undefined || relayProviderKind === "cloudflare_tunnel")
-  );
 }
 
 const isManagedRelayRequestFailedError = Schema.is(ManagedRelay.ManagedRelayRequestFailedError);

@@ -1,3 +1,5 @@
+import { ClientSettingsSchema } from "@lecturn/contracts/settings";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +8,8 @@ import {
   resolveFirstRunDecision,
   transitionFirstRunGateState,
 } from "./firstRun.logic";
+
+const decodeStoredSettings = Schema.decodeSync(Schema.fromJsonString(ClientSettingsSchema));
 
 const freshWorkspace = {
   enabled: true,
@@ -79,6 +83,17 @@ describe("resolveFirstRunDecision", () => {
         workspaceProvenanceAuthoritative: completedProvenance,
       }),
     ).toEqual({ decision: "wizard", persistCompletion: false });
+  });
+
+  it("keeps the Welcome page away from someone who finished or skipped the earlier wizard", () => {
+    // The wizard stored this same timestamp for Continue and for Close.
+    const stored = decodeStoredSettings('{"onboardingCompletedAt":"2026-11-30T09:15:00.000Z"}');
+    expect(
+      resolveFirstRunDecision({
+        ...freshWorkspace,
+        completed: stored.onboardingCompletedAt !== null,
+      }),
+    ).toEqual({ decision: "app", persistCompletion: false });
   });
 
   it("does not wait for server data after onboarding is already complete", () => {

@@ -40,7 +40,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import {
   resolveServerConfigVersionMismatch,
@@ -48,6 +48,7 @@ import {
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { useLecturnConnectTurnOn } from "~/cloud/useLecturnConnectTurnOn";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
 import { useManagedRelayEnvironments, useManagedTunnelUsage } from "~/cloud/managedRelayState";
 import { useLecturnConnectAccountPage } from "../clerk/LecturnConnectAccountPage";
@@ -508,7 +509,18 @@ function LecturnConnectTunnelUsage({
     <>
       {(used !== null && limit !== null) || showLimitAlert ? (
         <div className="flex flex-col gap-3 pb-3">
-          {used !== null && limit !== null ? <TunnelUsageMeter used={used} limit={limit} /> : null}
+          {used !== null && limit !== null ? (
+            <TunnelUsageMeter
+              used={used}
+              limit={limit}
+              action={
+                // The alert below carries the same action.
+                used >= limit && !showLimitAlert && accountPage.open ? (
+                  <InlineButton onClick={accountPage.open}>Manage tunnels</InlineButton>
+                ) : null
+              }
+            />
+          ) : null}
           {showLimitAlert ? (
             <TunnelLimitAlert onManageTunnels={ownsUsage ? accountPage.open : null} />
           ) : null}
@@ -552,6 +564,7 @@ function ConfiguredCloudLinkRow({
   const { openAuthPrompt } = useLecturnConnectAuthPrompt();
   // The server unlinks and refuses relay changes under such a policy; unlinking stays possible.
   const connectDenial = managedCapabilityDenial(useManagedPolicy(environmentId), "connect");
+  const turnOn = useLecturnConnectTurnOn(environmentId);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isUpdatingPreference, setIsUpdatingPreference] = useState(false);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
@@ -570,6 +583,8 @@ function ConfiguredCloudLinkRow({
   // sign-in button instead of its switch; the onboarding dialog that opens after
   // a fresh sign-in offers both linking and publishing.
   const signedOut = isSignedIn === false;
+  // Turning on links from the host only; turning off works from anywhere.
+  const showSwitch = turnOn.kind !== "on-host" || managedTunnelActive;
   const signInButton = (
     <Button size="sm" variant="outline" onClick={openAuthPrompt}>
       Sign in
@@ -694,17 +709,21 @@ function ConfiguredCloudLinkRow({
             ? connectDenial
             : signedOut
               ? "Sign in to make this environment available to your other devices through Lecturn Connect."
-              : linkRevoked
-                ? "This environment was removed from Lecturn Connect. Turn it on to link it again."
-                : managedTunnelActive
-                  ? reachability?.status === "unreachable"
-                    ? "Lecturn Connect is on, but other devices cannot reach this environment."
-                    : reachability?.status === "reachable"
-                      ? "This environment is available to your other devices through Lecturn Connect."
-                      : "Lecturn Connect is on. Reachability has not been checked yet."
-                  : managedTunnelOutOfSync
-                    ? "Lecturn Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn Lecturn Connect on to repair it."
-                    : "Make this environment available to your other devices through Lecturn Connect."
+              : !showSwitch
+                ? linkRevoked
+                  ? "This environment was removed from Lecturn Connect. Run `lecturn connect link` on the host to link it again, then restart Lecturn there."
+                  : "Run `lecturn connect link` on the host, then restart Lecturn there."
+                : linkRevoked
+                  ? "This environment was removed from Lecturn Connect. Turn it on to link it again."
+                  : managedTunnelActive
+                    ? reachability?.status === "unreachable"
+                      ? "Lecturn Connect is on, but other devices cannot reach this environment."
+                      : reachability?.status === "reachable"
+                        ? "This environment is available to your other devices through Lecturn Connect."
+                        : "Lecturn Connect is on. Reachability has not been checked yet."
+                    : managedTunnelOutOfSync
+                      ? "Lecturn Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn Lecturn Connect on to repair it."
+                      : "Make this environment available to your other devices through Lecturn Connect."
         }
         status={
           operationError ??
@@ -717,7 +736,7 @@ function ConfiguredCloudLinkRow({
         control={
           signedOut ? (
             signInButton
-          ) : (
+          ) : !showSwitch ? null : (
             <CloudLinkSwitch
               checked={managedTunnelActive}
               disabled={switchDisabled}

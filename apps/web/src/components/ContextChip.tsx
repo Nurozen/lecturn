@@ -42,6 +42,8 @@ const contextChipVariants = cva(
           "[--context-chip-accent:oklch(0.62_0.16_16)] redesign:[--context-chip-accent:var(--context-chip-pr-closed)]",
         skill:
           "[--context-chip-accent:oklch(0.62_0.16_322)] redesign:[--context-chip-accent:var(--context-chip-skill)]",
+        model:
+          "[--context-chip-accent:oklch(0.62_0.13_105)] redesign:[--context-chip-accent:var(--context-chip-model)]",
         thread:
           "[--context-chip-accent:oklch(0.62_0.12_190)] redesign:[--context-chip-accent:var(--context-chip-thread)]",
         environment:
@@ -89,6 +91,7 @@ const contextChipVariants = cva(
           "pr-merged",
           "pr-closed",
           "skill",
+          "model",
           "thread",
           "citation",
           "doc-pdf",

@@ -570,6 +570,25 @@ describe("ChatView controls", () => {
     expect(document.body.textContent).not.toContain("/compact");
   });
 
+  it("offers models in the @ menu only where the model picker is allowed", async () => {
+    seedHomeThread();
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    useComposerDraftStore.getState().setPrompt(threadRef, "@gpt");
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().setPrompt(threadRef, ""),
+    };
+    const modelRow = () => document.querySelector('[data-composer-item-id^="model:"]');
+    {
+      await using _screen = await mount();
+      await vi.waitFor(() => expect(modelRow()).not.toBeNull());
+    }
+    {
+      await using _screen = await mount(SQUIRE_THREAD_CONTROLS);
+      await waitForTimeline();
+      expect(modelRow()).toBeNull();
+    }
+  });
+
   it("prompts with the Squire's name on its home thread, with or without the allowlist", async () => {
     seedHomeThread();
     {

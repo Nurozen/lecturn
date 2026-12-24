@@ -35,8 +35,8 @@ test captures separately for local playback and sends nothing. The transport
 refuses redirects so credentials and audio cannot follow one to another host.
 
 Transcript cleanup requires its own grant, off by default.
-It sends text, never audio, to the text generation provider of the draft's
-own environment, because that is where the provider credentials live.
+It sends text, never audio, to the text generation model of the draft's
+own environment, because that is where its credentials live.
 
 Lecturn ships cloud transcription off: a server advertises `cloudVoiceTranscription` and
 serves the cloud speech routes only when `LECTURN_CLOUD_DICTATION` is `1` or `true`, and

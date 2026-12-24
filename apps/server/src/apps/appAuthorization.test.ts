@@ -209,6 +209,7 @@ describe("app RPC allowlist", () => {
         [A.appsList, {}],
         [W.projectsWriteFile, { cwd: "/work/rocket" }],
         [W.serverProbe, {}],
+        [W.serverListTextGeneratorModels, { id: "router" }],
       ] as const) {
         expect(yield* allowed(appSession, method, payload)).toBe(false);
       }
@@ -256,6 +257,10 @@ describe("app RPC allowlist", () => {
       expect(yield* allowed(embedSession, W.providerAuthStart, {})).toBe(false);
       expect(yield* allowed(embedSession, W.providerInstallStart, {})).toBe(false);
       expect(yield* allowed(embedSession, W.serverUpdateSettings, { patch: {} })).toBe(false);
+      // It makes the server call a URL the caller may supply.
+      expect(yield* allowed(embedSession, W.serverListTextGeneratorModels, { id: "router" })).toBe(
+        false,
+      );
       expect(yield* allowed(embedSession, W.serverGetConfig, {})).toBe(true);
       expect(yield* allowed(embedSession, W.subscribeServerConfig, {})).toBe(true);
       expect(yield* allowed(embedSession, W.serverProbe, {})).toBe(true);
@@ -875,6 +880,19 @@ describe("app HTTP authorization", () => {
       );
       expect(yield* httpAllowed(appSession, "/api/orchestration/shell")).toBe(false);
     }),
+  );
+
+  // `/api/auth/pairing-token` also mints the codes that connect another app over MCP.
+  it.effect(
+    "refuses minting pairing credentials and approval codes to app and embed sessions",
+    () =>
+      Effect.gen(function* () {
+        for (const subject of [appSession, embedSession]) {
+          for (const path of ["/api/auth/pairing-token", "/api/auth/pairing-links"]) {
+            expect(yield* httpAllowed(subject, path), path).toBe(false);
+          }
+        }
+      }),
   );
 
   // Embed tokens hold orchestration:operate, so this path allowlist alone keeps dictation away.

@@ -50,7 +50,13 @@ const checkWindowsPayload = Effect.fn("checkWindowsPayload")(function* () {
   const cacheModule = yield* path.toFileUrl(
     path.join(repoRoot, "scripts/lib/server-compile-cache.ts"),
   );
-  // The server's modules read their environment at import, so give them an empty home.
+  // The server's modules read their environment at import, so give them an empty home and, as the
+  // packaging hook does, none of the caller's Node or Lecturn settings.
+  const inheritedEnv = Object.fromEntries(
+    Object.entries(yield* HostProcess.Environment).filter(
+      ([name]) => !name.startsWith("NODE_") && !name.startsWith("LECTURN_"),
+    ),
+  );
   yield* runCommand(
     ChildProcess.make(
       yield* HostProcess.ExecutablePath,
@@ -63,7 +69,11 @@ const checkWindowsPayload = Effect.fn("checkWindowsPayload")(function* () {
         cacheModule.href,
         cacheResources,
       ],
-      { cwd: root, env: { LECTURN_HOME: path.join(root, "home") }, extendEnv: true },
+      {
+        cwd: root,
+        env: { ...inheritedEnv, LECTURN_HOME: path.join(root, "home") },
+        extendEnv: false,
+      },
     ),
     { label: "server compile cache", verbose: false },
   );

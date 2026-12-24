@@ -550,10 +550,9 @@ from upstream's side.
   bar/toolbar/FAB APIs, text-role tokens and `Dialog.alert` presenter are
   adopted; fork-only screens use `Dialog.alert` too. `GlassSurface` keeps the
   fork's radius 28 continuous curve and glass palette (not `MOBILE_SHAPE.glass`
-  32). `SegmentedControl` follows upstream's file layout (sync to 16918b57):
-  iOS keeps the fork glass pill in `ui/SegmentedControl.ios.tsx`; the shared
-  `ui/SegmentedControl.tsx` (used by Android) is upstream's flattened capsule
-  (#20163); `ui/SegmentedControl.android.tsx` is gone. Upstream's native iOS
+  32). In `components/ui`, `X.tsx` is the iOS file and `X.android.tsx` the
+  Android override (sync to 33db45ef), so the fork glass pill lives in
+  `ui/SegmentedControl.tsx`. Upstream's native iOS
   view is `LecturnSegmentedControlView`, registered in
   `lecturn-native-controls` but unused by JS. Upstream `font-t3-*` utility
   classes map to `font-lecturn-*`.
@@ -911,7 +910,7 @@ from upstream's side.
   the import divider's position depends on the whole feed.
 - **Web.**
   - `ConnectOnboardingDialog` keeps the fork request queue. Upstream's
-    hosted-home skip (#19680) consumes the request without opening the wizard.
+    hosted-home skip (#19680) consumes the request without opening the dialog.
   - The hosted `/` empty state is upstream's `HostedEmptyState` with Lecturn
     copy (`npx lecturn connect`/`pair`, `LecturnConnectSteps`).
     `DESKTOP_DOWNLOAD_URL` is the Nurozen/lecturn latest release.
@@ -2117,6 +2116,69 @@ commits after 240446e2: cloud dictation, Labs cleanup, CLI install offer, iOS so
 - **Fixtures and deps.** New upstream replay fixtures use `<lecturn_instructions>` in
   registry/codex transcripts. `apps/mobile/deps/README.md` names the external enriched-markdown
   fork (`fork/t3-mobile`, `t3-fork.json`, `pack-t3.mjs`, `-t3.N` tarballs): keep verbatim.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 33db45ef).** 70 first-parent
+commits after 357fb754: Welcome page, text generators, MCP app sign-in, native DPoP, platform UI
+files, Legend List 3.7.2.
+
+- **Text generators (D86, D94, D97, #33147).** `server.listTextGeneratorModels` needs
+  `settings:write`, and also `providers:manage` when it carries `config` (shared
+  `clientRpcRequiredScopes`, so client and server agree). A redacted key is reused only while
+  `kind` and `baseUrl` equal the saved ones; upstream sends the saved key to any URL, and its test
+  asserted that. The RPC stays out of `APP_RPC_RULES`, and `filterServerSettingsForSubject`
+  blanks `textGenerators` for app and embed sessions. `TextGeneration.ts` `resolveSelected` serves
+  Contextual, Squire and workflow summaries from a generator; Decisions stay on `resolveInstance`
+  and review guides fall back to a coding agent. D97: settings writes follow the same key rule
+  (`movesSavedTextGeneratorKey` in `settingsSecrets.ts`, shared by `TextGenerators.ts` and
+  `ensureSavedKeysStay` in `serverSettings.ts`), also when an older client echoes a secret
+  reference as the marker. The refusal travels in the fork-only `ServerSettingsError.detail`.
+- **Use in another app (D87, #33196).** Approval codes are one-use, 5 minutes, bound to one
+  level, and refused to app and embed sessions. Copy says "Lecturn" and shows only the
+  environment's own Connect URL. Open the dialog through `mcp/useInAnotherAppState.ts`, never from
+  the dialog file, so Clerk stays out of the command palette.
+- **Connect turn-on.** `resolveLecturnConnectTurnOn` has a fork-only `localBrowser` input
+  (upstream turns Connect on from the desktop app only). SSH computers use the server's
+  `linkableHere: false`: a link made there would name the forwarded port.
+- **Welcome page (D88, #33209).** `WelcomePage.tsx` replaces the setup wizard and carries the
+  fork's phone-local sign-in: keep `PhoneAuthControls`, `PhoneAuthTerminal` and the `phoneLocal`
+  branch when upstream edits `AgentInstallTerminal`. `AppShell.tsx` hides the sidebar on
+  `/welcome`. `onboardingCompletedAt` still decides who sees it. The phone QR is the public
+  TestFlight link.
+- **Native DPoP (D89, #31998).** Types are `LecturnDpopKeys` in `lecturn-native-controls`; the
+  storage key stays `lecturn.cloud.dpop-proof-key` in the same format, so nobody is signed out.
+- **Cursor Origin (D90, #33093).** #33483 is already applied in `OriginCli.ts` (a static undici
+  import breaks the CLI executable); expect a no-op conflict when its range arrives.
+- **Legend List (D91, #28125).** Upstream dropped the whole patch. The fork keeps one web-only part
+  of it (`react.js`, `react.mjs`): at most 8 measuring passes per commit chain, because short
+  messages after a tall one otherwise mount one row per nested commit until React unmounts the list
+  (`MessagesTimeline.browser.test.tsx`, two window heights). iOS lists under a bar use
+  `contentInsetAdjustmentBehavior="never"` with `contentInset.top`. One fork rule stays:
+  `isThreadFeedTailDisclosure` keeps the end pinned when the last disclosure opens.
+- **Android feed inset (#33611).** Already applied: upstream's 33db45ef hides the end of every
+  Android thread behind the composer, because Legend List 3.7.2 subtracts a `contentInset` our
+  keyboard-controller patch never adds to its report. So `ThreadFeed.tsx` passes no `contentInset`
+  on Android, `deriveThreadFeedInitialContentInset` is gone and `scrollsChildToFocus` is false.
+  Expect a no-op conflict when its range arrives. "feed end inset" in `ThreadDetailScreen.test.tsx`
+  is the fork's test; run it after every Legend List or keyboard-controller bump.
+- **Model chip icons (#31207).** `sync:chip-icons` draws Claude from `CLAUDE_EMBLEM` and adds
+  `githubCopilot`. After a merge that touches `assets/context-chip-icons`, rerun it instead of
+  taking upstream's `provider-claudeAgent.png`.
+- **Marketing locales (D92, #33155).** Pages under `pages/[...locale]` are the fork's pages with
+  upstream's locale wiring. A new upstream string needs a Lecturn version in all nine
+  `i18n/*.ts` files, or removal. `vercel.ts` stays the fork's.
+- **Windows payload (D93).** Run `scripts/check-windows-payload.ts` after dependency or server
+  chunk changes and compare it with `WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT`.
+- **Agent Activity widget (#21163).** One widget per device, several Connect accounts: publish
+  only `combineAgentActivityWidgetSources` over `widgetSources` in `remoteRegistration.ts`.
+- **Relay.** `projectThreadAwarenessV2` returns null for Squire threads before it reads
+  `pendingSubagentRequest`.
+- **Sidebar and composer.** `LegacySidebar` and the Apps sidebar pass
+  `previewFocus`/`previewOpen`; repeat upstream shortcut-context changes there. Keep
+  `SidebarDragScope`'s bag, ref and item list stable and run the `renders` project after sidebar
+  merges. `getFallbackThreadIdAfterDelete` skips Squire threads. Model mentions appear only where
+  the view allows `model-picker`. `ProviderInstanceIcon` takes logo colors from
+  `providerDriverIcon`, not upstream's client list.
+- **Mobile mocks** name the platform file (`./AndroidScreenHeader.android`), not the plain path.
 
 ## Recurring mechanical conflicts
 

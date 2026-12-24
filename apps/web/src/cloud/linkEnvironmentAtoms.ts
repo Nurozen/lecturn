@@ -6,7 +6,9 @@ import {
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import {
+  checkCloudReachability,
   linkEnvironmentToCloud,
+  readCloudLinkState,
   type CloudLinkMode,
   type CloudLinkTarget,
   unlinkEnvironmentFromCloud,
@@ -71,4 +73,14 @@ export const linkRemoteDecisionEnvironment = createRuntimeCommand(connectionAtom
     key: (input: Parameters<typeof linkPreparedEnvironmentForDecisions>[0]) => input.environmentId,
   },
   execute: linkPreparedEnvironmentForDecisions,
+});
+
+export const checkReachability = createRuntimeCommand(connectionAtomRuntime, {
+  label: "web:cloud:check-reachability",
+  execute: (input: { readonly target: CloudLinkTarget }) => checkCloudReachability(input),
+});
+
+export const readLinkState = createRuntimeCommand(connectionAtomRuntime, {
+  label: "web:cloud:read-link-state",
+  execute: (input: { readonly target: CloudLinkTarget }) => readCloudLinkState(input),
 });

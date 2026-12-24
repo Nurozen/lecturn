@@ -9,7 +9,7 @@ import {
   type Modifier,
 } from "@dnd-kit/core";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
-import { SortableContext, useSortable } from "@dnd-kit/sortable";
+import { SortableContext, useSortable, type SortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
   parseScopedThreadKey,
@@ -39,6 +39,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import type { useThreadActions } from "../../hooks/useThreadActions";
 import { useConnectedEnvironmentIds } from "../../state/environments";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -228,10 +229,11 @@ export function SidebarDragScope(props: {
     release: () => void;
     bounds: () => Pick<DOMRect, "top" | "bottom" | "left" | "right">;
   } | null>(null);
-  const registerNode = (id: string, node: HTMLElement | null) => {
+  // Stable: a new identity gives every row a new ref, which re-renders and re-attaches them all.
+  const registerNode = useStableCallback((id: string, node: HTMLElement | null) => {
     if (node) sortableNodes.current.set(id, node);
     else sortableNodes.current.delete(id);
-  };
+  });
   const scopeBounds = () => reservation.current?.bounds() ?? null;
   const sensorRef = useRef<SidebarPointerSensor | null>(null);
   const labelTopRef = useRef<number | null>(null);
@@ -551,7 +553,8 @@ export function SidebarDragScope(props: {
   const baselineKey = `${props.enabled}:${props.workingExpanded === true}:${props.snoozedExpanded}:${props.settledExpanded}:${props.settledLimit}:${props.routeThreadKey}`;
   const from = contextDrag ? null : (drag?.section ?? null);
   const dragging = drag !== null;
-  const enabledIds = props.enabled ? items.map(sidebarListItemId) : [];
+  const itemIds = items.map(sidebarListItemId);
+  const enabledIds = props.enabled ? itemIds : [];
   const draggableIds = hold ? [] : [...draggableKeys];
 
   return (
@@ -664,7 +667,7 @@ export function SidebarDragScope(props: {
       }
       onDragEnd={end}
     >
-      <SortableContext items={items.map(sidebarListItemId)} strategy={strategy}>
+      <StableSortableContext itemKey={itemIds.join("\n")} strategy={strategy}>
         <SidebarDragProvider
           enabledKeys={new Set(enabledIds)}
           draggableKeys={new Set(draggableIds)}
@@ -682,9 +685,52 @@ export function SidebarDragScope(props: {
         >
           {props.children(lists)}
         </SidebarDragProvider>
-      </SortableContext>
+      </StableSortableContext>
     </DndContext>
   );
+}
+
+// Opening another thread rebuilds an equal list. dnd-kit compares the array by identity and gives
+// every row a new transition when it changes, so derive it from its content.
+function StableSortableContext(props: {
+  itemKey: string;
+  strategy: SortingStrategy;
+  children: ReactNode;
+}) {
+  return (
+    <SortableContext items={props.itemKey.split("\n")} strategy={props.strategy}>
+      {props.children}
+    </SortableContext>
+  );
+}
+
+// A hook of its own so the compiler can memoize the bag: read inline, the drag scope makes it new on
+// every render, which re-renders every memoized row.
+function useSortableRowBag(
+  key: string,
+  dragDisabled: boolean,
+  dropDisabled: boolean,
+  contextDrag: boolean,
+  registerNode: SidebarDragContext["registerNode"] | undefined,
+): SortableThreadRowBag {
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: key,
+    disabled: { draggable: dragDisabled, droppable: dropDisabled },
+    animateLayoutChanges: animateSidebarLayoutChanges,
+  });
+  const attach = (node: HTMLElement | null) => {
+    setNodeRef(node);
+    registerNode?.(key, node);
+  };
+  return {
+    listeners,
+    setNodeRef: attach,
+    transform: contextDrag ? null : transform,
+    // The lifted row normally follows the pointer without a transition.
+    // When it becomes a context ghost, glide its sidebar copy back home.
+    transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
+    isDragging: isDragging && !contextDrag,
+  };
 }
 
 export function ScopedSortableThreadRow(props: {
@@ -704,34 +750,17 @@ export function ScopedSortableThreadRow(props: {
     props.thread.environmentId,
     AuthOrchestrationOperateScope,
   );
-  const sortable = useSortable({
-    id: key,
-    disabled: {
-      draggable:
-        props.dragDisabled === true ||
-        !canOperateThread ||
-        !scope?.enabledKeys.has(key) ||
-        !scope.draggableKeys.has(key),
-      droppable: !scope?.enabledKeys.has(key),
-    },
-    animateLayoutChanges: animateSidebarLayoutChanges,
-  });
-  const { listeners, setNodeRef, transform, transition, isDragging } = sortable;
-  const registerNode = scope?.registerNode;
-  const attach = (node: HTMLElement | null) => {
-    setNodeRef(node);
-    registerNode?.(key, node);
-  };
-  const contextDrag = scope?.contextDrag === true;
-  const bag = {
-    listeners,
-    setNodeRef: attach,
-    transform: contextDrag ? null : transform,
-    // The lifted row normally follows the pointer without a transition.
-    // When it becomes a context ghost, glide its sidebar copy back home.
-    transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
-    isDragging: isDragging && !contextDrag,
-  };
+  const dropDisabled = !scope?.enabledKeys.has(key);
+  const bag = useSortableRowBag(
+    key,
+    props.dragDisabled === true ||
+      !canOperateThread ||
+      dropDisabled ||
+      !scope?.draggableKeys.has(key),
+    dropDisabled,
+    scope?.contextDrag === true,
+    scope?.registerNode,
+  );
   return props.children(
     scope ? bag : undefined,
     scope?.from ? resolveSidebarDropVerb(scope.from, scope.destination) : null,

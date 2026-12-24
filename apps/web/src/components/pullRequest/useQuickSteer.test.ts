@@ -203,10 +203,14 @@ describe("steering from the PR view", () => {
 
     // A steer saved in plan mode before the removal goes out in the default mode too.
     const key = `lecturn:quick-steer:v1:${JSON.stringify([target.environmentId, target.threadId])}`;
-    values.setItem(key, JSON.stringify({ ...command("Saved steer"), interactionMode: "plan" }));
+    values.setItem(
+      key,
+      JSON.stringify({ ...command("Saved steer", "saved"), interactionMode: "plan" }),
+    );
     await useQuickSteer()(target.environmentId, target.threadId, "Saved steer");
     expect(mocks.start.mock.calls[1]?.[0].input).toMatchObject({
-      message: { text: "Saved steer" },
+      commandId: "saved",
+      message: { messageId: "saved", text: "Saved steer" },
       interactionMode: "default",
     });
     vi.unstubAllGlobals();

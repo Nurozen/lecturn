@@ -1,6 +1,6 @@
 import type { ChatAttachment, EnvironmentId, ThreadId } from "@lecturn/contracts";
 import { imageMimeType } from "@lecturn/shared/image";
-import type { FilePreviewItem } from "../../components/FilePreviewModal.types";
+import type { FilePreviewItem } from "../../components/ui/FilePreviewModal.types";
 import { markdownImageSources } from "../../lib/markdownImageSources";
 import { resolveMarkdownMediaPreview } from "../../lib/markdownMedia";
 

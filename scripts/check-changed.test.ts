@@ -203,7 +203,7 @@ describe("check:changed", () => {
     const smokes = (file: string) => decide([file], packages, false).outputs.release_smoke;
 
     assert.isTrue(smokes("apps/server/src/bin.ts"));
-    assert.isTrue(smokes("packages/shared/src/HostProcess.ts"));
+    assert.isTrue(smokes("packages/shared/src/model.ts"));
     assert.isFalse(smokes("apps/web/src/main.tsx"));
   });
 

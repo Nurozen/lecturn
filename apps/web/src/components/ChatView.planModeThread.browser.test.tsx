@@ -1,5 +1,4 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import type { OrchestrationV2Command } from "@lecturn/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@lecturn/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -11,6 +10,7 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
+  dispatchedCommands,
   installFakeEnvironment,
   proposedPlanItem,
   threadWithHistory,
@@ -51,8 +51,7 @@ const PLANNED: FakeThread = {
 };
 
 it("a thread left in plan mode shows its plan, offers no plan toggle and sends in build mode", async () => {
-  const commands: Array<OrchestrationV2Command> = [];
-  using _environment = installFakeEnvironment([PLANNED], {}, { commandLog: commands });
+  using _environment = installFakeEnvironment([PLANNED], { acceptCommands: true });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -71,7 +70,7 @@ it("a thread left in plan mode shows its plan, offers no plan toggle and sends i
   await userEvent.keyboard("{Enter}");
 
   // Upstream's order: the thread leaves plan mode, then the message starts a run.
-  const sent = () => commands.filter((command) => command.type !== "thread.visit");
+  const sent = () => dispatchedCommands().filter((command) => command.type !== "thread.visit");
   await expect
     .poll(() => sent().map((command) => command.type))
     .toEqual(["thread.interaction-mode.set", "message.dispatch"]);

@@ -1,6 +1,6 @@
 import { imageMimeType } from "@lecturn/shared/image";
 import type { EnvironmentId } from "@lecturn/contracts";
-import type { FilePreviewItem } from "../components/FilePreviewModal.types";
+import type { FilePreviewItem } from "../components/ui/FilePreviewModal.types";
 import { isFileBackedComposerAttachment, type DraftComposerAttachment } from "./composerImages";
 
 export function composerImageGallery(

@@ -213,7 +213,6 @@ vi.mock("../composerDraftStore", () => {
 vi.mock("../lib/chatThreadActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/chatThreadActions")>()),
   hasExplicitComposerModelSelection: () => false,
-  resolveCarriedThreadModes: () => ({ runtimeMode: null, interactionMode: null }),
   resolveNewThreadEnvModeSources: () => ({
     forcedMode: undefined,
     projectSetting: null,

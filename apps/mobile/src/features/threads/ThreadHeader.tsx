@@ -1,5 +1,4 @@
 import { AppBar } from "../../components/ui/AppBar";
-import { ScreenHeaderButton } from "../../components/ui/ScreenHeaderButton";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
@@ -21,9 +20,7 @@ export function ThreadHeader(props: {
   readonly onReturnToThread?: () => void;
   readonly draft?: boolean;
   readonly hasThreadCwd: boolean;
-  readonly fileInspectorSupported: boolean;
   readonly inspectorMode: ThreadInspectorMode | null;
-  readonly onToggleInspector: () => void;
   readonly onOpenFilesInspector: () => void;
   /** Lecturn: the route's controls allowlist; absent keeps every bar control. */
   readonly controls?: ThreadRouteControls;
@@ -40,7 +37,6 @@ export function ThreadHeader(props: {
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = allows("terminal") ? threadTerminalMenu(props.gitControls) : null;
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
-  const inspectorVisible = props.inspectorMode !== null && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = filesShown
     ? [
         {
@@ -76,16 +72,6 @@ export function ThreadHeader(props: {
       }
       actions={actions}
       menus={menus}
-      trailing={
-        props.fileInspectorSupported && filesShown ? (
-          <ScreenHeaderButton
-            accessibilityLabel={inspectorVisible ? "Hide inspector" : "Show inspector"}
-            icon="sidebar.right"
-            selected={inspectorVisible}
-            onPress={props.onToggleInspector}
-          />
-        ) : null
-      }
       hideBottomBorder
       compact={composerKeyboardActive}
     />
