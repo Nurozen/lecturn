@@ -127,8 +127,8 @@ export function classifyReachability(
   if (endpoint === null && connector.readyConnections) {
     return fail(
       "connector_not_ready",
-      "The tunnel is connected, but it has no public Lecturn Connect address.",
-      restart,
+      "The tunnel is connected, but its public address is not available yet.",
+      "Wait a minute. If it stays, restart Lecturn, then run `lecturn connect` again.",
     );
   }
   if (endpoint === null || connector.readyConnections === 0) {
