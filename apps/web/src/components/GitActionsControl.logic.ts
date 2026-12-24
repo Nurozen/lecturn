@@ -398,7 +398,7 @@ export function resolveThreadBranchMetadataPatch(
 
 export function resolveLiveThreadBranchUpdate(input: {
   threadBranch: string | null;
-  gitStatus: VcsStatusResult | null;
+  gitStatus: Pick<VcsStatusResult, "refName"> | null;
 }): { branch: string | null } | null {
   if (!input.gitStatus) {
     return null;

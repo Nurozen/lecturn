@@ -40,7 +40,6 @@ import {
 } from "../state/entities";
 import {
   hasExplicitComposerModelSelection,
-  resolveCarriedThreadModes,
   resolveNewDraftStartFromOrigin,
   resolveNewThreadEnvModeSources,
   resolveNewThreadModelSelectionOverride,
@@ -155,7 +154,6 @@ export function createNewThreadHandler(
       : null;
     const carryModelSelection =
       composerModelSelection ?? carrySources.shell?.modelSelection ?? null;
-    const { interactionMode: carryInteractionMode } = resolveCarriedThreadModes(carrySources);
     const project = projects.find(
       (candidate) =>
         candidate.id === projectRef.projectId &&
@@ -334,7 +332,6 @@ export function createNewThreadHandler(
           setDraftThreadContext(emptyStoredDraftThread.draftId, {
             ...workspaceContext,
             ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
-            ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
           });
         }
         const storedDraft = getComposerDraft(emptyStoredDraftThread.draftId);
@@ -359,7 +356,6 @@ export function createNewThreadHandler(
             threadId: emptyStoredDraftThread.threadId,
             ...workspaceContext,
             ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
-            ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
           },
         );
         const opened = {
@@ -466,7 +462,6 @@ export function createNewThreadHandler(
               newWorktreesStartFromOrigin: projectSettings.settings.newWorktreesStartFromOrigin,
             }),
           runtimeMode: defaultRuntimeMode,
-          ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
         }),
       );
       applyStickyState(draftId);

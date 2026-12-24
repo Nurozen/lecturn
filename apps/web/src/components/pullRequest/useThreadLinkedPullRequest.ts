@@ -27,7 +27,7 @@ export function useThreadLinkedPullRequest(input: {
   /** Lecturn: the project's host, so a replacement keeps enterprise hosts apart. */
   readonly projectHost?: string | undefined;
   readonly threadBranch: string | null;
-  readonly gitStatus: VcsStatusResult | null;
+  readonly gitStatus: Pick<VcsStatusResult, "refName" | "pr"> | null;
 }) {
   const {
     serverThreadRef,

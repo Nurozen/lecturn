@@ -28,7 +28,7 @@ vi.mock("./AppBar", async () => {
     AppBar: harness.platform.OS === "android" ? android.AppBar : () => <p>iOS AppBar</p>,
   };
 });
-vi.mock("./AndroidScreenHeader", () => ({
+vi.mock("./AndroidScreenHeader.android", () => ({
   AndroidHeaderIconButton: (props: { accessibilityLabel: string; onPress?: () => void }) => (
     <button type="button" aria-label={props.accessibilityLabel} onClick={props.onPress} />
   ),

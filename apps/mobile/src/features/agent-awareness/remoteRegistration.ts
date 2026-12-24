@@ -40,6 +40,11 @@ import {
 } from "../../persistence/imperative";
 import type { AgentActivityProps } from "../../widgets/AgentActivity";
 import {
+  combineAgentActivityWidgetSources,
+  type AgentActivityWidgetSource,
+} from "../../widgets/agentActivityWidgetTimeline";
+import { publishAgentActivityWidget } from "../../widgets/publishAgentActivityWidget";
+import {
   dismissEndedAgentLiveActivities,
   getAgentLiveActivities,
   startAgentLiveActivity,
@@ -110,6 +115,28 @@ function activityAccountId(activity: LiveActivity<AgentActivityProps>): string |
 // Match the relay's STALE_AFTER_SECONDS so activities expire even if registration fails.
 const LIVE_ACTIVITY_STALE_AFTER_MS = 10 * 60_000;
 const liveActivityStaleDate = () => new Date(Date.now() + LIVE_ACTIVITY_STALE_AFTER_MS);
+// iOS shows one home-screen widget per device, so it lists every signed-in account.
+// Keyed by account id; the legacy single-account registration uses "".
+const widgetSources = new Map<string, AgentActivityWidgetSource>();
+function publishWidget(): void {
+  if (Platform.OS !== "ios") return;
+  publishAgentActivityWidget(combineAgentActivityWidgetSources([...widgetSources.values()])).catch(
+    (error: unknown) => {
+      logRegistrationError("agent activity widget publish failed", error);
+    },
+  );
+}
+
+function logRegistrationError(context: string, error: unknown): void {
+  if (!__DEV__) {
+    return;
+  }
+  console.warn(`[agent-awareness] ${context}`, {
+    message: error instanceof Error ? error.message : String(error),
+    traceId: findErrorTraceId(error),
+    error,
+  });
+}
 
 function makeAccountRegistration(scopeAccountId: string | null) {
   function accountActivities(): ReadonlyArray<LiveActivity<AgentActivityProps>> {
@@ -150,9 +177,18 @@ function makeAccountRegistration(scopeAccountId: string | null) {
   // still replays. Cleared on sign-out/identity change with the device registration.
   const ACTIVITY_TOKEN_REREGISTER_INTERVAL_MS = 60_000;
   const registeredActivityPushTokens = new Map<string, number>();
+  // Refreshes can overlap (sign-in, foreground, retry); only the newest read may
+  // repaint, so a slow older response never overwrites newer rows.
+  let widgetSnapshotReads = 0;
   let androidDeviceReplayedAt: number | null = null;
   let pushTokenSubscription: { remove: () => void } | null = null;
   let appStateSubscription: { remove: () => void } | null = null;
+
+  function setWidgetSource(source: AgentActivityWidgetSource | null): void {
+    if (source) widgetSources.set(scopeAccountId ?? "", source);
+    else widgetSources.delete(scopeAccountId ?? "");
+    publishWidget();
+  }
 
   // Whether the relay has actually accepted this device's registration. The
   // delivery status and Live Activity toggle reflect this. The notification
@@ -259,6 +295,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
       ) {
         clearAndroidAgentNotifications();
       }
+      if (provider) setWidgetSource({ kind: "loading" });
       androidDeviceReplayedAt = null;
       activityRetryCount = 0;
       deviceRegistrationGeneration++;
@@ -287,6 +324,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
       // Without a signed-in user the relay can no longer update or end these
       // activities, so they would sit orphaned on the lock screen.
       endLocalLiveActivities("live activity cleanup after cloud sign-out failed");
+      setWidgetSource(null);
       setRegistrationStatus("unknown");
       // Sign-out is the only thing that invalidates a stored registration, so the
       // next sign-in re-registers.
@@ -358,8 +396,13 @@ function makeAccountRegistration(scopeAccountId: string | null) {
 
   const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushTokenRegistration")(
     function* (observedPushToken: string | undefined, expectedGeneration: number) {
+      const unavailable = {
+        notificationsEnabled: false,
+        pushToken: null,
+        notificationPermissionGranted: false,
+      };
       if (!canRegisterPushNotifications() || !supportsAgentAwarenessPush()) {
-        return { notificationsEnabled: false, pushToken: null };
+        return unavailable;
       }
       const permissions = yield* Effect.tryPromise({
         try: () => Notifications.getPermissionsAsync(),
@@ -369,13 +412,33 @@ function makeAccountRegistration(scopeAccountId: string | null) {
             cause,
           }),
       });
-      if (!permissions.granted) {
-        return { notificationsEnabled: false, pushToken: null };
+      // Android FCM data delivery is independent of notification presentation permission.
+      if (!permissions.granted && Platform.OS !== "android") {
+        return unavailable;
       }
+      const alertsEnabled =
+        permissions.granted &&
+        (Platform.OS === "android" && Number(Platform.Version) >= 26
+          ? yield* Effect.tryPromise({
+              try: () => Notifications.getNotificationChannelAsync("agent-alerts"),
+              catch: (cause) =>
+                new AgentAwarenessOperationError({
+                  operation: "read-notification-permissions",
+                  cause,
+                }),
+            }).pipe(
+              Effect.map((channel) => channel?.importance !== Notifications.AndroidImportance.NONE),
+              Effect.orElseSucceed(() => false),
+            )
+          : true);
       // A rotated token only proves the OS issued one; permission can still have
       // been revoked, so it is checked first.
       if (observedPushToken) {
-        return { notificationsEnabled: true, pushToken: observedPushToken };
+        return {
+          notificationsEnabled: alertsEnabled,
+          pushToken: observedPushToken,
+          notificationPermissionGranted: permissions.granted,
+        };
       }
       const observedAtStart = latestObservedPushToken;
       const tokenResult = yield* Effect.tryPromise({
@@ -416,6 +479,8 @@ function makeAccountRegistration(scopeAccountId: string | null) {
             : (resolvedToken ?? latestObservedPushToken)
           : resolvedToken;
       if (!pushToken) {
+        // A revoked permission must still reach the relay, with or without a token.
+        if (!permissions.granted) return unavailable;
         // Permission has not been revoked. An unavailable token must not overwrite
         // a working relay registration with notifications disabled.
         return yield* new AgentAwarenessOperationError({
@@ -427,7 +492,11 @@ function makeAccountRegistration(scopeAccountId: string | null) {
         });
       }
       if (expectedGeneration === deviceRegistrationGeneration) latestObservedPushToken = pushToken;
-      return { notificationsEnabled: true, pushToken };
+      return {
+        notificationsEnabled: alertsEnabled,
+        pushToken,
+        notificationPermissionGranted: permissions.granted,
+      };
     },
   );
 
@@ -748,17 +817,6 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     );
   });
 
-  function logRegistrationError(context: string, error: unknown): void {
-    if (!__DEV__) {
-      return;
-    }
-    console.warn(`[agent-awareness] ${context}`, {
-      message: error instanceof Error ? error.message : String(error),
-      traceId: findErrorTraceId(error),
-      error,
-    });
-  }
-
   function runRegistrationInBackground<E>(
     operation: Effect.Effect<unknown, E, ManagedRelay.ManagedRelayClient>,
     context: string,
@@ -899,7 +957,11 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           Constants.deviceName?.trim() ||
           (Platform.OS === "android" ? "Android device" : "iOS device"),
         ...(Platform.OS === "android"
-          ? { platform: "android" as const, androidApiLevel: Number(Platform.Version) }
+          ? {
+              platform: "android" as const,
+              androidApiLevel: Number(Platform.Version),
+              notificationPermissionGranted: pushTokenRegistration.notificationPermissionGranted,
+            }
           : { platform: "ios" as const, iosMajorVersion: iosMajorVersion() }),
         appVersion: Constants.expoConfig?.version,
         ...(bundleId ? { bundleId } : {}),
@@ -1045,6 +1107,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     pendingDeviceRegistration = null;
     registrationStatus = "unknown";
     notificationRegistrationEnabled = false;
+    widgetSnapshotReads = 0;
     androidDeviceReplayedAt = null;
     registeredActivityPushTokens.clear();
   }
@@ -1190,6 +1253,36 @@ function makeAccountRegistration(scopeAccountId: string | null) {
       return;
     }
 
+    // The home-screen widget has no push path of its own, so every foreground refresh
+    // repaints it from one snapshot read. Yields undefined once the account changed or a
+    // newer read started, so a stale result is never shown or primed.
+    const generation = deviceRegistrationGeneration;
+    const isCurrentAccount = () =>
+      relayTokenProvider !== null && deviceRegistrationGeneration === generation;
+    let read = 0;
+    const isNewestRead = () => isCurrentAccount() && read === widgetSnapshotReads;
+    const refreshWidget = Effect.gen(function* () {
+      // An obsolete refresh must not supersede the current account's read.
+      if (!isCurrentAccount()) {
+        return undefined;
+      }
+      read = ++widgetSnapshotReads;
+      const snapshot = yield* readAgentActivitySnapshot();
+      if (!isNewestRead()) {
+        return undefined;
+      }
+      setWidgetSource(
+        snapshot
+          ? {
+              kind: "snapshot",
+              aggregate: snapshot.aggregate,
+              ...(relayTokenProviderIdentity ? { accountId: relayTokenProviderIdentity } : {}),
+            }
+          : { kind: "unavailable" },
+      );
+      return { snapshot };
+    });
+
     dismissEndedLocalLiveActivities();
     let activities = yield* Effect.try({
       try: () => accountActivities(),
@@ -1209,6 +1302,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
 
     // The relay tracks exactly one card per device; if concurrent arming ever
     // produced extras, end them so only one keeps receiving updates.
+    const hadActivities = activities.length > 0;
     if (activities.length > 1) {
       for (const extra of activities.slice(1)) {
         extra.end("immediate").catch((error: unknown) => {
@@ -1222,7 +1316,12 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     // immediately; the relay never remote-starts one (push-to-start wakes are unreliable).
     // The relay is asked what the card would show first, so an idle open never creates an
     // empty card and an armed card starts with the real aggregate.
-    if (activities.length === 0) {
+    if (!hadActivities) {
+      const widgetRead = yield* refreshWidget;
+      if (!widgetRead) {
+        return;
+      }
+      const { snapshot } = widgetRead;
       const preferences = yield* Effect.tryPromise({
         try: () => loadPreferences(),
         catch: (cause) =>
@@ -1231,14 +1330,16 @@ function makeAccountRegistration(scopeAccountId: string | null) {
             cause,
           }),
       }).pipe(Effect.orElseSucceed(() => null));
+      // A sign-out, account switch, or newer read during the preference read
+      // makes this snapshot stale; priming now could bring old rows back.
+      if (!isNewestRead()) {
+        return;
+      }
       // The toggle defaults to on: an unset preference (fresh install) must
       // prime, so only an explicit false blocks it.
       if (preferences?.liveActivitiesEnabled !== false) {
-        const generation = deviceRegistrationGeneration;
-        const snapshot = yield* readAgentActivitySnapshot();
-        if (generation !== deviceRegistrationGeneration || !relayTokenProvider) return;
-        // The snapshot request yields; an arm-on-send may have created the
-        // card in the meantime. Re-check so two cards are never started.
+        // The snapshot and preference reads yield; an arm-on-send may have
+        // created the card in the meantime. Re-check so two cards are never started.
         const armedMeanwhile = yield* Effect.try({
           try: () => accountActivities(),
           catch: () => [] as ReadonlyArray<LiveActivity<AgentActivityProps>>,
@@ -1291,9 +1392,16 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     if (registrationResults.some(Boolean)) {
       scheduleActiveLiveActivityRegistrationRetry();
     }
+
+    // An existing card keeps its push token registered without waiting on the
+    // relay; the widget still repaints afterwards.
+    if (hadActivities) {
+      yield* refreshWidget;
+    }
   });
 
   return {
+    refreshActiveLiveActivityRemoteRegistration,
     stopAndDrain,
     getAgentAwarenessRegistrationStatus,
     getAgentNotificationRegistrationEnabled,
@@ -1314,6 +1422,10 @@ const registrations = () => (accounts.size > 0 ? [...accounts.values()] : [legac
 export const setAgentAwarenessRelayTokenProvider = legacy.setAgentAwarenessRelayTokenProvider;
 export const releaseAgentAwarenessRelayTokenProvider =
   legacy.releaseAgentAwarenessRelayTokenProvider;
+export const refreshActiveLiveActivityRemoteRegistration = () =>
+  Effect.forEach(registrations(), (state) =>
+    state.refreshActiveLiveActivityRemoteRegistration(),
+  ).pipe(Effect.asVoid);
 export const unregisterAgentAwarenessDeviceForCurrentUser =
   legacy.unregisterAgentAwarenessDeviceForCurrentUser;
 export function subscribeAgentAwarenessRegistrationStatus(listener: () => void): () => void {
@@ -1378,6 +1490,10 @@ export function syncAgentAwarenessAccounts(
       void clearAgentAwarenessRegistrationRecord(id).catch(() => {});
     }
   }
+  let widgetChanged = allowed.size === 0;
+  for (const id of widgetSources.keys())
+    if (!allowed.has(id)) widgetChanged = widgetSources.delete(id) || widgetChanged;
+  if (widgetChanged) publishWidget();
   // Populate the complete set before any first registration claims the shared token.
   for (const id of allowed.keys())
     if (!accounts.has(id)) accounts.set(id, makeAccountRegistration(id));
@@ -1412,6 +1528,7 @@ export const unregisterAgentAwarenessAccount = Effect.fn(
   // Invalidate in-flight work before sending the unregister request.
   const drain = state?.stopAndDrain();
   accounts.delete(accountId);
+  if (widgetSources.delete(accountId)) publishWidget();
   if (accountId === androidPrimaryAccountId) {
     androidPrimaryAccountId = null;
     clearAndroidAgentNotifications();
@@ -1468,6 +1585,7 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
   accounts.clear();
   activityOwners.clear();
   accountAppearances.clear();
+  widgetSources.clear();
   registrationStatusListeners.clear();
   multiAccountPush = false;
   androidPrimaryAccountId = null;

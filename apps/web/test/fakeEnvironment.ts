@@ -20,13 +20,13 @@ import {
   WsRpcGroup,
   type VcsStatusStreamEvent,
   type OrchestrationProjectShell,
+  type OrchestrationV2Command,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2Run,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
-  type OrchestrationV2Command,
   type OrchestrationV2TurnItem,
   type ProviderInteractionMode,
   type TerminalMetadataStreamEvent,
@@ -88,7 +88,10 @@ const serverConfig: ServerConfig = {
         status: "ready",
         auth: { status: "authenticated" },
         checkedAt: "2026-03-17T19:12:28.000Z",
-        models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+        models: [
+          { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null },
+          { slug: "gpt-5.5", name: "GPT-5.5", isCustom: false, capabilities: null },
+        ],
       },
     ],
     availableEditors: [],
@@ -343,10 +346,10 @@ const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStrea
 let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
 let currentServerConfig: ServerConfig = serverConfig;
+let dispatched: OrchestrationV2Command[] = [];
+let acceptCommands = false;
 let sequence = 1;
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
-// Off by default: commands then stay pending like every other unanswered call.
-let commandLog: Array<OrchestrationV2Command> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
@@ -362,6 +365,13 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
   );
 
 const handlers: Record<string, (input: never) => unknown> = {
+  // Recorded, and accepted only when the scenario asks, since a pending command holds every
+  // later command on its thread. Accepted commands' events never arrive.
+  [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+    Effect.suspend(() => {
+      dispatched.push(command);
+      return acceptCommands ? Effect.succeed({ sequence: sequence + 1 }) : Effect.never;
+    }),
   [WS_METHODS.subscribeTerminalMetadata]: () =>
     subscribe<TerminalMetadataStreamEvent>([{ type: "snapshot", terminals: [] }], (queue) => {
       terminalMetadataSubscriber = queue;
@@ -410,12 +420,6 @@ const handlers: Record<string, (input: never) => unknown> = {
     }),
   [WS_METHODS.subscribeServerConfig]: () =>
     subscribe([{ version: 1 as const, type: "snapshot" as const, config: currentServerConfig }]),
-  [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) => {
-    if (commandLog === null) return Effect.never;
-    commandLog.push(command);
-    sequence += 1;
-    return Effect.succeed({ sequence });
-  },
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -468,14 +472,17 @@ const encodedDescriptor = Schema.encodeSync(ExecutionEnvironmentDescriptor)(
 /** Serves the environment's HTTP API and these threads until disposed. */
 export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
-  serverSettings: Partial<ServerConfig["settings"]> = {},
-  options: { readonly commandLog?: Array<OrchestrationV2Command> } = {},
+  options?: {
+    readonly acceptCommands?: boolean;
+    readonly serverSettings?: Partial<ServerConfig["settings"]>;
+  },
 ): Disposable {
   threads = fixtures;
-  commandLog = options.commandLog ?? null;
+  dispatched = [];
+  acceptCommands = options?.acceptCommands === true;
   currentServerConfig = {
     ...serverConfig,
-    settings: { ...serverConfig.settings, ...serverSettings },
+    settings: { ...serverConfig.settings, ...options?.serverSettings },
   };
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
@@ -498,10 +505,16 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
-      commandLog = null;
+      dispatched = [];
+      acceptCommands = false;
       currentServerConfig = serverConfig;
     },
   };
+}
+
+/** Commands the app dispatched to the environment, oldest first. */
+export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
+  return dispatched;
 }
 
 type ThreadEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>["event"];

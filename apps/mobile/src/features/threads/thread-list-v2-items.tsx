@@ -26,7 +26,7 @@ import { canSnooze } from "@lecturn/client-runtime/state/thread-settled";
 import { threadChipCopyTarget } from "@lecturn/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useCallback, useMemo, useState, type ComponentProps, type ReactNode } from "react";
-import { Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, Text as RNText, useWindowDimensions, View } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
@@ -97,6 +97,7 @@ const WOKE_STATUS_LABEL: ThreadStatusLabel = {
 /** The status a row shows in place of its age, shared by the thread list and the Apps tab. */
 export function ThreadStatusBadge(props: {
   readonly label: ThreadStatusLabel;
+  /** A running timer; with the icon it carries the status on its own, so it replaces the label. */
   readonly detail?: ReactNode;
 }) {
   return (
@@ -108,25 +109,29 @@ export function ThreadStatusBadge(props: {
         type="monochrome"
         weight="semibold"
       />
-      <Text
-        className={cn(
-          "text-xs font-lecturn-bold",
-          props.detail ? "tabular-nums" : null,
-          props.label.className,
-        )}
-      >
-        {props.label.label}
-        {props.detail}
+      <Text className={cn("text-xs font-lecturn-bold", props.label.className)}>
+        {props.detail ?? props.label.label}
       </Text>
     </View>
   );
 }
 
-function ThreadListV2Duration(props: { readonly startedAt: string | null }) {
-  const startedAtMs = Date.parse(props.startedAt ?? "");
+// The app font has no tabular figures, so a ticking timer in it reflows the row every second.
+const TABULAR_DURATION_STYLE = {
+  fontFamily: Platform.OS === "ios" ? "System" : "sans-serif",
+  fontWeight: "700",
+  fontVariant: ["tabular-nums"],
+} as const;
+
+function ThreadListV2Duration(props: { readonly startedAt: string }) {
+  const startedAtMs = Date.parse(props.startedAt);
   const nowMs = useVisibleSecondClock(Number.isFinite(startedAtMs));
   if (!Number.isFinite(startedAtMs)) return null;
-  return ` ${formatWorkingDurationLabel(nowMs - startedAtMs)}`;
+  return (
+    <RNText style={TABULAR_DURATION_STYLE}>
+      {formatWorkingDurationLabel(nowMs - startedAtMs)}
+    </RNText>
+  );
 }
 
 const CARD_MENU_ACTIONS: MenuAction[] = [
@@ -820,12 +825,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               subactions: [
                 {
                   id: "auto-settle:enabled",
-                  title: "Enabled",
+                  title: "Follow settings",
                   state: thread.autoSettleDisabledAt == null ? "on" : "off",
                 },
                 {
                   id: "auto-settle:disabled",
-                  title: "Disabled",
+                  title: "Never",
                   state: thread.autoSettleDisabledAt == null ? "off" : "on",
                 },
               ],
@@ -1155,9 +1160,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             <ThreadStatusBadge
               label={visibleStatusLabel}
               detail={
-                status === "waiting" ? (
-                  <ThreadListV2Duration startedAt={thread.latestRun?.completedAt ?? null} />
-                ) : null
+                status === "waiting" && thread.latestRun?.completedAt ? (
+                  <ThreadListV2Duration startedAt={thread.latestRun.completedAt} />
+                ) : undefined
               }
             />
           ) : (

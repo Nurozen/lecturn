@@ -21,6 +21,8 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import type { ProviderInstance } from "@lecturn/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
+import * as TextGenerators from "./TextGenerators.ts";
+import * as TextGenerationOperations from "@lecturn/provider-core/server/textGenerationOperations";
 
 export type {
   BranchNameGenerationInput,
@@ -98,7 +100,35 @@ export const makeTextGenerationFromRegistry = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
   sourceControl: SourceControlProviderRegistry.SourceControlProviderRegistry["Service"],
   serverSettings?: ServerSettings.ServerSettingsService["Service"],
+  textGenerators?: Pick<TextGenerators.TextGenerators["Service"], "runner">,
 ): RoutedTextGeneration => {
+  const generatorFor = Effect.fn("TextGeneration.generatorFor")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const runner = yield* textGenerators?.runner(instanceId) ?? Effect.undefined;
+    if (runner === undefined) return undefined;
+    // A model API sees only the prompt, so it also qualifies for the isolated summaries.
+    return {
+      ...TextGenerationOperations.fromRunner("TextGenerator", runner),
+      generateContextualSummary: TextGenerationOperations.contextualSummaryFromRunner(
+        "TextGenerator",
+        runner,
+      ),
+      generateSquireTurnSummary: TextGenerationOperations.squireTurnSummaryFromRunner(
+        "TextGenerator",
+        runner,
+      ),
+    } satisfies ProviderTextGeneration;
+  });
+  /** The generator or agent an operation without a provider fallback runs on. */
+  const resolveSelected = Effect.fn("TextGeneration.resolveSelected")(function* (
+    operation: TextGenerationOp,
+    instanceId: ProviderInstanceId,
+  ) {
+    return (
+      (yield* generatorFor(instanceId)) ?? (yield* resolveInstance(registry, operation, instanceId))
+    );
+  });
   const generate = Effect.fn("TextGeneration.generate")(function* <A>(
     operation: TextGenerationOp,
     selection: ModelSelection,
@@ -107,6 +137,14 @@ export const makeTextGenerationFromRegistry = (
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
   ) {
+    // A review guide reaches a text generator only through a fallback; it needs an agent instead.
+    const textGeneratorId = selection.instanceId;
+    const textGenerator = yield* generatorFor(textGeneratorId);
+    const textGeneratorCannotRun =
+      textGenerator !== undefined && operation === "generateReviewGuide";
+    if (textGenerator !== undefined && !textGeneratorCannotRun) {
+      return yield* invoke(textGenerator, selection);
+    }
     if (serverSettings !== undefined) {
       const snapshots = yield* registry.listInstances.pipe(
         Effect.flatMap((instances) =>
@@ -117,9 +155,10 @@ export const makeTextGenerationFromRegistry = (
       const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
       // Only a failed probe counts: a pending one is also not installed yet.
       const unusable =
-        selected?.enabled === true &&
-        selected.status === "error" &&
-        (!selected.installed || selected.auth.status === "unauthenticated");
+        textGeneratorCannotRun ||
+        (selected?.enabled === true &&
+          selected.status === "error" &&
+          (!selected.installed || selected.auth.status === "unauthenticated"));
       if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
         const settings = yield* serverSettings.getSettings.pipe(
           Effect.mapError(
@@ -152,6 +191,13 @@ export const makeTextGenerationFromRegistry = (
             { includeConfiguredInstances: true },
           ) ?? selection;
       }
+    }
+    if (textGeneratorCannotRun && selection.instanceId === textGeneratorId) {
+      return yield* new TextGenerationError({
+        operation,
+        detail:
+          "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex or Claude as the review guide model in Settings → Source control.",
+      });
     }
     return yield* resolveInstance(registry, operation, selection.instanceId).pipe(
       Effect.flatMap((service) => invoke(service, selection)),
@@ -205,11 +251,7 @@ export const makeTextGenerationFromRegistry = (
     }),
     generateContextualSummary: Effect.fn("TextGeneration.generateContextualSummary")(
       function (input) {
-        return resolveInstance(
-          registry,
-          "generateContextualSummary",
-          input.modelSelection.instanceId,
-        ).pipe(
+        return resolveSelected("generateContextualSummary", input.modelSelection.instanceId).pipe(
           Effect.flatMap(
             (generation) =>
               generation.generateContextualSummary?.(input) ??
@@ -227,11 +269,7 @@ export const makeTextGenerationFromRegistry = (
     // the deterministic summary.
     generateSquireTurnSummary: Effect.fn("TextGeneration.generateSquireTurnSummary")(
       function (input) {
-        return resolveInstance(
-          registry,
-          "generateSquireTurnSummary",
-          input.modelSelection.instanceId,
-        ).pipe(
+        return resolveSelected("generateSquireTurnSummary", input.modelSelection.instanceId).pipe(
           Effect.flatMap(
             (generation) =>
               generation.generateSquireTurnSummary?.(input) ??
@@ -246,11 +284,9 @@ export const makeTextGenerationFromRegistry = (
       },
     ),
     generateWorkflowSummary: Effect.fn("TextGeneration.generateWorkflowSummary")(function (input) {
-      return resolveInstance(
-        registry,
-        "generateWorkflowSummary",
-        input.modelSelection.instanceId,
-      ).pipe(Effect.flatMap((textGeneration) => textGeneration.generateWorkflowSummary(input)));
+      return resolveSelected("generateWorkflowSummary", input.modelSelection.instanceId).pipe(
+        Effect.flatMap((textGeneration) => textGeneration.generateWorkflowSummary(input)),
+      );
     }),
     generateReviewGuide: Effect.fn("TextGeneration.generateReviewGuide")(function (input) {
       return generate("generateReviewGuide", input.modelSelection, (service, modelSelection) =>
@@ -297,7 +333,10 @@ export const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const sourceControl = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  return makeTextGenerationFromRegistry(registry, sourceControl, serverSettings);
+  const textGenerators = yield* TextGenerators.TextGenerators;
+  return makeTextGenerationFromRegistry(registry, sourceControl, serverSettings, textGenerators);
 });
 
-export const layer = Layer.effect(TextGeneration, make);
+export const layer = Layer.effect(TextGeneration, make).pipe(
+  Layer.provideMerge(TextGenerators.layer),
+);

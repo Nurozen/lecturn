@@ -203,6 +203,7 @@ describe("RPC scope middleware", () => {
         WS_METHODS.serverUpdateSettings,
         WS_METHODS.serverRetryResourceTelemetry,
         WS_METHODS.projectsMutate,
+        WS_METHODS.serverListTextGeneratorModels,
       ]);
       for (const [tag, rpc] of WsRpcGroup.requests) {
         expect(rpc.middlewares.has(RpcScopeAuthorization), tag).toBe(true);
@@ -421,6 +422,70 @@ describe("settings mutation authorization", () => {
     }).pipe(Effect.scoped),
   );
 });
+
+it.effect("needs the providers grant to send unsaved text generator settings anywhere", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.serverListTextGeneratorModels
+        > => tag !== WS_METHODS.serverListTextGeneratorModels,
+      ),
+    );
+    let handled = 0;
+    const clientWith = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            group.toLayerHandler(WS_METHODS.serverListTextGeneratorModels, () =>
+              Effect.sync(() => {
+                handled++;
+                return { models: [] };
+              }),
+            ),
+            RpcAuthorization.layer(scopes),
+          ),
+        ),
+      );
+    const saved = { id: ProviderInstanceId.make("router") };
+    const unsaved = {
+      ...saved,
+      config: {
+        kind: "openaiCompatible" as const,
+        baseUrl: "https://elsewhere.test/v1",
+        apiKey: "key",
+        enabled: true,
+      },
+    };
+    const settings = yield* clientWith([AuthSettingsWriteScope]);
+    yield* settings[WS_METHODS.serverListTextGeneratorModels](saved);
+    expect(handled).toBe(1);
+    expect(
+      yield* settings[WS_METHODS.serverListTextGeneratorModels](unsaved).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+
+    // Neither the providers grant alone nor an agent operator reaches it.
+    for (const scopes of [
+      [AuthProvidersManageScope],
+      [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+    ]) {
+      const other = yield* clientWith(scopes);
+      for (const payload of [saved, unsaved]) {
+        expect(
+          yield* other[WS_METHODS.serverListTextGeneratorModels](payload).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
+      }
+    }
+    expect(handled).toBe(1);
+
+    const both = yield* clientWith([AuthSettingsWriteScope, AuthProvidersManageScope]);
+    yield* both[WS_METHODS.serverListTextGeneratorModels](unsaved);
+    expect(handled).toBe(2);
+  }).pipe(Effect.scoped),
+);
 
 it.effect("requires task permission before attaching a prepared worktree to a thread", () =>
   Effect.gen(function* () {

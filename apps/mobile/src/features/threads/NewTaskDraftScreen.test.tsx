@@ -233,6 +233,7 @@ vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useDraftBackNavigation: () => vi.fn(),
 }));
 vi.mock("../connection/connectionTone", () => ({ connectionTone: () => null }));
+vi.mock("../connection/ConnectionStatusDot", () => ({ ConnectionStatusDot: native.noop }));
 vi.mock("./DraftEnvironmentControl", () => ({ DraftEnvironmentControl: native.noop }));
 vi.mock("./DraftThreadHeader", () => ({ DraftThreadHeader: native.noop }));
 vi.mock("./ProjectCloneBanner", () => ({ ProjectCloneBanner: native.noop }));

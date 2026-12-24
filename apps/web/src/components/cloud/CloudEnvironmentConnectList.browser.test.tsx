@@ -94,7 +94,6 @@ vi.mock(import("~/state/environments"), async (original) => {
 });
 
 import { CloudEnvironmentConnectRows } from "./CloudEnvironmentConnectList";
-import { resolveOnboardingSetup } from "~/onboarding/targetEnvironment.logic";
 
 const newMachineId = EnvironmentId.make("new-computer");
 const linkedMachines: DiscoveredEnvironments = new Map([
@@ -180,7 +179,6 @@ describe("cloud onboarding discovery", () => {
     async (scenario) => {
       using _environment = setup();
       const localId = EnvironmentId.make("local-computer");
-      const local = { environmentId: localId, connection: { phase: "connected" } };
       const saved = {
         environmentId: newMachineId,
         label: "Saved work laptop",
@@ -207,45 +205,33 @@ describe("cloud onboarding discovery", () => {
           new Set([localId, newMachineId]),
         );
         return (
-          <>
-            <CloudEnvironmentConnectRows
-              primaryEnvironmentId={localId}
-              savedEnvironments={[saved]}
-              showSavedEnvironments
-              selection={{
-                autoSelectedComputers,
-                selectedIds,
-                onChange: (id, checked) =>
-                  setSelectedIds((current) => {
-                    const next = new Set(current);
-                    if (checked) next.add(id);
-                    else next.delete(id);
-                    return next;
-                  }),
-              }}
-            />
-            <button disabled={!resolveOnboardingSetup([local, saved], selectedIds).ready}>
-              Continue
-            </button>
-          </>
+          <CloudEnvironmentConnectRows
+            primaryEnvironmentId={localId}
+            savedEnvironments={[saved]}
+            showSavedEnvironments
+            selection={{
+              autoSelectedComputers,
+              selectedIds,
+              onChange: (id, checked) =>
+                setSelectedIds((current) => {
+                  const next = new Set(current);
+                  if (checked) next.add(id);
+                  else next.delete(id);
+                  return next;
+                }),
+            }}
+          />
         );
       }
       await using _screen = await renderRows(<Setup />);
-      const continueButton = () =>
-        [...container.querySelectorAll("button")].find(
-          (element) => element.textContent === "Continue",
-        )!;
       const section = () => container.querySelector("section");
       expect(checked()).toBe(true);
       expect(checkbox().hasAttribute("data-disabled")).toBe(false);
-      // Continue skips the saved computer that is not connected rather than locking.
-      expect(continueButton().disabled).toBe(false);
       expect(section()?.getAttribute("aria-label")).toBe("Work");
       expect(container.querySelector(`[data-account-mark="${newMachineId}"]`)).not.toBeNull();
       expect(text()).toContain("Saved work laptop");
       await toggle();
       expect(checked()).toBe(false);
-      expect(continueButton().disabled).toBe(false);
 
       // Another account lists the same computer; its saved catalog owner still wins.
       discovery.accountStates.set("first-account", {
@@ -256,7 +242,6 @@ describe("cloud onboarding discovery", () => {
       expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(1);
       expect(checked()).toBe(false);
       expect(section()?.getAttribute("aria-label")).toBe("Work");
-      expect(continueButton().disabled).toBe(false);
       expect(discovery.register).not.toHaveBeenCalled();
       expect(discovery.accountOwners.get(newMachineId)).toBe("expired-account");
     },

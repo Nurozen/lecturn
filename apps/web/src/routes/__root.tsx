@@ -150,11 +150,7 @@ function RootRouteBranch() {
     return hostedPromptLinkLanding;
   }
 
-  if (
-    pathname !== "/welcome" &&
-    authGateState.status !== "authenticated" &&
-    authGateState.status !== "hosted-static"
-  ) {
+  if (authGateState.status !== "authenticated" && authGateState.status !== "hosted-static") {
     return <Outlet />;
   }
 

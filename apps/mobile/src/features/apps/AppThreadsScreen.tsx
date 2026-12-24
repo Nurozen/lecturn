@@ -225,7 +225,6 @@ export function AppsTree(props: {
         contentInset={
           props.contentTopInset === undefined ? undefined : { top: props.contentTopInset }
         }
-        contentInsetStartAdjustment={props.contentTopInset ?? 0}
         contentContainerStyle={{ paddingTop: 8, paddingBottom: props.contentBottomInset }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"

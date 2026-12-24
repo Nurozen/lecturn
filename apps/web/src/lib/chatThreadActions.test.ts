@@ -88,24 +88,23 @@ describe("resolveCarriedThreadModes", () => {
   it("prefers the composer override, then the thread, then the draft, per mode", () => {
     expect(
       resolveCarriedThreadModes({
-        composer: { runtimeMode: "approval-required", interactionMode: null },
-        shell: { runtimeMode: "full-access", interactionMode: "plan" },
+        composer: { runtimeMode: "approval-required" },
+        shell: { runtimeMode: "full-access" },
         draft: null,
       }),
-    ).toEqual({ runtimeMode: "approval-required", interactionMode: "plan" });
+    ).toEqual({ runtimeMode: "approval-required" });
     expect(
       resolveCarriedThreadModes({
         composer: null,
         shell: null,
-        draft: { runtimeMode: "approval-required", interactionMode: "plan" },
+        draft: { runtimeMode: "approval-required" },
       }),
-    ).toEqual({ runtimeMode: "approval-required", interactionMode: "plan" });
+    ).toEqual({ runtimeMode: "approval-required" });
   });
 
   it("carries nothing when no thread is being viewed, leaving the default to the caller", () => {
     expect(resolveCarriedThreadModes({ composer: null, shell: null, draft: null })).toEqual({
       runtimeMode: null,
-      interactionMode: null,
     });
   });
 });

@@ -5,7 +5,6 @@ import type {
   ModelSelection,
   OrchestrationProjectShell,
   ProjectId,
-  ProviderInteractionMode,
   RuntimeMode,
   ScopedProjectRef,
   ThreadEnvMode,
@@ -88,24 +87,20 @@ export function resolveNewThreadModelSelectionOverride(input: {
 
 interface ThreadModeSource {
   readonly runtimeMode?: RuntimeMode | null | undefined;
-  readonly interactionMode?: ProviderInteractionMode | null | undefined;
 }
 
 /**
- * Each mode resolves independently: the composer's override (what the controls show), then
- * the persisted thread, then the draft. Null means nothing to carry; the caller falls back
- * to its own default.
+ * The composer's override (what the controls show), then the persisted thread, then the
+ * draft. Null means nothing to carry; the caller falls back to its own default.
  */
 export function resolveCarriedThreadModes(sources: {
   readonly composer: ThreadModeSource | null | undefined;
   readonly shell: ThreadModeSource | null | undefined;
   readonly draft: ThreadModeSource | null | undefined;
-}): { runtimeMode: RuntimeMode | null; interactionMode: ProviderInteractionMode | null } {
+}): { runtimeMode: RuntimeMode | null } {
   const { composer, shell, draft } = sources;
   return {
     runtimeMode: composer?.runtimeMode ?? shell?.runtimeMode ?? draft?.runtimeMode ?? null,
-    interactionMode:
-      composer?.interactionMode ?? shell?.interactionMode ?? draft?.interactionMode ?? null,
   };
 }
 
