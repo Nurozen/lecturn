@@ -171,6 +171,7 @@
       "buildFromSource": [
         "@expo/ui",
         "expo-ui",
+        "expo-modules-core",
         "expo-notifications",
         "react-native-screens",
         "react-native-reanimated",

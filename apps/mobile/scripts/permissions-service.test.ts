@@ -6,6 +6,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
+import mobilePackage from "../package.json" with { type: "json" };
+
+// iOS links Expo's prebuilt binary unless the package is listed, and then the patch never ships.
+it("builds the patched permission service from source", () => {
+  expect(mobilePackage.expo.autolinking.buildFromSource).toContain("expo-modules-core");
+});
+
 // oxlint-disable-next-line lecturn/no-global-process-runtime -- This test compiles against the host Foundation framework.
 it.skipIf(NodeOS.platform() !== "darwin")(
   "registers and reads native permissions concurrently without corrupting the registry",
