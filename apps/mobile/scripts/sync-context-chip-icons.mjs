@@ -63,6 +63,9 @@ async function lucideSvg(name) {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 }
 
+// Rendered in memory first, so a failure leaves the committed icons in place.
+const renderedIcons = new Map();
+
 async function renderIcon(token, svg) {
   const sized = svg
     .replace(/^<svg[^>]*?>/, (tag) =>
@@ -71,14 +74,12 @@ async function renderIcon(token, svg) {
         .replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" '),
     )
     .replaceAll("currentColor", "#ffffff");
-  await sharp(Buffer.from(sized), { density: 72 * (64 / 24) })
+  const png = await sharp(Buffer.from(sized), { density: 72 * (64 / 24) })
     .resize(64, 64)
     .png()
-    .toFile(NodePath.join(outputDirectory, `${token}.png`));
+    .toBuffer();
+  renderedIcons.set(token, png);
 }
-
-NodeFS.rmSync(outputDirectory, { recursive: true, force: true });
-NodeFS.mkdirSync(outputDirectory, { recursive: true });
 
 for (const name of lucideIcons) {
   await renderIcon(name, await lucideSvg(name));
@@ -99,6 +100,10 @@ function bundledPath(viewBox) {
   if (!path) throw new Error(`Could not read the ${viewBox} logo from ProviderIcon.tsx`);
   return path;
 }
+const { CLAUDE_EMBLEM } = await import(
+  NodeURL.pathToFileURL(NodePath.join(repositoryRoot, "packages/shared/src/providerEmblems.ts"))
+    .href
+);
 const packageClients = await Promise.all(
   ["cursor", "fx", "grok", "kiro", "muse", "opencode", "pi"].map(async (name) => {
     const module = await import(
@@ -131,8 +136,16 @@ const providerLogos = [
   {
     driverKind: "claudeAgent",
     tintsIcon: false,
-    accent: "#D97757",
-    svg: providerSvg("0 0 256 257", [{ d: bundledPath("0 0 256 257"), fill: "#D97757" }]),
+    accent: CLAUDE_EMBLEM.color,
+    svg: providerSvg(
+      CLAUDE_EMBLEM.viewBox,
+      CLAUDE_EMBLEM.paths.map((d) => ({ d, fill: CLAUDE_EMBLEM.color })),
+    ),
+  },
+  {
+    driverKind: "githubCopilot",
+    tintsIcon: true,
+    svg: providerSvg("0 0 256 208", [{ d: bundledPath("0 0 256 208"), fill: "#ffffff" }]),
   },
   ...packageClients.map(({ driverKind, icon }) => {
     const tintsIcon = icon.fill.light !== icon.fill.dark;
@@ -180,4 +193,9 @@ const providerSource = `\nexport const PROVIDER_CHIP_ICONS: Readonly<\n  Record<
     .join(
       "\n",
     )}\n  antigravity: {\n    source: require("../../assets/antigravity.png"),\n    tintsIcon: false,\n    accent: "#5b87bf",\n  },\n};\n`;
+NodeFS.rmSync(outputDirectory, { recursive: true, force: true });
+NodeFS.mkdirSync(outputDirectory, { recursive: true });
+for (const [token, png] of renderedIcons) {
+  NodeFS.writeFileSync(NodePath.join(outputDirectory, `${token}.png`), png);
+}
 NodeFS.writeFileSync(generatedModulePath, generatedSource + providerSource);

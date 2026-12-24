@@ -1,6 +1,6 @@
 /**
  * Requests borrow the `origin` CLI's session token and go straight to `api.cursor.com/v1/origin`
- * over one long-lived HTTP/2 connection: spawning the CLI per request costs about 0.8s, a warm
+ * over a kept-alive HTTP/1.1 connection: spawning the CLI per request costs about 0.8s, a warm
  * request about 0.2s.
  */
 import * as Clock from "effect/Clock";

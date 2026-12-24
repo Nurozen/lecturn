@@ -44,6 +44,10 @@ export const PROVIDER_CHIP_ICONS: Readonly<
     source: require("../../assets/context-chip-icons/provider-fx.png"),
     tintsIcon: true,
   },
+  githubCopilot: {
+    source: require("../../assets/context-chip-icons/provider-githubCopilot.png"),
+    tintsIcon: true,
+  },
   grok: {
     source: require("../../assets/context-chip-icons/provider-grok.png"),
     tintsIcon: true,

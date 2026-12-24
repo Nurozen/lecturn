@@ -20,7 +20,11 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { SECRET_REDACTED } from "../settingsSecrets.ts";
+import {
+  movesSavedTextGeneratorKey,
+  SAVED_KEY_FOR_ANOTHER_API,
+  SECRET_REDACTED,
+} from "../settingsSecrets.ts";
 import {
   TEXT_GENERATOR_DRIVERS,
   type TextGeneratorConnection,
@@ -130,22 +134,15 @@ export const make = Effect.gen(function* () {
         });
       }
       const saved = yield* readConfig(input.id);
-      const keepsSavedKey = input.config?.apiKey === SECRET_REDACTED;
       // Lecturn: a saved key only ever goes to the API it was saved for, never to a URL the
       // caller supplies.
-      if (
-        keepsSavedKey &&
-        saved !== undefined &&
-        (saved.kind !== input.config.kind || saved.baseUrl !== input.config.baseUrl)
-      ) {
-        return yield* new TextGeneratorRequestError({
-          detail: "Enter the API key again to use it with a different API or URL.",
-        });
+      if (movesSavedTextGeneratorKey(saved, input.config)) {
+        return yield* new TextGeneratorRequestError({ detail: SAVED_KEY_FOR_ANOTHER_API });
       }
       const config =
         input.config === undefined
           ? saved
-          : keepsSavedKey
+          : input.config.apiKey === SECRET_REDACTED
             ? { ...input.config, apiKey: saved?.apiKey ?? "" }
             : input.config;
       if (config === undefined) {

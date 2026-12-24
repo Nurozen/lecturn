@@ -13,7 +13,9 @@ import {
   resolveProviderInstanceEnabled,
   SecretProviderId,
   ServerSettings,
+  ServerSettingsError,
   ServerSettingsPatch,
+  type TextGeneratorConfig,
   UsageLimitSourceId,
 } from "@lecturn/contracts";
 import { createModelSelection } from "@lecturn/shared/model";
@@ -42,6 +44,9 @@ import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.t
 
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodeServerSettingsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings));
+const ServerSettingsErrorJson = Schema.toCodecJson(ServerSettingsError);
+const encodeServerSettingsErrorJson = Schema.encodeEffect(ServerSettingsErrorJson);
+const decodeServerSettingsErrorJson = Schema.decodeUnknownEffect(ServerSettingsErrorJson);
 const decodeServerSettingsPatch = Schema.decodeUnknownEffect(ServerSettingsPatch);
 
 const layerServerSettings = (policy?: ManagedPolicyDocument) =>
@@ -1945,6 +1950,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(removed.easDeviceHosts[0]?.accessToken, "");
       assert.deepEqual(Object.keys(removed.secretProviders), ["work"]);
     }).pipe(Effect.provide(layerServerSettingsWithSecrets({ cloudDictation: true }))),
+  );
+
+  it.effect("keeps a saved text generator key only for the API and URL it was saved for", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const router = ProviderInstanceId.make("router");
+      const saved = {
+        kind: "openaiCompatible",
+        baseUrl: "https://api.test/v1",
+        apiKey: "saved-key",
+        enabled: true,
+      } as const;
+      const save = (change: Partial<TextGeneratorConfig>) =>
+        service
+          .updateSettings({ textGenerators: { [router]: { ...saved, ...change } } })
+          .pipe(Effect.map((settings) => settings.textGenerators[router]));
+      const reference = {
+        provider: SecretProviderId.make("personal"),
+        reference: "op://Private/Router/key",
+      };
+
+      // An older client sees a saved reference as the same marker as a stored key.
+      for (const apiKey of ["saved-key", reference]) {
+        yield* save({ apiKey });
+        for (const moved of [
+          { baseUrl: "https://new.test/v1" },
+          { kind: "anthropic" as const },
+          { baseUrl: "https://new.test/v1", label: "Renamed" },
+        ]) {
+          const refused = yield* save({ apiKey: SECRET_REDACTED, ...moved }).pipe(Effect.flip);
+          // Settings shows the message of the error it decodes from the wire.
+          const received = yield* encodeServerSettingsErrorJson(refused).pipe(
+            Effect.flatMap(decodeServerSettingsErrorJson),
+          );
+          assert.equal(
+            received.message,
+            "Enter the API key again to use it with a different API or URL.",
+          );
+        }
+        assert.deepEqual((yield* service.getSettings).textGenerators[router], { ...saved, apiKey });
+
+        const renamed = yield* save({ apiKey: SECRET_REDACTED, label: "Renamed", enabled: false });
+        assert.deepEqual(renamed, { ...saved, apiKey, label: "Renamed", enabled: false });
+      }
+
+      const moved = yield* save({ apiKey: "new-key", baseUrl: "https://new.test/v1" });
+      assert.deepEqual(moved, { ...saved, apiKey: "new-key", baseUrl: "https://new.test/v1" });
+      const keyless = yield* save({ apiKey: "" });
+      assert.deepEqual(keyless, { ...saved, apiKey: "" });
+    }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect(

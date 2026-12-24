@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AsyncResult } from "effect/reactivity";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
+import * as Layout from "../../lib/layout";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import {
   allowsThreadRouteControl,
@@ -327,6 +328,95 @@ describe("turn diff stat", () => {
     const review = "Review 1 file changed, 3 additions, 1 deletions";
     expect(feedLabels(true)).toContain(review);
     expect(feedLabels(false)).not.toContain(review);
+  });
+});
+
+describe("feed end inset", () => {
+  const overlayHeight = 174;
+  // Runs the feed through the real Legend List keyboard wrapper; only the native views are stubs.
+  it.each(["android", "ios"] as const)("reports the whole overlay to the list on %s", (os) => {
+    const reportedBottoms: Array<number | undefined> = [];
+    let onContentInsetChange: ((inset: { readonly bottom: number }) => void) | undefined;
+    const list = {
+      reportContentInset: (inset: { readonly bottom?: number }) =>
+        reportedBottoms.push(inset.bottom),
+    };
+    const shared = <T,>(value: T) => ({ value, get: () => value, set: () => {} });
+    const reactNative = stubbed({
+      Platform: { OS: os, select: (options: Record<string, unknown>) => options[os] },
+      StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+    });
+    const legendKeyboard = loadCompiledMobileModule({
+      file: "node_modules/@legendapp/list/keyboard.js",
+      platform: os,
+      modules: modulesWith({
+        "react-native": reactNative,
+        "react-native-reanimated": stubbed({
+          useSharedValue: shared,
+          useAnimatedRef: () => () => {},
+          useAnimatedReaction: () => {},
+          useScrollViewOffset: () => shared(0),
+        }),
+        "react-native-keyboard-controller": stubbed({
+          KeyboardController: { state: () => ({ height: 0 }) },
+          useKeyboardHandler: () => {},
+          KeyboardChatScrollView: (props: {
+            readonly onContentInsetChange: NonNullable<typeof onContentInsetChange>;
+          }) => {
+            onContentInsetChange = props.onContentInsetChange;
+            return null;
+          },
+        }),
+        "@legendapp/list/react-native": {
+          internal: {
+            typedForwardRef: React.forwardRef,
+            useCombinedRef:
+              (...refs: ReadonlyArray<React.Ref<unknown> | undefined>) =>
+              (value: unknown) => {
+                for (const ref of refs) {
+                  if (typeof ref === "function") ref(value);
+                  else if (ref) ref.current = value;
+                }
+              },
+          },
+        },
+        "@legendapp/list/reanimated": {
+          AnimatedLegendList: (props: {
+            readonly ref: (value: unknown) => void;
+            readonly renderScrollComponent: (props: object) => React.ReactNode;
+          }) => {
+            props.ref(list);
+            return props.renderScrollComponent({});
+          },
+        },
+      }),
+    }).exports;
+    const Feed = loadCompiledMobileModule({
+      file: "src/features/threads/ThreadFeed.tsx",
+      platform: os,
+      modules: modulesWith({
+        "@legendapp/list/keyboard": legendKeyboard,
+        "react-native": reactNative,
+        "../../lib/layout": Layout,
+      }),
+      expose: ["ThreadFeedView"],
+    }).exports.ThreadFeedView as never;
+    renderWith(Feed, {
+      environmentId: "environment-1",
+      threadId: "thread-1",
+      feed: [],
+      queuedMessages: [],
+      contentPresentation: { kind: "ready" },
+      workRowSizing: { textSizeKey: "default" },
+      listRef: { current: null },
+      freeze: shared(false),
+      contentInsetEndAdjustment: shared(overlayHeight),
+      contentBottomInset: overlayHeight,
+      usesAutomaticContentInsets: true,
+    });
+    // Our keyboard-controller patch reports the padding alone, without the list's own inset.
+    onContentInsetChange!({ bottom: overlayHeight });
+    expect(reportedBottoms).toEqual([overlayHeight, overlayHeight]);
   });
 });
 

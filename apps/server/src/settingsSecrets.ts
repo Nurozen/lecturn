@@ -29,6 +29,21 @@ import {
 
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
 
+export const SAVED_KEY_FOR_ANOTHER_API =
+  "Enter the API key again to use it with a different API or URL.";
+
+/**
+ * Whether `next` keeps the saved key, which clients only see redacted, but sends it to another
+ * API or URL than the one it was saved for.
+ */
+export const movesSavedTextGeneratorKey = (
+  saved: TextGeneratorConfig | undefined,
+  next: TextGeneratorConfig | undefined,
+): boolean =>
+  next?.apiKey === SECRET_REDACTED &&
+  saved !== undefined &&
+  (saved.kind !== next.kind || saved.baseUrl !== next.baseUrl);
+
 const CLOUD_SPEECH_SECRET_PREFIX = "voice-cloud-";
 /** The stored-secret slot of a cloud dictation key (`cloudSpeechCredentials`). */
 export const isCloudSpeechSecretName = (secretName: string) =>

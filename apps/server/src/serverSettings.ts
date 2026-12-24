@@ -21,6 +21,7 @@ import {
   isSecretReference,
   type SecretReference,
   SettingsSecretValue,
+  textGeneratorForSelection,
   withIdleCompaction,
 } from "@lecturn/contracts";
 import * as Cache from "effect/Cache";
@@ -68,6 +69,8 @@ import {
   mapSettingsSecrets,
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
+  movesSavedTextGeneratorKey,
+  SAVED_KEY_FOR_ANOTHER_API,
   SECRET_REDACTED,
   type SettingsSecret,
 } from "./settingsSecrets.ts";
@@ -232,6 +235,30 @@ function ensureCloudSpeechWritesAllowed(
           settingsPath,
           operation: "write-secret",
           cause: new Error("Cloud dictation is not enabled in this Lecturn build."),
+        }),
+      )
+    : Effect.void;
+}
+
+/** Lecturn: a saved text generator key only ever goes to the API and URL it was saved for. */
+function ensureSavedKeysStay(
+  current: ServerSettings,
+  next: ServerSettings,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  const moved = Object.keys(next.textGenerators).some((key) => {
+    const id = ProviderInstanceId.make(key);
+    return movesSavedTextGeneratorKey(
+      textGeneratorForSelection(current, id),
+      textGeneratorForSelection(next, id),
+    );
+  });
+  return moved
+    ? Effect.fail(
+        new ServerSettingsError({
+          settingsPath,
+          operation: "write-secret",
+          detail: SAVED_KEY_FOR_ANOTHER_API,
         }),
       )
     : Effect.void;
@@ -1245,7 +1272,9 @@ const make = Effect.gen(function* () {
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
-        const updated = withEchoedSecretReferences(current, yield* update(current));
+        const requested = yield* update(current);
+        yield* ensureSavedKeysStay(current, requested, settingsPath);
+        const updated = withEchoedSecretReferences(current, requested);
         // Vet before secrets: a variable the policy hides from clients is not one they removed.
         const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
         if (vetted._tag === "Locked") {
