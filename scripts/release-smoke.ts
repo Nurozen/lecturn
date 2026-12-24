@@ -439,6 +439,12 @@ try {
     "Windows release smoke unexpectedly removed the x64 builder debug fixture.",
   );
 
+  NodeChildProcess.execFileSync(
+    process.execPath,
+    [NodePath.resolve(repoRoot, "scripts/check-windows-payload.ts")],
+    { cwd: repoRoot, stdio: "inherit" },
+  );
+
   Effect.runSync(Console.log("Release smoke checks passed."));
 } finally {
   NodeFS.rmSync(tempRoot, { recursive: true, force: true });
