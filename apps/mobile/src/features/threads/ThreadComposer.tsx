@@ -97,7 +97,7 @@ import { RUNTIME_MODE_CHOICES } from "./thread-settings-options";
 import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
 import { fileRoutePathSegments } from "../files/filePath";
 import { ComposerActionButton, ComposerToolbarRow } from "../../components/ComposerToolbar";
-import { ProviderIcon } from "../../components/ProviderIcon";
+import { ProviderIcon, providerInstanceNameLabel } from "../../components/ProviderIcon";
 import {
   composerStripAttachments,
   type DraftComposerFileAttachment,
@@ -628,7 +628,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
   const isVoiceInputPresented = voicePresentation.statusKind === "active";
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
-  const { layout, setComposerEditing } = useAdaptiveWorkspaceLayout();
+  const { layout } = useAdaptiveWorkspaceLayout();
   const floatingSidebarComposer = useAndroidFloatingTabs() && layout.usesSplitView;
   const sidebarWorkspaceTabs = useSidebarWorkspaceTabs();
   const deviceType = useDeviceType();
@@ -665,8 +665,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     sendBlockedReason === null &&
     !modelUnavailable;
 
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- clears the workspace layout's composer-editing flag when the composer unmounts
-  useEffect(() => () => setComposerEditing(false), [setComposerEditing]);
   // A pending sheet presentation or focus restore has no composer left to act on.
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- disposes the pending settings sheet presentation and focus restore on unmount
   useEffect(() => () => disposeSettingsSheetPresentation(), []);
@@ -704,14 +702,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     setIsFocused(true);
     settingsSheetPresentation.onEditorFocusChange(true);
     onEditorFocusChange?.(true);
-    setComposerEditing(true);
   };
 
   const handleBlur = () => {
     setIsFocused(false);
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
-    setComposerEditing(false);
   };
   const handleSend = async (followUp?: ActiveTurnComposerAction) => {
     if (
@@ -772,6 +768,18 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         option.selection.instanceId === currentModelSelection.instanceId &&
         option.selection.model === currentModelSelection.model,
     ) ?? null;
+  const modelBadge = currentModelOption?.providerBadge;
+  // Local ACP agents share one icon, so the tray leads with the instance's name instead.
+  const modelProviderName = modelBadge
+    ? providerInstanceNameLabel({
+        provider: currentModelOption?.providerDriver,
+        iconUrl: currentModelOption?.providerIconUrl,
+        displayName: modelBadge.displayName,
+        showBadge: modelBadge.showBadge,
+      })
+    : null;
+  const modelShortLabel =
+    currentModelOption?.shortName ?? currentModelOption?.label ?? currentModelSelection.model;
   // The model tray under the composer labels the selection the settings sheet edits.
   const providerOptionDescriptors = resolveProviderOptionDescriptors({
     capabilities: currentModelOption?.capabilities,
@@ -1263,6 +1271,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               accessibilityLabel={[
                 "Model and reasoning settings",
                 currentModelOption?.label ?? currentModelSelection.model,
+                ...(modelProviderName ? [modelProviderName] : []),
                 ...providerOptionValueLabels(providerOptionDescriptors),
                 RUNTIME_MODE_CHOICES.find((choice) => choice.mode === currentRuntimeMode)?.label ??
                   currentRuntimeMode,
@@ -1282,15 +1291,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               <Text
                 className="shrink text-xs font-lecturn-medium text-foreground"
                 numberOfLines={1}
+                ellipsizeMode={modelProviderName ? "middle" : undefined}
                 style={{ maxWidth: "38%" }}
               >
-                {currentModelOption?.shortName ??
-                  currentModelOption?.label ??
-                  currentModelSelection.model}
+                {modelProviderName ?? modelShortLabel}
               </Text>
               <View className="h-3.5 w-px bg-border" />
               <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
                 {[
+                  ...(modelProviderName ? [modelShortLabel] : []),
                   ...providerOptionValueLabels(providerOptionDescriptors),
                   RUNTIME_MODE_CHOICES.find((choice) => choice.mode === currentRuntimeMode)
                     ?.label ?? currentRuntimeMode,

@@ -1,6 +1,6 @@
 import { UserButton, useAuth, useClerk, useUser } from "@clerk/react";
 import type { ExtensionFeatureId, ExtensionFundingApprovalInfo } from "@lecturn/contracts";
-import { CheckIcon, LaptopIcon, SparklesIcon } from "lucide-react";
+import { CheckIcon, LaptopIcon, PuzzleIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { decisionFundingApprovalClient } from "../cloud/decisionFundingApproval";
 import { extensionFundingApprovalClient } from "../cloud/extensionsFundingApproval";
@@ -117,7 +117,7 @@ export function ExtensionsFundingApprovalPage({
   return (
     <AuthSurfaceShell compact>
       <div className="mb-5 flex items-center gap-2 text-xs font-medium text-primary">
-        <SparklesIcon className="size-3.5" aria-hidden /> Lecturn Extensions
+        <PuzzleIcon className="size-3.5" aria-hidden /> Lecturn Extensions
         <span className="ml-auto rounded-full border border-border px-2 py-0.5 text-muted-foreground">
           {featureName}
         </span>

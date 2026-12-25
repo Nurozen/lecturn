@@ -6,6 +6,7 @@ import {
   withoutApprovalCardRows,
   type CardApproval,
 } from "@lecturn/client-runtime/state/app-tool-approval-placement";
+import { linkRequestTargetName } from "@lecturn/client-runtime/link-request";
 import { turnItemIsWorkspacePreparation } from "@lecturn/client-runtime/state/turn-item-presentation";
 import type { ThreadCheckpointSummary } from "@lecturn/client-runtime/state/thread-checkpoints";
 import { formatSubagentDisplayTitle } from "@lecturn/client-runtime/state/subagent-display";
@@ -648,7 +649,7 @@ function itemSummary(
     case "secret_request":
       return item.label;
     case "link_request":
-      return `Link ${item.label ?? item.url ?? "an environment"}`;
+      return `Link ${linkRequestTargetName(item)}`;
     case "dynamic_tool": {
       const classified = classifyToolActivity({
         itemType: "dynamic_tool_call",

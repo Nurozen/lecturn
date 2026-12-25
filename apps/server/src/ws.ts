@@ -2801,6 +2801,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     [WS_METHODS.serverRefreshProviders]:
       /* Request instrumentation already owns the span; keep this helper in that context. */
       Effect.fnUntraced(function* (input) {
+        if (input.modelCatalogOnly === true) {
+          yield* providerRegistry.refreshModelCatalog;
+          return { providers: [] };
+        }
         if (input.refreshModels) {
           yield* providerRegistry.invalidateModelCaches({
             instanceId: input.instanceId,
@@ -2821,6 +2825,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
           ? providerRegistry.refreshWorkspaceSnapshot({
               instanceId: input.instanceId,
               cwd: input.cwd,
+              scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
               fresh: input.fresh === true,
             })
           : input.reloadSecrets === true
@@ -2952,7 +2957,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
             detail: "This provider does not bank reset credits.",
           });
         }
-        const outcome = yield* instance.consumeResetCredit().pipe(
+        const outcome = yield* instance.consumeResetCredit(input.creditId).pipe(
           Effect.mapError(
             (error) =>
               new ProviderSetupError({

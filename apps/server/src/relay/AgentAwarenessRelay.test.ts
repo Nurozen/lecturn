@@ -373,6 +373,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
       delete: unused,
       refresh: unused,
       getByWorkspaceRoot: unused,
+      workspaceScanDirectory: unused,
       snapshot: Effect.succeed({ projects: [project], updatedAt: NOW }),
       listPage: unused,
       getShell: unused,

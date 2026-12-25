@@ -202,7 +202,10 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
   E,
   R,
 >(input: {
-  readonly prepared: PreparedConnection;
+  readonly prepared: Pick<
+    PreparedConnection,
+    "environmentId" | "httpBaseUrl" | "httpAuthorization" | "target" | "accountId"
+  >;
   readonly signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>;
   readonly remoteAuthorization?: Option.Option<
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]

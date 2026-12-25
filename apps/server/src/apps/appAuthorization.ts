@@ -217,7 +217,8 @@ const assetTargets = ({ resource }: AssetCreateUrlInput): ReadonlyArray<AccessTa
     case "project-favicon":
       return [{ projectRoot: resource.cwd }];
     case "native-app-icon":
-      return [];
+      // A path names any bundle on the host, outside the embed's project; an id or name does not.
+      return resource.app._tag === "app-path" ? null : [];
     case "github-media":
       return null;
   }

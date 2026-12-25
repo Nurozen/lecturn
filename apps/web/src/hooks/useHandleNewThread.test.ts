@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import type { RuntimeMode } from "@lecturn/contracts";
+import type { EnvironmentId, ProjectId, RuntimeMode } from "@lecturn/contracts";
 
 const testState = vi.hoisted(() => {
   let completeProjectFileRead: (value: null) => void = () => undefined;
@@ -147,7 +147,8 @@ vi.mock("@effect/atom-react", () => ({
 }));
 vi.mock("@lecturn/client-runtime/environment", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@lecturn/client-runtime/environment")>()),
-  scopedProjectKey: () => "remote-project",
+  scopedProjectKey: (ref: { environmentId: string; projectId: string }) =>
+    `${ref.environmentId}:${ref.projectId}`,
   scopeProjectRef: (environmentId: string, projectId: string) => ({ environmentId, projectId }),
   scopeThreadRef: (environmentId: string, threadId: string) => ({ environmentId, threadId }),
 }));
@@ -249,6 +250,7 @@ vi.mock("../state/entities", () => {
     useThread: () => null,
   };
 });
+vi.mock("../state/projects", () => ({ defaultProjectFallbackReadyAtom: () => true }));
 vi.mock("../state/olderSettledShelf", () => ({ readUnloadedThreadCount: () => 0 }));
 vi.mock("../state/presentation", () => ({
   environmentSummaries: { connectedEnvironmentIdsAtom: "connected-environment-ids" },
@@ -427,14 +429,14 @@ describe("new-thread targets around app projects", () => {
   const normalProject = project("normal-project");
 
   it("never defaults to an app project, even when it sorts first", () => {
-    expect(resolveDefaultNewThreadProjectRef([appProject, normalProject], [])).toEqual({
+    expect(resolveDefaultNewThreadProjectRef([appProject, normalProject], [], null)).toEqual({
       environmentId: "environment-primary",
       projectId: "normal-project",
     });
   });
 
   it("has no default when only app projects exist", () => {
-    expect(resolveDefaultNewThreadProjectRef([appProject], [])).toBeNull();
+    expect(resolveDefaultNewThreadProjectRef([appProject], [], null)).toBeNull();
   });
 
   it("keeps a new thread from an app thread in that app's project", async () => {
@@ -442,12 +444,50 @@ describe("new-thread targets around app projects", () => {
     await startNewThreadFromContext({
       activeDraftThread: null,
       activeThread: { environmentId: "environment-primary", projectId: "app-project" },
-      defaultProjectRef: resolveDefaultNewThreadProjectRef([appProject, normalProject], []),
+      defaultProjectRef: resolveDefaultNewThreadProjectRef([appProject, normalProject], [], null),
       handleNewThread,
     } as unknown as Parameters<typeof startNewThreadFromContext>[0]);
     expect(handleNewThread).toHaveBeenCalledWith({
       environmentId: "environment-primary",
       projectId: "app-project",
     });
+  });
+});
+
+describe("default project selection", () => {
+  it("prefers the last used project in its environment and falls back when unavailable", () => {
+    const projects = [
+      { id: "project", environmentId: "first", workspaceRoot: "/first" },
+      { id: "project", environmentId: "last-used", workspaceRoot: "/last-used" },
+    ].map((project) => ({
+      ...project,
+      id: project.id as ProjectId,
+      environmentId: project.environmentId as EnvironmentId,
+      title: project.environmentId,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-09T00:00:00.000Z",
+      updatedAt: "2026-11-09T00:00:00.000Z",
+    }));
+    expect(resolveDefaultNewThreadProjectRef(projects, [], "last-used:project")).toEqual({
+      environmentId: "last-used",
+      projectId: "project",
+    });
+    expect(
+      resolveDefaultNewThreadProjectRef(projects.slice(0, 1), [], "last-used:project", false),
+    ).toBeNull();
+    expect(
+      resolveDefaultNewThreadProjectRef(projects.slice(0, 1), [], "last-used:project"),
+    ).toEqual({
+      environmentId: "first",
+      projectId: "project",
+    });
+    expect(
+      resolveDefaultNewThreadProjectRef(
+        [projects[0]!, { ...projects[1]!, archivedAt: "2026-11-09T00:00:00.000Z" }],
+        [],
+        "last-used:project",
+      ),
+    ).toEqual({ environmentId: "first", projectId: "project" });
   });
 });

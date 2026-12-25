@@ -9,6 +9,8 @@ import type {
   ProjectId,
   ThreadDecision,
 } from "@lecturn/contracts";
+import { scopeThreadRef } from "@lecturn/client-runtime/environment";
+import { readThreadShell } from "../state/entities";
 import { useEnvironmentQuery } from "../state/query";
 import { threadDecisionEnvironment } from "../state/threadDecisions";
 import {
@@ -55,18 +57,21 @@ export function DecisionSourceDialog({
       // Raw Markdown coordinates never identify a rendered DOM range. Keep the
       // verified excerpt in this dialog and target only the source message.
       void navigate(
-        assistantCitationNavigation({
-          version: 1,
-          coordinateSpace: "raw-message",
-          environmentId,
-          threadId: evidence.threadId,
-          messageId: evidence.messageId,
-          text: evidence.quote,
-          start: evidence.start,
-          end: evidence.end,
-          prefix: "",
-          suffix: "",
-        }),
+        assistantCitationNavigation(
+          {
+            version: 1,
+            coordinateSpace: "raw-message",
+            environmentId,
+            threadId: evidence.threadId,
+            messageId: evidence.messageId,
+            text: evidence.quote,
+            start: evidence.start,
+            end: evidence.end,
+            prefix: "",
+            suffix: "",
+          },
+          readThreadShell(scopeThreadRef(environmentId, evidence.threadId)),
+        ),
       );
     } else
       void navigate({

@@ -194,11 +194,11 @@ describe("EmbedComposerFooter", () => {
     ).toBe("contents");
   });
 
-  it("draws Contextual as text only, without its sparkles icon", async () => {
+  it("draws Contextual as text only, without its icon", async () => {
     await using _setup = await setup();
     const contextual = (
       <button type="button">
-        <svg data-testid="sparkles" className="size-3.5" />
+        <svg data-testid="contextual-icon" className="size-3.5" />
         <span data-composer-control-label>Contextual · Off</span>
       </button>
     );
@@ -209,7 +209,7 @@ describe("EmbedComposerFooter", () => {
       </EmbedComposerFooter>,
       true,
     );
-    const icon = container.querySelector('[data-testid="sparkles"]')!;
+    const icon = container.querySelector('[data-testid="contextual-icon"]')!;
     expect(getComputedStyle(icon).display).toBe("none");
 
     // The resting row keeps the icon only while it is all the control shows.
@@ -225,7 +225,7 @@ describe("EmbedComposerFooter", () => {
       true,
     );
     const [labelled, iconOnly] = Array.from(
-      container.querySelectorAll('[data-testid="sparkles"]'),
+      container.querySelectorAll('[data-testid="contextual-icon"]'),
     ) as [Element, Element];
     expect(getComputedStyle(labelled).display).toBe("none");
     expect(getComputedStyle(iconOnly).display).not.toBe("none");

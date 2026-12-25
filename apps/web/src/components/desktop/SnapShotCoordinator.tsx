@@ -13,10 +13,17 @@ import {
   type PersistedComposerImageAttachment,
   useComposerDraftStore,
 } from "../../composerDraftStore";
-import { useHandleNewThread } from "../../hooks/useHandleNewThread";
+import {
+  LAST_USED_PROJECT_STORAGE_KEY,
+  lastUsedProjectKeySchema,
+  useHandleNewThread,
+} from "../../hooks/useHandleNewThread";
+import { scopedProjectKey, scopeProjectRef } from "@lecturn/client-runtime/environment";
+import { isAppProject } from "@lecturn/client-runtime/state/app-projects";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { getClientSettings, useClientSettings } from "../../hooks/useSettings";
-import { readThreadShell } from "../../state/entities";
+import { readThreadShell, useProject } from "../../state/entities";
 import { resolveThreadActionProjectRef } from "../../lib/chatThreadActions";
 import {
   beginSnapShotAnimation,
@@ -226,10 +233,34 @@ export function SnapShotCoordinator() {
     activeDraftThread,
     activeThread,
     defaultProjectRef,
+    defaultProjectFallbackReady,
     handleNewThread,
     routeDraftId,
     routeThreadRef,
   } = useHandleNewThread();
+  const [lastUsedProjectKey, setLastUsedProjectKey] = useLocalStorage(
+    LAST_USED_PROJECT_STORAGE_KEY,
+    null,
+    lastUsedProjectKeySchema,
+  );
+  // Lecturn: a hidden Squire thread is not a project the user picked.
+  const currentProject = activeThread?.squire ? null : (activeThread ?? activeDraftThread);
+  const currentProjectRef = currentProject
+    ? scopeProjectRef(currentProject.environmentId, currentProject.projectId)
+    : null;
+  const currentProjectKey = currentProjectRef ? scopedProjectKey(currentProjectRef) : null;
+  const loadedProject = useProject(currentProjectRef);
+  // Lecturn: an app project or archived space is never a default target, so it must not replace
+  // the last real one. A thread can load before its project; until then its kind is unknown.
+  const rememberable =
+    loadedProject !== null && !isAppProject(loadedProject) && loadedProject.archivedAt == null;
+  const rememberProject = useEffectEvent((projectKey: string) => {
+    if (projectKey !== lastUsedProjectKey) setLastUsedProjectKey(projectKey);
+  });
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- Persist route changes without overwriting project choices from other tabs.
+  useEffect(() => {
+    if (currentProjectKey && rememberable) rememberProject(currentProjectKey);
+  }, [currentProjectKey, rememberable]);
   const captureSound = useClientSettings((settings) =>
     settings.snapShotPlaySound ? settings.snapShotSound : null,
   );
@@ -341,6 +372,7 @@ export function SnapShotCoordinator() {
             ? resolveExistingSnapShotTarget(capturedTarget, routeThreadRef)
             : null;
           if (!target) {
+            if (!defaultProjectFallbackReady) continue;
             await dismissSnapShotAnimation(item.id);
             reportOnce(
               item.id,
@@ -400,6 +432,7 @@ export function SnapShotCoordinator() {
   };
 
   const drainPending = useEffectEvent(() => drain());
+  const hasDefaultProject = defaultProjectRef !== null;
   const handleSnapShotEvent = useEffectEvent(
     (bridge: DesktopBridge, event: DesktopSnapShotEvent) => {
       if (!getClientSettings().snapShotEnabled) return;
@@ -470,10 +503,15 @@ export function SnapShotCoordinator() {
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- subscribes to SnapShot events from the desktop bridge and drains pending ones while enabled
   useEffect(() => {
     const bridge = getDesktopSnapShotBridge();
-    if (!bridge || !enabled) return;
-    void drainPending();
+    if (
+      !bridge ||
+      !enabled ||
+      (!defaultProjectFallbackReady && !hasDefaultProject && !lastRouteTarget)
+    )
+      return;
+    void Promise.resolve(drainingRef.current).then(() => drainPending());
     return bridge.onSnapShotEvent((event) => handleSnapShotEvent(bridge, event));
-  }, [enabled]);
+  }, [enabled, defaultProjectFallbackReady, hasDefaultProject, lastRouteTarget]);
 
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- attaches window blur, focus and visibilitychange listeners to dismiss or drain SnapShot animations
   useEffect(() => {

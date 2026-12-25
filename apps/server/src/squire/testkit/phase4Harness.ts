@@ -337,6 +337,11 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
   ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)));
   const dbPath = NodePath.join(baseDir, "userdata", "state.sqlite");
   NodeFS.mkdirSync(NodePath.dirname(dbPath), { recursive: true });
+  // A finished compaction, so the one-minute timer cannot prune events a slow test is counting.
+  NodeFS.writeFileSync(
+    NodePath.join(NodePath.dirname(dbPath), "compacted-at"),
+    String(Number.MAX_SAFE_INTEGER),
+  );
   const database = SqlitePersistence.layerFromPath(dbPath).pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );

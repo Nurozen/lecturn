@@ -558,16 +558,22 @@ from upstream's side.
   classes map to `font-lecturn-*`.
 - **Expo patches.** The fork's `expo-modules-core` (permission registry lock)
   and `expo-notifications` (pending-response delivery) patches move to the
-  versions upstream's Expo resolves (58.0.22 / 58.1.5 at the 16918b57 sync),
+  versions upstream's Expo resolves (58.0.30 / 58.1.8 at the 5c97adaf sync),
   pinned by overrides. On each Expo bump, diff the patched files across
   versions and drop a patch only when upstream ships the fix.
-  `expo-widgets@58.0.20` is upstream's patch plus the fork's Live Activity
+  `expo-widgets@58.0.27` is upstream's patch plus the fork's Live Activity
   `accountId`/`getAccountId` hunks (ended-activity dismissal is upstream's own
-  hunk now); rebase those hunks onto upstream's next patch. 58.0.20 ships the
-  `io.github.expo.peek` imports, the `CustomNotification` `Constructor` and the
-  layout-registry realpath, so the fork's 58.0.18 hunks for them are dropped.
-  An override pins `@expo/fingerprint` to its patched version (0.21.5), or
-  Release Smoke's fresh resolution fails with `ERR_PNPM_UNUSED_PATCH`.
+  hunk now); rebase those hunks onto upstream's next patch. The `@expo/ui`,
+  `@expo/fingerprint` and `@expo/metro-config` patches and pins are gone since
+  expo 58.0.23. A patched package without an exact pin fails Release Smoke's
+  fresh resolution with `ERR_PNPM_UNUSED_PATCH`.
+  `expo-modules-core` and `expo-camera` must stay in `buildFromSource` in
+  `apps/mobile/package.json` (D108). Without core, iOS links Expo's prebuilt
+  binary and the permission lock never ships, while the test that compiles the
+  patched source still passes. Without camera, the prebuilt barcode framework
+  still loads `ExpoModulesCore.framework`, which a source-built core leaves out
+  of the app, so the app stops at launch. Expo's resolver does not catch this:
+  on each Expo bump, check that no framework in the built `.app` loads a missing one.
 - **`@react-navigation/core` override.** Keep the `pnpm-workspace.yaml` pin at
   or above the core range that `@react-navigation/native` requires (7.5.1
   needs `^7.24.0`; upstream #20131). An older pinned core makes every native
@@ -2132,8 +2138,8 @@ files, Legend List 3.7.2.
   (`movesSavedTextGeneratorKey` in `settingsSecrets.ts`, shared by `TextGenerators.ts` and
   `ensureSavedKeysStay` in `serverSettings.ts`), also when an older client echoes a secret
   reference as the marker. The refusal travels in the fork-only `ServerSettingsError.detail`.
-- **Use in another app (D87, #33196).** Approval codes are one-use, 5 minutes, bound to one
-  level, and refused to app and embed sessions. Copy says "Lecturn" and shows only the
+- **Use in another app (D87, #33196).** Hosted approval: see D99a and D99c below. Approval codes
+  are one-use, 5 minutes, bound to one level, and refused to app and embed sessions. Copy says "Lecturn" and shows only the
   environment's own Connect URL. Open the dialog through `mcp/useInAnotherAppState.ts`, never from
   the dialog file, so Clerk stays out of the command palette.
 - **Connect turn-on.** `resolveLecturnConnectTurnOn` has a fork-only `localBrowser` input
@@ -2146,20 +2152,27 @@ files, Legend List 3.7.2.
   TestFlight link.
 - **Native DPoP (D89, #31998).** Types are `LecturnDpopKeys` in `lecturn-native-controls`; the
   storage key stays `lecturn.cloud.dpop-proof-key` in the same format, so nobody is signed out.
-- **Cursor Origin (D90, #33093).** #33483 is already applied in `OriginCli.ts` (a static undici
-  import breaks the CLI executable); expect a no-op conflict when its range arrives.
+- **Cursor Origin (D90, #33093).** `OriginCli.ts` must not import undici statically: that breaks
+  the CLI executable. Upstream's own fix (#33483) arrived with 5c97adaf.
 - **Legend List (D91, #28125).** Upstream dropped the whole patch. The fork keeps one web-only part
   of it (`react.js`, `react.mjs`): at most 8 measuring passes per commit chain, because short
   messages after a tall one otherwise mount one row per nested commit until React unmounts the list
   (`MessagesTimeline.browser.test.tsx`, two window heights). iOS lists under a bar use
   `contentInsetAdjustmentBehavior="never"` with `contentInset.top`. One fork rule stays:
   `isThreadFeedTailDisclosure` keeps the end pinned when the last disclosure opens.
-- **Android feed inset (#33611).** Already applied: upstream's 33db45ef hides the end of every
-  Android thread behind the composer, because Legend List 3.7.2 subtracts a `contentInset` our
+- **Android feed inset (#33611).** Same as upstream since 5c97adaf. Upstream's 33db45ef hid the
+  end of every Android thread behind the composer, because Legend List 3.7.2 subtracts a `contentInset` our
   keyboard-controller patch never adds to its report. So `ThreadFeed.tsx` passes no `contentInset`
   on Android, `deriveThreadFeedInitialContentInset` is gone and `scrollsChildToFocus` is false.
-  Expect a no-op conflict when its range arrives. "feed end inset" in `ThreadDetailScreen.test.tsx`
+  "feed end inset" in `ThreadDetailScreen.test.tsx`
   is the fork's test; run it after every Legend List or keyboard-controller bump.
+- **iOS thread shorter than the screen.** Such a thread rests at a negative offset. `ThreadFeed.tsx`
+  passes `adjustedStartInsetCompensation` with `contentInset.top` on iOS; without it
+  keyboard-controller moves the thread to offset 0 on `keyboardWillHide` (opening a header menu
+  sends it) or when the composer changes height, and an 81 pt gap stays above the composer. Shown
+  by 1.23.0, whose rounding skips an early write that hid it. Upstream lacks it at ce3508cb.
+- **Browser tests and 304 answers.** `answerBrowserTestsWithout304` in `apps/web/vite.config.ts` is
+  fork-only. Without it Chromium 156 can end the run with "Browser connection was closed".
 - **Model chip icons (#31207).** `sync:chip-icons` draws Claude from `CLAUDE_EMBLEM` and adds
   `githubCopilot`. After a merge that touches `assets/context-chip-icons`, rerun it instead of
   taking upstream's `provider-claudeAgent.png`.
@@ -2179,6 +2192,65 @@ files, Legend List 3.7.2.
   the view allows `model-picker`. `ProviderInstanceIcon` takes logo colors from
   `providerDriverIcon`, not upstream's client list.
 - **Mobile mocks** name the platform file (`./AndroidScreenHeader.android`), not the plain path.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 5c97adaf).** 165 first-parent
+commits after 33db45ef: Expo 58.0.23, hosted agent approval, voice model links, usage resets,
+scenarios.
+
+- **Hosted agent approval (D99a, #33600, #33632, #33645).** Every agent sign-in opens the
+  environment's own `/connect-agent`, which always takes a code; upstream redirects to its hosted
+  app. "Approve with Lecturn Connect" is an extra button, shown only when the server has read
+  `/.well-known/lecturn-agent-approval.json` from our hosted app (exact JSON, no redirect, cached
+  one minute). The host comes from `LECTURN_HOSTED_APP_URL` or the build value: upstream's nightly
+  default in `publicConfig.ts` is a `t3.codes` host, never take it. Do not advertise
+  `mcpHostedApproval`, or the wizard stops giving codes. A Connect session may not approve a peer
+  link, nor full access for an app on another machine. The page names one account and never signs
+  out all of them; no link is built from an address in the query.
+- **Hosted approval ships on (D99c, user decision of 2026-12-24).** The web build emits the marker
+  unless `LECTURN_HOSTED_AGENT_APPROVAL` holds a value other than `1` or `true` (empty is on)
+  (`apps/web/vite/hostedAgentApproval.ts`). To turn it off, set it to `0` for Production in Vercel
+  and deploy web once; servers follow within a minute. Off, the marker path answers 404
+  (`vercel.ts`) and `/approve-agent` is inert, so never put the marker in `public/`. A later sync
+  keeps D99a whole: no automatic redirect to the hosted app, no `mcpHostedApproval`.
+  While the marker is missing, `McpOAuth.approve` refuses every approval without a code that is
+  not this environment's own browser cookie. Keep `authenticateBrowserSession`: a cookie token sent as a Bearer
+  header is not the own page. `docs/user/outside-agents.md` stays the fork's text, with one
+  paragraph on the button.
+- **EAS builds (D98).** `eas.json` and `mobile-eas-preview.yml` stay equal to main. Upstream's
+  Blacksmith store jobs, dev client and fork preview workflows, their tokens and
+  `reactNativeArchitectures` (drops x86 Android) are not taken; `.github` gains no `secrets.*` or
+  `vars.*` name.
+- **New asset types and voice routes** need an app and embed decision in
+  `apps/appAuthorization.ts`. `native-app-icon` with an `app-path` is refused to embeds and needs
+  `filesystem:read` (a11ad7424d). `/api/voice/models/link` (D107, #34096)
+  needs it too; it only links files and removes only Lecturn's own link.
+- **Provider probes.** Changes to upstream's probes (offline environment, version parsing) must
+  also reach `CopilotProvider.ts` and the fork's Claude `auth status --json` probe.
+- **Usage limits (D101).** Hub requests go only to the user's own CLIProxyAPI hub; redeeming a
+  reset is a user action with its `creditId`. T3 Chat plan limits stay inert (D7).
+- **Mobile voice picker (D100, #34073).** Upstream's "or the destination is cloud" branch is
+  removed: without `cloudVoiceTranscription` there is no cloud row (D73).
+- **Icons (D102, #25422).** `lecturn/no-sparkles-icon` also rejects test ids. Contextual uses
+  `LibraryIcon`, extensions `PuzzleIcon`, the auto access mode `ShieldCheckIcon`.
+- **Desktop IPC (D103, #34094).** `DesktopIpc` answers only the main window's main frame. A new
+  fork window that needs IPC uses its own channel. `DesktopClerk.ts` reaches `DesktopUserData`
+  through `DesktopAppIdentity`: a new upstream `DesktopUserData` call there needs the import.
+- **Scenarios (D104, #34007).** `scripts/scenarios/t3*.ts` map to `lecturn*.ts`, `MOBILE_T3_HOME`
+  to `MOBILE_LECTURN_HOME`. Each run has its own home and writes
+  `userdata/cli-command-first-launch` before a desktop launch. No CI job.
+- **Connect accounts.** Upstream calls to `authorizeDpopHttp` or `RelayConnectionTarget` need the
+  fork's `accountId`; without it people with two or more accounts are refused.
+- **Last used project (6f8c7433d0).** `SnapShotCoordinator.tsx` stores it only once the project
+  is loaded and is no app project or archived space; Squire threads are skipped.
+- **Mobile layout.** Panes, `fileInspector` and sidebar state come from `useWorkspacePaneState()`;
+  `useAdaptiveWorkspaceLayout()` gives layout and actions only, so fork test mocks need both.
+  `ComposerModelControl` does not exist here: upstream edits go to the tray in `ThreadComposer.tsx`.
+- **Patches (D105, D106).** `@legendapp/list` carries two parts in one file: ours on `react.*`,
+  upstream's on `react-native.*`. `@expo/fingerprint` 0.21.9 skips Gradle plugins without a
+  `sourceDir` itself; after a bump, check that both `expoAutolinking*` sources are not empty.
+- **Lock drift.** A plain re-resolve takes newer versions than upstream. Resolve with temporary
+  overrides to upstream's locked versions, then restore specifiers and peer ranges in the lock by
+  hand; removing the overrides and resolving again drifts.
 
 ## Recurring mechanical conflicts
 
@@ -2257,7 +2329,7 @@ of the fork's test-file delta. R4 overrides R2 and R3:
   `MermaidDiagram.browser.test.tsx` sanitizers. So does the only guard of a
   fork-carried patch to a dependency or of generated output that a fork-editable
   input can drift: in `apps/mobile/scripts/`, `notification-center-manager.test.ts`
-  (`patches/expo-notifications@58.1.5.patch`), `permissions-service.test.ts`
+  (`patches/expo-notifications@58.1.8.patch`), `permissions-service.test.ts`
   (`EXPermissionsService` in the `expo-modules-core` patch) and
   `generate-uniwind-themes.test.ts`. So does the fork migration ledger: "keeps
   released migrations contiguous" in `055_OrchestrationV2.test.ts`, the only pin on

@@ -56,7 +56,9 @@ export type ChatViewControl =
    * Settled turns' "Worked for" labels and raw event-batch labels. Denied, a Squire's delivered
    * event batch reads as one "Squire update" row and a turn's fold as "Tool calls (N)".
    */
-  | "turn-details";
+  | "turn-details"
+  /** "Details" on running background work: raw commands, live output and child thread links. */
+  | "background-work-details";
 
 export type ChatViewControls = ReadonlySet<ChatViewControl>;
 
@@ -83,6 +85,7 @@ const SHORTCUT_CONTROLS: Partial<Record<KeybindingCommand, ChatViewControl>> = {
   "thread.copyReference": "thread-actions",
   "thread.settle": "thread-actions",
   "thread.pin": "thread-actions",
+  "thread.regenerateTitle": "thread-actions",
   "terminal.toggle": "terminal",
   "terminal.split": "terminal",
   "terminal.splitVertical": "terminal",

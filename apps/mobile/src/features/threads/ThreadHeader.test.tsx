@@ -17,11 +17,10 @@ vi.mock("../../components/ui/AppBar", () => ({
 }));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({
-    composerKeyboardActive: false,
-    panes: { auxiliaryPaneVisible: false },
     startNewTask: vi.fn(),
     toggleAuxiliaryPane: vi.fn(),
   }),
+  useWorkspacePaneState: () => ({ panes: { auxiliaryPaneVisible: false } }),
 }));
 vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useDraftBackNavigation: () => native.draftBack,

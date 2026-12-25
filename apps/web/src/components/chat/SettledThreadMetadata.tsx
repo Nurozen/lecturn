@@ -12,8 +12,8 @@ import {
   LockIcon,
   LockOpenIcon,
   PenLineIcon,
+  ShieldCheckIcon,
   SlidersHorizontalIcon,
-  SparklesIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -42,7 +42,7 @@ function MetadataItem(props: { label: string; children: ReactNode }) {
 const ACCESS = {
   "approval-required": { label: "Supervised", Icon: LockIcon },
   "auto-accept-edits": { label: "Auto-accept edits", Icon: PenLineIcon },
-  auto: { label: "Auto", Icon: SparklesIcon },
+  auto: { label: "Auto", Icon: ShieldCheckIcon },
   "full-access": { label: "Full access", Icon: LockOpenIcon },
 } satisfies Record<RuntimeMode, { label: string; Icon: typeof LockIcon }>;
 

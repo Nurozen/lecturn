@@ -18,7 +18,7 @@ const { Children, mocks } = vi.hoisted(() => ({
       preferences: { name: "preferences" },
       permission: { name: "permission" },
       connection: { name: "connection" },
-      status: { name: "status" },
+      cloudConnection: { name: "cloudConnection" },
     },
   },
 }));
@@ -70,8 +70,8 @@ vi.mock("../voice-input/voiceDestination", () => ({
   chooseVoiceDestination: mocks.choose,
   hasEnvironmentVoiceCapture: true,
   voiceConnectionAtom: () => mocks.atoms.connection,
+  cloudVoiceConnectionAtom: () => mocks.atoms.cloudConnection,
   voiceGrantAtom: mocks.atoms.raw,
-  voiceSpeechStatusAtom: () => mocks.atoms.status,
 }));
 vi.mock("../voice-input/VoiceInputProvider", () => ({
   deviceMicrophoneOrder: () => [],
@@ -84,20 +84,32 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../components/ui/ListRowLayout", () => ({ ListRowLayout: () => null }));
 vi.mock("../../components/ui/ListActionRow", () => ({ ListActionRow: () => null }));
 vi.mock("../../components/ui/ListChoiceRow", () => ({
-  ListChoiceRow: (props: { label: string; selected: boolean; onPress: () => void }) => (
-    <button role="radio" aria-checked={props.selected} onClick={props.onPress}>
+  ListChoiceRow: (props: {
+    label: string;
+    selected: boolean;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => (
+    <button
+      role="radio"
+      aria-checked={props.selected}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
       {props.label}
     </button>
   ),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: () => {}, confirm: mocks.confirm }));
 vi.mock("./CloudVoiceSection", () => ({
-  CloudVoiceSection: ({ environment }: { environment: { label: string } }) => (
-    <p>Cloud dictation on {environment.label}</p>
+  CloudVoiceChoice: ({ environment, open }: { environment: { label: string }; open: boolean }) => (
+    <p>
+      Cloud dictation on {environment.label} {open ? "open" : "closed"}
+    </p>
   ),
 }));
 vi.mock("./VoiceModelSection", () => ({
-  VoiceModelSection: ({ label }: { label: string }) => <p>Models on {label}</p>,
+  LocalModelChoice: ({ label }: { label: string }) => <p>Models on {label}</p>,
 }));
 vi.mock("../home/thread-swipe-actions", () => ({ ThreadSwipeable: () => null }));
 vi.mock("./components/SettingsDragHandle", () => ({ SettingsDragHandle: () => null }));
@@ -124,7 +136,7 @@ beforeEach(() => {
     [mocks.atoms.preferences, AsyncResult.success({ microphones: [] })],
     [mocks.atoms.permission, "granted"],
     [mocks.atoms.connection, {}],
-    [mocks.atoms.status, AsyncResult.success({ supported: true, state: "ready" })],
+    [mocks.atoms.cloudConnection, null],
   ]);
   mocks.capabilities = { voiceTranscription: true };
   mocks.choose.mockReset();
@@ -180,7 +192,28 @@ it("offers no cloud dictation without the capability, even with a stored cloud g
   expect(container.textContent).not.toContain("Cloud dictation on");
   expect(radio("This device").getAttribute("aria-checked")).toBe("true");
 
+  // Nor beside a local grant, whose environment shows its method section.
+  mocks.values.set(mocks.atoms.active, grant);
+  act(() => root.render(<SettingsVoiceRouteScreen />));
+  expect(container.textContent).toContain("Models on Relay host");
+  expect(container.textContent).not.toContain("Cloud dictation on");
+
   mocks.capabilities = { voiceTranscription: true, cloudVoiceTranscription: true };
   act(() => root.render(<SettingsVoiceRouteScreen />));
-  expect(container.textContent).toContain("Cloud dictation on Relay host");
+  expect(container.textContent).toContain("Cloud dictation on Relay host closed");
+});
+
+it("opens the cloud providers for an environment that has no local model support", () => {
+  mocks.values.set(mocks.atoms.active, null);
+  mocks.values.set(mocks.atoms.connection, null);
+  act(() => root.render(<SettingsVoiceRouteScreen />));
+  expect(radio("Relay host").disabled).toBe(true);
+
+  mocks.values.set(mocks.atoms.cloudConnection, {});
+  mocks.capabilities = { cloudVoiceTranscription: true };
+  act(() => root.render(<SettingsVoiceRouteScreen />));
+  act(() => radio("Relay host").click());
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  expect(mocks.choose).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("Cloud dictation on Relay host open");
 });

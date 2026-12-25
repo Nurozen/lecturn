@@ -1,6 +1,9 @@
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
-import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import {
+  useAdaptiveWorkspaceLayout,
+  useWorkspacePaneState,
+} from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import {
   useDraftBackNavigation,
@@ -32,8 +35,8 @@ export function ThreadHeader(props: {
   const filesShown = props.hasThreadCwd && allows("files");
   const workspaceBack = useWorkspaceBackNavigation("threads");
   const draftBack = useDraftBackNavigation();
-  const { panes, toggleAuxiliaryPane, composerKeyboardActive, startNewTask } =
-    useAdaptiveWorkspaceLayout();
+  const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
+  const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = allows("terminal") ? threadTerminalMenu(props.gitControls) : null;
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
@@ -73,7 +76,6 @@ export function ThreadHeader(props: {
       actions={actions}
       menus={menus}
       hideBottomBorder
-      compact={composerKeyboardActive}
     />
   );
 }

@@ -12,6 +12,15 @@ export const config: VercelConfig = {
   installCommand:
     "npm install -g vite-plus && vp install --ignore-scripts --filter '@lecturn/scripts...' --filter '@lecturn/web...'",
   routes: [
+    // Another site must not frame the agent approval page and steer a click onto Approve.
+    {
+      src: "/approve-agent/?",
+      headers: {
+        "Content-Security-Policy": "frame-ancestors 'none'",
+        "X-Frame-Options": "DENY",
+      },
+      continue: true,
+    },
     // Keep the existing client endpoint compatible. Channels redirect to their
     // own deployments; the primary host serves its local static files directly.
     {
@@ -38,6 +47,8 @@ export const config: VercelConfig = {
       "/.well-known/apple-app-site-association",
       "/.well-known/apple-app-site-association.json",
     ),
-    routes.rewrite("/(.*)", "/index.html"),
+    // Environments read this file as a promise that agent sign-ins can be approved here. A build
+    // without it must answer 404, never the app.
+    routes.rewrite("/((?!\\.well-known/lecturn-agent-approval\\.json$).*)", "/index.html"),
   ],
 };

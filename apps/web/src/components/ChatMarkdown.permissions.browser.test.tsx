@@ -24,6 +24,8 @@ const state = vi.hoisted(() => ({
   openFile: vi.fn(),
   openExternal: vi.fn(),
   copy: vi.fn(),
+  assetUrl: vi.fn(),
+  embedded: false,
   pullRequests: [] as ThreadPullRequestLink[],
 }));
 
@@ -43,6 +45,22 @@ vi.mock(import("../state/use-atom-command"), async (original) => {
           : state.openEditor) as never,
   };
 });
+vi.mock(import("../state/clientHostEnvironment"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const isClientHost = Atom.make(true);
+  return { ...(await original()), clientHostEnvironmentAtom: (() => isClientHost) as never };
+});
+vi.mock(import("../embed/embedAuth"), async (original) => ({
+  ...(await original()),
+  isEmbedLocation: () => state.embedded,
+}));
+vi.mock(import("../assets/assetUrls"), async (original) => ({
+  ...(await original()),
+  useAssetUrlState: ((_environmentId: unknown, resource: unknown) => {
+    state.assetUrl(resource);
+    return { _tag: "Loading" };
+  }) as never,
+}));
 vi.mock(import("../state/session"), async (original) => {
   const { useSyncExternalStore } = await import("react");
   const readEnvironmentScope = (id: EnvironmentId | null, scope: AuthEnvironmentScope) =>
@@ -65,9 +83,17 @@ vi.mock(import("../state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
   const config = Atom.make(() => serverConfig);
+  const macConfig = Atom.make(() => ({
+    ...serverConfig,
+    environment: { ...serverConfig.environment, platform: { os: "darwin" } },
+  }));
   return {
     ...actual,
-    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: (() => config) as never },
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: ((id: EnvironmentId | null) =>
+        id === macThreadRef.environmentId ? macConfig : config) as never,
+    },
     environmentServerConfigsAtom: Atom.make(
       () => new Map([[threadRef.environmentId, serverConfig]]),
     ) as never,
@@ -107,6 +133,7 @@ const threadRef = {
   environmentId: EnvironmentId.make("selected"),
   threadId: ThreadId.make("thread"),
 };
+const macThreadRef = { ...threadRef, environmentId: EnvironmentId.make("mac") };
 const projectId = ProjectId.make("project");
 const linkedPullRequest: ThreadPullRequestLink = {
   host: "github.com",
@@ -128,6 +155,8 @@ const serverConfig = {
 function setup() {
   using stack = new DisposableStack();
   state.allowed = true;
+  state.embedded = false;
+  state.assetUrl.mockReset();
   state.listeners.clear();
   state.pullRequests = [];
   state.openEditor.mockReset().mockResolvedValue(AsyncResult.success(undefined));
@@ -151,8 +180,8 @@ function setup() {
   return stack.move();
 }
 
-async function renderMarkdown(text: string) {
-  const screen = await render(<ChatMarkdown cwd="/work" threadRef={threadRef} text={text} />);
+async function renderMarkdown(text: string, ref = threadRef) {
+  const screen = await render(<ChatMarkdown cwd="/work" threadRef={ref} text={text} />);
   const anchor = () => screen.container.querySelector("a")!;
   return Object.assign(screen, {
     anchor,
@@ -278,3 +307,28 @@ it.each(["link-to-thread", "unlink-from-thread"])(
     );
   },
 );
+
+it("opens a Mac app from its link with the app's own icon", async () => {
+  using _setup = setup();
+  await using screen = await renderMarkdown("[Preview build](/work/out/Preview.app)", macThreadRef);
+  await screen.openContextMenu();
+  expect(state.choose.mock.lastCall![0][0]).toEqual({ id: "open", label: "Open app" });
+  expect(state.assetUrl).toHaveBeenCalledWith({
+    _tag: "native-app-icon",
+    app: { _tag: "app-path", path: "/work/out/Preview.app" },
+  });
+  await act(async () => screen.anchor().click());
+  await vi.waitFor(() => expect(state.openEditor).toHaveBeenCalledOnce());
+});
+
+it("keeps a Mac app's link plain in an embed, which may not open it or read its icon", async () => {
+  using _setup = setup();
+  state.embedded = true;
+  await using screen = await renderMarkdown("[Preview build](/work/out/Preview.app)", macThreadRef);
+  await screen.openContextMenu();
+  expect(offeredActions()).toEqual(["copy-relative", "copy-full"]);
+  await act(async () => screen.anchor().click());
+  expect(state.openFile).toHaveBeenCalledOnce();
+  expect(state.openEditor).not.toHaveBeenCalled();
+  expect(state.assetUrl).not.toHaveBeenCalled();
+});

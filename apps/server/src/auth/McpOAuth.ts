@@ -30,7 +30,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { HttpServerRequest } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse, HttpServerRequest } from "effect/http";
 
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -60,6 +60,13 @@ const DEFAULT_CLIENT_NAME = "MCP client";
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const CODE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/;
+
+export const HOSTED_APPROVAL_PATH = "/approve-agent";
+/** Static file the hosted app publishes only while its approval page is switched on. */
+const HOSTED_APPROVAL_MARKER_PATH = "/.well-known/lecturn-agent-approval.json";
+const decodeHostedApprovalMarker = HttpClientResponse.schemaBodyJson(
+  Schema.Struct({ approvalPath: Schema.Literal(HOSTED_APPROVAL_PATH) }),
+);
 
 const MCP_OAUTH_SCOPES = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
 
@@ -101,6 +108,13 @@ export const authorizationServerMetadata = (
   authorization_response_iss_parameter_supported: true,
 });
 
+/** The self-declared name titles the approval page, so it cannot reorder or break its text. */
+const displayName = (value: string) =>
+  value
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "")
+    .trim()
+    .slice(0, MAX_CLIENT_NAME_LENGTH) || DEFAULT_CLIENT_NAME;
+
 const parseRedirect = (value: string): URL | undefined => {
   // URL.hash misses empty fragments, which RFC 6749 §3.1.2 also forbids.
   if (value.length > MAX_REDIRECT_URI_LENGTH || value.includes("#")) return undefined;
@@ -113,6 +127,12 @@ const parseRedirect = (value: string): URL | undefined => {
   } catch {
     return undefined;
   }
+};
+
+/** A remote app can receive this redirect, unlike a loopback one, which stays on the machine. */
+const redirectLeavesMachine = (redirectUri: string) => {
+  const url = parseRedirect(redirectUri);
+  return url === undefined || !LOOPBACK_HOSTNAMES.has(url.hostname);
 };
 
 /** Loopback redirects ignore port (RFC 8252 §7.3); HTTPS redirects match exactly. */
@@ -156,7 +176,13 @@ export interface McpOAuthClient {
 
 export class McpOAuthPageError extends Schema.TaggedError<McpOAuthPageError>()(
   "McpOAuthPageError",
-  { description: Schema.String },
+  {
+    description: Schema.String,
+    /** Set when only a one-time code can approve, so the page can say why. */
+    reason: Schema.optionalKey(
+      Schema.Literals(["approval-needs-code", "full-access-needs-code", "link-needs-code"]),
+    ),
+  },
 ) {
   override get message(): string {
     return this.description;
@@ -193,6 +219,20 @@ interface PendingCode {
   readonly expiresAtMs: number;
 }
 
+/**
+ * What a sign-in from outside this environment's own page may not approve: someone else's link can
+ * reach a signed-in owner there, and fetching a code makes them come here on purpose.
+ */
+export const codeOnlyReason = (
+  authorization: AuthorizationRequest,
+  access: AuthMcpClientAccess,
+): McpOAuthPageError["reason"] =>
+  authorization.client.peerLink
+    ? "link-needs-code"
+    : access === "full-access" && redirectLeavesMachine(authorization.redirectUri)
+      ? "full-access-needs-code"
+      : undefined;
+
 export type ApprovalDecision = Exclude<AuthMcpApprovalDecision, { readonly _tag: "deny" }>;
 
 export class McpOAuth extends Context.Service<
@@ -206,11 +246,17 @@ export class McpOAuth extends Context.Service<
       readonly urls: McpOAuthUrls;
       readonly request: AuthMcpAuthorizationRequest;
     }) => Effect.Effect<AuthorizationRequest, McpOAuthPageError | McpOAuthRedirectError>;
-    readonly approvingBrowserSession: (
+    /** A browser cookie session, or a Lecturn Connect session from the hosted app, that may approve. */
+    readonly approvingSession: (
       request: HttpServerRequest.HttpServerRequest,
       authorization: AuthorizationRequest,
     ) => Effect.Effect<
-      | { readonly csrfToken: string; readonly scopes: ReadonlyArray<AuthEnvironmentScope> }
+      | {
+          readonly csrfToken: string;
+          readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+          /** Not this environment's own browser cookie: a Lecturn Connect sign-in or another token. */
+          readonly remote: boolean;
+        }
       | undefined
     >;
     readonly approve: (input: {
@@ -219,6 +265,8 @@ export class McpOAuth extends Context.Service<
       readonly decision: ApprovalDecision;
     }) => Effect.Effect<string, EnvironmentAuth.ServerAuthMcpApprovalCodeError | McpOAuthPageError>;
     readonly deny: (authorization: AuthorizationRequest) => string;
+    /** Whether the hosted app publishes its approval page now; without it only a code or this page approves. */
+    readonly hostedApprovalAvailable: Effect.Effect<boolean>;
     /** A managed policy's runtime-mode ceiling, shown on the approval page. */
     readonly runtimeModeCeiling:
       | { readonly organization: string; readonly maxRuntimeMode: RuntimeMode }
@@ -265,6 +313,26 @@ const make = Effect.gen(function* () {
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32).pipe(Effect.orDie),
   );
+  const httpClient = yield* HttpClient.HttpClient;
+  const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
+    Effect.orElseSucceed(() => DEFAULT_HOSTED_APP_URL),
+  );
+  // The marker is the switch for hosted approval, so any answer but a clear yes means off.
+  const [hostedApprovalProbe, forgetHostedApproval] = yield* Effect.cachedInvalidateWithTTL(
+    httpClient.get(new URL(HOSTED_APPROVAL_MARKER_PATH, hostedAppUrl)).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatus((status) => status === 200)),
+      Effect.flatMap(decodeHostedApprovalMarker),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+      Effect.timeout("3 seconds"),
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    ),
+    "1 minute",
+  );
+  // A caller that hangs up mid-probe must not leave its interruption cached for the next one.
+  const hostedApprovalAvailable = hostedApprovalProbe.pipe(
+    Effect.onInterrupt(() => forgetHostedApproval),
+  );
   const codes = yield* Ref.make<ReadonlyMap<string, PendingCode>>(new Map());
 
   const sign = (domain: string, payload: string) => signer.sign(`${domain}.${payload}`);
@@ -290,7 +358,7 @@ const make = Effect.gen(function* () {
       decodeClientIdPayload(json.value).pipe(
         Option.map((payload) => ({
           clientId,
-          name: payload.n,
+          name: displayName(payload.n),
           redirectUris: payload.r,
           peerLink: payload.p === 1,
         })),
@@ -306,11 +374,11 @@ const make = Effect.gen(function* () {
         )
       : Effect.succeed(false);
 
-  const csrfToken = (sessionId: string, authorization: AuthorizationRequest) =>
+  const csrfToken = (holder: string, authorization: AuthorizationRequest) =>
     sign(
       "mcp-csrf",
       JSON.stringify([
-        sessionId,
+        holder,
         authorization.client.clientId,
         authorization.redirectUri,
         authorization.codeChallenge,
@@ -319,11 +387,7 @@ const make = Effect.gen(function* () {
 
   const register: McpOAuth["Service"]["register"] = Effect.fn("McpOAuth.register")(
     function* (metadata) {
-      const rawName = metadata.client_name?.trim() ?? "";
-      const name = (rawName.length > 0 ? rawName : DEFAULT_CLIENT_NAME).slice(
-        0,
-        MAX_CLIENT_NAME_LENGTH,
-      );
+      const name = displayName(metadata.client_name ?? "");
       const redirectUris = metadata.redirect_uris ?? [];
       if (redirectUris.length === 0 || redirectUris.length > MAX_REDIRECT_URIS) {
         return yield* new AuthMcpRegistrationError({
@@ -406,17 +470,30 @@ const make = Effect.gen(function* () {
     } satisfies AuthorizationRequest;
   });
 
-  const approvingBrowserSession: McpOAuth["Service"]["approvingBrowserSession"] = (
-    request,
-    authorization,
-  ) =>
+  const approvingSession: McpOAuth["Service"]["approvingSession"] = (request, authorization) =>
     environmentAuth.authenticateBrowserSession(request).pipe(
-      Effect.flatMap((session) =>
+      Effect.map((session) => ({ session, remote: false })),
+      Effect.catch(() =>
+        environmentAuth
+          .authenticateHttpRequest(request)
+          .pipe(Effect.map((session) => ({ session, remote: true }))),
+      ),
+      Effect.flatMap(({ session, remote }) =>
         // Approving manages access, and a session may only hand out scopes it holds.
         session.scopes.includes(AuthAccessWriteScope) &&
         session.scopes.includes(AuthOrchestrationReadScope)
-          ? csrfToken(session.sessionId, authorization).pipe(
-              Effect.map((token) => ({ csrfToken: token, scopes: session.scopes })),
+          ? // The hosted app may get a fresh credential per call, all bound to one browser key.
+            csrfToken(
+              session.proofKeyThumbprint === undefined
+                ? session.sessionId
+                : `dpop:${session.proofKeyThumbprint}`,
+              authorization,
+            ).pipe(
+              Effect.map((token) => ({
+                csrfToken: token,
+                scopes: session.scopes,
+                remote,
+              })),
             )
           : Effect.undefined,
       ),
@@ -470,7 +547,7 @@ const make = Effect.gen(function* () {
         ),
       );
     } else {
-      const session = yield* approvingBrowserSession(input.request, input.authorization);
+      const session = yield* approvingSession(input.request, input.authorization);
       if (
         session === undefined ||
         !timingSafeEqualBase64Url(decision.csrfToken, session.csrfToken) ||
@@ -478,6 +555,22 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new McpOAuthPageError({
           description: "Your session cannot approve this request. Enter a pairing code instead.",
+        });
+      }
+      const reason = !session.remote
+        ? undefined
+        : (yield* hostedApprovalAvailable)
+          ? codeOnlyReason(input.authorization, decision.access)
+          : "approval-needs-code";
+      if (reason !== undefined) {
+        return yield* new McpOAuthPageError({
+          reason,
+          description:
+            reason === "approval-needs-code"
+              ? "This environment needs a sign-in code to approve an agent."
+              : reason === "link-needs-code"
+                ? "Linking another environment needs a pairing code from this environment."
+                : "Full access for an app on another computer needs a one-time code from this environment.",
         });
       }
     }
@@ -574,9 +667,10 @@ const make = Effect.gen(function* () {
         : { organization: managedPolicy.organization, maxRuntimeMode },
     register,
     validateAuthorization,
-    approvingBrowserSession,
+    approvingSession,
     approve,
     deny,
+    hostedApprovalAvailable,
     exchangeCode,
   });
 });

@@ -1,8 +1,22 @@
-import { scopeProjectRef, scopeThreadRef } from "@lecturn/client-runtime/environment";
-import { type DesktopBridge, EnvironmentId, ProjectId, ThreadId } from "@lecturn/contracts";
+import {
+  scopedProjectKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@lecturn/client-runtime/environment";
+import type { EnvironmentProject } from "@lecturn/client-runtime/state/shell";
+import {
+  type AppId,
+  type DesktopBridge,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+} from "@lecturn/contracts";
+import { createElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { LAST_USED_PROJECT_STORAGE_KEY, useHandleNewThread } from "../../hooks/useHandleNewThread";
 import * as imageCompression from "../../lib/imageCompression";
 import {
   questionAttachmentDraftId,
@@ -15,7 +29,9 @@ import {
   resolveExistingSnapShotTarget,
   resolveSnapShotAttachmentTarget,
   resolveSnapShotDeliveryTarget,
+  SnapShotCoordinator,
 } from "./SnapShotCoordinator";
+import { useProject } from "../../state/entities";
 import {
   beginSnapShotAnimation,
   dismissAllSnapShotAnimations,
@@ -25,6 +41,7 @@ import {
 
 vi.mock(import("../../hooks/useSettings"), { spy: true });
 vi.mock(import("../../hooks/useHandleNewThread"), { spy: true });
+vi.mock(import("../../state/entities"), { spy: true });
 vi.mock(import("../../lib/snapShotSound"), { spy: true });
 vi.mock(import("../../lib/imageCompression"), { spy: true });
 
@@ -291,4 +308,39 @@ describe("snapshot destination ownership", () => {
       );
     },
   );
+});
+
+describe("last used project", () => {
+  it("waits for the thread's project and never remembers an app or archived one", async () => {
+    using _env = setup();
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: projectRef,
+      defaultProjectRef: null,
+      defaultProjectFallbackReady: false,
+      routeDraftId: null,
+      routeThreadRef: null,
+    } as unknown as ReturnType<typeof useHandleNewThread>);
+    const loadProject = (project: Partial<EnvironmentProject> | null) =>
+      vi.mocked(useProject).mockReturnValue(project as EnvironmentProject | null);
+
+    loadProject(null);
+    await using screen = await render(createElement(SnapShotCoordinator));
+    expect(storage.getItem(LAST_USED_PROJECT_STORAGE_KEY)).toBeNull();
+
+    for (const project of [
+      { appBinding: { appId: "dev.example.app" as AppId, workspaceRoot: "/work/app" } },
+      { archivedAt: "2026-09-01T00:00:00.000Z" },
+    ]) {
+      loadProject(project);
+      await screen.rerender(createElement(SnapShotCoordinator));
+      expect(storage.getItem(LAST_USED_PROJECT_STORAGE_KEY)).toBeNull();
+    }
+
+    loadProject({});
+    await screen.rerender(createElement(SnapShotCoordinator));
+    expect(storage.getItem(LAST_USED_PROJECT_STORAGE_KEY)).toBe(
+      JSON.stringify(scopedProjectKey(projectRef)),
+    );
+  });
 });

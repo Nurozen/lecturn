@@ -16,6 +16,7 @@ export type AccountPickerSurface =
   | "publish"
   | "account-settings"
   | "cli-authorize"
+  | "agent-approval"
   | "funding-approval";
 
 export const NEEDS_SIGN_IN_REASON = "Sign in to this account again to use it here.";
