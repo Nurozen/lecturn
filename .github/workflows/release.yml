@@ -558,7 +558,8 @@ jobs:
     needs: [preflight, build_linux_cli]
     if: ${{ !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # The cross-built leg took 18 minutes before signing and two notarizations.
+    timeout-minutes: ${{ matrix.cross_compile && 45 || 30 }}
     environment: production
     env:
       LECTURN_CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
@@ -570,13 +571,10 @@ jobs:
       matrix:
         include:
           - label: macOS arm64
-            # GitHub often has no arm64 macOS runner for this repo, and the job
-            # is cancelled after 15 minutes in the queue, so arm64 cross-builds
-            # on the Intel runner. Native addons are arm64 prebuilds or rebuilt
-            # by electron-builder with --arm64, and the CLI executable is
-            # injected into a downloaded arm64 Node. arm64 code cannot run on
-            # Intel, so the CLI smoke test is replaced by a check of the native
-            # files, and the app ships without a prepared server compile cache.
+            # GitHub often has no arm64 macOS runner for this repo, so arm64
+            # cross-builds on Intel, which cannot run arm64 code. A check of the
+            # native files replaces the CLI smoke test, and the app ships without
+            # a prepared server compile cache.
             runner: macos-26-intel
             cross_compile: true
             platform: mac
@@ -1077,7 +1075,7 @@ jobs:
           bad=0
 
           find app cli -type f -print0 | xargs -0 file --mime-type \
-            | sed -n 's/: *application\/x-mach-binary$//p' \
+            | sed -n 's/:[[:space:]]*application\/x-mach-binary$//p' \
             | { grep -v ' (for architecture [^)]*)$' || true; } > macho-files.txt
           while IFS= read -r file; do
             archs="$(lipo -archs "$file")"
@@ -1106,8 +1104,10 @@ jobs:
           for package in "@clerk/electron-passkeys-$NODE_PLATFORM" "@crowecawcaw/xa11y-$NODE_PLATFORM" objc-js; do
             require app "node_modules/$package/"
           done
-          require app "node_modules/node-pty/build/Release/pty\.node$"
-          require cli "node_modules/node-pty/prebuilds/$NODE_PLATFORM/pty\.node$"
+          for file in pty.node spawn-helper; do
+            require app "node_modules/node-pty/build/Release/$file$"
+            require cli "node_modules/node-pty/prebuilds/$NODE_PLATFORM/$file$"
+          done
 
           cat macho-files.txt
           echo "Checked $(grep -c "" macho-files.txt) Mach-O files and $(grep -c "" platform-packages.txt) platform packages for $NODE_PLATFORM; $bad problems."
