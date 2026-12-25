@@ -42,6 +42,7 @@ jobs:
             if (check?.conclusion !== 'success') {
               core.setOutput('deploy', 'false');
               core.notice(`Not deploying ${run.head_sha}: Check is ${check?.conclusion ?? 'missing'}`);
+              if (!check && run.conclusion === 'success') core.setFailed('CI has no job named Check');
               return;
             }
             const { data } = await github.rest.git.getRef({
