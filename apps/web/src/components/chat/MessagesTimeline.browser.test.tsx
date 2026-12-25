@@ -528,11 +528,12 @@ describe("MessagesTimeline messages", () => {
       viewport.scrollTop = 0;
       viewport.dispatchEvent(new Event("scroll"));
     });
-    // Settled: the measured rows fill the window. Row 0 alone is measured many commits earlier.
+    // Settled at the top: every row is measured, down to the end of the buffer below the window. The
+    // last visible row is not enough, as the list header takes up window height but has no row size.
     await vi.waitFor(() => {
-      expect(screen.text()).toContain("Reply 0");
-      const { end, scrollLength, sizeAtIndex } = props.listRef.current!.getState();
-      const sizes = Array.from({ length: end + 1 }, (_, index) => sizeAtIndex(index));
+      const { endBuffered, scrollLength, sizeAtIndex, start } = props.listRef.current!.getState();
+      const sizes = Array.from({ length: endBuffered + 1 }, (_, index) => sizeAtIndex(index));
+      expect(start).toBe(0);
       expect(sizes).not.toContain(undefined);
       expect(sizes.reduce((sum, size) => sum! + size!, 0)).toBeGreaterThanOrEqual(scrollLength);
     });
