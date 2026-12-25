@@ -106,6 +106,11 @@ function SheetPopup({
               "col-start-2 w-[calc(100%-(--spacing(12)))] max-w-md border-s data-ending-style:translate-x-8 data-starting-style:translate-x-8",
             variant === "inset" &&
               "before:hidden sm:rounded-2xl sm:border sm:before:rounded-[calc(var(--radius-2xl)-1px)] sm:**:data-[slot=sheet-footer]:rounded-b-[calc(var(--radius-2xl)-1px)]",
+            layer === "dialog" && "[-webkit-app-region:no-drag]",
+            // Clear of the notch, the home indicator, and the desktop caption buttons.
+            layer === "dialog" &&
+              side === "right" &&
+              "pt-(--sheet-top-inset) pr-safe pb-safe [--sheet-end-inset:env(safe-area-inset-right)] [--sheet-top-inset:max(env(safe-area-inset-top),var(--native-titlebar-height,0px))]",
             instant &&
               "transition-none! will-change-auto! data-ending-style:translate-x-0! data-starting-style:translate-x-0! data-ending-style:translate-y-0! data-starting-style:translate-y-0! data-ending-style:opacity-100! data-starting-style:opacity-100!",
             className,
@@ -119,7 +124,7 @@ function SheetPopup({
           {showCloseButton && (
             <SheetPrimitive.Close
               aria-label="Close"
-              className="absolute end-2 top-2"
+              className="absolute end-[calc(var(--sheet-end-inset,0px)+--spacing(2))] top-[calc(var(--sheet-top-inset,0px)+--spacing(2))]"
               render={<Button size="icon" variant="ghost" />}
             >
               <XIcon />

@@ -10,7 +10,7 @@ import {
   type Squire,
 } from "@lecturn/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent, type Locator } from "vite-plus/test/browser";
+import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../../test/render";
@@ -56,6 +56,7 @@ vi.mock(import("../../../state/squires"), async (original) => {
       triggers: value(() => AsyncResult.success({ triggers: [] })),
       create: command("create"),
       update: command("update"),
+      roomCreate: command("roomCreate"),
     },
   } as never;
 });
@@ -90,6 +91,8 @@ vi.mock(import("../../../state/projects"), async (original) => {
 });
 
 import { AppRouteModal } from "../../AppRouteModal";
+import { Sidebar, SidebarProvider, SidebarTrigger } from "../../ui/sidebar";
+import { SquiresSidebarGroup } from "../sidebar/SquiresSidebarGroup";
 import { SquiresSettings } from "../SquiresSettings";
 import { squireSetupDraftForCreate } from "./squireSetup.logic";
 import { SquireSetupHost } from "./SquireSetupHost";
@@ -123,11 +126,14 @@ const squire: Squire = {
   updatedAt: "2026-11-01T09:00:00.000Z",
 };
 
-async function setup(options: { readonly settings: boolean }): Promise<AsyncDisposable> {
+async function setup(options: {
+  readonly settings?: boolean;
+  readonly phone?: boolean;
+}): Promise<AsyncDisposable> {
   mocks.squire = squire;
   mocks.update.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   closeSquireSetup();
-  await page.viewport(1280, 800);
+  await page.viewport(options.phone ? 390 : 1280, 800);
   // The host mounts first, as in AppShell.
   return render(
     <>
@@ -136,6 +142,14 @@ async function setup(options: { readonly settings: boolean }): Promise<AsyncDisp
         <AppRouteModal label="Settings">
           <SquiresSettings />
         </AppRouteModal>
+      ) : null}
+      {options.phone ? (
+        <SidebarProvider>
+          <Sidebar>
+            <SquiresSidebarGroup isSearching={false} />
+          </Sidebar>
+          <SidebarTrigger />
+        </SidebarProvider>
       ) : null}
     </>,
     { router: "/settings/squires" },
@@ -185,7 +199,7 @@ describe("SquireSetupHost", () => {
   });
 
   it("opens without Settings, as from the sidebar", async () => {
-    await using _screen = await setup({ settings: false });
+    await using _screen = await setup({});
 
     await act(() => openSquireSetup({ kind: "create", environmentId }));
     await sheet("New Squire").getByRole("textbox", { name: "Name" }).fill("Docs");
@@ -193,5 +207,52 @@ describe("SquireSetupHost", () => {
 
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet("New Squire")).not.toBeInTheDocument();
+  });
+
+  it("closes the phone sidebar it opens from", async () => {
+    await using _screen = await setup({ phone: true });
+
+    await page.getByRole("button", { name: "Toggle Sidebar" }).click();
+    await page.getByRole("button", { name: "New Squire or room" }).click();
+    await page.getByRole("menuitem", { name: "New Squire" }).click();
+    await expect.element(sheet("New Squire").getByRole("textbox", { name: "Name" })).toHaveFocus();
+    // Not a role query: a sidebar left open is hidden from those while the sheet is up.
+    await vi.waitFor(() => expect(document.querySelector('[data-mobile="true"]')).toBeNull());
+  });
+
+  it("keeps Close and Save clear of a phone's notch and home indicator", async () => {
+    await using _screen = await setup({ phone: true });
+    const session = cdp();
+    await session.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 47, bottom: 34 } });
+    await using _insets = {
+      [Symbol.asyncDispose]: async () => {
+        await session.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+      },
+    };
+
+    await act(() => openSquireSetup({ kind: "create", environmentId }));
+    const close = sheet("New Squire").getByRole("button", { name: "Close", exact: true });
+    await expectClickable(close);
+    expect(close.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(47);
+    expect(save("New Squire").element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      window.innerHeight - 34,
+    );
+  });
+
+  it("keeps Close clear of the desktop window's caption buttons and drag region", async () => {
+    await using _screen = await setup({});
+    // Chromium's env(titlebar-area-height) is 0 outside an installed window.
+    document.documentElement.style.setProperty("--native-titlebar-height", "40px");
+    using _titlebar = {
+      [Symbol.dispose]: () =>
+        document.documentElement.style.removeProperty("--native-titlebar-height"),
+    };
+
+    await act(() => openSquireSetup({ kind: "create", environmentId }));
+    const close = sheet("New Squire").getByRole("button", { name: "Close", exact: true });
+    await expectClickable(close);
+    expect(close.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(40);
+    const popup = sheet("New Squire").element();
+    expect(getComputedStyle(popup).getPropertyValue("-webkit-app-region")).toBe("no-drag");
   });
 });
