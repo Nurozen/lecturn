@@ -4511,8 +4511,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       verbose: options.verbose,
     });
   }
-  // x64 builds on arm64 runners; the arm64 check covers the shared JS bundle.
-  if (options.platform === "mac" && options.arch === "arm64" && hostPlatform === "darwin") {
+  // The check runs the bundle with the host's Node, so a cross-built app cannot load its natives.
+  // Releases build x64 on its own architecture, which covers the JS bundle both apps share.
+  if (
+    options.platform === "mac" &&
+    hostPlatform === "darwin" &&
+    options.arch === (yield* HostProcess.Architecture)
+  ) {
     yield* validateMacPackagedPayload({ stageDistDir, verbose: options.verbose });
   }
 
