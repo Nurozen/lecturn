@@ -570,12 +570,13 @@ jobs:
       matrix:
         include:
           - label: macOS arm64
-            # Hosted arm64 macOS runners (macos-26, macos-15) stopped being
-            # acquired for this repo on 2026-11-02, so arm64 cross-builds on the
-            # Intel runner. Native addons are arm64 prebuilds or rebuilt by
-            # electron-builder with --arm64, and the CLI executable is injected
-            # into a downloaded arm64 Node. arm64 code cannot run on Intel, so
-            # the CLI smoke test is replaced by an architecture check.
+            # GitHub often has no arm64 macOS runner for this repo, and the job
+            # is cancelled after 15 minutes in the queue, so arm64 cross-builds
+            # on the Intel runner. Native addons are arm64 prebuilds or rebuilt
+            # by electron-builder with --arm64, and the CLI executable is
+            # injected into a downloaded arm64 Node. arm64 code cannot run on
+            # Intel, so the CLI smoke test is replaced by a check of the native
+            # files, and the app ships without a prepared server compile cache.
             runner: macos-26-intel
             cross_compile: true
             platform: mac
@@ -1058,35 +1059,59 @@ jobs:
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ needs.preflight.outputs.version }}"
 
-      # A cross-built app cannot be launched here, and a host-arch addon would
-      # only fail on users' machines. Fail if any Mach-O lacks the target arch.
-      # Other-arch prebuilds/ folders are skipped: their loaders pick by arch
-      # (objc-js ships darwin-x64 in every build).
-      - name: Verify cross-compiled architectures
-        if: matrix.cross_compile && matrix.platform == 'mac'
+      # A cross-built app cannot be launched here, so a native file that is
+      # missing or built for the host would only fail on users' machines.
+      - name: Verify cross-compiled native files
+        if: matrix.cross_compile && matrix.platform == 'mac' && matrix.cli_archive
         shell: bash
+        env:
+          LIPO_ARCH: ${{ matrix.arch == 'x64' && 'x86_64' || matrix.arch }}
+          NODE_PLATFORM: ${{ matrix.resource_key }}
         run: |
           set -euo pipefail
-          check_dir="$RUNNER_TEMP/arch-check"
+          check_dir="$RUNNER_TEMP/native-check"
           mkdir -p "$check_dir/app" "$check_dir/cli"
           ditto -x -k release/*.zip "$check_dir/app"
-          if [[ "${{ matrix.cli_archive }}" == "true" ]]; then
-            tar -xzf release-cli/*.tar.gz -C "$check_dir/cli"
-          fi
-          want="${{ matrix.arch == 'x64' && 'x86_64' || matrix.arch }}"
-          other="${{ matrix.arch == 'x64' && 'arm64' || 'x64' }}"
-          checked=0
+          tar -xzf release-cli/*.tar.gz -C "$check_dir/cli"
+          cd "$check_dir"
           bad=0
-          while IFS= read -r -d '' file; do
-            archs="$(lipo -archs "$file" 2>/dev/null)" || continue
-            checked=$((checked + 1))
-            if [[ " $archs " != *" $want "* ]]; then
-              echo "::error::$file is $archs, not $want"
+
+          find app cli -type f -print0 | xargs -0 file --mime-type \
+            | sed -n 's/: *application\/x-mach-binary$//p' \
+            | { grep -v ' (for architecture [^)]*)$' || true; } > macho-files.txt
+          while IFS= read -r file; do
+            archs="$(lipo -archs "$file")"
+            if [[ " $archs " != *" $LIPO_ARCH "* ]]; then
+              echo "::error::$file is $archs, not $LIPO_ARCH"
               bad=$((bad + 1))
             fi
-          done < <(find "$check_dir" -type f -not -path "*/prebuilds/darwin-$other/*" -print0)
-          echo "Checked $checked Mach-O files for $want; $bad mismatched."
-          [[ "$checked" -gt 0 && "$bad" -eq 0 ]]
+          done < macho-files.txt
+
+          require() {
+            if ! grep -qE "^$1/.*/$2" macho-files.txt; then
+              echo "::error::The $1 has no native file matching $2"
+              bad=$((bad + 1))
+            fi
+          }
+          # Loaders name their platform packages as optional dependencies, which
+          # an install drops without an error when none matches.
+          find cli -path '*/node_modules/*' -name package.json -print0 \
+            | xargs -0 jq -r --arg platform "$NODE_PLATFORM" \
+              '.optionalDependencies // {} | keys[] | select(contains($platform))' \
+            | sort -u > platform-packages.txt
+          while IFS= read -r package; do
+            require app "node_modules/$package/"
+            require cli "node_modules/$package/"
+          done < platform-packages.txt
+          for package in "@clerk/electron-passkeys-$NODE_PLATFORM" "@crowecawcaw/xa11y-$NODE_PLATFORM" objc-js; do
+            require app "node_modules/$package/"
+          done
+          require app "node_modules/node-pty/build/Release/pty\.node$"
+          require cli "node_modules/node-pty/prebuilds/$NODE_PLATFORM/pty\.node$"
+
+          cat macho-files.txt
+          echo "Checked $(grep -c "" macho-files.txt) Mach-O files and $(grep -c "" platform-packages.txt) platform packages for $NODE_PLATFORM; $bad problems."
+          [[ -s macho-files.txt && -s platform-packages.txt && "$bad" -eq 0 ]]
 
       - name: Upload CLI archive
         if: matrix.cli_archive
