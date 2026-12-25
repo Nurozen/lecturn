@@ -67,8 +67,13 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const GUEST_SHARE = GuestShareId.make("share-1");
 type HostedApp = (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
 const HOSTED_MARKER = "https://lecturn.cloudgatherer.net/.well-known/lecturn-agent-approval.json";
+/** The exact file the web build emits (`apps/web/vite/hostedAgentApproval.ts`), as Vercel serves it. */
 const hostedAppWithPage: HostedApp = () =>
-  Promise.resolve(Response.json({ approvalPath: "/approve-agent" }));
+  Promise.resolve(
+    new Response('{"approvalPath":"/approve-agent"}', {
+      headers: { "content-type": "application/json; charset=utf-8" },
+    }),
+  );
 const notLinked: EnvironmentCloudLinkStateResult = {
   linked: false,
   cloudUserId: null,
@@ -1010,7 +1015,11 @@ it.live("a Connect session grants full access only to an app on the same machine
       const refused = yield* approve("full-access");
       expect(refused).toMatchObject({ status: 400, reason: "full-access-needs-code" });
       expect(refused.redirectTo).toBeUndefined();
-      expect((yield* approve("auto")).status).toBe(200);
+      for (const access of ["read-only", "auto"]) {
+        const approved = yield* approve(access);
+        expect(approved.status, access).toBe(200);
+        expect(approved.redirectTo, access).toMatch(/^https:\/\/bot\.example\/oauth\/callback\?/);
+      }
 
       const withCode = yield* decide(handler, params, {
         _tag: "pairing-code",

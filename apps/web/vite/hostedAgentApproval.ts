@@ -2,9 +2,9 @@ import type { Plugin } from "vite-plus";
 
 const MARKER_FILE = ".well-known/lecturn-agent-approval.json";
 
-/** Lecturn ships hosted agent approval off: only `1` or `true` turns it on. */
+/** Hosted agent approval is on unless the flag holds a value other than `1` or `true`. */
 export function hostedAgentApprovalEnabled(value: string | undefined): boolean {
-  return ["1", "true"].includes(value?.trim().toLowerCase() ?? "");
+  return ["", "1", "true"].includes(value?.trim().toLowerCase() ?? "");
 }
 
 /**
@@ -20,7 +20,7 @@ export function hostedAgentApprovalPlugin(enabled: boolean): Plugin {
       this.emitFile({
         type: "asset",
         fileName: MARKER_FILE,
-        source: '{ "approvalPath": "/approve-agent" }\n',
+        source: '{"approvalPath":"/approve-agent"}',
       });
     },
   };

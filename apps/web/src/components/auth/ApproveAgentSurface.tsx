@@ -107,7 +107,7 @@ export function ApproveAgentSurface() {
     return (
       <Message
         title="Approval is not available here"
-        description="Lecturn Connect cannot approve agent sign-ins yet. Go back to the page on your environment that sent you here and use a sign-in code."
+        description="Lecturn Connect cannot approve agent sign-ins right now. Go back to the page on your environment that sent you here and use a sign-in code."
       />
     );
   }

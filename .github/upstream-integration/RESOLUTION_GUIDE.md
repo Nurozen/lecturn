@@ -2138,7 +2138,7 @@ files, Legend List 3.7.2.
   (`movesSavedTextGeneratorKey` in `settingsSecrets.ts`, shared by `TextGenerators.ts` and
   `ensureSavedKeysStay` in `serverSettings.ts`), also when an older client echoes a secret
   reference as the marker. The refusal travels in the fork-only `ServerSettingsError.detail`.
-- **Use in another app (D87, #33196).** Hosted approval: see D99a and D99b below. Approval codes
+- **Use in another app (D87, #33196).** Hosted approval: see D99a and D99c below. Approval codes
   are one-use, 5 minutes, bound to one level, and refused to app and embed sessions. Copy says "Lecturn" and shows only the
   environment's own Connect URL. Open the dialog through `mcp/useInAnotherAppState.ts`, never from
   the dialog file, so Clerk stays out of the command palette.
@@ -2199,11 +2199,16 @@ scenarios.
   `mcpHostedApproval`, or the wizard stops giving codes. A Connect session may not approve a peer
   link, nor full access for an app on another machine. The page names one account and never signs
   out all of them; no link is built from an address in the query.
-- **Hosted approval ships off (D99b).** The web build emits the marker only with
-  `LECTURN_HOSTED_AGENT_APPROVAL=1` (`apps/web/vite/hostedAgentApproval.ts`, set in Vercel).
+- **Hosted approval ships on (D99c, user decision of 2026-12-24).** The web build emits the marker
+  unless `LECTURN_HOSTED_AGENT_APPROVAL` holds a value other than `1` or `true` (empty is on)
+  (`apps/web/vite/hostedAgentApproval.ts`). To turn it off, set it to `0` for Production in Vercel
+  and deploy web once; servers follow within a minute. Off, the marker path answers 404
+  (`vercel.ts`) and `/approve-agent` is inert, so never put the marker in `public/`. A later sync
+  keeps D99a whole: no automatic redirect to the hosted app, no `mcpHostedApproval`.
   `McpOAuth.approve` refuses every approval that is not this environment's own browser cookie
   while the marker is missing. Keep `authenticateBrowserSession`: a cookie token sent as a Bearer
-  header is not the own page. `docs/user/outside-agents.md` stays the fork's text.
+  header is not the own page. `docs/user/outside-agents.md` stays the fork's text, with one
+  paragraph on the button.
 - **EAS builds (D98).** `eas.json` and `mobile-eas-preview.yml` stay equal to main. Upstream's
   Blacksmith store jobs, dev client and fork preview workflows, their tokens and
   `reactNativeArchitectures` (drops x86 Android) are not taken; `.github` gains no `secrets.*` or

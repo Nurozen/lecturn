@@ -59,15 +59,23 @@ The page names the agent and where its access goes:
 - For a hosted agent, approval goes to that service, such as `chatgpt.com`.
   Anyone who runs that service gets the access.
 
-Only approve a sign-in you just started. To approve, enter a code from
+Only approve a sign-in you just started yourself, never one from a link someone
+sent you. To approve, enter a code from
 **Use Lecturn in another app (MCP)**, **Settings → Sharing & access**, or
 `lecturn auth pairing create` on the host. A browser already signed in to the
 environment with permission to manage access can approve without a code.
 
+When the agent reaches the environment through Lecturn Connect, the page may also
+show **Approve with Lecturn Connect**. It opens the Lecturn web app, where you
+approve with the account the environment is linked to, without a code. You still
+need a code to give **Full access** to an app on another computer, or to link
+another environment.
+
 A code from **Use Lecturn in another app (MCP)** already carries the level you
 picked there. With another code, choose what the agent may do here: **Auto** is
 selected by default, or the closest lower mode allowed by your organization’s
-policy. Approving without a code starts at **Read only**:
+policy. Approving without a code starts at **Read only** on the environment's own
+page; on the Lecturn web app you pick the level first:
 
 - **Read only** lets the agent read projects and threads and see
   the available providers and models. It cannot change anything.

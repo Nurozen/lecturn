@@ -5,8 +5,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { build } from "vite-plus";
-import { describe, expect, it } from "vite-plus/test";
+import { build, loadConfigFromFile, type PluginOption } from "vite-plus";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { routeTree } from "../../routeTree.gen";
 import { config as vercelConfig } from "../../../vercel";
@@ -30,9 +30,10 @@ const one = {
 const several = { ...one, knownAccountIds: ["user_a", "user_b"] };
 
 const MARKER_PATH = "/.well-known/lecturn-agent-approval.json";
+const MARKER = '{"approvalPath":"/approve-agent"}';
 
 /** The marker in the output of a small build with the app's own `public/`, or null without one. */
-async function builtMarker(enabled: boolean): Promise<string | null> {
+async function builtMarker(approvalPlugin: PluginOption): Promise<string | null> {
   const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "lecturn-marker-"));
   try {
     const entry = NodePath.join(directory, "entry.js");
@@ -43,7 +44,7 @@ async function builtMarker(enabled: boolean): Promise<string | null> {
       root: directory,
       publicDir: NodeURL.fileURLToPath(new URL("../../../public", import.meta.url)),
       logLevel: "silent",
-      plugins: [hostedAgentApprovalPlugin(enabled)],
+      plugins: [approvalPlugin],
       build: { outDir, rolldownOptions: { input: entry } },
     });
     // The folder's other files prove that `public/` was copied.
@@ -88,31 +89,65 @@ function vercelAnswer(path: string, files: ReadonlyArray<string>): string {
 
 describe("hosted agent approval", () => {
   it.each([
-    [undefined, false],
-    ["", false],
-    ["0", false],
-    ["false", false],
-    ["yes", false],
+    [undefined, true],
+    ["", true],
+    [" ", true],
     ["1", true],
     [" TRUE ", true],
+    ["0", false],
+    ["false", false],
+    ["off", false],
+    ["flase", false],
+    ["yes", false],
   ])("reads LECTURN_HOSTED_AGENT_APPROVAL=%j as %s", (value, enabled) => {
     expect(hostedAgentApprovalEnabled(value)).toBe(enabled);
   });
 
   // The server lets the hosted page approve only while it can read this file from the hosted app.
   it("publishes the marker only in a build with approval on", async () => {
-    expect(await builtMarker(false)).toBeNull();
-    const marker = await builtMarker(true);
-    expect(JSON.parse(marker ?? "")).toEqual({ approvalPath: "/approve-agent" });
+    expect(await builtMarker(hostedAgentApprovalPlugin(false))).toBeNull();
+    // apps/server/src/auth/McpOAuth.test.ts reads the same text; keep them equal.
+    expect(await builtMarker(hostedAgentApprovalPlugin(true))).toBe(MARKER);
     const paths = Object.values(routeTree.children ?? {}).map(
       (route: { readonly options: { readonly path?: string } }) => route.options.path,
     );
     expect(paths).toContain("/approve-agent");
   });
 
+  // The production build itself is too slow here; this takes the plugin from its real config.
+  it.each([
+    [undefined, MARKER],
+    ["off", null],
+  ])("the production web config with the flag at %j publishes %j", async (flag, marker) => {
+    vi.stubEnv("LECTURN_HOSTED_AGENT_APPROVAL", flag);
+    try {
+      const loaded = await loadConfigFromFile(
+        { command: "build", mode: "production" },
+        NodeURL.fileURLToPath(new URL("../../../vite.config.ts", import.meta.url)),
+      );
+      const plugins = ((loaded?.config.plugins ?? []) as ReadonlyArray<PluginOption>).filter(
+        (plugin) =>
+          typeof plugin === "object" &&
+          plugin !== null &&
+          "name" in plugin &&
+          plugin.name === "lecturn:hosted-agent-approval",
+      );
+      expect(plugins).toHaveLength(1);
+      expect(await builtMarker(plugins[0])).toBe(marker);
+      // The page reads the same switch as the marker.
+      expect(loaded?.config.define?.["import.meta.env.LECTURN_HOSTED_AGENT_APPROVAL"]).toBe(
+        JSON.stringify(marker === null ? "" : "1"),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("answers 404 for a missing marker on Vercel, and changes no other path", () => {
     expect(vercelAnswer(MARKER_PATH, [])).toBe("404");
+    // Served as the file itself, so Vercel types it by its .json ending; no route overrides that.
     expect(vercelAnswer(MARKER_PATH, [MARKER_PATH])).toBe(MARKER_PATH);
+    expect(JSON.stringify(vercelConfig).toLowerCase()).not.toContain("content-type");
     for (const path of [
       "/",
       "/approve-agent",
