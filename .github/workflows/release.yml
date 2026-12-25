@@ -558,7 +558,8 @@ jobs:
     needs: [preflight, build_linux_cli]
     if: ${{ !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # The cross-built leg took 18 minutes before signing and two notarizations.
+    timeout-minutes: ${{ matrix.cross_compile && 45 || 30 }}
     environment: production
     env:
       LECTURN_CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
@@ -570,9 +571,12 @@ jobs:
       matrix:
         include:
           - label: macOS arm64
-            # macos-26 arm64 runners have been capacity-starved since 2026-11-02
-            # (jobs never acquired a runner); macos-15 is arm64 with more capacity.
-            runner: macos-15
+            # GitHub often has no arm64 macOS runner for this repo, so arm64
+            # cross-builds on Intel, which cannot run arm64 code. A check of the
+            # native files replaces the CLI smoke test, and the app ships without
+            # a prepared server compile cache.
+            runner: macos-26-intel
+            cross_compile: true
             platform: mac
             target: dmg
             arch: arm64
@@ -974,7 +978,8 @@ jobs:
           # The executable bundles the server again, so it needs the same stamp
           # as the desktop artifact's server bundle.
           LECTURN_TELEMETRY_CHANNEL: ${{ github.repository == 'Nurozen/lecturn' && needs.preflight.outputs.release_channel || 'dev' }}
-        run: node apps/server/scripts/cli.ts build-exe --verbose
+          SEA_TARGET: ${{ matrix.cross_compile && format('{0}-{1}', matrix.platform == 'mac' && 'darwin' || matrix.platform, matrix.arch) || '' }}
+        run: node apps/server/scripts/cli.ts build-exe --verbose ${SEA_TARGET:+--target "$SEA_TARGET"}
 
       # Without signing secrets the archive's executable is signed ad hoc,
       # which Apple Silicon accepts but Gatekeeper warns about on download.
@@ -1048,9 +1053,65 @@ jobs:
             --output-dir release-cli
 
       - name: Smoke-test CLI archive
-        if: matrix.cli_archive
+        if: matrix.cli_archive && !matrix.cross_compile
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ needs.preflight.outputs.version }}"
+
+      # A cross-built app cannot be launched here, so a native file that is
+      # missing or built for the host would only fail on users' machines.
+      - name: Verify cross-compiled native files
+        if: matrix.cross_compile && matrix.platform == 'mac' && matrix.cli_archive
+        shell: bash
+        env:
+          LIPO_ARCH: ${{ matrix.arch == 'x64' && 'x86_64' || matrix.arch }}
+          NODE_PLATFORM: ${{ matrix.resource_key }}
+        run: |
+          set -euo pipefail
+          check_dir="$RUNNER_TEMP/native-check"
+          mkdir -p "$check_dir/app" "$check_dir/cli"
+          ditto -x -k release/*.zip "$check_dir/app"
+          tar -xzf release-cli/*.tar.gz -C "$check_dir/cli"
+          cd "$check_dir"
+          bad=0
+
+          find app cli -type f -print0 | xargs -0 file --mime-type \
+            | sed -n 's/:[[:space:]]*application\/x-mach-binary$//p' \
+            | { grep -v ' (for architecture [^)]*)$' || true; } > macho-files.txt
+          while IFS= read -r file; do
+            archs="$(lipo -archs "$file")"
+            if [[ " $archs " != *" $LIPO_ARCH "* ]]; then
+              echo "::error::$file is $archs, not $LIPO_ARCH"
+              bad=$((bad + 1))
+            fi
+          done < macho-files.txt
+
+          require() {
+            if ! grep -qE "^$1/.*/$2" macho-files.txt; then
+              echo "::error::The $1 has no native file matching $2"
+              bad=$((bad + 1))
+            fi
+          }
+          # Loaders name their platform packages as optional dependencies, which
+          # an install drops without an error when none matches.
+          find cli -path '*/node_modules/*' -name package.json -print0 \
+            | xargs -0 jq -r --arg platform "$NODE_PLATFORM" \
+              '.optionalDependencies // {} | keys[] | select(contains($platform))' \
+            | sort -u > platform-packages.txt
+          while IFS= read -r package; do
+            require app "node_modules/$package/"
+            require cli "node_modules/$package/"
+          done < platform-packages.txt
+          for package in "@clerk/electron-passkeys-$NODE_PLATFORM" "@crowecawcaw/xa11y-$NODE_PLATFORM" objc-js; do
+            require app "node_modules/$package/"
+          done
+          for file in pty.node spawn-helper; do
+            require app "node_modules/node-pty/build/Release/$file$"
+            require cli "node_modules/node-pty/prebuilds/$NODE_PLATFORM/$file$"
+          done
+
+          cat macho-files.txt
+          echo "Checked $(grep -c "" macho-files.txt) Mach-O files and $(grep -c "" platform-packages.txt) platform packages for $NODE_PLATFORM; $bad problems."
+          [[ -s macho-files.txt && -s platform-packages.txt && "$bad" -eq 0 ]]
 
       - name: Upload CLI archive
         if: matrix.cli_archive
