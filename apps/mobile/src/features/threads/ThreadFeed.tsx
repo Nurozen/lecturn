@@ -3984,7 +3984,8 @@ function ThreadFeedView(props: ThreadFeedProps) {
             contentInsetEndAdjustment={props.contentInsetEndAdjustment}
             keyboardOffset={props.keyboardOffset}
             // A feed shorter than the screen ends at a negative offset. Without the top inset here,
-            // keyboard-controller moves it to 0 when the composer changes height.
+            // keyboard-controller moves it to 0 on keyboardWillHide (also sent when a header menu
+            // opens) and when the composer changes height.
             {...(usesNativeAutomaticInsets
               ? {
                   contentInset: { top: anchorTopInset },

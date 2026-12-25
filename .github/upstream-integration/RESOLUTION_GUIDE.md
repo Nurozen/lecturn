@@ -2168,8 +2168,9 @@ files, Legend List 3.7.2.
   is the fork's test; run it after every Legend List or keyboard-controller bump.
 - **iOS thread shorter than the screen.** Such a thread rests at a negative offset. `ThreadFeed.tsx`
   passes `adjustedStartInsetCompensation` with `contentInset.top` on iOS; without it
-  keyboard-controller moves the thread to offset 0 when the composer changes height, and a gap can
-  stay above the composer. Upstream lost this with #28125 and still lacks it at ce3508cb.
+  keyboard-controller moves the thread to offset 0 on `keyboardWillHide` (opening a header menu
+  sends it) or when the composer changes height, and an 81 pt gap stays above the composer. Shown
+  by 1.23.0, whose rounding skips an early write that hid it. Upstream lacks it at ce3508cb.
 - **Browser tests and 304 answers.** `answerBrowserTestsWithout304` in `apps/web/vite.config.ts` is
   fork-only. Without it Chromium 156 can end the run with "Browser connection was closed".
 - **Model chip icons (#31207).** `sync:chip-icons` draws Claude from `CLAUDE_EMBLEM` and adds

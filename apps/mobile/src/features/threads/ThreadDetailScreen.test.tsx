@@ -434,7 +434,19 @@ describe("feed end inset", () => {
     // Our keyboard-controller patch reports the padding alone, without the list's own inset.
     chatScrollView.onContentInsetChange({ bottom: overlayHeight });
     expect(reportedBottoms).toEqual([overlayHeight, overlayHeight]);
+    expect(chatScrollView.adjustedStartInsetCompensation).toBe(os === "ios" ? barInset : undefined);
   });
+
+  const loadKeyboardController = (file: string, modules: Record<string, unknown>) =>
+    loadCompiledMobileModule({
+      file: `node_modules/react-native-keyboard-controller/src/components/KeyboardChatScrollView/${file}`,
+      platform: "ios",
+      modules: modulesWith(modules),
+    }).exports;
+  const loadKeyboardHelpers = () =>
+    loadKeyboardController("useChatKeyboard/helpers.ts", {
+      "react-native": { Platform: { OS: "ios" } },
+    });
 
   // The offset keyboard-controller's own code picks when the composer changes height on iOS.
   function offsetAfterComposerResize(input: {
@@ -444,30 +456,19 @@ describe("feed end inset", () => {
   }) {
     const viewportHeight = 956;
     const { adjustedStartInsetCompensation = 0 } = renderFeedList("ios").chatScrollView;
-    const load = (file: string, modules: Record<string, unknown> = {}) =>
-      loadCompiledMobileModule({
-        file: `node_modules/react-native-keyboard-controller/src/components/${file}`,
-        platform: "ios",
-        modules: modulesWith(modules),
-      }).exports;
     let resize: ((current: number, previous: number) => void) | undefined;
-    const { useExtraContentPadding } = load(
-      "KeyboardChatScrollView/useExtraContentPadding/index.ts",
-      {
-        react: { useCallback: (callback: unknown) => callback },
-        "react-native": { Platform: { OS: "ios" } },
-        "react-native-reanimated": { useSharedValue: shared },
-        "../../../architecture": { IS_FABRIC: true },
-        "../../../reanimated": {
-          useAnimatedReaction: (_: unknown, react: typeof resize) => {
-            resize = react;
-          },
+    const { useExtraContentPadding } = loadKeyboardController("useExtraContentPadding/index.ts", {
+      react: { useCallback: (callback: unknown) => callback },
+      "react-native": { Platform: { OS: "ios" } },
+      "react-native-reanimated": { useSharedValue: shared },
+      "../../../architecture": { IS_FABRIC: true },
+      "../../../reanimated": {
+        useAnimatedReaction: (_: unknown, react: typeof resize) => {
+          resize = react;
         },
-        "../useChatKeyboard/helpers": load("KeyboardChatScrollView/useChatKeyboard/helpers.ts", {
-          "react-native": { Platform: { OS: "ios" } },
-        }),
       },
-    ) as { useExtraContentPadding: (options: object) => void };
+      "../useChatKeyboard/helpers": loadKeyboardHelpers(),
+    }) as { useExtraContentPadding: (options: object) => void };
     const contentOffsetY = shared(-barInset);
     useExtraContentPadding({
       extraContentPadding: shared(input.to),
@@ -495,6 +496,50 @@ describe("feed end inset", () => {
 
   it("keeps the end of a feed longer than the screen when the composer changes height", () => {
     expect(offsetAfterComposerResize({ contentHeight: 1002, from: 197, to: 131 })).toBe(177);
+  });
+
+  // Opening a header menu sends keyboardWillHide even when no keyboard is open.
+  it("keeps the end of a feed shorter than the screen on keyboardWillHide", () => {
+    const { adjustedStartInsetCompensation = 0 } = renderFeedList("ios").chatScrollView;
+    let willHide: ((event: object) => void) | undefined;
+    const { useChatKeyboard } = loadKeyboardController("useChatKeyboard/index.ios.ts", {
+      "react-native-reanimated": { useSharedValue: shared },
+      "../../../hooks": {
+        useKeyboardHandler: (handler: { readonly onStart: typeof willHide }) => {
+          willHide = handler.onStart;
+        },
+      },
+      "../../hooks/useScrollState": {
+        __esModule: true,
+        default: () => ({
+          offset: shared(-81),
+          layout: shared({ width: 440, height: 956 }),
+          size: shared({ width: 440, height: 744 }),
+        }),
+      },
+      "./helpers": loadKeyboardHelpers(),
+    }) as {
+      useChatKeyboard: (
+        ref: object,
+        options: object,
+      ) => { readonly contentOffsetY: { readonly value: number } };
+    };
+    const { contentOffsetY } = useChatKeyboard(
+      {},
+      {
+        inverted: false,
+        keyboardLiftBehavior: "whenAtEnd",
+        freeze: shared(false),
+        offset: 0,
+        blankSpace: shared(0),
+        extraContentPadding: shared(131),
+        adjustedInsetCompensation: 0,
+        adjustedStartInsetCompensation,
+        initialContentOffsetY: -barInset,
+      },
+    );
+    willHide!({ height: 0, progress: 0, duration: 0 });
+    expect(contentOffsetY.value).toBe(-81);
   });
 });
 
