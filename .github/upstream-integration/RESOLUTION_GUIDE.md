@@ -2166,6 +2166,12 @@ files, Legend List 3.7.2.
   on Android, `deriveThreadFeedInitialContentInset` is gone and `scrollsChildToFocus` is false.
   "feed end inset" in `ThreadDetailScreen.test.tsx`
   is the fork's test; run it after every Legend List or keyboard-controller bump.
+- **iOS thread shorter than the screen.** Such a thread rests at a negative offset. `ThreadFeed.tsx`
+  passes `adjustedStartInsetCompensation` with `contentInset.top` on iOS; without it
+  keyboard-controller moves the thread to offset 0 when the composer changes height, and a gap can
+  stay above the composer. Upstream lost this with #28125 and still lacks it at ce3508cb.
+- **Browser tests and 304 answers.** `answerBrowserTestsWithout304` in `apps/web/vite.config.ts` is
+  fork-only. Without it Chromium 156 can end the run with "Browser connection was closed".
 - **Model chip icons (#31207).** `sync:chip-icons` draws Claude from `CLAUDE_EMBLEM` and adds
   `githubCopilot`. After a merge that touches `assets/context-chip-icons`, rerun it instead of
   taking upstream's `provider-claudeAgent.png`.

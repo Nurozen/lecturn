@@ -3983,7 +3983,14 @@ function ThreadFeedView(props: ThreadFeedProps) {
             {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
             contentInsetEndAdjustment={props.contentInsetEndAdjustment}
             keyboardOffset={props.keyboardOffset}
-            {...(usesNativeAutomaticInsets ? { contentInset: { top: anchorTopInset } } : {})}
+            // A feed shorter than the screen ends at a negative offset. Without the top inset here,
+            // keyboard-controller moves it to 0 when the composer changes height.
+            {...(usesNativeAutomaticInsets
+              ? {
+                  contentInset: { top: anchorTopInset },
+                  adjustedStartInsetCompensation: anchorTopInset,
+                }
+              : {})}
             freeze={props.freeze}
             maintainScrollAtEnd={
               jumpReady || approvalJumpRowId !== null ? false : THREAD_FEED_MAINTAIN_SCROLL_AT_END
