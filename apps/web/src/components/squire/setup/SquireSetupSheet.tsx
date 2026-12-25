@@ -87,7 +87,8 @@ export function SquireSetupFrame(props: { readonly title: string; readonly child
         if (!open) closeSquireSetup();
       }}
     >
-      <SheetPopup side="right">
+      {/* Settings, itself a dialog, opens this too. */}
+      <SheetPopup side="right" layer="dialog">
         <SheetHeader>
           <div className="flex items-center gap-3 pe-8">
             <SquireSetupLogo />
