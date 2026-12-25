@@ -6,6 +6,8 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { chromium } from "playwright";
 
+import { hostedAgentApprovalEnabled } from "../vite/hostedAgentApproval.ts";
+
 const distDir = NodeURL.fileURLToPath(new URL("../dist/", import.meta.url));
 const origin = "http://lecturn-boot.test";
 // With no server, the client retries its session for about 15s before it renders.
@@ -51,6 +53,22 @@ try {
     process.exitCode = 1;
   } else {
     console.log("The built web client booted and mounted React.");
+  }
+
+  // Environments offer "Approve with Lecturn Connect" only while the web app serves this file.
+  const marker = await page.evaluate(async () => {
+    const response = await fetch("/.well-known/lecturn-agent-approval.json");
+    if (!response.ok) return null;
+    return { type: response.headers.get("content-type"), body: await response.text() };
+  });
+  const enabled = hostedAgentApprovalEnabled(process.env.LECTURN_HOSTED_AGENT_APPROVAL);
+  const markerIsRight = enabled
+    ? marker?.body === '{"approvalPath":"/approve-agent"}' &&
+      marker.type?.startsWith("application/json") === true
+    : marker === null;
+  if (!markerIsRight) {
+    console.error(`Wrong agent approval marker (enabled: ${enabled}): ${JSON.stringify(marker)}`);
+    process.exitCode = 1;
   }
 } finally {
   await browser.close();

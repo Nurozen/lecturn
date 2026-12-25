@@ -67,9 +67,9 @@ environment with permission to manage access can approve without a code.
 
 When the agent reaches the environment through Lecturn Connect, the page may also
 show **Approve with Lecturn Connect**. It opens the Lecturn web app, where you
-approve with the account the environment is linked to, without a code. You still
-need a code to give **Full access** to an app on another computer, or to link
-another environment.
+approve with the account the environment is linked to, without a code. This
+button cannot give **Full access** to an app on another computer or link another
+environment. Use a code for those.
 
 A code from **Use Lecturn in another app (MCP)** already carries the level you
 picked there. With another code, choose what the agent may do here: **Auto** is

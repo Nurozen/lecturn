@@ -2205,8 +2205,8 @@ scenarios.
   and deploy web once; servers follow within a minute. Off, the marker path answers 404
   (`vercel.ts`) and `/approve-agent` is inert, so never put the marker in `public/`. A later sync
   keeps D99a whole: no automatic redirect to the hosted app, no `mcpHostedApproval`.
-  `McpOAuth.approve` refuses every approval that is not this environment's own browser cookie
-  while the marker is missing. Keep `authenticateBrowserSession`: a cookie token sent as a Bearer
+  While the marker is missing, `McpOAuth.approve` refuses every approval without a code that is
+  not this environment's own browser cookie. Keep `authenticateBrowserSession`: a cookie token sent as a Bearer
   header is not the own page. `docs/user/outside-agents.md` stays the fork's text, with one
   paragraph on the button.
 - **EAS builds (D98).** `eas.json` and `mobile-eas-preview.yml` stay equal to main. Upstream's
