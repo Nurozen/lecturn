@@ -52,11 +52,7 @@ export function createDecisionFundingAccountsClient(options: {
         await request(accountId, `/v1/decisions/funding/account-list?${params}`, undefined, signal),
       );
     },
-    async revoke(
-      accountId: string,
-      input: typeof DecisionFundingRevokeRequest.Type,
-      signal?: AbortSignal,
-    ) {
+    async revoke(accountId: string, input: DecisionFundingRevokeRequest, signal?: AbortSignal) {
       return decodeRevoke(
         await request(
           accountId,

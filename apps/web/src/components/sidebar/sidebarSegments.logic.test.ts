@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ThreadStatusPill } from "../Sidebar.logic";
+import { scopeSidebarProjectTree, type ThreadStatusPill } from "../Sidebar.logic";
 import {
   buildSegmentEnvironmentFilters,
   buildSidebarSegments,
@@ -236,6 +236,18 @@ describe("buildSidebarSegmentViews", () => {
     ]);
   });
 
+  it("counts older settled threads the shell left out in each segment's Show more", () => {
+    const result = views({
+      settledThreads: [thread("s-work-1", "relay-work"), thread("s-home-1", "relay-home")],
+      settledShelfExpanded: true,
+      settledVisibleCount: 1,
+      // Only the home account's environment has older threads not read yet.
+      unloadedSettledCountOf: (owns) => (owns("relay-home") ? 30 : 0),
+    });
+    expect(result.map((segment) => segment.unloadedSettledCount)).toEqual([0, 30]);
+    expect(result.map((segment) => segment.hiddenSettledCount)).toEqual([0, 30]);
+  });
+
   it("keeps the page limit independent of the extra deep-linked row across shelf toggles", () => {
     const settledThreads = [1, 2, 3, 4, 5].map((id) => thread(`work-${id}`, "relay-work"));
     const isRouteThread = (entry: TestThread) => entry.id === "work-5";
@@ -257,6 +269,58 @@ describe("buildSidebarSegmentViews", () => {
       expect(ids(expanded.rendered)).toEqual(["work-1", "work-2", "work-5"]);
       expect(segment!.hiddenSettledCount).toBe(2);
     }
+  });
+
+  it("keeps the Sidebar's arranged nested order in each segment", () => {
+    interface FlaggedNode {
+      readonly group: TestNode["group"] & { readonly pinned: boolean; readonly archived: boolean };
+      readonly children: ReadonlyArray<FlaggedNode>;
+    }
+    const flagged = (
+      key: string,
+      environmentId: string,
+      flags: { pinned?: boolean; archived?: boolean } = {},
+    ): FlaggedNode => ({
+      group: {
+        key,
+        pinned: flags.pinned ?? false,
+        archived: flags.archived ?? false,
+        memberProjectRefs: [{ environmentId, projectId: key }],
+      },
+      children: [],
+    });
+    const live = thread("live", "relay-home", "home-archived");
+    const settled = thread("settled", "relay-work", "work-archived");
+    const scopedSagaTree = scopeSidebarProjectTree(
+      [
+        flagged("work-archived", "relay-work", { archived: true }),
+        flagged("home-archived", "relay-home", { archived: true }),
+        flagged("work-open", "relay-work"),
+        flagged("home-open", "relay-home"),
+        flagged("work-pinned", "relay-work", { pinned: true }),
+      ],
+      {
+        pinnedThreads: [],
+        activeThreads: [live],
+        workingThreads: [],
+        snoozedThreads: [],
+        settledThreads: [settled],
+        scopedProjectKeys: null,
+      },
+    );
+    const result = views({
+      nestSagaProjects: true,
+      activeThreads: [live],
+      settledThreads: [settled],
+      nestedSettledThreads: [settled],
+      scopedSagaTree,
+    });
+    expect(result.map((segment) => segment.scopedSagaTree.map((entry) => entry.group.key))).toEqual(
+      [
+        ["work-pinned", "work-open"],
+        ["home-open", "home-archived"],
+      ],
+    );
   });
 
   it("gives each segment its own project tree in hierarchy mode", () => {

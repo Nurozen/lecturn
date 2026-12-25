@@ -1,10 +1,11 @@
 import { deriveEmbedTurnState } from "@lecturn/client-runtime/embed/guest";
 import { scopeProjectRef, scopeThreadRef } from "@lecturn/client-runtime/environment";
-import type {
-  ConnectedAppThreadContinuedIn,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
+import {
+  isListedThreadLineage,
+  type ConnectedAppThreadContinuedIn,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
 } from "@lecturn/contracts";
 import { appLinkFromPath, appLinkPath } from "@lecturn/shared/appLinks";
 import { useNavigate } from "@tanstack/react-router";
@@ -44,11 +45,13 @@ function EmbedThreadReporter({
   const projection = useThreadProjection(threadRef)?.projection ?? null;
   const state = threadId === null ? null : deriveEmbedTurnState({ projection, shell });
   const loaded = threadId === null || projection !== null;
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- reports the shown thread and its turn state to the host page through the embed postMessage bridge
   useEffect(() => {
     const bridge = startEmbedBridge();
     bridge?.reportThread(threadId);
     if (threadId !== null && state !== null) bridge?.reportTurnState(threadId, state);
   }, [threadId, state]);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- tells the host page through the embed bridge that the shown thread has loaded
   useEffect(() => {
     if (loaded) startEmbedBridge()?.reportReady(threadId);
   }, [threadId, loaded]);
@@ -121,7 +124,12 @@ export function EmbedView({
   const projectRef = scopeProjectRef(environmentId, projectId);
   const projectRefs = [projectRef];
   const liveThreads = useThreadShellsForProjectRefs(projectRefs)
-    .filter((thread) => thread.archivedAt === null && thread.deletedAt === null)
+    .filter(
+      (thread) =>
+        thread.archivedAt === null &&
+        thread.deletedAt === null &&
+        isListedThreadLineage(thread.lineage),
+    )
     .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   // A host may open the project without naming a thread, and the embed has no draft composer to
   // fall back to, so it shows the project's most recent live thread.
@@ -136,6 +144,7 @@ export function EmbedView({
 
   const appContext = useAppEmbedContext(projectRef);
   // Only the first known origins count: the bridge decides once whether its parent may listen.
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- authorizes the app's embed origins on the postMessage bridge once its context loads
   useEffect(() => {
     if (appContext !== null) startEmbedBridge()?.authorizeHost(appContext.embedOrigins);
   }, [appContext]);
@@ -198,6 +207,7 @@ export function EmbedView({
         }),
     });
   });
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- subscribes to host commands on the embed postMessage bridge until unmount
   useEffect(() => startEmbedBridge()?.subscribeHostCommands(onHostCommand), []);
 
   return (

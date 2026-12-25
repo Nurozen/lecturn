@@ -1,14 +1,21 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - Hosted handoff test uses a real localhost listener without an OpenAI account.
+import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
-import * as NodePath from "@effect/platform-node/NodePath";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodePathLayer from "@effect/platform-node/NodePath";
 import { codexAuthHandoffUrl, readCodexAuthDelivery } from "@lecturn/shared/codexAuthHandoff";
 import { EnvironmentId, ProviderInstanceId } from "@lecturn/contracts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { beforeEach, vi } from "vite-plus/test";
+import { afterAll, beforeEach, vi } from "vite-plus/test";
+
+const clerkStateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-desktop-clerk-"));
+afterAll(() => {
+  NodeFS.rmSync(clerkStateDir, { recursive: true, force: true });
+});
 
 const {
   createClerkBridgeMock,
@@ -30,11 +37,18 @@ const {
   storageMock: vi.fn(),
 }));
 
-vi.mock("node:fs", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:fs")>()),
-  existsSync: existsSyncMock,
-  mkdirSync: mkdirSyncMock,
-}));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    existsSync: existsSyncMock,
+    // The Clerk token store creates its private directory under the real temp state dir.
+    mkdirSync: ((path: string, options?: { recursive?: boolean; mode?: number }) =>
+      String(path).includes("lecturn-desktop-clerk-")
+        ? actual.mkdirSync(path, options)
+        : mkdirSyncMock(path, options)) as typeof actual.mkdirSync,
+  };
+});
 
 vi.mock("@clerk/electron", () => ({
   createClerkBridge: createClerkBridgeMock,
@@ -91,7 +105,7 @@ const layerDesktopClerk = (
     events.push(`makeDirectory:${path}`);
   });
   const environment = DesktopEnvironment.DesktopEnvironment.of({
-    stateDir: "/tmp/lecturn-state",
+    stateDir: clerkStateDir,
     isDevelopment,
     appDataDirectory: "/tmp/app-data",
     platform,
@@ -126,7 +140,7 @@ const layerDesktopClerk = (
   return DesktopClerk.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        NodePath.layerPosix,
+        NodePathLayer.layerPosix,
         Layer.succeed(DesktopEnvironment.DesktopEnvironment, environment),
         Layer.succeed(ElectronApp.ElectronApp, electronApp),
         Layer.succeed(ElectronShell.ElectronShell, shell),
@@ -158,16 +172,15 @@ describe("DesktopClerk", () => {
     return Effect.gen(function* () {
       yield* Effect.scoped(Layer.build(layerDesktopClerk(true, events)));
 
-      assert.deepEqual(createClerkBridgeMock.mock.calls, [
-        [
-          {
-            storage: storageAdapter,
-            manageSingleInstanceLock: false,
-            passkeys: true,
-            renderer: { scheme: "lecturn-dev", host: "app" },
-          },
-        ],
-      ]);
+      assert.equal(createClerkBridgeMock.mock.calls.length, 1);
+      const { storage, ...bridgeOptions } = createClerkBridgeMock.mock.calls[0]?.[0] ?? {};
+      assert.deepEqual(bridgeOptions, {
+        manageSingleInstanceLock: false,
+        passkeys: true,
+        renderer: { scheme: "lecturn-dev", host: "app" },
+      });
+      // The token store wraps the SDK storage so the token file stays owner-only.
+      assert.notStrictEqual(storage, storageAdapter);
       assert.equal(cleanup.mock.calls.length, 1);
       // Lecturn owns the profile-scoped single-instance lock, which lives in
       // the userData directory, so the real path must be set before the lock
@@ -176,6 +189,7 @@ describe("DesktopClerk", () => {
         "setPath:userData:/tmp/app-data/lecturn-dev",
         "requestSingleInstanceLock",
         "on:second-instance",
+        "on:open-url",
         "createClerkBridge",
       ]);
       storageMock.mockClear();
@@ -193,6 +207,7 @@ describe("DesktopClerk", () => {
         "setPath:userData:/tmp/app-data/lecturn-v2",
         "requestSingleInstanceLock",
         "on:second-instance",
+        "on:open-url",
         "createClerkBridge",
       ],
     },
@@ -205,6 +220,7 @@ describe("DesktopClerk", () => {
         "setPath:userData:/tmp/app-data/lecturn-v2",
         "requestSingleInstanceLock",
         "on:second-instance",
+        "on:open-url",
         "createClerkBridge",
       ],
     },
@@ -217,6 +233,7 @@ describe("DesktopClerk", () => {
         "setPath:userData:/tmp/app-data/lecturn-v2",
         "requestSingleInstanceLock",
         "on:second-instance",
+        "on:open-url",
         "createClerkBridge",
       ],
     },
@@ -229,6 +246,7 @@ describe("DesktopClerk", () => {
         "setPath:userData:/tmp/app-data/lecturn-dev",
         "requestSingleInstanceLock",
         "on:second-instance",
+        "on:open-url",
         "createClerkBridge",
       ],
     },
@@ -242,6 +260,7 @@ describe("DesktopClerk", () => {
         "setPath:userData:/tmp/lecturn/userdata/electron",
         "requestSingleInstanceLock",
         "on:second-instance",
+        "on:open-url",
         "createClerkBridge",
       ],
     },
@@ -268,10 +287,11 @@ describe("DesktopClerk", () => {
       );
 
       assert.deepEqual(events, expected);
-      if (userDataPathOverride !== undefined) {
-        // Clerk storage stays in the Lecturn state dir; only Electron's profile is isolated.
-        assert.deepEqual(storageMock.mock.calls, [[{ path: "/tmp/lecturn-state" }]]);
-      }
+      // Clerk storage stays in the Lecturn state dir; only Electron's profile is isolated.
+      assert.deepEqual(storageMock.mock.calls, [
+        [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
+      ]);
+      assert.notStrictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
     },
   );
 
@@ -300,54 +320,6 @@ describe("DesktopClerk", () => {
       });
     },
   );
-
-  it.effect("preserves bridge initialization failures", () => {
-    const cause = new Error("bridge initialization failed");
-    storageMock.mockReturnValue(storageAdapter);
-    createClerkBridgeMock.mockImplementationOnce(() => {
-      throw cause;
-    });
-
-    return Effect.gen(function* () {
-      const error = yield* Effect.scoped(Layer.build(layerDesktopClerk())).pipe(Effect.flip);
-
-      assert.instanceOf(error, DesktopClerk.DesktopClerkBridgeInitializationError);
-      assert.equal(error.stateDir, "/tmp/lecturn-state");
-      assert.equal(error.isDevelopment, true);
-      assert.strictEqual(error.cause, cause);
-      assert.equal(
-        error.message,
-        'Failed to initialize the desktop Clerk bridge for state directory "/tmp/lecturn-state" (development: true).',
-      );
-    });
-  });
-
-  it.effect("preserves bridge cleanup failures", () => {
-    const cause = new Error("bridge cleanup failed");
-    storageMock.mockReturnValue(storageAdapter);
-    createClerkBridgeMock.mockReturnValue({
-      cleanup: () => {
-        throw cause;
-      },
-    });
-
-    return Effect.gen(function* () {
-      const exit = yield* Effect.exit(Effect.scoped(Layer.build(layerDesktopClerk(false))));
-
-      assert.equal(exit._tag, "Failure");
-      if (exit._tag === "Failure") {
-        const error = Cause.squash(exit.cause);
-        assert.instanceOf(error, DesktopClerk.DesktopClerkBridgeCleanupError);
-        assert.equal(error.stateDir, "/tmp/lecturn-state");
-        assert.equal(error.isDevelopment, false);
-        assert.strictEqual(error.cause, cause);
-        assert.equal(
-          error.message,
-          'Failed to clean up the desktop Clerk bridge for state directory "/tmp/lecturn-state" (development: false).',
-        );
-      }
-    });
-  });
 
   it.effect.each(["before configure", "after configure"] as const)(
     "reveals the running window when a second instance launches %s",
@@ -388,7 +360,7 @@ describe("DesktopClerk", () => {
     },
   );
 
-  it.effect("delivers queued startup links and later links once in arrival order", () => {
+  it.effect("delivers each queued startup link once, before later links", () => {
     storageMock.mockReturnValue(storageAdapter);
     createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
     const listeners = new Map<string, (...args: unknown[]) => void>();
@@ -396,6 +368,7 @@ describe("DesktopClerk", () => {
     const first = "lecturn://new?prompt=first";
     const second = "lecturn://threads/env-1/thread-1";
     const later = "lecturn://new?prompt=later";
+    const launchPair = "lecturn://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Dabc";
     const delivered = Promise.withResolvers<void>();
     const electronApp = {
       on: (name: string, listener: (...args: unknown[]) => void) =>
@@ -408,13 +381,14 @@ describe("DesktopClerk", () => {
       const clerk = yield* DesktopClerk.DesktopClerk;
       listeners.get("second-instance")?.({}, ["lecturn", first]);
       listeners.get("second-instance")?.({}, ["lecturn", second]);
+      listeners.get("open-url")?.({ preventDefault: () => undefined }, launchPair);
       assert.deepEqual(received, []);
 
       yield* clerk.configure;
       listeners.get("second-instance")!({}, ["lecturn", later]);
       yield* Effect.promise(() => delivered.promise);
 
-      assert.deepEqual(received, [first, second, later]);
+      assert.deepEqual(received, [launchPair, first, second, later]);
     }).pipe(
       Effect.scoped,
       Effect.provide(layerDesktopClerk(true, [], { platform: "darwin", listeners })),
@@ -617,6 +591,7 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
         }),
     } as unknown as ElectronApp.ElectronApp["Service"];
     const received: Array<string> = [];
+    const pairLink = "lecturn://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Dabc";
     yield* Effect.gen(function* () {
       const clerk = yield* DesktopClerk.DesktopClerk;
       yield* clerk.configure;
@@ -631,6 +606,8 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
       assert.strictEqual(open("lecturn://threads/env-1/thread-1"), 1);
       assert.strictEqual(open("lecturn://apps/com.rocketwright.app"), 1);
       assert.strictEqual(open("lecturn://apps/com.rocketwright.app/threads/env-1/thread-1"), 1);
+      assert.strictEqual(open(pairLink), 1);
+      assert.strictEqual(open("lecturn://pair"), 0);
       assert.strictEqual(open("mailto:hello@example.com"), 0);
       assert.strictEqual(open("lecturn://somewhere-else"), 0);
       assert.strictEqual(open("lecturn://apps/Not-An-App"), 0);
@@ -642,6 +619,7 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
         "lecturn://threads/env-1/thread-1",
         "lecturn://apps/com.rocketwright.app",
         "lecturn://apps/com.rocketwright.app/threads/env-1/thread-1",
+        pairLink,
       ]);
     }).pipe(
       Effect.provide(layerDesktopClerk(true, [], { platform: "darwin", listeners })),

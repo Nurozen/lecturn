@@ -1,4 +1,5 @@
 import * as NodeNet from "node:net";
+import * as Schema from "effect/Schema";
 
 // One reservation across users, release channels, and data directories. The OS
 // releases it after a crash; there are no PID files to race or stale locks to reap.
@@ -16,16 +17,19 @@ export interface DeviceRelayLease {
   readonly release: () => Promise<void>;
 }
 
-export class DeviceRelayBusyError extends Error {
-  readonly owner: DeviceRelayOwner | null;
-  constructor(owner: DeviceRelayOwner | null) {
-    super(
-      owner
-        ? `This device's relay is already running in ${owner.label} (environment ${owner.environmentId}, process ${owner.pid}). Unlink it in that Lecturn installation's Relay settings before publishing here.`
-        : "This device's relay reservation is already in use. Unlink the relay in the other Lecturn installation before publishing here, then retry.",
-    );
-    this.name = "DeviceRelayBusyError";
-    this.owner = owner;
+export class DeviceRelayBusyError extends Schema.TaggedError<DeviceRelayBusyError>()(
+  "DeviceRelayBusyError",
+  {
+    owner: Schema.NullOr(
+      Schema.Struct({ environmentId: Schema.String, label: Schema.String, pid: Schema.Number }),
+    ),
+  },
+) {
+  override get message(): string {
+    const owner = this.owner;
+    return owner
+      ? `This device's relay is already running in ${owner.label} (environment ${owner.environmentId}, process ${owner.pid}). Unlink it in that Lecturn installation's Relay settings before publishing here.`
+      : "This device's relay reservation is already in use. Unlink the relay in the other Lecturn installation before publishing here, then retry.";
   }
 }
 
@@ -100,7 +104,7 @@ export async function acquireDeviceRelayLease(
   } catch (error) {
     await close(server);
     if (error instanceof Error && "code" in error && error.code === "EADDRINUSE")
-      throw new DeviceRelayBusyError(await readOwner(port));
+      throw new DeviceRelayBusyError({ owner: await readOwner(port) });
     throw error;
   }
   server.unref();

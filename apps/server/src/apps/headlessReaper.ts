@@ -1,10 +1,8 @@
 /**
- * Stops headless tool processes that have sat idle. There is no
- * "provider session released" signal, so the existing onRunTerminal hook arms
- * a watch for the run's app project, and HeadlessToolHost arms one whenever a
- * call leaves a process idle (AppRuntimeState.headlessIdleWatch). The watch
- * closes the process once the last call ended long enough ago and no run is
- * active there. A run still going then ends the watch; its own end re-arms it.
+ * Stops idle headless tool processes. With no "provider session released" signal, onRunTerminal and
+ * HeadlessToolHost (when a call leaves a process idle) arm a watch per app project. It closes the
+ * process once the last call ended long enough ago and no run is active there; a running run ends
+ * the watch, and its own end re-arms it.
  */
 import type { ProjectId } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
@@ -30,8 +28,8 @@ export const makeHeadlessReaper = Effect.fn("headlessReaper.make")(function* (
   const { headlessProcesses, headlessIdleWatch } = yield* AppRuntimeState;
   const watches = yield* FiberMap.make<HeadlessProcessKey, void, never>();
 
-  const watch = (key: HeadlessProcessKey) =>
-    Effect.gen(function* () {
+  const watch = Effect.fn("headlessReaper.watch")(
+    function* (key: HeadlessProcessKey) {
       const armedAt = yield* DateTime.now;
       while (true) {
         const entry = (yield* Ref.get(headlessProcesses)).get(key);
@@ -54,11 +52,14 @@ export const makeHeadlessReaper = Effect.fn("headlessReaper.make")(function* (
         if (yield* isProjectBusy(entry.projectId)) return;
         return yield* entry.close;
       }
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Headless tool process idle check failed", { key, cause }),
+    },
+    (effect, key) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Headless tool process idle check failed", { key, cause }),
+        ),
       ),
-    );
+  );
 
   const arm = (key: HeadlessProcessKey) =>
     FiberMap.run(watches, key, watch(key), { onlyIfMissing: true }).pipe(Effect.asVoid);

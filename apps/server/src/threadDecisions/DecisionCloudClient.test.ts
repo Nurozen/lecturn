@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, type DecisionFundingStatusResult } from "@lecturn/contracts";
 import { Effect, Option, Result, Stream } from "effect";
@@ -56,6 +57,7 @@ const setup = (handle: (url: string) => Response, transportFailure = false) =>
       }),
     );
     const client = yield* make.pipe(
+      Effect.provide(NodeCrypto.layer),
       Effect.provideService(ServerSecretStore, secrets),
       Effect.provideService(ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(environmentId),

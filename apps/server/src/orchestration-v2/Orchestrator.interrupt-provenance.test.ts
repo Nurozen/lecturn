@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -23,6 +24,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { StaveOrchestration } from "../stave/StaveOrchestration.ts";
 import * as StaveOrchestrationLive from "../stave/StaveOrchestrationLive.ts";
@@ -72,12 +74,14 @@ const layerTest = Layer.mergeAll(
     Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
+        NodeCrypto.layer,
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       ),
     ),
@@ -86,6 +90,7 @@ const layerTest = Layer.mergeAll(
     Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
+        NodeCrypto.layer,
         Layer.mock(StaveProjectShells)({}),
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(OrchestrationEventStore)({}),
@@ -169,23 +174,26 @@ const mcpScope = (threadId: ThreadId): McpInvocationScope => ({
   issuedAt: 1,
 });
 
-it.effect.each([
-  ["user", "user"],
-  ["a forged agent", "agent"],
-  ["a forged server", "system"],
-] as const)("a client Stop claiming %s is recorded as the user's", ([, claimed]) =>
+it.effect.each(
+  (["run.interrupt", "thread.stop"] as const).flatMap((type) =>
+    (
+      [
+        ["user", "user"],
+        ["a forged agent", "agent"],
+        ["a forged server", "system"],
+      ] as const
+    ).map(([label, claimed]) => ({ type, label, claimed })),
+  ),
+)("a client $type claiming $label is recorded as the user's", ({ type, claimed }) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const threadId = ThreadId.make(`thread:client-stop:${claimed}`);
+    const threadId = ThreadId.make(`thread:client-${type}:${claimed}`);
     const run = yield* startThread(threadId);
-    const fromClient: OrchestrationV2Command = {
-      type: "run.interrupt",
-      commandId: CommandId.make(`stop:${threadId}`),
-      threadId,
-      runId: run.id,
-      holdQueue: true,
-      createdBy: claimed,
-    };
+    const commandId = CommandId.make(`stop:${threadId}`);
+    const fromClient: OrchestrationV2Command =
+      type === "run.interrupt"
+        ? { type, commandId, threadId, runId: run.id, holdQueue: true, createdBy: claimed }
+        : { type, commandId, threadId, createdBy: claimed };
     // The provenance ws.ts applies to every client dispatch.
     yield* orchestrator.dispatch(
       ThreadManagementService.withCreationProvenance(fromClient, {

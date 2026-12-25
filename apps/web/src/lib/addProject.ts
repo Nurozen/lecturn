@@ -20,15 +20,13 @@ import { readProjects, readThreadShells } from "../state/entities";
 import type { projectEnvironment } from "../state/projects";
 import { waitForStaveProjectVisible } from "../state/staveOperations";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { getLatestThreadForProject } from "./threadSort";
-import { inferProjectTitleFromPath } from "./projectPaths";
+import { getLatestThreadForProject } from "@lecturn/client-runtime/state/thread-sort";
+import { inferProjectTitleFromPath } from "@lecturn/client-runtime/state/projects";
 import { newProjectId } from "./utils";
 
 /**
- * The tail every "add project" surface shares: reuse an existing project at
- * the path (open its latest thread, or start one), otherwise `project.create`
- * and start a thread in it. The command palette reaches it with a resolved
- * folder or clone destination; the Stave wizard reaches
+ * The tail every "add project" surface shares: reuse an existing project at the path,
+ * otherwise `project.create`, then open or start a thread. The Stave wizard enters at
  * `openExistingProjectAndThread` after the server created the project.
  */
 

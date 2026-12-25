@@ -1,8 +1,4 @@
 import {
-  canonicalRepositoryKey,
-  sourceControlRepositorySelector,
-} from "@lecturn/shared/sourceControl";
-import {
   CommandId,
   type OrchestrationProjectShell,
   type OrchestrationV2DomainEvent,
@@ -12,24 +8,25 @@ import {
 } from "@lecturn/contracts";
 import { normalizeProjectPathForComparison } from "@lecturn/shared/path";
 import { makeDrainableWorker } from "@lecturn/shared/DrainableWorker";
-import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitManager from "../git/GitManager.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
+import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { StaveProjectShells } from "../stave/StaveProjectShells.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
@@ -64,8 +61,8 @@ function pullRequestMatchesProject(
   return (
     pullRequest.repositoryKey !== null &&
     identity != null &&
-    canonicalRepositoryKey(pullRequest.repositoryKey) ===
-      canonicalRepositoryKey(identity.canonicalKey)
+    sourceControlDefinitions.canonicalRepositoryKey(pullRequest.repositoryKey) ===
+      sourceControlDefinitions.canonicalRepositoryKey(identity.canonicalKey)
   );
 }
 
@@ -104,7 +101,7 @@ function projectLookupKey(project: OrchestrationProjectShell, path: Path.Path): 
   ]);
 }
 
-export const resolveProjectForPullRequestDiscovery = Effect.fn(
+const resolveProjectForPullRequestDiscovery = Effect.fn(
   "ThreadPullRequestServiceV2.resolveProject",
 )(function* (
   project: OrchestrationProjectShell,
@@ -115,14 +112,13 @@ export const resolveProjectForPullRequestDiscovery = Effect.fn(
   if (project.stave != null) {
     return { project, repository: PullRequestService.repositoryIdentityOf(project) };
   }
-  // Identities stay cached for 15 minutes. A finished turn may have added the
-  // remote its pull request lives on, so post-turn discovery refreshes.
+  // Post-turn discovery refreshes 15-minute identity caches because agents may add remotes.
   const repositoryIdentity = yield* repositoryIdentities.resolve(project.workspaceRoot, {
     refresh: options?.refresh ?? false,
   });
   return {
     project: { ...project, repositoryIdentity },
-    repository: sourceControlRepositorySelector(repositoryIdentity),
+    repository: sourceControlDefinitions.repositorySelector(repositoryIdentity),
   };
 });
 
@@ -149,8 +145,9 @@ export const make = Effect.gen(function* () {
   const git = yield* GitManager.GitManager;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
+  const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   // Platform path semantics; tests without a Path service get the default one.
   const path = yield* Effect.serviceOption(Path.Path).pipe(
     Effect.flatMap(
@@ -163,25 +160,21 @@ export const make = Effect.gen(function* () {
   // Stave fields (space manifest, primary checkout) on project shells; absent
   // when the Stave reader is not provided, which leaves upstream discovery.
   const staveShells = yield* Effect.serviceOption(StaveProjectShells);
-  const listProjectShells = projectStore
-    .listShells()
-    .pipe(
-      Effect.flatMap((shells) =>
-        Option.isSome(staveShells) ? staveShells.value.decorate(shells) : Effect.succeed(shells),
+  const listProjectShells = Option.isSome(staveShells)
+    ? projectStore.listShells().pipe(Effect.flatMap(staveShells.value.decorate))
+    : projectStore.listShells();
+  const getProjectShell = (projectId: OrchestrationProjectShell["id"]) =>
+    projectStore.getShell(projectId).pipe(
+      Effect.filterOrElse(
+        (shell) => Option.isNone(shell) || Option.isNone(staveShells),
+        (shell) =>
+          Option.isSome(staveShells)
+            ? staveShells.value
+                .decorate(Option.toArray(shell))
+                .pipe(Effect.map((decorated) => Option.fromUndefinedOr(decorated[0])))
+            : Effect.succeed(shell),
       ),
     );
-  const getProjectShell = (projectId: OrchestrationProjectShell["id"]) =>
-    projectStore
-      .getShell(projectId)
-      .pipe(
-        Effect.flatMap((shell) =>
-          Option.isNone(shell) || Option.isNone(staveShells)
-            ? Effect.succeed(shell)
-            : staveShells.value
-                .decorate([shell.value])
-                .pipe(Effect.map((decorated) => Option.fromUndefinedOr(decorated[0]))),
-        ),
-      );
   // A live Stave space without a sole editable checkout must drop inferred
   // links from its settled threads too, so sweeps read every thread while one exists.
   const hasUnownedStaveSpace = (projects: ReadonlyArray<OrchestrationProjectShell>) =>
@@ -206,33 +199,33 @@ export const make = Effect.gen(function* () {
     { threadId, backfill }: RefreshRequest,
     projects: ReadonlyArray<OrchestrationProjectShell>,
   ) =>
-    threadId === null
-      ? orchestrator
-          .getShellSnapshot({
-            location: "active",
+    orchestrator.getPullRequestSnapshot(
+      threadId === null
+        ? {
             unsettledOnly: !(
               backfill ||
               pendingBackfill.size > 0 ||
               hasUnownedStaveSpace(projects)
             ),
-          })
-          .pipe(NodeSqliteClient.readOnly)
-      : Effect.gen(function* () {
-          // Read the sequence first. The thread is then at least this new, so a
-          // sync guarded by the sequence is rejected rather than missing a change.
-          const snapshotSequence = yield* orchestrator.getThreadEventSequence(threadId);
-          const thread = yield* orchestrator.getThreadShell(threadId);
-          return { snapshotSequence, threads: thread === null ? [] : [thread] };
-        });
+          }
+        : { threadId },
+    );
 
   const synchronize = Effect.fn("ThreadPullRequestServiceV2.synchronize")(function* (
     request: RefreshRequest,
   ) {
     const projectShells = yield* listProjectShells;
     const threadSnapshot = yield* readThreadSnapshot(request, projectShells);
+    // Subagent children refresh after their own runs; sweeping them costs a lookup each per minute.
+    const snapshotThreads =
+      request.threadId === null
+        ? threadSnapshot.threads.filter(
+            (thread) => thread.lineage.relationshipToParent !== "subagent",
+          )
+        : threadSnapshot.threads;
     const projects = new Map(projectShells.map((project) => [project.id, project]));
     if (request.backfill) {
-      for (const thread of threadSnapshot.threads) {
+      for (const thread of snapshotThreads) {
         if (
           (thread.settledOverride === "settled" || thread.settledAt !== null) &&
           thread.branchPullRequest == null
@@ -242,7 +235,7 @@ export const make = Effect.gen(function* () {
       }
     }
     const visibleThreadIds = new Set(
-      threadSnapshot.threads
+      snapshotThreads
         .filter((thread) => thread.branch !== null || projects.get(thread.projectId)?.stave != null)
         .map((thread) => thread.id),
     );
@@ -250,7 +243,7 @@ export const make = Effect.gen(function* () {
     for (const threadId of checkedIds) {
       if (!visibleThreadIds.has(threadId)) pendingBackfill.delete(threadId);
     }
-    const threads = threadSnapshot.threads.filter(
+    const threads = snapshotThreads.filter(
       (thread) =>
         thread.archivedAt === null &&
         ((thread.settledOverride !== "settled" && thread.settledAt === null) ||
@@ -296,7 +289,12 @@ export const make = Effect.gen(function* () {
               const primary = stavePrimaryCwd(currentProject, path);
               return primary !== null && (yield* fileSystem.exists(primary)) ? primary : null;
             }
-            return first.worktreePath !== null && (yield* fileSystem.exists(first.worktreePath))
+            // A worktree folder can outlive its .git, and git there fails with not_a_repository.
+            // An unreadable .git keeps the worktree rather than failing the whole group.
+            return first.worktreePath !== null &&
+              (yield* fileSystem
+                .exists(path.join(first.worktreePath, ".git"))
+                .pipe(Effect.orElseSucceed(() => true)))
               ? first.worktreePath
               : currentProject.workspaceRoot;
           });
@@ -411,8 +409,8 @@ export const make = Effect.gen(function* () {
             if (
               currentIdentity === null ||
               identity == null ||
-              canonicalRepositoryKey(currentIdentity.canonicalKey) !==
-                canonicalRepositoryKey(identity.canonicalKey) ||
+              sourceControlDefinitions.canonicalRepositoryKey(currentIdentity.canonicalKey) !==
+                sourceControlDefinitions.canonicalRepositoryKey(identity.canonicalKey) ||
               current?.number !== detected?.number ||
               current?.url !== detected?.url ||
               current?.state !== detected?.state ||
@@ -445,14 +443,12 @@ export const make = Effect.gen(function* () {
             updates,
             ({ thread, branchPullRequest, replacement }) =>
               Effect.gen(function* () {
-                // Discovery can perform network I/O. Re-read the project at
-                // the transaction boundary so a deleted project or changed
-                // workspace root cannot apply a result from the old checkout.
+                // Discovery yields to network I/O; recheck the project at commit to reject deleted projects or changed checkouts.
                 const currentProject = yield* projectStore.getShell(project.id);
                 if (!projectWorkspaceMatchesSnapshot(currentProject, project.workspaceRoot)) {
                   return failBackfill([thread]);
                 }
-                const uuid = yield* crypto.randomUUIDv4();
+                const uuid = yield* random.uuidV4();
                 yield* orchestrator.dispatch({
                   type: "thread.pull-request.sync",
                   commandId: CommandId.make(`server:thread-pull-request:${thread.id}:${uuid}`),
@@ -471,13 +467,13 @@ export const make = Effect.gen(function* () {
                 });
                 pendingBackfill.delete(thread.id);
               }).pipe(
-                Effect.catchCause((cause) =>
-                  Cause.hasInterruptsOnly(cause)
-                    ? Effect.failCause(cause)
-                    : Effect.logWarning("thread pull request update failed", {
-                        threadId: thread.id,
-                        cause: Cause.pretty(cause),
-                      }).pipe(Effect.tap(() => Effect.sync(() => failBackfill([thread])))),
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) =>
+                    Effect.logWarning("thread pull request update failed", {
+                      threadId: thread.id,
+                      cause: Cause.pretty(cause),
+                    }).pipe(Effect.tap(() => Effect.sync(() => failBackfill([thread])))),
                 ),
               ),
             { discard: true },
@@ -492,14 +488,14 @@ export const make = Effect.gen(function* () {
               }).pipe(Effect.tap(() => Effect.sync(() => failBackfill(group)))),
           ),
         ),
-      // Wide enough that a sweep's GitHub branch lookups reach the GitHub provider together and share one
-      // GraphQL document, instead of one `gh pr list` per branch.
+      // Batch concurrent branch lookups into one GitHub GraphQL document.
       { concurrency: 32, discard: true },
     );
   });
 
   const worker = yield* makeDrainableWorker((request: RefreshRequest) =>
     synchronize(request).pipe(
+      Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterruptsOnly(cause),
         (cause) =>
@@ -542,6 +538,9 @@ export const make = Effect.gen(function* () {
         yield* worker.enqueue({ threadId: null, refresh: false, backfill: true });
         yield* worker.drain;
         yield* Effect.gen(function* () {
+          // The sweep only catches pull requests opened outside a turn, which
+          // nobody sees without a client. Thread events still refresh headless work.
+          if (!(yield* backgroundPolicy.shouldRunOpportunisticWork)) return;
           yield* worker.enqueue({ threadId: null, refresh: false });
           yield* worker.drain;
         }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.delay("1 minute"));
@@ -551,5 +550,3 @@ export const make = Effect.gen(function* () {
 
   return { start, drain: worker.drain } satisfies ThreadPullRequestServiceV2["Service"];
 });
-
-const layer = Layer.effect(ThreadPullRequestServiceV2, make);

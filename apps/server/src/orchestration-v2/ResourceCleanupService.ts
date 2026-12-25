@@ -6,16 +6,18 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
+import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as PreviewManager from "../preview/Manager.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { listAttachmentIdsReferencedElsewhere } from "./fork/AttachmentReferences.ts";
 
 export class ResourceCleanupError extends Schema.TaggedError<ResourceCleanupError>()(
   "ResourceCleanupError",
   {
-    operation: Schema.Literals(["terminal", "preview", "attachment"]),
+    operation: Schema.Literals(["terminal", "preview", "attachment", "scheduled-tasks"]),
     threadId: Schema.optional(Schema.String),
     attachmentId: Schema.optional(Schema.String),
     cause: Schema.Defect(),
@@ -23,6 +25,7 @@ export class ResourceCleanupError extends Schema.TaggedError<ResourceCleanupErro
 ) {}
 
 export class ResourceCleanupService extends Context.Reference<{
+  readonly cleanupScheduledTasks: (threadId: ThreadId) => Effect.Effect<void, ResourceCleanupError>;
   readonly cleanupTerminals: (threadId: string) => Effect.Effect<void, ResourceCleanupError>;
   readonly cleanupPreviews: (threadId: string) => Effect.Effect<void, ResourceCleanupError>;
   /** Lecturn: `threadId` is the deleted thread; ids other live threads still reference are kept. */
@@ -32,6 +35,7 @@ export class ResourceCleanupService extends Context.Reference<{
   ) => Effect.Effect<void, ResourceCleanupError>;
 }>("lecturn/orchestration-v2/ResourceCleanupService", {
   defaultValue: () => ({
+    cleanupScheduledTasks: () => Effect.void,
     cleanupTerminals: () => Effect.void,
     cleanupPreviews: () => Effect.void,
     cleanupAttachments: () => Effect.void,
@@ -50,42 +54,71 @@ export const layer = Layer.effect(
       Effect.forEach(
         attachmentIds,
         (attachmentId) => {
-          const path = resolveAttachmentPathById({
-            attachmentsDir: config.attachmentsDir,
-            attachmentId,
-          });
+          const extension = parseAttachmentFileExtension(attachmentId);
+          const path =
+            resolveAttachmentPathById({
+              attachmentsDir: config.attachmentsDir,
+              attachmentId,
+            }) ??
+            (extension
+              ? resolveAttachmentRelativePath({
+                  attachmentsDir: config.attachmentsDir,
+                  relativePath: `${attachmentId}.${extension}`,
+                })
+              : null);
           return path === null
             ? Effect.void
-            : fileSystem
-                .remove(path, { force: true })
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ResourceCleanupError({ operation: "attachment", attachmentId, cause }),
-                  ),
-                );
+            : fileSystem.remove(path, { force: true }).pipe(
+                Effect.andThen(fileSystem.remove(`${path}.txt`, { force: true })),
+                Effect.mapError(
+                  (cause) =>
+                    new ResourceCleanupError({ operation: "attachment", attachmentId, cause }),
+                ),
+              );
         },
         { discard: true, concurrency: 4 },
       );
+    const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
     return {
-      cleanupTerminals: (threadId: string) =>
-        terminals
+      cleanupScheduledTasks: Effect.fn("ResourceCleanupService.cleanupScheduledTasks")(function (
+        threadId: ThreadId,
+      ) {
+        return scheduledTasks
+          .deleteForThread(threadId)
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ResourceCleanupError({ operation: "scheduled-tasks", threadId, cause }),
+            ),
+          );
+      }),
+      cleanupTerminals: Effect.fn("ResourceCleanupService.cleanupTerminals")(function (
+        threadId: string,
+      ) {
+        return terminals
           .close({ threadId, deleteHistory: true })
           .pipe(
             Effect.mapError(
               (cause) => new ResourceCleanupError({ operation: "terminal", threadId, cause }),
             ),
-          ),
-      cleanupPreviews: (threadId: string) =>
-        previews
+          );
+      }),
+      cleanupPreviews: Effect.fn("ResourceCleanupService.cleanupPreviews")(function (
+        threadId: string,
+      ) {
+        return previews
           .close({ threadId: ThreadId.make(threadId) })
           .pipe(
             Effect.mapError(
               (cause) => new ResourceCleanupError({ operation: "preview", threadId, cause }),
             ),
-          ),
-      cleanupAttachments: (attachmentIds: ReadonlyArray<string>, threadId: string) =>
-        listAttachmentIdsReferencedElsewhere({ threadId, attachmentIds }).pipe(
+          );
+      }),
+      cleanupAttachments: Effect.fn("ResourceCleanupService.cleanupAttachments")(function (
+        attachmentIds: ReadonlyArray<string>,
+        threadId: string,
+      ) {
+        return listAttachmentIdsReferencedElsewhere({ threadId, attachmentIds }).pipe(
           Effect.provideService(SqlClient.SqlClient, sql),
           Effect.mapError(
             (cause) => new ResourceCleanupError({ operation: "attachment", threadId, cause }),
@@ -93,7 +126,8 @@ export const layer = Layer.effect(
           Effect.flatMap((shared) =>
             removeAttachments(attachmentIds.filter((attachmentId) => !shared.has(attachmentId))),
           ),
-        ),
+        );
+      }),
     };
   }),
 );

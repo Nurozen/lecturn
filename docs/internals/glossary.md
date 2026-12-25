@@ -40,6 +40,8 @@ Terms whose meaning matters across Lecturn. Architecture and lifecycle constrain
 | Provider            | The agent runtime Lecturn controls, such as Codex or Claude Code.                                            |
 | Driver              | The integration for a provider kind.                                                                         |
 | Provider instance   | One configured provider, with its own settings and lifecycle. Multiple instances can use the same driver.    |
+| Text generation     | App-owned one-shot writing, such as thread titles, commit messages, and transcript cleanup.                  |
+| Text generator      | A model API used only for text generation. Its id fills a model selection; agent surfaces never list it.     |
 | Adapter             | The boundary translating a provider's native protocol into Lecturn operations and events.                    |
 | Session             | The provider runtime attached to a thread. A session can be stopped and resumed without deleting the thread. |
 | Runtime mode        | The thread's permission policy. See [permission modes](../user/permission-modes.md).                         |
@@ -117,9 +119,9 @@ An opt-in, project-scoped note derived from conversation evidence. Review state 
 See [Squires][33].
 
 - **Squire**: an agent that watches the threads in its scope and answers events through its own tools, by staying quiet, raising an item, or running an allowed action.
-- **Lead**: the one Squire per environment that every other Squire nests under. It owns the combined queue, cross-Squire items, the digest, and the routing fallback.
+- **Lead**: the one Squire per environment that every other Squire nests under. It owns cross-Squire items, the digest, and the routing fallback.
 - **Home thread**: a Squire's own hidden thread, carrying the `squire` marker. Its conversation and every delivery happen there.
-- **Probe**: a hidden, read-only fork of a tracked thread that answers one "Ask about this" question and is then deleted.
+- **Probe**: a hidden, read-only fork of a tracked thread that answers one "Ask about this" question and is then deleted. Only older clients still ask; the server keeps it for them.
 - **Item (card)**: a `squire_card` the user acts on. A held Auto action is stored as a card but is not an item: it never replaces an open card, and Undo turns it into one.
 - **Room**: a Squire-layer group conversation among Squires, the Lead, and the user. It is not a thread.
 

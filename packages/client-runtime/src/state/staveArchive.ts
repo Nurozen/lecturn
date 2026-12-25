@@ -1,14 +1,8 @@
 /**
- * Archived Stave spaces, shared by web and mobile.
- *
- * An archived space keeps its Lecturn project (rooted at the `.archive/`
- * entry) with every thread, but the project is hidden from project lists: it
- * is reached again through New project → Stave → Existing space, which lists
- * the environment's spaces that are not visible projects (active spaces never
- * added, and archives). Restoring reuses the hidden project when one survives;
- * the server creates one otherwise. The runners here sequence the Stave
- * operations (restore, a saga's members, delete) over an injected client so
- * each surface binds them to its own operation manager.
+ * Archived Stave spaces keep their Lecturn project (rooted at the `.archive/` entry) and threads,
+ * hidden from project lists and reached again through New project → Stave → Existing space.
+ * Restoring reuses the hidden project when one survives, else the server creates one. Runners take
+ * an injected client so each surface binds them to its own operation manager.
  */
 
 import type {
@@ -19,6 +13,7 @@ import type {
   StaveRestoreSpaceOperation,
   StaveSpaceListRow,
 } from "@lecturn/contracts";
+import * as Schema from "effect/Schema";
 
 import type { StaveOperationState } from "./staveOperation.ts";
 
@@ -296,7 +291,10 @@ export type StaveArchiveTaskState =
 
 type OnState = (state: StaveArchiveTaskState) => void;
 
-class StaveArchiveTaskError extends Error {}
+class StaveArchiveTaskError extends Schema.TaggedError<StaveArchiveTaskError>()(
+  "StaveArchiveTaskError",
+  { message: Schema.String },
+) {}
 
 function describe(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
@@ -313,11 +311,13 @@ async function runStep(
   const state = await client.run(operationId, operation);
   if (state.status === "finished" && state.result !== undefined) return state.result;
   if (state.status === "failed") {
-    throw new StaveArchiveTaskError(state.error?.message ?? `${progress.label} failed.`);
+    throw new StaveArchiveTaskError({
+      message: state.error?.message ?? `${progress.label} failed.`,
+    });
   }
-  throw new StaveArchiveTaskError(
-    `Lost the connection during "${progress.label}". It may still finish on the server; reopen the list to check.`,
-  );
+  throw new StaveArchiveTaskError({
+    message: `Lost the connection during "${progress.label}". It may still finish on the server; reopen the list to check.`,
+  });
 }
 
 async function settle(
@@ -340,7 +340,7 @@ async function runRestoreSteps(
   onState: OnState,
 ): Promise<StaveArchiveTaskState> {
   if (steps.length === 0)
-    throw new StaveArchiveTaskError("This archive can no longer be restored.");
+    throw new StaveArchiveTaskError({ message: "This archive can no longer be restored." });
   let opened: {
     projectId: ProjectId | null;
     sequence: number | null;
@@ -357,9 +357,9 @@ async function runRestoreSteps(
       if (index === 0) throw error;
       // Earlier entries stay restored; the failure must not read as "nothing changed".
       const done = steps.slice(0, index).map((earlier) => earlier.spaceId);
-      throw new StaveArchiveTaskError(
-        `Restored ${done.join(", ")}, but restoring ${step.spaceId} failed: ${describe(error, "the Stave operation failed.")}`,
-      );
+      throw new StaveArchiveTaskError({
+        message: `Restored ${done.join(", ")}, but restoring ${step.spaceId} failed: ${describe(error, "the Stave operation failed.")}`,
+      });
     });
     if (opened === null && result.kind === "restoreSpace") {
       opened = {
@@ -402,7 +402,8 @@ export function undoStaveArchive(
     const steps = undo.paths.map((path) => {
       const row = rows.find((candidate) => candidate.archived && candidate.path === path);
       const step = row === undefined ? null : restoreStep(row);
-      if (step === null) throw new StaveArchiveTaskError(`The archive at ${path} is gone.`);
+      if (step === null)
+        throw new StaveArchiveTaskError({ message: `The archive at ${path} is gone.` });
       return step;
     });
     return runRestoreSteps(client, steps, onState);
@@ -410,11 +411,9 @@ export function undoStaveArchive(
 }
 
 /**
- * Permanently deletes an archive. Stave only destroys live spaces, so the
- * entry is restored first and then destroyed through the ordinary destroy
- * operation (owned memory kept, never forced); its project and threads go
- * with it. A saga's archived members stay archived; a saga that still has
- * live members is refused after the restore, before anything is destroyed.
+ * Permanently deletes an archive. Stave only destroys live spaces, so the entry is restored first
+ * and then destroyed normally (owned memory kept, never forced), taking its project and threads. A
+ * saga's archived members stay archived; a saga with live members is refused before any destroy.
  */
 export function deleteStaveArchive(
   client: StaveArchiveClient,
@@ -423,7 +422,8 @@ export function deleteStaveArchive(
 ): Promise<StaveArchiveTaskState> {
   return settle(onState, async () => {
     const step = restoreStep(row);
-    if (step === null) throw new StaveArchiveTaskError("This archive can no longer be restored.");
+    if (step === null)
+      throw new StaveArchiveTaskError({ message: "This archive can no longer be restored." });
     const restored = await runStep(
       client,
       step.operation,
@@ -431,15 +431,15 @@ export function deleteStaveArchive(
       onState,
     );
     if (restored.kind !== "restoreSpace")
-      throw new StaveArchiveTaskError("Restore did not finish.");
+      throw new StaveArchiveTaskError({ message: "Restore did not finish." });
     const { spacePath, manifest } = restored.result;
     const label = { label: `Delete ${step.spaceId}`, step: 2, total: 2 };
     // Past the restore the entry is live again, so a failure must say so.
     const destroyed = <A>(run: Promise<A>) =>
       run.catch((error: unknown) => {
-        throw new StaveArchiveTaskError(
-          `${step.spaceId} was restored and is active again, but deleting it failed: ${describe(error, "the Stave operation failed.")}`,
-        );
+        throw new StaveArchiveTaskError({
+          message: `${step.spaceId} was restored and is active again, but deleting it failed: ${describe(error, "the Stave operation failed.")}`,
+        });
       });
     if (row.isSaga) {
       const teardown = {
@@ -452,16 +452,16 @@ export function deleteStaveArchive(
       onState({ status: "running", ...label, operationId: null });
       const review = (await destroyed(client.dryRun(teardown))).sagaReview;
       if (review === undefined)
-        throw new StaveArchiveTaskError(
-          "The saga space was restored, but its teardown scope could not be reviewed.",
-        );
+        throw new StaveArchiveTaskError({
+          message: "The saga space was restored, but its teardown scope could not be reviewed.",
+        });
       const live = review.participants.filter(
         (participant) => participant.state === "live" && participant.workspaceRoot !== spacePath,
       );
       if (live.length > 0)
-        throw new StaveArchiveTaskError(
-          `The saga space was restored, but members ${live.map((member) => member.spaceId).join(", ")} are still live. Archive or remove them, then delete the saga from its settings.`,
-        );
+        throw new StaveArchiveTaskError({
+          message: `The saga space was restored, but members ${live.map((member) => member.spaceId).join(", ")} are still live. Archive or remove them, then delete the saga from its settings.`,
+        });
       await destroyed(
         runStep(client, { ...teardown, expectedSagaReview: review.fingerprint }, label, onState),
       );

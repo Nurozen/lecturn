@@ -35,6 +35,8 @@ export interface RelayDiscoveredEnvironment {
 
 export interface RelayEnvironmentDiscoveryState {
   readonly environments: ReadonlyMap<string, RelayDiscoveredEnvironment>;
+  // Only a loaded account list distinguishes a missing registration from an unknown one.
+  readonly listed: boolean;
   readonly refreshing: boolean;
   readonly offline: boolean;
   readonly error: Option.Option<ConnectionAttemptError>;
@@ -55,6 +57,7 @@ export class RelayEnvironmentDiscovery extends Context.Service<
 
 export const EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE: RelayEnvironmentDiscoveryState = {
   environments: new Map(),
+  listed: false,
   refreshing: false,
   offline: false,
   error: Option.none(),
@@ -65,6 +68,8 @@ function mergeAccountStates(
   offline: boolean,
 ): RelayEnvironmentDiscoveryState {
   const environments = new Map<string, RelayDiscoveredEnvironment>();
+  // A registration is known missing only once every account's list has loaded.
+  let listed = accounts.size > 0;
   let refreshing = false;
   let error = Option.none<ConnectionAttemptError>();
   for (const account of accounts.values()) {
@@ -73,10 +78,21 @@ function mergeAccountStates(
         environments.set(environmentId, environment);
       }
     }
+    listed = listed && account.listed;
     refreshing = refreshing || account.refreshing;
     error = Option.orElse(error, () => account.error);
   }
-  return { environments, refreshing, offline, error };
+  return { environments, listed, refreshing, offline, error };
+}
+
+export type RelayEnvironmentRegistration = "registered" | "unregistered" | "unknown";
+
+export function relayEnvironmentRegistration(
+  state: RelayEnvironmentDiscoveryState,
+  environmentId: string,
+): RelayEnvironmentRegistration {
+  if (state.environments.has(environmentId)) return "registered";
+  return state.listed ? "unregistered" : "unknown";
 }
 
 function validateStatus(
@@ -117,17 +133,15 @@ function validateStatus(
   return Effect.succeed(status);
 }
 
-function relayAccountId(clerkToken: string): Option.Option<string> {
-  try {
-    return Option.fromNullishOr(decodeRelayJwt(clerkToken).sub).pipe(
-      Option.filter((subject) => subject.length > 0),
-    );
-  } catch {
-    return Option.none();
-  }
-}
+const relayAccountId = Effect.fn("clientRuntime.discovery.relayAccountId")(function* (
+  clerkToken: string,
+) {
+  const claims = yield* decodeRelayJwt(clerkToken).pipe(Effect.option);
+  const sub = Option.isSome(claims) ? claims.value.sub : undefined;
+  return typeof sub === "string" && sub.length > 0 ? Option.some(sub) : Option.none<string>();
+});
 
-/** @public Service construction is part of the canonical Effect module API. */
+/** @public */
 export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
   const relay = yield* ManagedRelay.ManagedRelayClient;
   const session = yield* ClientCapabilities.CloudSession;
@@ -298,16 +312,14 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
     yield* Effect.gen(function* () {
       yield* updateAccount(accountId, generation, () => ({
         environments: new Map(),
+        listed: false,
         refreshing: true,
         offline: false,
         error: Option.none(),
       }));
 
-      // Signed out is the idle state, not a failure: the proactive refresh on
-      // a credentials change also runs on sign-out and must settle back to a
-      // clean empty list. Only the session-level "no credentials" error is
-      // benign — relay-side auth failures (expired/invalid tokens) happen
-      // after this point and must surface as errors.
+      // Sign-out triggers credentials-changed refreshes and must settle to an empty list.
+      // Only session-level missing credentials are benign; relay-side auth failures must surface.
       const tokenResult = yield* Effect.result(session.clerkToken(accountId));
       if (tokenResult._tag === "Failure") {
         const failure = tokenResult.failure;
@@ -319,7 +331,7 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
       const clerkToken = tokenResult.success;
       // A token for someone else would list that account's environments under
       // this one, so it is not used.
-      const tokenAccountId = relayAccountId(clerkToken);
+      const tokenAccountId = yield* relayAccountId(clerkToken);
       if (Option.isSome(tokenAccountId) && tokenAccountId.value !== accountId) {
         return yield* new ConnectionBlockedError({
           reason: "authentication",
@@ -342,6 +354,7 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
       yield* updateAccount(accountId, generation, (current) => ({
         ...current,
         environments: next,
+        listed: true,
       }));
 
       // The listing is the evidence of ownership the catalog adopts entries

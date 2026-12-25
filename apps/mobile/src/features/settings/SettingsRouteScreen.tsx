@@ -1,83 +1,128 @@
-import { Toolbar } from "../../components/ui/Toolbar";
+import {
+  navigationCustomizationAvailable,
+  overflowNavigationTabs,
+} from "../layout/workspace/navigation-tab-order";
+import {
+  NAVIGATION_TAB_ICONS,
+  WORKSPACE_TAB_LABELS,
+  useNavigationTabOrder,
+  useHiddenNavigationTabs,
+} from "../layout/workspace/navigation-tabs";
+import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
+import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useNavigation, type NavigationProp } from "@react-navigation/native";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { useNavigation, useNavigationState, type NavigationProp } from "@react-navigation/native";
+import { Fragment, type ComponentProps, type ReactNode } from "react";
 import { Platform, View } from "react-native";
+import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { deriveProjectGroupLabel } from "@lecturn/client-runtime/state/project-grouping";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { TeamSelector } from "../cloud/TeamSelector";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ContextualButton } from "../contextual/ContextualControls";
-import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useEnvironments } from "../../state/environments";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectAccountsSettings } from "./ConnectAccountsSettings";
 import { ConnectBillingStatus } from "./components/ConnectBillingStatus";
 import { SettingsRow } from "./components/SettingsRow";
-import { SettingsSection } from "./components/SettingsSection";
+import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
-import {
-  AndroidSettingsEnvironmentFilter,
-  SettingsEnvironmentFilterHeader,
-} from "./components/SettingsEnvironmentFilterHeader";
+import type { SettingsPageTarget } from "./components/settings-page-targets";
+import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useSettingsConnectAccount } from "./useSettingsConnectAccount";
+import { filterSettingsSections } from "./settings-search";
+import { usePaneRole } from "../../components/ui/Pane";
 
 export function SettingsRouteScreen() {
-  const navigation = useNavigation();
-  const { layout } = useAdaptiveWorkspaceLayout();
-  const content = hasCloudPublicConfig() ? (
-    <ConfiguredSettingsRouteScreen />
-  ) : (
-    <LocalSettingsRouteScreen />
-  );
+  const list = useSettingsListPlacement();
+  return <SettingsListScreen sidebar={list.sidebar} selected={list.selected} />;
+}
 
+/** The Settings list inside a workspace shell that draws its bar, title and search itself. */
+export function WorkspaceSettingsList() {
+  const list = useSettingsListPlacement();
   return (
-    <>
-      {Platform.OS === "ios" ? (
-        <NativeStackScreenOptions options={{ headerBackVisible: !layout.usesSplitView }} />
-      ) : null}
-      {Platform.OS === "ios" && layout.usesSplitView ? (
-        <>
-          <Toolbar placement="left">
-            <Toolbar.Button
-              accessibilityLabel="Go back"
-              icon="chevron.left"
-              onPress={() => navigation.goBack()}
-            />
-          </Toolbar>
-        </>
-      ) : null}
-      <SettingsEnvironmentFilterHeader closeSettings />
-      {Platform.OS === "android" ? (
-        <SettingsScreen title="Settings" trailing={<AndroidSettingsEnvironmentFilter />}>
-          {content}
-        </SettingsScreen>
-      ) : (
-        content
-      )}
-    </>
+    <SettingsSidebarContext value={list.sidebar ? { selected: list.selected } : null}>
+      <View className="flex-1 bg-screen">
+        <SettingsListContent />
+      </View>
+    </SettingsSidebarContext>
   );
 }
 
+function useSettingsListPlacement() {
+  const sidebar = usePaneRole() === "sidebar";
+  // The page open beside the list: the route right above the Settings tab's route. While
+  // another tab is open this list stays mounted, hidden, and must keep showing the page Settings
+  // reopens on; otherwise returning shows it unselected for a frame before the page arrives.
+  const selected = useNavigationState((state) => {
+    const list = state.routes.findIndex((route) => route.name === "Settings");
+    return list < 0
+      ? rememberedSettingsPage(currentWorkspaceSelections())
+      : (state.routes[list + 1]?.name ?? null);
+  });
+  return { sidebar, selected };
+}
+
+function SettingsListContent() {
+  return hasCloudPublicConfig() ? <ConfiguredSettingsRouteScreen /> : <LocalSettingsRouteScreen />;
+}
+
+export function SettingsListScreen(props: {
+  readonly sidebar: boolean;
+  readonly selected: string | null;
+}) {
+  const workspace = useWorkspaceTabs();
+  const environmentMenu = useSettingsEnvironmentMenu();
+  return (
+    <SettingsSidebarContext value={props.sidebar ? { selected: props.selected } : null}>
+      <View className="flex-1 bg-screen">
+        <SettingsScreen
+          title="Settings"
+          workspaceRoot={props.sidebar}
+          menus={[environmentMenu]}
+          search={
+            workspace
+              ? {
+                  value: workspace.state.tabs.settings.query,
+                  onChangeText: (query) =>
+                    workspace.dispatch({ type: "query", tab: "settings", query }),
+                  placeholder: "Search settings",
+                }
+              : undefined
+          }
+        >
+          <SettingsListContent />
+        </SettingsScreen>
+      </View>
+    </SettingsSidebarContext>
+  );
+}
+
+type SettingsListRow = ComponentProps<typeof SettingsRow> & { readonly id: string };
+
+interface SettingsListSection {
+  readonly title?: string;
+  readonly rows: readonly SettingsListRow[];
+  /** Lecturn: draws the matching rows itself instead of as `SettingsRow`s. */
+  readonly render?: (rows: readonly SettingsListRow[]) => ReactNode;
+}
+
 function ConfiguredSettingsRouteScreen() {
-  const insets = useSafeAreaInsets();
   const { selectedAccountId, setPickedAccountId } = useSettingsConnectAccount();
   const { savedConnectionsById } = useSavedRemoteConnections();
 
   return (
-    <View collapsable={false} className="flex-1 bg-sheet">
-      <ArcaneBackdrop emphasis="sidebar" />
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        showsVerticalScrollIndicator={false}
-        className="flex-1"
-        contentContainerClassName="gap-4 px-5 pt-4"
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
-      >
+    <SettingsList
+      accounts={
         <View className="gap-3">
           <ConnectAccountsSettings
             selectedAccountId={selectedAccountId}
@@ -89,58 +134,108 @@ function ConfiguredSettingsRouteScreen() {
             Lecturn works locally without signing in. Cloud features are optional.
           </Text>
         </View>
-
-        <SettingsSection title="Connections">
-          <SettingsRow
-            icon="desktopcomputer"
-            label="Environments"
-            value={`${Object.keys(savedConnectionsById).length}`}
-            valuePosition="trailing"
-            target="SettingsEnvironments"
-          />
-          <SettingsRow icon="bell.badge" label="Notifications" target="SettingsNotifications" />
-        </SettingsSection>
-
-        <SettingsIndexSections />
-      </ScrollView>
-    </View>
+      }
+      connections={[
+        environmentsRow(Object.keys(savedConnectionsById).length),
+        {
+          id: "SettingsNotifications",
+          icon: "bell.badge",
+          label: "Notifications",
+          target: "SettingsNotifications",
+        },
+      ]}
+    />
   );
 }
 
 function LocalSettingsRouteScreen() {
-  const insets = useSafeAreaInsets();
   const { savedConnectionsById } = useSavedRemoteConnections();
-  const environmentCount = Object.keys(savedConnectionsById).length;
+  return <SettingsList connections={[environmentsRow(Object.keys(savedConnectionsById).length)]} />;
+}
+
+function environmentsRow(count: number): SettingsListRow {
+  return {
+    id: "SettingsEnvironments",
+    icon: "desktopcomputer",
+    label: "Environments",
+    value: `${count}`,
+    valuePosition: "trailing",
+    target: "SettingsEnvironments",
+  };
+}
+
+function SettingsList(props: {
+  readonly accounts?: ReactNode;
+  readonly connections: readonly SettingsListRow[];
+}) {
+  const insets = useSafeAreaInsets();
+  // UIKit insets the scroll view by its column's safe area, which this context can report as 0.
+  const bottomSafeArea = useNativeColumnLayoutMetrics()?.safeArea.bottom ?? insets.bottom;
+  const workspace = useWorkspaceTabs();
+  const query = workspace?.state.tabs.settings.query ?? "";
+  const overflowRows = useOverflowRows();
+  const indexSections = useSettingsIndexSections();
+  const sections = filterSettingsSections<SettingsListRow, SettingsListSection>(
+    [{ rows: overflowRows }, { title: "Connections", rows: props.connections }, ...indexSections],
+    query,
+  );
+  // Lecturn: the Connect account controls sit above Connections; a search for an account term
+  // (sign in, connect) keeps them.
+  const showAccounts =
+    props.accounts !== undefined &&
+    filterSettingsSections([{ rows: [{ id: "account", label: "Lecturn Account" }] }], query)
+      .length > 0;
+  const accountsIndex = showAccounts
+    ? sections.findIndex((section) => section.title !== undefined)
+    : -1;
 
   return (
-    <View collapsable={false} className="flex-1 bg-sheet">
+    <View collapsable={false} className="flex-1">
       <ArcaneBackdrop emphasis="sidebar" />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        className="flex-1"
+        // Stay transparent: the screen draws ArcaneBackdrop once behind the list,
+        // and an opaque scroll surface would hide it.
+        className="flex-1 bg-transparent"
         contentContainerClassName="gap-4 px-5 pt-4"
         contentContainerStyle={{
-          paddingBottom: Math.max(insets.bottom, 18) + 18,
+          // The workspace's clearance keeps the last row above its search field and keyboard.
+          paddingBottom:
+            Platform.OS === "ios"
+              ? Math.max(Math.max(bottomSafeArea, 18) + 18, workspace?.bottomClearance ?? 0) -
+                bottomSafeArea
+              : Math.max(Math.max(insets.bottom, 18) + 18, workspace?.bottomClearance ?? 0),
         }}
       >
-        <SettingsSection title="Connections">
-          <SettingsRow
-            icon="desktopcomputer"
-            label="Environments"
-            value={`${environmentCount}`}
-            valuePosition="trailing"
-            target="SettingsEnvironments"
+        {sections.length || showAccounts ? (
+          <>
+            {sections.map((section, index) => (
+              <Fragment key={section.title ?? `untitled-${index}`}>
+                {index === accountsIndex ? props.accounts : null}
+                <SettingsSection title={section.title}>
+                  {section.render
+                    ? section.render(section.rows)
+                    : section.rows.map(({ id, ...row }) => <SettingsRow key={id} {...row} />)}
+                </SettingsSection>
+              </Fragment>
+            ))}
+            {showAccounts && accountsIndex < 0 ? props.accounts : null}
+          </>
+        ) : (
+          <EmptyState
+            variant="plain"
+            title="No results"
+            detail={`No settings match “${query.trim()}”.`}
           />
-        </SettingsSection>
-
-        <SettingsIndexSections />
+        )}
       </ScrollView>
     </View>
   );
 }
 
-function SettingsIndexSections() {
+function useSettingsIndexSections(): SettingsListSection[] {
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
@@ -157,98 +252,93 @@ function SettingsIndexSections() {
           members: scopedProjectMembers,
         })
       : (selectedProject?.label ?? "Unavailable project");
-  return (
-    <>
-      <SettingsSection title="Interface">
-        <SettingsRow icon="paintbrush" label="Appearance" target="SettingsAppearance" />
-        {Platform.OS === "ios" ? (
-          <>
-            <SettingsRow icon="keyboard" label="Keyboard" target="SettingsKeyboard" />
-            <SettingsRow icon="mic" label="Microphone" target="SettingsMicrophone" />
-          </>
-        ) : null}
-      </SettingsSection>
-
-      <SettingsSection title="Automations">
-        <SettingsRow icon="clock" label="Scheduled tasks" target="SettingsScheduledTasks" />
-      </SettingsSection>
-
-      <SettingsSection title="Projects & threads">
-        {selectedProjectKey !== null ? (
-          <SettingsRow
-            icon="folder"
-            label="Overview"
-            value={projectLabel}
-            target="SettingsProjectOverview"
-          />
-        ) : null}
-        <SettingsRow icon="folder" label="Organization" target="SettingsOrganization" />
-        <SettingsRow icon="text.bubble" label="Thread behavior" target="SettingsThreads" />
-        <SettingsRow icon="arrow.turn.left.up" label="Follow-ups" target="SettingsFollowUp" />
-        <SettingsRow icon="archivebox" label="Archived Threads" target="SettingsArchive" />
-      </SettingsSection>
-
-      <ContextualSettingsSection />
-
-      <SettingsSection title="Server settings">
-        <SettingsRow
-          icon="person.crop.circle"
-          label="Provider accounts"
-          target="SettingsProviderAccounts"
-          disabled={noServerTargets}
-        />
-        <SettingsRow
-          icon="text.bubble"
-          label="New threads"
-          target="SettingsEnvironmentNewThreads"
-          disabled={noServerTargets}
-        />
-        <SettingsRow
-          icon="arrow.triangle.branch"
-          label="Source control"
-          target="SettingsEnvironmentSourceControl"
-          disabled={noServerTargets}
-        />
-        <SettingsRow
-          icon="text.alignleft"
-          label="Agent behavior"
-          target="SettingsEnvironmentAgentBehavior"
-          disabled={noServerTargets}
-        />
-        <SettingsRow
-          icon="arrow.clockwise"
-          label="Maintenance"
-          target="SettingsEnvironmentMaintenance"
-          disabled={noServerTargets}
-        />
-      </SettingsSection>
-
-      <SettingsSection title="App">
-        <SettingsRow icon="chart.bar.xaxis" label="Usage" target="SettingsUsage" />
-        <SettingsRow icon="info.circle" label="About Lecturn" target="SettingsAbout" />
-      </SettingsSection>
-    </>
-  );
+  const contextual = useContextualSection();
+  const page = (
+    target: SettingsPageTarget,
+    icon: SettingsListRow["icon"],
+    label: string,
+    extra?: Pick<SettingsListRow, "disabled" | "value">,
+  ): SettingsListRow => ({ id: target, icon, label, target, ...extra });
+  const serverPage = (target: SettingsPageTarget, icon: SettingsListRow["icon"], label: string) =>
+    page(target, icon, label, { disabled: noServerTargets });
+  // The same pages and groups as Settings on web, minus what mobile has no setting for.
+  return [
+    {
+      rows: [
+        page("SettingsOrganization", "gearshape", "General"),
+        page("SettingsAppearance", "paintbrush", "Appearance"),
+        page("SettingsFollowUp", "bubble.left.and.bubble.right", "Chat"),
+        ...(navigationCustomizationAvailable()
+          ? [page("SettingsNavigation", "line.3.horizontal", "Navigation tabs")]
+          : []),
+        page("SettingsKeyboard", "keyboard", "Keyboard"),
+        page("SettingsVoice", "mic", "Voice"),
+      ],
+    },
+    {
+      title: "Agents",
+      rows: [
+        serverPage("SettingsProviderAccounts", "person.crop.circle", "Providers"),
+        serverPage("SettingsThreads", "text.bubble", "Threads"),
+        page("SettingsScheduledTasks", "clock", "Scheduled tasks"),
+      ],
+    },
+    contextual,
+    {
+      title: "Code",
+      rows: [
+        page(
+          "SettingsProjectOverview",
+          "folder",
+          "Projects",
+          selectedProjectKey !== null ? { value: projectLabel } : undefined,
+        ),
+        serverPage("SettingsEnvironmentSourceControl", "arrow.triangle.branch", "Source control"),
+        serverPage("SettingsWorktrees", "square.on.square", "Worktrees"),
+      ],
+    },
+    {
+      rows: [
+        serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", "Maintenance"),
+        page("SettingsLabs", "sparkles", "Labs"),
+        page("SettingsAbout", "info.circle", "About"),
+        page("SettingsArchive", "archivebox", "Archive"),
+      ],
+    },
+  ];
 }
 
-function ContextualSettingsSection() {
+function useContextualSection(): SettingsListSection {
   const { environments } = useEnvironments();
   const navigation = useNavigation<NavigationProp<{ Contextual: { environmentId: string } }>>();
   const supported = environments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.contextual === true,
   );
-  if (!supported.length) return null;
-  return (
-    <SettingsSection title="Contextual">
-      {supported.map((environment) => (
-        <ContextualButton
-          key={environment.environmentId}
-          label={`Sources and membership · ${environment.label}`}
-          onPress={() =>
-            navigation.navigate("Contextual", { environmentId: environment.environmentId })
-          }
-        />
-      ))}
-    </SettingsSection>
-  );
+  return {
+    title: "Contextual",
+    rows: supported.map((environment) => ({
+      id: `contextual:${environment.environmentId}`,
+      icon: "text.bubble",
+      label: `Sources and membership · ${environment.label}`,
+      onPress: () =>
+        navigation.navigate("Contextual", { environmentId: environment.environmentId }),
+    })),
+    render: (rows) =>
+      rows.map((row) => <ContextualButton key={row.id} label={row.label} onPress={row.onPress!} />),
+  };
+}
+
+function useOverflowRows(): SettingsListRow[] {
+  const order = useNavigationTabOrder();
+  const hidden = useHiddenNavigationTabs();
+  const { layout } = useAdaptiveWorkspaceLayout();
+  const tabs =
+    Platform.OS === "android" && layout.usesSplitView ? [] : overflowNavigationTabs(order, hidden);
+  const selectTab = useSelectWorkspaceTab();
+  return tabs.map((tab) => ({
+    id: tab,
+    icon: NAVIGATION_TAB_ICONS[tab],
+    label: WORKSPACE_TAB_LABELS[tab],
+    onPress: () => selectTab(tab),
+  }));
 }

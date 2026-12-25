@@ -20,7 +20,7 @@ describe("mobile activity reporting", () => {
         const report = Effect.gen(function* () {
           yield* Ref.update(inFlight, (count) => count + 1);
           yield* Queue.offer(started, yield* Ref.get(visible));
-          yield* Effect.never;
+          return yield* Effect.never;
         }).pipe(Effect.ensuring(Ref.update(inFlight, (count) => count - 1)));
         yield* runMobileActivityReports(Stream.fromQueue(requests), report).pipe(Effect.forkScoped);
 

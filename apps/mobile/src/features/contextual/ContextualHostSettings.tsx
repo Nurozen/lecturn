@@ -49,7 +49,7 @@ const errorMessage = (cause: unknown) =>
     : "The request could not be completed. Reconnect and try again.";
 function ErrorText({ message }: { message: string | null }) {
   return message ? (
-    <Text accessibilityRole="alert" className="text-destructive">
+    <Text accessibilityRole="alert" className="text-danger-foreground">
       {message}
     </Text>
   ) : null;
@@ -60,7 +60,7 @@ export function ContextualHostSettings({ environmentId }: { environmentId: Envir
   return config?.environment.capabilities.contextual === true ? (
     <HostSettings key={environmentId} environmentId={environmentId} />
   ) : (
-    <Text className="text-muted-foreground">Update this host to configure Contextual.</Text>
+    <Text className="text-foreground-muted">Update this host to configure Contextual.</Text>
   );
 }
 function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
@@ -89,7 +89,7 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
   return (
     <View className="gap-4">
       <Text className="font-lecturn-bold text-lg text-foreground">Collection on {host}</Text>
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         Slack desktop caches are read on the host, not this phone. Saved Decisions work
         independently of Slack.
       </Text>
@@ -97,13 +97,13 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
         <Text className="font-lecturn-bold text-foreground">
           Local collection · {capture.data?.state ?? "Checking"}
         </Text>
-        <Text className="text-muted-foreground">{collection.message}</Text>
-        <Text className="text-muted-foreground">
+        <Text className="text-foreground-muted">{collection.message}</Text>
+        <Text className="text-foreground-muted">
           Pausing stops new intake. Existing permitted archive and saved Decisions remain available.
           Turning a thread off does not pause collection.
         </Text>
         {capture.data ? (
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             {capture.data.capturedRecords.toLocaleString()} cached records ·{" "}
             {capture.data.coverage === "complete-for-observed-cache"
               ? "Observed cache only"
@@ -145,7 +145,7 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
             }}
           />
         ) : (
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             Source selection, collection, and raw archive access require host administration
             permission.
           </Text>
@@ -196,19 +196,19 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
   return (
     <View className="gap-3 rounded-xl border border-border p-4">
       <Text className="font-lecturn-bold text-foreground">Source selection</Text>
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         Discovery previews metadata only. Older cached messages may be included; this does not fetch
         Slack history. People who operate this host can see evidence attached to its threads.
       </Text>
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         Direct and group messages need individual opt-in. New conversations, drafts, and
         unclassified conversations remain excluded.
       </Text>
       {sources.isPending ? (
-        <Text className="text-muted-foreground">Discovering sources…</Text>
+        <Text className="text-foreground-muted">Discovering sources…</Text>
       ) : null}
       {sources.data?.sources.length === 0 ? (
-        <Text className="text-muted-foreground">
+        <Text className="text-foreground-muted">
           No sources found. Slack requires a supported local desktop cache.
         </Text>
       ) : null}
@@ -218,7 +218,7 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
           <View key={source.id} className="flex-row items-center gap-3">
             <View className="flex-1">
               <Text className="text-foreground">{source.label}</Text>
-              <Text className="text-muted-foreground">
+              <Text className="text-foreground-muted">
                 {source.workspaceId ? `Workspace ${source.workspaceId} · ` : ""}
                 {source.sourceKind === "lecturn-decision"
                   ? "Saved Decisions · no Slack helper needed"
@@ -249,7 +249,7 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
           </View>
         );
       })}
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         {policy?.allowedSourceIds.length ?? 0} selected across all pages · up to 256
       </Text>
       <View className="flex-row flex-wrap gap-2">
@@ -268,7 +268,7 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
         />
       </View>
       {stale ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           Another administrator changed these sources. Discard your draft and review the current
           selection.
         </Text>
@@ -419,7 +419,7 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
   return (
     <View className="gap-3 rounded-xl border border-border p-4">
       <Text className="font-lecturn-bold text-foreground">Local archive</Text>
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         Inspect, export, and forget remain available without paid access. Choose a source to search
         stored exchanges.
       </Text>
@@ -436,7 +436,7 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
         />
       ))}
       {sources.data?.sources.length === 0 ? (
-        <Text className="text-muted-foreground">No archive sources found.</Text>
+        <Text className="text-foreground-muted">No archive sources found.</Text>
       ) : null}
       <View className="flex-row flex-wrap gap-2">
         <Button
@@ -489,7 +489,7 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
             {receipt.operation} {receipt.state} · {receipt.affectedRecords} records
           </Text>
           {receipt.state === "accepted" || receipt.state === "running" ? (
-            <Text className="text-muted-foreground">
+            <Text className="text-foreground-muted">
               The host is processing this request; it has not completed yet.
             </Text>
           ) : null}
@@ -504,10 +504,10 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
           ) : null}
         </View>
       ) : null}
-      {inspect.isPending ? <Text className="text-muted-foreground">Searching archive…</Text> : null}
+      {inspect.isPending ? <Text className="text-foreground-muted">Searching archive…</Text> : null}
       {search && inspect.data ? (
         <>
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             {inspect.data.candidates.length} exchanges, up to 24. Narrow the search for other
             records.
             {!inspect.data.coverage.complete || inspect.data.coverage.truncated
@@ -521,11 +521,11 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
                 {candidate.sourceKind === "slack" ? "Slack exchange" : "Saved Decision"}
               </Text>
               {candidate.coverage.missingAntecedents ? (
-                <Text className="text-muted-foreground">Missing conversation context</Text>
+                <Text className="text-foreground-muted">Missing conversation context</Text>
               ) : null}
               {candidate.evidence.map((evidence) => (
                 <View key={evidence.id} className="gap-1">
-                  <Text className="text-muted-foreground">
+                  <Text className="text-foreground-muted">
                     {evidence.author} · {evidence.occurredAt} · {evidence.availability}
                   </Text>
                   <Text selectable className="text-foreground">
@@ -607,14 +607,17 @@ function Funding({
   const active = useRef(true);
   const pendingId = useRef(pending?.challengeId);
   const pendingChallengeId = pending?.challengeId;
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- keeps the latest pending challenge id for funding requests that resume after await
   useEffect(() => {
     pendingId.current = pendingChallengeId;
   }, [pendingChallengeId]);
   const locked = useRef(false);
   const allowed = useRef(canFund);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- keeps the latest funding permission for funding requests that resume after await
   useEffect(() => {
     allowed.current = canFund;
   }, [canFund]);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- restores the stored funding challenge from SecureStore and drops the read after unmount
   useEffect(() => {
     active.current = true;
     void (async () => {
@@ -641,9 +644,11 @@ function Funding({
     };
   }, [storageKey, environmentId, featureId]);
   const refresh = funding.refresh;
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- deletes the SecureStore challenge once the funding query shows the host already funded
   useEffect(() => {
     if (!pending || funding.error || !fundingSupersedesChallenge(pending, funding.data)) return;
     pendingId.current = undefined;
+    // oxlint-disable-next-line react/set-state-in-effect -- Funding arrives from a server query; once it covers the pending request, the request and its stored challenge are dropped.
     setPending(null);
     setPendingState(null);
     setPayer(null);
@@ -713,6 +718,7 @@ function Funding({
         if (active.current) setBusy(false);
       });
   };
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- polls funding approval on a timer and resumes polling through an AppState listener
   useEffect(() => {
     let canceled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -815,7 +821,7 @@ function Funding({
       <Text className="font-lecturn-bold text-lg text-foreground">
         {name} membership · {funding.data?.state ?? "Checking"}
       </Text>
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         Approval authorizes only {name} on {host}. The browser confirms the paying account; this
         phone completes authenticated host linking after approval. Automatic checks are bounded; use
         Check approval to retry.
@@ -824,7 +830,7 @@ function Funding({
         <Text className="text-foreground">Membership: {funding.data.accountLabel}</Text>
       ) : null}
       {funding.data && !funding.data.eligible ? (
-        <Text className="text-muted-foreground">
+        <Text className="text-foreground-muted">
           {funding.data.reason === "disabled"
             ? `${name} is disabled by the service operator.`
             : funding.data.reason === "cohort"
@@ -844,11 +850,11 @@ function Funding({
               ? "tokens remaining"
               : "tokens last reported · refresh membership status to confirm"}
           </Text>
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             One monthly pool shared by Contextual and Decisions.
           </Text>
           {funding.data.allowance.byFeature.map((usage) => (
-            <Text key={usage.featureId} className="text-muted-foreground">
+            <Text key={usage.featureId} className="text-foreground-muted">
               {usage.featureId}: {usage.usedInputTokens.toLocaleString()} used ·{" "}
               {usage.reservedInputTokens.toLocaleString()} reserved
             </Text>
@@ -857,7 +863,7 @@ function Funding({
           funding.data.eligible &&
           !funding.error &&
           funding.data.allowance.remainingInputTokens === 0 ? (
-            <Text className="text-muted-foreground">
+            <Text className="text-foreground-muted">
               Paid evaluation is paused until the shared allowance resets. Eligible local collection
               and data management remain available.
             </Text>
@@ -865,7 +871,7 @@ function Funding({
         </View>
       ) : null}
       {funding.data?.remoteRevocationPending ? (
-        <Text className="text-muted-foreground">
+        <Text className="text-foreground-muted">
           Revoked on this host. Cloud revocation will be retried.
         </Text>
       ) : null}
@@ -934,7 +940,7 @@ function Funding({
           ) : null}
         </>
       ) : (
-        <Text className="text-muted-foreground">
+        <Text className="text-foreground-muted">
           Membership linking requires host relay administration permission. Ask the host
           administrator to approve this feature.
         </Text>

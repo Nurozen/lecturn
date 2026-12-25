@@ -1,9 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import { threadKey } from "@lecturn/client-runtime/state/entities";
 import type { EnvironmentId, ProjectId, SquireGrantInput } from "@lecturn/contracts";
 import { ChevronRightIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { useThreadShellsForProjectRefs } from "../../../state/entities";
+import { useHiddenThreadKeys, useThreadShellsForProjectRefs } from "../../../state/entities";
 import { environmentProjects } from "../../../state/projects";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
@@ -13,6 +14,7 @@ import {
   squireScopeCoveringContainer,
   squireScopeHas,
   squireScopeThreadChecked,
+  squireScopeThreadChoices,
   squireScopeToggleContainer,
   squireScopeToggleThread,
   squireScopeTree,
@@ -184,10 +186,10 @@ function ProjectThreads(
   const shells = useThreadShellsForProjectRefs([
     { environmentId: props.environmentId, projectId: props.projectId },
   ]);
-  const threads = shells
-    .filter((shell) => shell.squire === undefined || shell.squire === null)
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, THREADS_SHOWN);
+  const hiddenKeys = useHiddenThreadKeys();
+  const threads = squireScopeThreadChoices(shells, THREADS_SHOWN, (shell) =>
+    hiddenKeys.has(threadKey({ environmentId: shell.environmentId, threadId: shell.id })),
+  );
   if (threads.length === 0) {
     return (
       <p

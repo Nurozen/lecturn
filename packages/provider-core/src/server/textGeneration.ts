@@ -14,6 +14,7 @@ import type {
 import type * as Effect from "effect/Effect";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
+import type { ThreadTitleForkSource } from "./textGenerationPrompts.ts";
 
 export interface CommitMessageGenerationInput {
   cwd: string;
@@ -39,6 +40,7 @@ export interface PrContentGenerationInput {
   diffSummary: string;
   diffPatch: string;
   changeRequestTemplate?: string | undefined;
+  threadContext?: string | undefined;
   policy?: TextGenerationPolicy | undefined;
   modelSelection: ModelSelection;
 }
@@ -65,7 +67,9 @@ export interface ThreadTitleGenerationInput {
   cwd: string;
   message: string;
   previousTitle?: string | undefined;
+  forkSource?: ThreadTitleForkSource | undefined;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
+  instructions?: string | undefined;
   modelSelection: ModelSelection;
 }
 
@@ -137,9 +141,19 @@ export type ReviewGuideGenerationResult = Omit<
   "headSha" | "generatedAt" | "modelSelection"
 >;
 
+export interface TranscriptionPostProcessingInput {
+  cwd: string;
+  prompt: string;
+  modelSelection: ModelSelection;
+}
+
+export interface TranscriptionPostProcessingResult {
+  transcription: string;
+}
+
 /**
- * Commit, change request, branch, title, summary, and review guide generation backed by one
- * provider instance.
+ * Commit, change request, branch, title, summary, review guide, and dictation cleanup
+ * generation backed by one provider instance.
  */
 export interface ProviderTextGeneration {
   /** Optional: absence means the provider cannot guarantee isolated background writing. */
@@ -151,6 +165,10 @@ export interface ProviderTextGeneration {
   readonly checkDecisionWriter?: (
     input: DecisionWriterCheckInput,
   ) => Effect.Effect<DecisionWriterCapability, TextGenerationError>;
+
+  readonly generateTranscriptionPostProcessing: (
+    input: TranscriptionPostProcessingInput,
+  ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;
 
   readonly generateCommitMessage: (
     input: CommitMessageGenerationInput,

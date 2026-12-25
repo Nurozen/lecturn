@@ -1,14 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
- * A client that is not an app pays at most 2% more shell bytes per
- * update once the fixture app (Embed Host) is registered and its history
- * imported. Both worlds run the same workload on the same non-app threads
- * through the real shell subscription, and every item the client receives is
- * measured as it is encoded for the wire.
+ * A non-app client pays at most 2% more shell bytes per update once the fixture app (Embed Host) is
+ * registered and its history imported. Both worlds run the same workload through the real shell
+ * subscription, measuring every item as encoded for the wire.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -35,7 +34,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -125,13 +123,14 @@ const makeEnvironmentLayer = (name: string) =>
         }),
         Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
           resolvePath: () => Effect.succeed(null),
+          invalidate: () => Effect.void,
         }),
       ),
     ),
     // The registered fixture app, as the copy service looks it up.
     Layer.provide(
       Layer.mock(AppRegistryService)({
-        get: () => Effect.succeed(Option.some({ status: { name: "Embed Host" } } as never)),
+        get: () => Effect.succeedSome({ status: { name: "Embed Host" } } as never),
       }),
     ),
     Layer.provide(
@@ -158,7 +157,7 @@ const makeEnvironmentLayer = (name: string) =>
     ),
     Layer.provideMerge(
       Layer.merge(
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
           resolveLink: () => Effect.die("unused"),
         }),
@@ -296,6 +295,7 @@ const measureWorld = Effect.fn(function* (withFixtureApp: boolean) {
 
       const shell = yield* subscribeOrchestrationV2Shell({}).pipe(
         Effect.provideService(ThreadManagement.ThreadManagementService, {
+          listActiveShellIndex: orchestrator.listActiveShellIndex,
           readShellSnapshot: orchestrator.readShellSnapshot,
           getThreadShell: orchestrator.getThreadShell,
         } as unknown as ThreadManagement.ThreadManagementService["Service"]),
@@ -329,7 +329,12 @@ const measureWorld = Effect.fn(function* (withFixtureApp: boolean) {
         yield* orchestrator.dispatch(workload(step));
         for (;;) {
           const item = yield* Queue.take(received);
-          if (item.kind === "snapshot" || item.kind === "synchronized") continue;
+          if (
+            item.kind === "snapshot" ||
+            item.kind === "synchronized" ||
+            item.kind === "snapshot-required"
+          )
+            continue;
           const id =
             item.kind === "thread.updated"
               ? item.thread.id
@@ -354,38 +359,35 @@ const meanBytes = (updates: WorldMeasurement["updates"]) =>
   updates.reduce((sum, update) => sum + update.bytes, 0) / updates.length;
 
 describe("shell payload for a client that is not an app", () => {
-  it.live(
-    `grows at most ${MAX_GROWTH * 100}% per update with the fixture app registered`,
-    () =>
-      Effect.gen(function* () {
-        const without = yield* measureWorld(false);
-        const withApp = yield* measureWorld(true);
+  it.live(`grows at most ${MAX_GROWTH * 100}% per update with the fixture app registered`, () =>
+    Effect.gen(function* () {
+      const without = yield* measureWorld(false);
+      const withApp = yield* measureWorld(true);
 
-        // The fixture really is there: its imported threads reach this client's snapshot.
-        assert.strictEqual(without.appThreadsInSnapshot, 0);
-        assert.isAtLeast(withApp.appThreadsInSnapshot, 7);
+      // The fixture really is there: its imported threads reach this client's snapshot.
+      assert.strictEqual(without.appThreadsInSnapshot, 0);
+      assert.isAtLeast(withApp.appThreadsInSnapshot, 7);
 
-        // An idle app adds no updates: the client hears only about the threads the workload changed.
-        const userThreadIds = new Set<string>(userThreads.map(({ threadId }) => threadId));
-        for (const world of [without, withApp]) {
-          assert.lengthOf(world.updates, WORKLOAD_STEPS);
-          for (const update of world.updates) {
-            assert.strictEqual(update.kind, "thread.updated");
-            assert.isTrue(userThreadIds.has(update.id), `unexpected update for ${update.id}`);
-          }
+      // An idle app adds no updates: the client hears only about the threads the workload changed.
+      const userThreadIds = new Set<string>(userThreads.map(({ threadId }) => threadId));
+      for (const world of [without, withApp]) {
+        assert.lengthOf(world.updates, WORKLOAD_STEPS);
+        for (const update of world.updates) {
+          assert.strictEqual(update.kind, "thread.updated");
+          assert.isTrue(userThreadIds.has(update.id), `unexpected update for ${update.id}`);
         }
+      }
 
-        // App fields are optional keys, omitted on every non-app row.
-        assert.deepEqual([...withApp.userRowBytes], [...without.userRowBytes]);
+      // App fields are optional keys, omitted on every non-app row.
+      assert.deepEqual([...withApp.userRowBytes], [...without.userRowBytes]);
 
-        const before = meanBytes(without.updates);
-        const after = meanBytes(withApp.updates);
-        const growth = (after - before) / before;
-        yield* Effect.logInfo(
-          `Shell bytes per update for a non-app client: ${before.toFixed(1)} without the fixture app, ${after.toFixed(1)} with it (${(growth * 100).toFixed(2)}%)`,
-        );
-        assert.isAtMost(growth, MAX_GROWTH);
-      }),
-    60_000,
+      const before = meanBytes(without.updates);
+      const after = meanBytes(withApp.updates);
+      const growth = (after - before) / before;
+      yield* Effect.logInfo(
+        `Shell bytes per update for a non-app client: ${before.toFixed(1)} without the fixture app, ${after.toFixed(1)} with it (${(growth * 100).toFixed(2)}%)`,
+      );
+      assert.isAtMost(growth, MAX_GROWTH);
+    }),
   );
 });

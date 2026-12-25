@@ -372,10 +372,16 @@ describe("waiting-on-user (P3.1, D1)", () => {
 
 describe("background work (A9)", () => {
   it("a completed run with completion-holding work defers on background", () => {
-    for (const kind of ["subagent", "monitor", "background_task"] as const) {
+    // Commands and monitors hold completion only when the agent awaits them.
+    for (const task of [
+      { kind: "subagent" },
+      { kind: "background_task" },
+      { kind: "monitor", awaited: true },
+      { kind: "command", awaited: true },
+    ] as const) {
       const [candidate] = classifySquireEvent(runUpdated("completed"), {
         ...plain,
-        pendingBackgroundTasks: [{ kind }],
+        pendingBackgroundTasks: [task],
       }).candidates;
       expect(scheduleSquireEvent(candidate!.timing, { waitingThresholdMinutes: 30 })).toEqual({
         status: "deferred",
@@ -395,6 +401,14 @@ describe("background work (A9)", () => {
       defer_reason: "summary",
       not_before: "2026-11-01T12:00:20.000Z",
     });
+  });
+
+  it("a monitor the agent does not await does not hold completion either", () => {
+    const [candidate] = classifySquireEvent(runUpdated("completed"), {
+      ...plain,
+      pendingBackgroundTasks: [{ kind: "monitor" }],
+    }).candidates;
+    expect(candidate!.timing.reason).toBe("summary");
   });
 
   it("stops never defer on background", () => {
@@ -615,6 +629,44 @@ describe("Squire threads (P1.4, P3.2, D9)", () => {
     expect(effects(request("user_input"), onHome)).toEqual([]);
     expect(effects(request("auth_refresh"), onHome)).toEqual([]);
     expect(effects(request("command", "resolved"), onHome)).toEqual([]);
+  });
+
+  it("a home thread's user_message from the user is the close-on-message trigger", () => {
+    const at = DateTime.makeUnsafe("2026-11-01T12:00:00.000Z");
+    const item = (createdBy: "user" | "agent") =>
+      stored({
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: at,
+        payload: {
+          id: "item:user" as OrchestrationV2TurnItem["id"],
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          type: "user_message",
+          messageId: MessageId.make("message:user"),
+          createdBy,
+          creationSource: "web",
+          inputIntent: "steer",
+          text: "carry on",
+          attachments: [],
+        },
+      });
+    expect(effects(item("user"), onHome)).toEqual([
+      { type: "home-user-message", squireId: home.squireId, at },
+    ]);
+    expect(effects(item("agent"), onHome)).toEqual([]);
+    expect(squireClassifyNeeds(item("user")).threadMarker).toBe(true);
   });
 
   it("a Squire-thread run terminal finalizes; a start does not", () => {

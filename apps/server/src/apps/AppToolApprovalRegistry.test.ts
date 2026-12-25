@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -109,7 +110,7 @@ const layerRuntime = Layer.mergeAll(RuntimeLayer.layer, RuntimeLayer.layerEventS
   Layer.provide(layerProjectService),
   Layer.provide(
     Layer.merge(
-      NodeServices.layer,
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
       Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
         resolveLink: () => Effect.die("unused"),
       }),
@@ -132,7 +133,7 @@ const layerAppsDependencies = Layer.mergeAll(
   ServerSettings.layerTest(),
 ).pipe(
   Layer.provideMerge(Layer.merge(SqlitePersistence.layerMemory, layerConfig)),
-  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 // Stands in for the apps contribution: it holds only what the runtime gives it.

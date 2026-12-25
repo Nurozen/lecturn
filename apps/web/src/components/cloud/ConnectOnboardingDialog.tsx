@@ -1,6 +1,11 @@
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
-import { AuthRelayReadScope, AuthRelayWriteScope, type AuthSessionState } from "@lecturn/contracts";
+import {
+  AuthRelayReadScope,
+  AuthRelayWriteScope,
+  type AuthSessionState,
+  managedCapabilityDenial,
+} from "@lecturn/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
 
@@ -16,15 +21,19 @@ import { useAccountEmailWhenSeveral } from "~/cloud/useAccountEmailWhenSeveral";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
 import { knownConnectAccountsAtom, newlyKnownAccounts } from "~/cloud/knownAccounts";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { isHostedStaticApp } from "~/hostedPairing";
 import {
   useEnvironments,
   usePrimaryEnvironment,
   usePrimaryEnvironmentId,
 } from "~/state/environments";
+import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { environmentSession, readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useConnectAccountPicker } from "../clerk/ConnectAccountPicker";
 import { ConnectSubscriptionGate } from "./ConnectSubscriptionGate";
+import { useLecturnConnectAccountPage } from "../clerk/LecturnConnectAccountPage";
 import { CloudEnvironmentConnectRows } from "./CloudEnvironmentConnectList";
+import { TunnelLimitAlert } from "./TunnelUsage";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Dialog } from "../ui/dialog";
@@ -44,8 +53,7 @@ type OnboardingStep = "publish" | "devices";
 const EMPTY_SESSION_STATE_ATOM = Atom.make(AsyncResult.initial<AuthSessionState>());
 
 function ConfiguredConnectOnboardingDialog() {
-  // Mirrors ManagedRelayAuthProvider: a pending Clerk session must not read as
-  // signed-out, or its later activation would look like a fresh sign-in.
+  // Pending Clerk sessions must not look signed out or activation would look like a new sign-in.
   const { isLoaded, isSignedIn, userId } = useAuth({ treatPendingAsSignedOut: false });
   const [optOutState, setOptOutState] = useLocalStorage(
     CONNECT_ONBOARDING_OPT_OUT_STORAGE_KEY,
@@ -53,7 +61,10 @@ function ConfiguredConnectOnboardingDialog() {
     ConnectOnboardingOptOutSchema,
   );
 
-  const { isReady: environmentsReady } = useEnvironments();
+  const { environments, isReady: environmentsReady } = useEnvironments();
+  // The empty hosted home already adds account computers after sign-in.
+  const homeScreenAddsComputers =
+    isHostedStaticApp() && environmentsReady && environments.length === 0;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const primarySessionState = useAtomValue(
     primaryEnvironmentId === null
@@ -62,7 +73,10 @@ function ConfiguredConnectOnboardingDialog() {
   );
   const canReadRelay = useEnvironmentScope(primaryEnvironmentId, AuthRelayReadScope);
   const canWriteRelay = useEnvironmentScope(primaryEnvironmentId, AuthRelayWriteScope);
-  const canManageRelay = canReadRelay && canWriteRelay;
+  // A policy that turns Connect off leaves nothing to publish; reaching other devices still works.
+  const connectAllowed =
+    managedCapabilityDenial(usePrimaryManagedPolicy(), "connect") === undefined;
+  const canManageRelay = canReadRelay && canWriteRelay && connectAllowed;
   const sessionScopesKnown =
     primaryEnvironmentId === null ? environmentsReady : primarySessionState._tag !== "Initial";
 
@@ -74,10 +88,11 @@ function ConfiguredConnectOnboardingDialog() {
     preferredAccountId: openForAccount,
     open: openForAccount !== null,
   });
-  const controller = useCloudLinkController({
+  const controller = useCloudLinkController(primaryEnvironmentId, {
     accountId: account.accountId,
     onSelectAccount: account.select,
   });
+  const accountPage = useLecturnConnectAccountPage();
   const showPublishStep = canManageRelay && controller.linkState.target !== null;
   const steps: ReadonlyArray<OnboardingStep> = showPublishStep
     ? ["publish", "devices"]
@@ -100,11 +115,10 @@ function ConfiguredConnectOnboardingDialog() {
 
   const optOutAccounts = optOutState.optOutAccounts;
 
-  // An account that is new to this client requests the wizard: it starts with
-  // no devices to reach. Switching between known accounts, a known account
-  // signing in again, and sessions restored on a cold load do not. Requests
-  // queue, so two accounts added together each get their turn, and one that
-  // never becomes active lapses instead of opening on a later switch.
+  // Only an account new to this client requests the wizard (it has no devices); switches,
+  // re-sign-ins and cold-load restores do not. Requests queue so accounts added together
+  // each get a turn; one that never becomes active lapses instead of opening later.
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- queues onboarding requests for accounts newly added to the known-accounts store, stamped with the current time
   useEffect(() => {
     const previous = observedKnownAccountsRef.current;
     observedKnownAccountsRef.current = knownAccounts;
@@ -130,12 +144,11 @@ function ConfiguredConnectOnboardingDialog() {
     setRequests([]);
   }
 
-  // A manageable session implies a primary environment, so when the scopes
-  // allow publishing, wait for the connection target too — otherwise the
-  // wizard could open on the devices step moments before the publish step
-  // becomes available and freeze there.
+  // Wait for the publish target before opening; otherwise the wizard can freeze on devices before publish
+  // becomes available.
   const publishStepDecided = !canManageRelay || controller.linkState.target !== null;
 
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- opens the wizard for a queued request once Clerk, session scopes and the publish target are ready, reading the clock to lapse old requests
   useEffect(() => {
     if (openForAccount !== null || !isLoaded) return;
     // The wizard acts on the active account, which Clerk makes the new one.
@@ -147,9 +160,11 @@ function ConfiguredConnectOnboardingDialog() {
       now: Date.now(),
     }).find((entry) => entry.accountId === userId);
     if (request === undefined) return;
-    if (!sessionScopesKnown || !publishStepDecided) return;
+    if (!homeScreenAddsComputers && (!sessionScopesKnown || !publishStepDecided)) return;
     // oxlint-disable-next-line react/set-state-in-effect -- A request lapses after a while, so whether it still opens the wizard depends on the current time, which render must not read.
     setRequests((current) => current.filter((entry) => entry !== request));
+    // The empty hosted home adds this account's computers itself.
+    if (homeScreenAddsComputers) return;
     setPrefilledFromLinkState(false);
     setExposeEnvironment(true);
     setPublishAgentActivity(true);
@@ -159,6 +174,7 @@ function ConfiguredConnectOnboardingDialog() {
   }, [
     canManageRelay,
     controller.linkState.target,
+    homeScreenAddsComputers,
     isLoaded,
     knownAccounts.accountIds,
     openForAccount,
@@ -206,8 +222,7 @@ function ConfiguredConnectOnboardingDialog() {
       return;
     }
     if (linkStateData === null || controller.linkState.error !== null) return;
-    // The wizard only ever enables — with both toggles off there is nothing to
-    // apply, and an existing link must not be torn down from onboarding.
+    // Onboarding only enables links; both toggles off must preserve existing links.
     if (!exposeEnvironment && !publishAgentActivity) {
       setStep("devices");
       return;
@@ -232,6 +247,15 @@ function ConfiguredConnectOnboardingDialog() {
     });
     setStep("devices");
   };
+
+  const openAccountPage = accountPage.open;
+  // The account page is a Clerk modal, so close this dialog before it opens.
+  const leaveForAccountPage = openAccountPage
+    ? () => {
+        complete();
+        openAccountPage();
+      }
+    : null;
 
   return (
     <Dialog
@@ -286,6 +310,8 @@ function ConfiguredConnectOnboardingDialog() {
                   controller.accountMismatchMessage ??
                   controller.linkState.error
                 }
+                tunnelLimit={controller.tunnelLimit}
+                onOpenAccountPage={account.accountId === userId ? leaveForAccountPage : null}
                 onExposeEnvironmentChange={(enabled) => {
                   if (
                     primaryEnvironmentId !== null &&
@@ -348,6 +374,8 @@ function ConfiguredConnectOnboardingDialog() {
           )}
         </WizardFooter>
       </WizardPopup>
+      {/* Base UI renders Root children while closed, so this keeps the account page mounted. */}
+      {accountPage.portals}
     </Dialog>
   );
 }
@@ -362,6 +390,8 @@ function PublishStep({
   publishAgentActivity,
   disabled,
   operationError,
+  tunnelLimit,
+  onOpenAccountPage,
   onExposeEnvironmentChange,
   onPublishAgentActivityChange,
 }: {
@@ -369,6 +399,8 @@ function PublishStep({
   readonly publishAgentActivity: boolean;
   readonly disabled: boolean;
   readonly operationError: string | null;
+  readonly tunnelLimit: number | null;
+  readonly onOpenAccountPage: (() => void) | null;
   readonly onExposeEnvironmentChange: (enabled: boolean) => void;
   readonly onPublishAgentActivityChange: (enabled: boolean) => void;
 }) {
@@ -391,8 +423,19 @@ function PublishStep({
         />
       </div>
       {operationError ? <p className="text-xs text-destructive">{operationError}</p> : null}
+      {tunnelLimit !== null ? (
+        <OnboardingTunnelLimitAlert onOpenAccountPage={onOpenAccountPage} />
+      ) : null}
     </div>
   );
+}
+
+function OnboardingTunnelLimitAlert({
+  onOpenAccountPage,
+}: {
+  readonly onOpenAccountPage: (() => void) | null;
+}) {
+  return <TunnelLimitAlert onManageTunnels={onOpenAccountPage} />;
 }
 
 function OnboardingToggleRow({

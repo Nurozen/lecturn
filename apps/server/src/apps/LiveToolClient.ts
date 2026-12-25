@@ -1,17 +1,13 @@
 /**
- * The Streamable-HTTP MCP client for an app's live endpoint, shaped
- * like `callAcpMcpTool` (AcpMcpStdioBridge.ts). Every operation opens its own
- * MCP session and ends it, so nothing outlives a lease and a restarted app
- * never sees a session id from its previous run.
- *
- * Lease checks happen in AppToolkit before gating; a lease handed here is
- * contacted.
+ * Streamable-HTTP MCP client for an app's live endpoint, shaped like `callAcpMcpTool`. Every
+ * operation opens and ends its own MCP session, so nothing outlives a lease and a restarted app
+ * never sees an old session id. Lease checks happen in AppToolkit before gating.
  */
 // Foreign JSON-RPC is decoded only as far as routing needs; results are then
 // decoded with the MCP schemas. The fetch is injectable so tests can count
 // requests, and the default is global fetch because the app's endpoint is a
 // plain loopback URL that needs no platform HTTP client.
-// @effect-diagnostics preferSchemaOverJson:off globalFetchInEffect:off
+// @effect-diagnostics globalJsonInEffect:off globalFetchInEffect:off
 import { AppsError } from "@lecturn/contracts";
 import { discardResponseBody, responsePayloads } from "@lecturn/shared/mcpResponsePayloads";
 import * as Duration from "effect/Duration";
@@ -93,8 +89,8 @@ export const make = (options: LiveToolClientOptions = {}) => {
 
       const unreachable = () => failure(`The app's live tool server at ${label} is not answering.`);
 
-      const post = (message: unknown, method: string, timeout: Duration.Input) =>
-        Effect.gen(function* () {
+      const post = Effect.fn("LiveToolClient.post")(
+        function* (message: unknown, method: string, _timeout: Duration.Input) {
           const response = yield* Effect.tryPromise({
             try: (signal) =>
               fetchImpl(lease.url, {
@@ -123,18 +119,23 @@ export const make = (options: LiveToolClientOptions = {}) => {
               failure(`The app's live tool server at ${label} sent a reply Lecturn cannot read.`),
             ),
           );
-        }).pipe(
-          Effect.timeoutOrElse({
-            duration: timeout,
-            orElse: () =>
-              Effect.fail(
-                failure(`The app's live tool server at ${label} did not answer ${method} in time.`),
-              ),
-          }),
-        );
+        },
+        (effect, message, method, timeout) =>
+          effect.pipe(
+            Effect.timeoutOrElse({
+              duration: timeout,
+              orElse: () =>
+                Effect.fail(
+                  failure(
+                    `The app's live tool server at ${label} did not answer ${method} in time.`,
+                  ),
+                ),
+            }),
+          ),
+      );
 
-      const request: Session["request"] = (method, params, timeout) =>
-        Effect.gen(function* () {
+      const request: Session["request"] = Effect.fn("LiveToolClient.request")(
+        function* (method, params, timeout) {
           const id = ++nextId;
           const payloads = yield* post({ jsonrpc: "2.0", id, method, params }, method, timeout);
           const envelope = payloads.find((payload) => isRecord(payload) && payload.id === id);
@@ -149,7 +150,8 @@ export const make = (options: LiveToolClientOptions = {}) => {
             );
           }
           return envelope.result;
-        });
+        },
+      );
 
       // Best effort: a stateless server answers 405, and a gone one not at all.
       const endSession = Effect.suspend(() =>

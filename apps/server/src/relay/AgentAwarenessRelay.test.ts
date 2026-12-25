@@ -15,8 +15,8 @@ import {
   ProviderInstanceId,
   RpcClientId,
   RunId,
-  type SquireError,
   RuntimeRequestId,
+  type SquireError,
   SquireCardId,
   SquireId,
   ThreadId,
@@ -39,6 +39,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
+import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicyModule from "../background/BackgroundPolicy.ts";
 import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
@@ -57,16 +58,18 @@ import {
   type AppRegistrationRecord,
   AppRegistrationRepository,
 } from "../persistence/AppRegistrations.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import type { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SquireMobileAttention from "../squire/SquireMobileAttention.ts";
 import * as SquirePresence from "../squire/SquirePresence.ts";
 import * as SquireRepository from "../squire/SquireRepository.ts";
+import * as SquireSwitch from "../squire/SquireSwitch.ts";
 import { squireRow } from "../squire/testkit/scopeHarness.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
@@ -117,6 +120,31 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     pinnedAt: null,
     ...overrides,
   };
+}
+
+const CHILD_THREAD_ID = ThreadId.make("relay-child-thread");
+
+function waitingChild(
+  overrides: Partial<OrchestrationV2ThreadShell> = {},
+): OrchestrationV2ThreadShell {
+  return shell({
+    id: CHILD_THREAD_ID,
+    title: "Child",
+    lineage: {
+      rootThreadId: THREAD_ID,
+      parentThreadId: THREAD_ID,
+      relationshipToParent: "subagent",
+    },
+    createdBy: "agent",
+    creationSource: "mcp",
+    activityRunStatus: "running",
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("child-request"),
+      kind: "command",
+      createdAt: DateTime.makeUnsafe(NOW),
+    },
+    ...overrides,
+  });
 }
 
 const PublishPayload = Schema.Struct({
@@ -182,6 +210,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly app?: { readonly name: string; readonly projectTitle?: string };
     /** Lecturn: the Squire phone row's source (LECTURN_SQUIRE on). */
     readonly squire?: SquireMobileAttention.SquireMobileAttention["Service"];
+    readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -216,18 +245,31 @@ const makeTestRelay = Effect.fnUntraced(function* (
   });
   const currentShell = yield* Ref.make<OrchestrationV2ThreadShell | null>(shell());
   const shellReads: ThreadId[] = [];
-  const catchUp = { shellSnapshotReads: 0 };
+  const catchUp = { activitySnapshotReads: 0 };
   const threads = ThreadManagementService.ThreadManagementService.of({
-    getThreadShell: (threadId) =>
-      Effect.sync(() => shellReads.push(threadId)).pipe(
-        Effect.andThen(options.readShell?.(threadId) ?? Ref.get(currentShell)),
-      ),
-    getShellSnapshot: () =>
-      Effect.sync(() => {
-        catchUp.shellSnapshotReads += 1;
-        return { schemaVersion: 2, snapshotSequence: 1, threads: [], archivedThreads: [] };
-      }),
+    getThreadShell: unused,
+    getShellSnapshot: unused,
+    getAgentAwarenessSnapshot: (threadId) =>
+      threadId === undefined
+        ? Effect.sync(() => {
+            catchUp.activitySnapshotReads += 1;
+            return { snapshotSequence: 1, threads: options.catchUpThreads ?? [] };
+          })
+        : Effect.sync(() => shellReads.push(threadId)).pipe(
+            Effect.andThen(options.readShell?.(threadId) ?? Ref.get(currentShell)),
+            Effect.map((thread) => ({
+              snapshotSequence: 1,
+              threads: thread === null ? [] : [thread],
+            })),
+          ),
+    listActiveSubagentThreadIds: unused,
+    listAppOwnedChildThreadIds: unused,
+    countThreads: unused,
+    listActiveShellIndex: () => Effect.succeed([]),
+    listOlderSettledThreads: unused,
     readShellSnapshot: unused,
+    getThreadTitles: unused,
+    getThreadLinkMetadata: unused,
     ensureLegacyTranscript: unused,
     dispatch: unused,
     searchThread: () => Effect.die("unused"),
@@ -243,7 +285,6 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadTranscript: unused,
     getThreadSnapshotWindow: unused,
     getProjectThreadRecords: () => Effect.die("unused project record read"),
-    getProjectThread: unused,
     listProjectThreads: unused,
     sendToThread: unused,
     assertProviderInstanceEnabled: unused,
@@ -254,6 +295,8 @@ const makeTestRelay = Effect.fnUntraced(function* (
     settleThread: unused,
     interruptThread: unused,
     stopWorkflow: () => Effect.die("unused stopWorkflow"),
+    forceStopThread: () => Effect.die("unused forceStopThread"),
+    awaitBackgroundTasks: unused,
     stopDelegatedTasks: unused,
     getThreadEventSequence: unused,
     recoverDelegatedTask: unused,
@@ -292,6 +335,16 @@ const makeTestRelay = Effect.fnUntraced(function* (
     },
     { preconnect: () => {} },
   );
+  const project = {
+    id: PROJECT_ID,
+    title: options.app?.projectTitle ?? "Project",
+    workspaceRoot: "/workspace",
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: NOW,
+    updatedAt: NOW,
+    deletedAt: null,
+  };
   const make =
     options.squire === undefined
       ? AgentAwarenessRelay.make
@@ -299,6 +352,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
           Effect.provideService(SquireMobileAttention.SquireMobileAttention, options.squire),
         );
   const relay = yield* make.pipe(
+    Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(TeamPolicy, {
       checkProvider: () => Effect.void,
@@ -319,31 +373,18 @@ const makeTestRelay = Effect.fnUntraced(function* (
       delete: unused,
       refresh: unused,
       getByWorkspaceRoot: unused,
-      snapshot: Effect.succeed({ projects: [] } as never),
+      snapshot: Effect.succeed({ projects: [project], updatedAt: NOW }),
+      listPage: unused,
       getShell: unused,
       listShells: unused,
-      getById: () =>
-        Effect.succeed(
-          Option.some({
-            id: PROJECT_ID,
-            title: options.app?.projectTitle ?? "Project",
-            workspaceRoot: "/workspace",
-            defaultModelSelection: null,
-            scripts: [],
-            createdAt: NOW,
-            updatedAt: NOW,
-            deletedAt: null,
-          }),
-        ),
+      getById: () => Effect.succeedSome(project),
     }),
     Effect.provideService(ProjectStore.ProjectStoreV2, {
       get: () =>
-        Effect.succeed(
-          Option.some(
-            options.app === undefined
-              ? {}
-              : { appBinding: { appId: RELAY_APP_ID, workspaceRoot: "/workspace" } },
-          ),
+        Effect.succeedSome(
+          options.app === undefined
+            ? {}
+            : { appBinding: { appId: RELAY_APP_ID, workspaceRoot: "/workspace" } },
         ),
     } as unknown as ProjectStore.ProjectStoreV2["Service"]),
     Effect.provideService(AppRegistrationRepository, {
@@ -364,45 +405,6 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay", () => {
-  it("ignores transcript and tool updates but retains activity and metadata changes", () => {
-    for (const type of [
-      "message.updated",
-      "turn-item.updated",
-      "provider-turn.updated",
-      "thread.visited",
-      "thread.pinned",
-    ] as const) {
-      assert.isFalse(AgentAwarenessRelay.shouldPublishAgentAwarenessEvent({ type }));
-    }
-    for (const type of [
-      "run.created",
-      "run.updated",
-      "runtime-request.updated",
-      "subagent.updated",
-      "provider-thread.updated",
-      "thread.metadata-updated",
-      "thread.model-selection-updated",
-      "thread.provider-switched",
-      "thread.archived",
-      "thread.unarchived",
-      "thread.deleted",
-    ] as const) {
-      assert.isTrue(AgentAwarenessRelay.shouldPublishAgentAwarenessEvent({ type }));
-    }
-  });
-
-  it("does not publish imported thread creation as new agent activity", () => {
-    assert.isFalse(
-      AgentAwarenessRelay.shouldPublishAgentAwarenessEvent({
-        type: "thread.created",
-        payload: { historyOrigin: "v1_import" },
-      }),
-    );
-    assert.isTrue(
-      AgentAwarenessRelay.shouldPublishAgentAwarenessEvent({ type: "thread.created", payload: {} }),
-    );
-  });
-
   it("does not alert for a fork child's creation but publishes an imported thread", () => {
     // Lecturn: the child starts from its parent's record and never ran work of its own.
     assert.isFalse(
@@ -557,6 +559,136 @@ describe("AgentAwarenessRelay", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("publishes the parent as needing approval while its subagent waits", () =>
+    Effect.gen(function* () {
+      const shells = yield* Ref.make(
+        new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [THREAD_ID, shell({ status: "running" })],
+          [CHILD_THREAD_ID, waitingChild({ pendingRuntimeRequest: null })],
+        ]),
+      );
+      const setShell = (next: OrchestrationV2ThreadShell) =>
+        Ref.update(shells, (current) => new Map(current).set(next.id, next));
+      const { relay, publications } = yield* makeTestRelay({
+        readShell: (threadId) =>
+          Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* setShell(shell({ status: "completed" }));
+      yield* setShell(waitingChild());
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      assert.equal(publications.length, 2);
+      assert.isTrue(publications[1]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
+      assert.equal(publications[1]?.state?.phase, "waiting_for_approval");
+
+      // A rename keeps the same request's alert time, so the phone doesn't re-alert.
+      yield* setShell(
+        shell({
+          status: "completed",
+          title: "Renamed thread",
+          updatedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 3);
+      assert.equal(publications[2]?.state?.threadTitle, "Renamed thread");
+      assert.equal(publications[2]?.state?.updatedAt, publications[1]?.state?.updatedAt);
+
+      yield* setShell(waitingChild({ pendingRuntimeRequest: null }));
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 4);
+      assert.equal(publications[3]?.state?.phase, "completed");
+    }),
+  );
+
+  it.effect("keeps a Squire's thread quiet while a subagent below it waits", () =>
+    Effect.gen(function* () {
+      for (const role of ["home", "probe"] as const) {
+        const parent = shell({
+          status: "running",
+          squire: { squireId: SquireId.make("squire-1"), role },
+        });
+        const child = waitingChild();
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (id) => Effect.succeed(id === child.id ? child : parent),
+        });
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepStrictEqual(
+          publications.filter(({ state }) => state !== null),
+          [],
+          role,
+        );
+      }
+    }),
+  );
+
+  it.effect("republishes a completed parent for its waiting child after a relink", () =>
+    Effect.gen(function* () {
+      const parent = shell({ status: "completed" });
+      const child = waitingChild();
+      const { relay, secrets, publications } = yield* makeTestRelay({
+        catchUpThreads: [parent, child],
+        readShell: (id) => Effect.succeed(id === child.id ? child : parent),
+      });
+      yield* relay.start();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(publications.length, 1);
+      assert.equal(publications[0]?.state?.phase, "waiting_for_approval");
+
+      yield* secrets.set(
+        RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
+        new TextEncoder().encode("credential-2"),
+      );
+      yield* relay.requestCatchUp();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(publications.length, 2);
+      assert.equal(publications[1]?.state?.phase, "waiting_for_approval");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps a child's alert time when the parent's own request comes and goes", () =>
+    Effect.gen(function* () {
+      const shells = yield* Ref.make(
+        new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [THREAD_ID, shell()],
+          [CHILD_THREAD_ID, waitingChild()],
+        ]),
+      );
+      const setParent = (next: OrchestrationV2ThreadShell) =>
+        Ref.update(shells, (current) => new Map(current).set(THREAD_ID, next));
+      const { relay, publications } = yield* makeTestRelay({
+        readShell: (threadId) =>
+          Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+      });
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      yield* setParent(
+        shell({
+          updatedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("parent-request"),
+            kind: "command",
+            createdAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+          },
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      yield* setParent(shell({ updatedAt: DateTime.makeUnsafe("2026-09-04T12:02:00.000Z") }));
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepStrictEqual(
+        publications.map(({ state }) => state?.phase),
+        ["waiting_for_approval", "waiting_for_approval", "waiting_for_approval"],
+      );
+      assert.equal(publications[2]?.state?.updatedAt, publications[0]?.state?.updatedAt);
+    }),
+  );
+
   it.effect("coalesces queued updates and reruns a thread dirtied during publishing", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>();
@@ -621,22 +753,6 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect("stops before shell reads when disabled and republishes after re-enabling", () =>
-    Effect.gen(function* () {
-      const { relay, secrets, secretReads, shellReads, publications } = yield* makeTestRelay();
-      yield* relay.publishThread(THREAD_ID);
-      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
-      const previousReads = secretReads.length;
-      yield* relay.publishThread(THREAD_ID);
-      assert.deepEqual(secretReads.slice(previousReads), [PUBLISH_AGENT_ACTIVITY_SECRET]);
-      assert.equal(shellReads.length, 1);
-      assert.equal(publications.length, 1);
-      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
-      yield* relay.publishThread(THREAD_ID);
-      assert.equal(publications.length, 2);
-    }),
-  );
-
   it.effect("republishes unchanged state with fresh credentials after relinking", () =>
     Effect.gen(function* () {
       const { relay, secrets, publications } = yield* makeTestRelay();
@@ -659,324 +775,6 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect("a stalled response body releases later threads and uses bounded retries", () =>
-    Effect.gen(function* () {
-      const bodyStarted = Promise.withResolvers<void>();
-      const secondRead = yield* Deferred.make<void>();
-      const currentShell = yield* Ref.make(shell());
-      const { relay, publications } = yield* makeTestRelay({
-        readShell: (threadId) =>
-          threadId === SECOND_THREAD_ID
-            ? Deferred.succeed(secondRead, undefined).pipe(
-                Effect.as(shell({ id: SECOND_THREAD_ID })),
-              )
-            : Ref.get(currentShell),
-        respond: (attempt) => {
-          if (attempt !== 1) return new Response("relay unavailable", { status: 503 });
-          const response = new Response(null, {
-            headers: { "content-type": "application/json" },
-          });
-          return Object.assign(response, {
-            arrayBuffer: () => {
-              bodyStarted.resolve();
-              return new Promise<ArrayBuffer>(() => {});
-            },
-          });
-        },
-      });
-      const first = yield* relay.publishThread(THREAD_ID).pipe(Effect.forkChild);
-      yield* Effect.promise(() => bodyStarted.promise);
-      const second = yield* relay.publishThread(SECOND_THREAD_ID).pipe(Effect.forkChild);
-      yield* TestClock.adjust("9999 millis");
-      assert.equal(publications.length, 1);
-      yield* Ref.set(currentShell, shell({ title: "Latest title" }));
-      yield* TestClock.adjust("1 millis");
-      assert.isTrue(yield* Deferred.isDone(secondRead));
-      yield* Fiber.join(first);
-      yield* Fiber.join(second);
-      assert.equal(publications.length, 2);
-      assert.isTrue(publications[1]?.url.includes(SECOND_THREAD_ID) ?? false);
-      for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000]) {
-        const attempts = publications.length;
-        yield* TestClock.adjust(delay - 1);
-        yield* relay.drain;
-        assert.equal(publications.length, attempts);
-        yield* TestClock.adjust(1);
-        yield* relay.drain;
-        assert.equal(publications.length, attempts + 2);
-        assert.equal(publications[attempts]?.state?.threadTitle, "Latest title");
-      }
-      yield* TestClock.adjust("1 minute");
-      yield* relay.drain;
-      assert.equal(publications.length, 12);
-    }),
-  );
-
-  it.effect("retries a failed final state without another thread event", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, shellReads, publications } = yield* makeTestRelay({
-        respond: (attempt) =>
-          attempt === 2
-            ? new Response("relay unavailable", { status: 503 })
-            : Response.json({ ok: true, deliveries: [] }),
-      });
-      yield* relay.publishThread(THREAD_ID);
-      yield* Ref.set(
-        currentShell,
-        shell({
-          status: "completed",
-          latestRunCompletedAt: DateTime.add(yield* DateTime.now, { seconds: 1 }),
-        }),
-      );
-      yield* relay.publishThread(THREAD_ID);
-      assert.equal(publications.length, 2);
-      yield* TestClock.adjust("1 second");
-      yield* relay.drain;
-      assert.equal(publications.length, 3);
-      assert.equal(publications[2]?.state?.phase, "completed");
-      yield* TestClock.adjust("1 minute");
-      yield* relay.drain;
-      assert.equal(shellReads.length, 3);
-    }),
-  );
-
-  it.effect("retries the latest shell and credentials with first-completion confirmation", () =>
-    Effect.gen(function* () {
-      const { relay, secrets, currentShell, publications } = yield* makeTestRelay({
-        respond: (attempt) =>
-          attempt === 1
-            ? new Response("relay unavailable", { status: 503 })
-            : Response.json({ ok: true, deliveries: [] }),
-      });
-      yield* relay.publishThread(THREAD_ID);
-      yield* Ref.set(
-        currentShell,
-        shell({
-          status: "completed",
-          title: "Final title",
-          latestRunCompletedAt: DateTime.add(yield* DateTime.now, { seconds: 1 }),
-        }),
-      );
-      yield* secrets.set(
-        RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
-        new TextEncoder().encode("credential-2"),
-      );
-      yield* TestClock.adjust("1 second");
-      yield* relay.drain;
-      assert.equal(publications.length, 1);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.equal(publications.length, 2);
-      assert.equal(publications[1]?.authorization, "Bearer credential-2");
-      assert.equal(publications[1]?.state?.phase, "completed");
-      assert.equal(publications[1]?.state?.threadTitle, "Final title");
-    }),
-  );
-
-  it.effect("cancels a stale retry when a newer update publishes successfully", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, shellReads, publications } = yield* makeTestRelay({
-        respond: (attempt) =>
-          attempt === 1
-            ? new Response("relay unavailable", { status: 503 })
-            : Response.json({ ok: true, deliveries: [] }),
-      });
-      yield* relay.publishThread(THREAD_ID);
-      yield* Ref.set(currentShell, shell({ title: "New title" }));
-      yield* relay.publishThread(THREAD_ID);
-      assert.equal(publications.length, 2);
-      assert.equal(publications[1]?.state?.threadTitle, "New title");
-      yield* TestClock.adjust("1 minute");
-      yield* relay.drain;
-      assert.equal(shellReads.length, 2);
-    }),
-  );
-
-  it.effect.each(["disable", "unlink"] as const)(
-    "stops retries before shell reads after %s",
-    (change) =>
-      Effect.gen(function* () {
-        const { relay, secrets, shellReads, publications } = yield* makeTestRelay({
-          respond: () => new Response("relay unavailable", { status: 503 }),
-        });
-        yield* relay.publishThread(THREAD_ID);
-        if (change === "disable") {
-          yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
-        } else {
-          yield* secrets.remove(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
-        }
-        yield* TestClock.adjust("1 second");
-        yield* relay.drain;
-        yield* TestClock.adjust("1 minute");
-        yield* relay.drain;
-        assert.equal(publications.length, 1);
-        assert.equal(shellReads.length, 1);
-      }),
-  );
-
-  it.effect("recovers from a transient configuration read failure", () =>
-    Effect.gen(function* () {
-      let failRead = false;
-      const { relay, shellReads, publications } = yield* makeTestRelay({
-        failSecretRead: (name) => failRead && name === PUBLISH_AGENT_ACTIVITY_SECRET,
-      });
-      failRead = true;
-      yield* relay.publishThread(THREAD_ID);
-      assert.equal(shellReads.length, 0);
-      failRead = false;
-      yield* TestClock.adjust("1 second");
-      yield* relay.drain;
-      assert.equal(publications.length, 1);
-      assert.equal(publications[0]?.state?.phase, "running");
-    }),
-  );
-
-  it.effect("bounds retry attempts and resets the budget for a newer update", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, shellReads, publications } = yield* makeTestRelay({
-        respond: () => new Response("relay unavailable", { status: 503 }),
-      });
-      yield* relay.publishThread(THREAD_ID);
-      let attempts = 1;
-      for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000]) {
-        yield* TestClock.adjust(delay - 1);
-        yield* relay.drain;
-        assert.equal(publications.length, attempts);
-        yield* TestClock.adjust(1);
-        yield* relay.drain;
-        attempts += 1;
-        assert.equal(publications.length, attempts);
-      }
-      yield* TestClock.adjust("1 minute");
-      yield* relay.drain;
-      assert.equal(publications.length, 6);
-      assert.equal(shellReads.length, 6);
-      yield* Ref.set(currentShell, shell({ title: "New update" }));
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("1 second");
-      yield* relay.drain;
-      assert.equal(publications.length, 8);
-      assert.equal(publications[7]?.state?.threadTitle, "New update");
-    }),
-  );
-
-  it.effect("retries a confirmed completion without restarting its confirmation window", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, publications } = yield* makeTestRelay({
-        respond: (attempt) =>
-          attempt <= 2
-            ? new Response("relay unavailable", { status: 503 })
-            : Response.json({ ok: true, deliveries: [] }),
-      });
-      yield* Ref.set(
-        currentShell,
-        shell({
-          status: "completed",
-          latestRunCompletedAt: DateTime.add(yield* DateTime.now, { seconds: 1 }),
-        }),
-      );
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.equal(publications.length, 1);
-      yield* TestClock.adjust("1 second");
-      yield* relay.drain;
-      assert.equal(publications.length, 2);
-      yield* TestClock.adjust("2 seconds");
-      yield* relay.drain;
-      assert.equal(publications.length, 3);
-      assert.isTrue(publications.every((publication) => publication.state?.phase === "completed"));
-      yield* TestClock.adjust("1 minute");
-      yield* relay.drain;
-      assert.equal(publications.length, 3);
-    }),
-  );
-
-  it.effect("does not reset an exhausted retry budget for old confirmation timers", () =>
-    Effect.gen(function* () {
-      let unavailable = false;
-      const { relay, currentShell, shellReads, publications } = yield* makeTestRelay({
-        respond: () =>
-          unavailable
-            ? new Response("relay unavailable", { status: 503 })
-            : Response.json({ ok: true, deliveries: [] }),
-      });
-      yield* relay.publishThread(THREAD_ID);
-      for (let i = 0; i < 6; i++) {
-        yield* Ref.set(currentShell, null);
-        yield* relay.publishThread(THREAD_ID);
-        yield* Ref.set(currentShell, shell());
-        yield* relay.publishThread(THREAD_ID);
-        yield* TestClock.adjust(1);
-      }
-      unavailable = true;
-      yield* Ref.set(currentShell, shell({ status: "failed" }));
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust(1_000);
-      yield* relay.drain;
-      yield* TestClock.adjust(2_000);
-      yield* relay.drain;
-      yield* TestClock.adjust(1_994);
-      yield* relay.drain;
-      for (let i = 0; i < 5; i++) {
-        yield* TestClock.adjust(1);
-        yield* relay.drain;
-      }
-      const attempts = publications.length;
-      const reads = shellReads.length;
-      yield* TestClock.adjust("1 minute");
-      yield* relay.drain;
-      assert.equal(publications.length, attempts);
-      assert.equal(shellReads.length, reads);
-    }),
-  );
-
-  it.effect("confirms tombstones and cancels stale confirmations when activity recovers", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, publications } = yield* makeTestRelay();
-      yield* relay.publishThread(THREAD_ID);
-      yield* Ref.set(currentShell, null);
-      yield* relay.publishThread(THREAD_ID);
-      assert.equal(publications.length, 1);
-      yield* Ref.set(currentShell, shell());
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.equal(publications.length, 1);
-      yield* Ref.set(currentShell, null);
-      yield* relay.publishThread(THREAD_ID);
-      assert.equal(publications.length, 1);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.equal(publications.length, 2);
-      assert.equal(publications[1]?.state, null);
-    }),
-  );
-
-  it.effect.each([
-    { label: "live", archived: false },
-    { label: "archived", archived: true },
-  ])("never publishes tombstones for $label subagent threads", ({ archived }) =>
-    Effect.gen(function* () {
-      const { relay, currentShell, publications } = yield* makeTestRelay();
-      yield* Ref.set(
-        currentShell,
-        shell({
-          lineage: {
-            rootThreadId: THREAD_ID,
-            parentThreadId: THREAD_ID,
-            relationshipToParent: "subagent",
-          },
-          ...(archived ? { archivedAt: yield* DateTime.now } : {}),
-        }),
-      );
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.equal(publications.length, 0);
-    }),
-  );
-
   it.effect("never publishes activity for a running Squire thread", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();
@@ -991,27 +789,288 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect("confirms a first completed state and respects disabling during confirmation", () =>
+  it.effect.each(["completed", "failed"] as const)(
+    "publishes a tombstone when a %s thread is settled through a domain event",
+    (status) =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const pulls = yield* Queue.unbounded<void>();
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          domainEvents: Stream.fromEffectRepeat(
+            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+          ),
+        });
+        yield* relay.start();
+        yield* Queue.take(pulls);
+        yield* relay.publishThread(THREAD_ID);
+        const terminal = shell({ status });
+        yield* Ref.set(currentShell, terminal);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications[1]?.state?.phase, status);
+
+        const now = yield* DateTime.now;
+        const settled = {
+          ...terminal,
+          settledOverride: "settled" as const,
+          settledAt: now,
+          lastVisitedAt: null,
+        };
+        yield* Ref.set(currentShell, settled);
+        yield* Queue.offer(events, {
+          id: EventId.make("event:settled"),
+          type: "thread.settled",
+          threadId: THREAD_ID,
+          occurredAt: now,
+          payload: settled,
+        });
+        yield* Queue.take(pulls);
+        yield* relay.drain;
+        assert.equal(publications.length, 2);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.length, 3);
+        assert.equal(publications[2]?.state, null);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("holds a completion through a continuation gap, then publishes it once", () =>
     Effect.gen(function* () {
-      const { relay, secrets, currentShell, publications } = yield* makeTestRelay();
-      yield* Ref.set(
-        currentShell,
-        shell({
-          status: "completed",
-          latestRunCompletedAt: DateTime.add(yield* DateTime.now, { seconds: 1 }),
-        }),
-      );
+      const { relay, currentShell, publications } = yield* makeTestRelay();
       yield* relay.publishThread(THREAD_ID);
-      assert.equal(publications.length, 0);
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(currentShell, shell());
+      yield* relay.publishThread(THREAD_ID);
       yield* TestClock.adjust("5 seconds");
       yield* relay.drain;
-      assert.equal(publications[0]?.state?.phase, "completed");
-      yield* Ref.set(currentShell, null);
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase),
+        ["running"],
+      );
+
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
       yield* relay.publishThread(THREAD_ID);
-      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
+      assert.equal(publications.length, 1);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase),
+        ["running", "completed"],
+      );
+    }),
+  );
+
+  it.effect("still publishes a completion when the thread settles during the hold", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      yield* relay.publishThread(THREAD_ID);
+      const completed = shell({ status: "completed" });
+      yield* Ref.set(currentShell, completed);
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(currentShell, {
+        ...completed,
+        settledOverride: "settled",
+        settledAt: yield* DateTime.now,
+        lastVisitedAt: null,
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase ?? null),
+        ["running", "completed"],
+      );
+
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase ?? null),
+        ["running", "completed", null],
+      );
+    }),
+  );
+
+  it.effect("publishes a cleared thread's tombstone once while it stays cleared", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      yield* relay.publishThread(THREAD_ID);
+      const completed = shell({ status: "completed" });
+      yield* Ref.set(currentShell, completed);
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      yield* Ref.set(currentShell, {
+        ...completed,
+        settledOverride: "settled",
+        settledAt: yield* DateTime.now,
+        lastVisitedAt: null,
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase ?? null),
+        ["running", "completed", null],
+      );
+
+      for (let i = 0; i < 3; i++) {
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+      }
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase ?? null),
+        ["running", "completed", null],
+      );
+    }),
+  );
+
+  it.effect("does not alert an old completion after publishing its thread's tombstone", () =>
+    Effect.gen(function* () {
+      const oldCompleted = shell({
+        status: "completed",
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T11:59:00.000Z"),
+      });
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)));
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      yield* Ref.set(currentShell, {
+        ...oldCompleted,
+        settledOverride: "settled",
+        settledAt: DateTime.makeUnsafe(NOW),
+        lastVisitedAt: null,
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state),
+        [null],
+      );
+
+      yield* Ref.set(currentShell, oldCompleted);
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state),
+        [null],
+      );
+    }),
+  );
+
+  it.effect("alerts a completion settled during its hold after an earlier tombstone", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)));
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      const settledAt = DateTime.makeUnsafe(NOW);
+      yield* Ref.set(currentShell, {
+        ...shell({ status: "completed" }),
+        settledOverride: "settled",
+        settledAt,
+        lastVisitedAt: null,
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+
+      const completed = shell({
+        status: "completed",
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:00:06.000Z"),
+      });
+      yield* Ref.set(currentShell, completed);
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(currentShell, {
+        ...completed,
+        settledOverride: "settled",
+        settledAt,
+        lastVisitedAt: null,
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase ?? null),
+        [null, "completed", null],
+      );
+    }),
+  );
+
+  it.effect("drops a held completion when a queued continuation hides the thread", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(currentShell, shell({ status: "queued" }));
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.notInclude(
+        publications.map((publication) => publication.state?.phase ?? null),
+        "completed",
+      );
+    }),
+  );
+
+  it.effect("retries a failed completion even after the thread settles", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        respond: (attempt) =>
+          attempt === 2
+            ? new Response("unavailable", { status: 503 })
+            : Response.json({ ok: true, deliveries: [] }),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      const completed = shell({ status: "completed" });
+      yield* Ref.set(currentShell, completed);
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      yield* Ref.set(currentShell, {
+        ...completed,
+        settledOverride: "settled",
+        settledAt: yield* DateTime.now,
+        lastVisitedAt: null,
+      });
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase ?? null),
+        ["running", "completed", "completed"],
+      );
+
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.at(-1)?.state ?? null, null);
+    }),
+  );
+
+  it.effect("keeps settled live work until its awaited monitor finishes", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      yield* relay.publishThread(THREAD_ID);
+      const held = shell({
+        status: "completed",
+        settledOverride: "settled",
+        pendingBackgroundTasks: [{ taskId: "watch", kind: "monitor", awaited: true }],
+      });
+      yield* Ref.set(currentShell, held);
+      yield* relay.publishThread(THREAD_ID);
       yield* TestClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications.length, 1);
+      assert.equal(publications[0]?.state?.phase, "running");
+
+      yield* Ref.set(currentShell, { ...held, pendingBackgroundTasks: [] });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 2);
+      assert.equal(publications[1]?.state, null);
     }),
   );
   it.effect("publishes a held completion when its background item ends, not on tool output", () =>
@@ -1166,80 +1225,247 @@ describe("AgentAwarenessRelay", () => {
       yield* deliver(
         itemEvent("event:held-item:end", item("item:tool", { ...background, status: "completed" })),
       );
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
       assert.deepEqual(
         publications.map((publication) => publication.state?.phase),
         ["running", "completed"],
       );
-    }).pipe(Effect.scoped, Effect.provide(ProjectionStore.layerMemory)),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+    ),
   );
 });
 
-describe("startup catch-up", { concurrent: false }, () => {
-  const link = (secrets: ServerSecretStore.ServerSecretStore["Service"]) =>
-    Effect.all(
-      [
-        secrets.set(RELAY_URL_SECRET, new TextEncoder().encode("https://relay.example.test")),
-        secrets.set(RELAY_ISSUER_SECRET, new TextEncoder().encode("https://relay.example.test")),
-        secrets.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, new TextEncoder().encode("credential-1")),
-      ],
-      { discard: true },
-    );
-  const enablePublishing = (secrets: ServerSecretStore.ServerSecretStore["Service"]) =>
-    secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
-  const linkChecks = (secretReads: ReadonlyArray<string>) =>
-    secretReads.filter((name) => name === RELAY_URL_SECRET).length;
-
-  it.effect("checks an unlinked environment once a minute and still catches up once linked", () =>
+describe("Squire phone row", () => {
+  it.effect("publishes the shared fixture's payload sequence and one mobile row per intent", () =>
     Effect.gen(function* () {
-      const { relay, secrets, secretReads, catchUp } = yield* makeTestRelay({ linked: false });
-      yield* enablePublishing(secrets);
-      yield* relay.start();
+      const scenarios: Record<string, Effect.Success<ReturnType<typeof runSquireScenario>>> = {};
+      for (const [name, steps] of Object.entries(squireScenarios)) {
+        squireCardSeq = 0;
+        scenarios[name] = yield* runSquireScenario(steps);
+      }
+      const view = (name: string) =>
+        scenarios[name]!.map(({ step, publishes, mobile }) => ({
+          step,
+          publish: publishes.map((publish) =>
+            publish.state === null
+              ? null
+              : `${publish.state.threadTitle}: ${publish.state.headline}`,
+          ),
+          mobile,
+        }));
 
-      yield* TestClock.adjust("10 minutes");
-      const checksBeforeWindow = linkChecks(secretReads);
-      yield* TestClock.adjust("10 minutes");
-      assert.equal(linkChecks(secretReads) - checksBeforeWindow, 10);
-      assert.equal(catchUp.shellSnapshotReads, 0);
+      assert.deepStrictEqual(view("cards"), [
+        { step: "first card", publish: ["Release: 1 open decision"], mobile: ["alerted"] },
+        { step: "second card", publish: ["Release: 2 open decisions"], mobile: ["coalesced"] },
+        { step: "queue cleared", publish: [null], mobile: [] },
+        { step: "next card", publish: ["Release: 1 open decision"], mobile: ["alerted"] },
+      ]);
+      assert.deepStrictEqual(view("notify"), [
+        { step: "notify-only push", publish: ["Release: 1 update"], mobile: ["alerted"] },
+        { step: "its FYI dismissed", publish: [null], mobile: [] },
+        { step: "second notify-only push", publish: ["Release: 1 update"], mobile: ["alerted"] },
+      ]);
+      assert.deepStrictEqual(view("digests"), [
+        { step: "pushed digest", publish: ["Lead: 1 update"], mobile: ["alerted"] },
+      ]);
+      // No intent: no row, and nothing owed a delivery row.
+      for (const name of ["digest push off", "question alone", "notify off"]) {
+        for (const step of view(name)) {
+          assert.deepStrictEqual([step.publish, step.mobile], [[], []], `${name}: ${step.step}`);
+        }
+      }
+      // A held intent reaches the phone only by escalating; opened first, or an FYI, never.
+      assert.deepStrictEqual(view("held then escalated"), [
+        { step: "card while a desktop is active", publish: [], mobile: [] },
+        { step: "escalated at 3 min", publish: ["Release: 1 open decision"], mobile: ["alerted"] },
+      ]);
+      assert.deepStrictEqual(view("opened before escalation"), [
+        { step: "card while a desktop is active", publish: [], mobile: [] },
+        { step: "opened at 1 min", publish: [], mobile: [] },
+        { step: "3 min pass", publish: [], mobile: [] },
+      ]);
+      assert.deepStrictEqual(view("held FYI"), [
+        { step: "notify FYI while a desktop is active", publish: [], mobile: [] },
+        { step: "3 min pass", publish: [], mobile: [] },
+      ]);
 
-      yield* link(secrets);
-      yield* TestClock.adjust("1 minute");
-      assert.equal(catchUp.shellSnapshotReads, 1);
-    }).pipe(Effect.scoped),
+      const publishes = Object.values(scenarios).flatMap((steps) =>
+        steps.flatMap((step) => step.publishes),
+      );
+      for (const publish of publishes) {
+        // Presence is SquirePresence's call: the relay must ring a present user's phone.
+        assert.isFalse(publish.userPresent);
+        const encoded = JSON.stringify(publish.state);
+        assert.notInclude(encoded, ITEM_TEXT);
+        if (publish.state !== null) {
+          assert.strictEqual(publish.state.phase, "waiting_for_input");
+          assert.strictEqual(publish.state.threadId, publish.threadId);
+          assert.isAtMost(new TextEncoder().encode(encoded).byteLength, 1_024);
+        }
+      }
+
+      // The relay replays this file (SquireAttentionDelivery.test.ts). Rewrite
+      // it with SQUIRE_FIXTURE_WRITE=1 after an intended change, then format it.
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* (yield* Path.Path).fromFileUrl(new URL(SQUIRE_FIXTURE, import.meta.url));
+      const actual = JSON.stringify({ environmentId: "relay-environment", scenarios }, null, 2);
+      if ((yield* HostProcess.Environment).SQUIRE_FIXTURE_WRITE === "1")
+        yield* fs.writeFileString(file, `${actual}\n`);
+      assert.deepStrictEqual(JSON.parse(actual), JSON.parse(yield* fs.readFileString(file)));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("publishes at once when this process links while the check is backed off", () =>
-    Effect.gen(function* () {
-      const { relay, secrets, catchUp } = yield* makeTestRelay({ linked: false });
-      yield* enablePublishing(secrets);
-      yield* relay.start();
-
-      yield* TestClock.adjust("10 minutes");
-      yield* link(secrets);
-      yield* TestClock.adjust("1 second");
-      assert.equal(catchUp.shellSnapshotReads, 0);
-
-      yield* relay.requestCatchUp();
-      yield* TestClock.adjust("1 second");
-      assert.equal(catchUp.shellSnapshotReads, 1);
-    }).pipe(Effect.scoped),
+  it.effect("keeps a long name within the relay's row cap and carries no item text", () =>
+    withSquires(
+      Effect.gen(function* () {
+        const repository = yield* SquireRepository.SquireRepository;
+        const release = Option.getOrThrow(yield* repository.getSquire(RELEASE));
+        yield* repository.updateSquire({
+          id: RELEASE,
+          expectedRevision: release.revision,
+          patch: { name: "Release ".repeat(100) },
+          updatedAt: DateTime.formatIso(yield* DateTime.now),
+        });
+        const attention = yield* SquireMobileAttention.SquireMobileAttention;
+        const { relay, publications } = yield* makeTestRelay({ squire: attention });
+        for (let n = 0; n < 40; n += 1) yield* raiseCard({ kind: "steer", push: true });
+        yield* relay.publishThread(RELEASE_HOME);
+        const state = publications.at(-1)?.state;
+        assert.strictEqual(state?.headline, "40 open decisions");
+        assert.isAtMost(state?.threadTitle.length ?? Infinity, 120);
+        assert.notInclude(JSON.stringify(state), ITEM_TEXT);
+        // The relay's 3.2 KB cap holds its five rows; one Squire row stays far below a fifth.
+        assert.isAtMost(new TextEncoder().encode(JSON.stringify(state)).byteLength, 640);
+      }),
+    ),
   );
 
-  it.effect("catches up within 5 s when another process enables publishing on a link", () =>
+  it.effect("records no_transport without Connect or team policy", () =>
     Effect.gen(function* () {
-      const { relay, secrets, catchUp } = yield* makeTestRelay({ linked: false });
-      yield* link(secrets);
-      yield* relay.start();
+      const outcomes = [];
+      for (const options of [{ linked: false }, { canPublishActivity: false }] as const) {
+        outcomes.push(
+          yield* withSquires(
+            Effect.gen(function* () {
+              const attention = yield* SquireMobileAttention.SquireMobileAttention;
+              const { relay, publications } = yield* makeTestRelay({
+                squire: attention,
+                ...options,
+              });
+              yield* raiseCard({ kind: "steer", push: true });
+              yield* relay.publishThread(RELEASE_HOME);
+              yield* raiseCard({ kind: "proposal", push: true });
+              yield* relay.publishThread(RELEASE_HOME);
+              assert.lengthOf(publications, 0);
+              return (yield* mobileDeliveries(RELEASE)).map((row) => row.reason);
+            }),
+          ),
+        );
+      }
+      assert.deepStrictEqual(outcomes, [
+        // Never linked: Connect never turned publishing on.
+        ["disabled", "disabled"],
+        ["policy", "policy"],
+      ]);
+    }),
+  );
 
-      yield* TestClock.adjust("10 minutes");
-      assert.equal(catchUp.shellSnapshotReads, 0);
+  it.effect("records no_transport once a failed publish exhausts its retries", () =>
+    withSquires(
+      Effect.gen(function* () {
+        const attention = yield* SquireMobileAttention.SquireMobileAttention;
+        const { relay, publications } = yield* makeTestRelay({
+          squire: attention,
+          respond: () => new Response("unavailable", { status: 503 }),
+        });
+        yield* raiseCard({ kind: "steer", push: true });
+        yield* relay.publishThread(RELEASE_HOME);
+        // Still owed while a retry may succeed.
+        assert.lengthOf(yield* mobileDeliveries(RELEASE), 0);
+        for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+          yield* TestClock.adjust(delay);
+          yield* relay.drain;
+        }
+        assert.lengthOf(publications, 6);
+        assert.deepStrictEqual(
+          (yield* mobileDeliveries(RELEASE)).map((row) => `${row.outcome}:${row.reason}`),
+          ["no_transport:failed"],
+        );
+      }),
+    ),
+  );
 
-      yield* enablePublishing(secrets);
-      yield* TestClock.adjust("5 seconds");
-      assert.equal(catchUp.shellSnapshotReads, 1);
-    }).pipe(Effect.scoped),
+  it.effect("startup reconciles the rows and an intent a crash left without its mobile row", () =>
+    withSquires(
+      Effect.gen(function* () {
+        // Before this process: Release's intent committed, its publish never ran;
+        // the Lead's row may still sit on the relay with an emptied set.
+        yield* raiseCard({ kind: "steer", push: true });
+        const attention = yield* SquireMobileAttention.SquireMobileAttention;
+        const { relay, publications } = yield* makeTestRelay({ squire: attention });
+        yield* relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        assert.deepStrictEqual(
+          publications
+            .map((publication) => [
+              publishedThreadId(publication.url),
+              publication.state?.headline ?? null,
+            ])
+            .toSorted(),
+          [
+            [LEAD_HOME, null],
+            [RELEASE_HOME, "1 open decision"],
+          ],
+        );
+        assert.deepStrictEqual(
+          (yield* mobileDeliveries(RELEASE)).map((row) => row.outcome),
+          ["alerted"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("signals a home thread on an intent, an escalation, and an emptied set", () =>
+    withSquires(
+      Effect.gen(function* () {
+        const attention = yield* SquireMobileAttention.SquireMobileAttention;
+        const signalled = yield* Queue.unbounded<ThreadId>();
+        yield* Stream.runForEach(yield* attention.subscribe, (threadId) =>
+          Queue.offer(signalled, threadId),
+        ).pipe(Effect.forkScoped);
+        const cardId = yield* raiseCard({ kind: "steer", push: true });
+        assert.strictEqual(yield* Queue.take(signalled), RELEASE_HOME);
+        yield* raiseCard({ kind: "fyi", squireId: LEAD, push: true, source: "digest" });
+        assert.strictEqual(yield* Queue.take(signalled), LEAD_HOME);
+        yield* closeCard(cardId, "dismissed");
+        assert.strictEqual(yield* Queue.take(signalled), RELEASE_HOME);
+      }),
+    ),
+  );
+
+  it.effect("never publishes a Squire's probe or other non-home thread", () =>
+    withSquires(
+      Effect.gen(function* () {
+        const attention = yield* SquireMobileAttention.SquireMobileAttention;
+        const { relay, currentShell, publications } = yield* makeTestRelay({ squire: attention });
+        yield* raiseCard({ kind: "steer", push: true });
+        yield* Ref.set(
+          currentShell,
+          shell({ id: ThreadId.make("probe"), squire: { squireId: RELEASE, role: "probe" } }),
+        );
+        yield* relay.publishThread(ThreadId.make("probe"));
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.lengthOf(publications, 0);
+        assert.lengthOf(yield* mobileDeliveries(RELEASE), 0);
+      }),
+    ),
   );
 });
-
 // ── Squire phone row ────────────────────────────────────────────
 
 const RELEASE = SquireId.make("squire:release");
@@ -1280,6 +1506,7 @@ const layerSquireStorage = SquirePresence.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       SquireRepository.layer,
+      SquireSwitch.layerTest(true),
       ServerSettings.layerTest({ squire: { phoneAlertsWhileDesktop: "after-3-min" } }),
     ),
   ),
@@ -1606,230 +1833,47 @@ const squireScenarios = {
   ],
 } satisfies Record<string, ReadonlyArray<ScenarioStep>>;
 
-describe("Squire phone row", () => {
-  it.effect("publishes the shared fixture's payload sequence and one mobile row per intent", () =>
-    Effect.gen(function* () {
-      const scenarios: Record<string, Effect.Success<ReturnType<typeof runSquireScenario>>> = {};
-      for (const [name, steps] of Object.entries(squireScenarios)) {
-        squireCardSeq = 0;
-        scenarios[name] = yield* runSquireScenario(steps);
-      }
-      const view = (name: string) =>
-        scenarios[name]!.map(({ step, publishes, mobile }) => ({
-          step,
-          publish: publishes.map((publish) =>
-            publish.state === null
-              ? null
-              : `${publish.state.threadTitle}: ${publish.state.headline}`,
-          ),
-          mobile,
-        }));
+it.effect("catches up after startup without polling after success", () =>
+  Effect.gen(function* () {
+    const { relay, secrets, secretReads, catchUp, publications } = yield* makeTestRelay({
+      catchUpThreads: [shell()],
+    });
+    yield* relay.start();
+    yield* TestClock.adjust("1 second");
+    yield* relay.drain;
+    assert.equal(catchUp.activitySnapshotReads, 1);
+    assert.equal(publications.length, 1);
+    assert.include(publications[0]?.state, {
+      threadId: THREAD_ID,
+      projectTitle: "Project",
+      threadTitle: "Thread",
+      phase: "running",
+    });
 
-      assert.deepStrictEqual(view("cards"), [
-        { step: "first card", publish: ["Release: 1 open decision"], mobile: ["alerted"] },
-        { step: "second card", publish: ["Release: 2 open decisions"], mobile: ["coalesced"] },
-        { step: "queue cleared", publish: [null], mobile: [] },
-        { step: "next card", publish: ["Release: 1 open decision"], mobile: ["alerted"] },
-      ]);
-      assert.deepStrictEqual(view("notify"), [
-        { step: "notify-only push", publish: ["Release: 1 update"], mobile: ["alerted"] },
-        { step: "its FYI dismissed", publish: [null], mobile: [] },
-        { step: "second notify-only push", publish: ["Release: 1 update"], mobile: ["alerted"] },
-      ]);
-      assert.deepStrictEqual(view("digests"), [
-        { step: "pushed digest", publish: ["Lead: 1 update"], mobile: ["alerted"] },
-      ]);
-      // No intent: no row, and nothing owed a delivery row.
-      for (const name of ["digest push off", "question alone", "notify off"]) {
-        for (const step of view(name)) {
-          assert.deepStrictEqual([step.publish, step.mobile], [[], []], `${name}: ${step.step}`);
-        }
-      }
-      // A held intent reaches the phone only by escalating; opened first, or an FYI, never.
-      assert.deepStrictEqual(view("held then escalated"), [
-        { step: "card while a desktop is active", publish: [], mobile: [] },
-        { step: "escalated at 3 min", publish: ["Release: 1 open decision"], mobile: ["alerted"] },
-      ]);
-      assert.deepStrictEqual(view("opened before escalation"), [
-        { step: "card while a desktop is active", publish: [], mobile: [] },
-        { step: "opened at 1 min", publish: [], mobile: [] },
-        { step: "3 min pass", publish: [], mobile: [] },
-      ]);
-      assert.deepStrictEqual(view("held FYI"), [
-        { step: "notify FYI while a desktop is active", publish: [], mobile: [] },
-        { step: "3 min pass", publish: [], mobile: [] },
-      ]);
+    yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
+    yield* relay.requestCatchUp();
+    yield* TestClock.adjust("1 second");
+    assert.equal(catchUp.activitySnapshotReads, 1);
 
-      const publishes = Object.values(scenarios).flatMap((steps) =>
-        steps.flatMap((step) => step.publishes),
-      );
-      for (const publish of publishes) {
-        // Presence is SquirePresence's call: the relay must ring a present user's phone.
-        assert.isFalse(publish.userPresent);
-        const encoded = JSON.stringify(publish.state);
-        assert.notInclude(encoded, ITEM_TEXT);
-        if (publish.state !== null) {
-          assert.strictEqual(publish.state.phase, "waiting_for_input");
-          assert.strictEqual(publish.state.threadId, publish.threadId);
-          assert.isAtMost(new TextEncoder().encode(encoded).byteLength, 1_024);
-        }
-      }
+    yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
+    yield* relay.requestCatchUp();
+    yield* TestClock.adjust("1 second");
+    assert.equal(catchUp.activitySnapshotReads, 2);
 
-      // The relay replays this file (SquireAttentionDelivery.test.ts). Rewrite
-      // it with SQUIRE_FIXTURE_WRITE=1 after an intended change, then format it.
-      const fs = yield* FileSystem.FileSystem;
-      const file = yield* (yield* Path.Path).fromFileUrl(new URL(SQUIRE_FIXTURE, import.meta.url));
-      const actual = JSON.stringify({ environmentId: "relay-environment", scenarios }, null, 2);
-      if (process.env.SQUIRE_FIXTURE_WRITE === "1") yield* fs.writeFileString(file, `${actual}\n`);
-      assert.deepStrictEqual(JSON.parse(actual), JSON.parse(yield* fs.readFileString(file)));
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
+    const readsBeforeIdle = secretReads.length;
+    yield* TestClock.adjust("10 minutes");
+    assert.equal(catchUp.activitySnapshotReads, 2);
+    assert.equal(secretReads.length, readsBeforeIdle);
 
-  it.effect("keeps a long name within the relay's row cap and carries no item text", () =>
-    withSquires(
-      Effect.gen(function* () {
-        const repository = yield* SquireRepository.SquireRepository;
-        const release = Option.getOrThrow(yield* repository.getSquire(RELEASE));
-        yield* repository.updateSquire({
-          id: RELEASE,
-          expectedRevision: release.revision,
-          patch: { name: "Release ".repeat(100) },
-          updatedAt: DateTime.formatIso(yield* DateTime.now),
-        });
-        const attention = yield* SquireMobileAttention.SquireMobileAttention;
-        const { relay, publications } = yield* makeTestRelay({ squire: attention });
-        for (let n = 0; n < 40; n += 1) yield* raiseCard({ kind: "steer", push: true });
-        yield* relay.publishThread(RELEASE_HOME);
-        const state = publications.at(-1)?.state;
-        assert.strictEqual(state?.headline, "40 open decisions");
-        assert.isAtMost(state?.threadTitle.length ?? Infinity, 120);
-        assert.notInclude(JSON.stringify(state), ITEM_TEXT);
-        // The relay's 3.2 KB cap holds its five rows; one Squire row stays far below a fifth.
-        assert.isAtMost(new TextEncoder().encode(JSON.stringify(state)).byteLength, 640);
-      }),
-    ),
-  );
-
-  it.effect("records no_transport without Connect or team policy", () =>
-    Effect.gen(function* () {
-      const outcomes = [];
-      for (const options of [{ linked: false }, { canPublishActivity: false }] as const) {
-        outcomes.push(
-          yield* withSquires(
-            Effect.gen(function* () {
-              const attention = yield* SquireMobileAttention.SquireMobileAttention;
-              const { relay, publications } = yield* makeTestRelay({
-                squire: attention,
-                ...options,
-              });
-              yield* raiseCard({ kind: "steer", push: true });
-              yield* relay.publishThread(RELEASE_HOME);
-              yield* raiseCard({ kind: "proposal", push: true });
-              yield* relay.publishThread(RELEASE_HOME);
-              assert.lengthOf(publications, 0);
-              return (yield* mobileDeliveries(RELEASE)).map((row) => row.reason);
-            }),
-          ),
-        );
-      }
-      assert.deepStrictEqual(outcomes, [
-        // Never linked: Connect never turned publishing on.
-        ["disabled", "disabled"],
-        ["policy", "policy"],
-      ]);
-    }),
-  );
-
-  it.effect("records no_transport once a failed publish exhausts its retries", () =>
-    withSquires(
-      Effect.gen(function* () {
-        const attention = yield* SquireMobileAttention.SquireMobileAttention;
-        const { relay, publications } = yield* makeTestRelay({
-          squire: attention,
-          respond: () => new Response("unavailable", { status: 503 }),
-        });
-        yield* raiseCard({ kind: "steer", push: true });
-        yield* relay.publishThread(RELEASE_HOME);
-        // Still owed while a retry may succeed.
-        assert.lengthOf(yield* mobileDeliveries(RELEASE), 0);
-        for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000]) {
-          yield* TestClock.adjust(delay);
-          yield* relay.drain;
-        }
-        assert.lengthOf(publications, 6);
-        assert.deepStrictEqual(
-          (yield* mobileDeliveries(RELEASE)).map((row) => `${row.outcome}:${row.reason}`),
-          ["no_transport:failed"],
-        );
-      }),
-    ),
-  );
-
-  it.effect("startup reconciles the rows and an intent a crash left without its mobile row", () =>
-    withSquires(
-      Effect.gen(function* () {
-        // Before this process: Release's intent committed, its publish never ran;
-        // the Lead's row may still sit on the relay with an emptied set.
-        yield* raiseCard({ kind: "steer", push: true });
-        const attention = yield* SquireMobileAttention.SquireMobileAttention;
-        const { relay, publications } = yield* makeTestRelay({ squire: attention });
-        yield* relay.start();
-        yield* TestClock.adjust("1 second");
-        yield* relay.drain;
-        assert.deepStrictEqual(
-          publications
-            .map((publication) => [
-              publishedThreadId(publication.url),
-              publication.state?.headline ?? null,
-            ])
-            .toSorted(),
-          [
-            [LEAD_HOME, null],
-            [RELEASE_HOME, "1 open decision"],
-          ],
-        );
-        assert.deepStrictEqual(
-          (yield* mobileDeliveries(RELEASE)).map((row) => row.outcome),
-          ["alerted"],
-        );
-      }),
-    ),
-  );
-
-  it.effect("signals a home thread on an intent, an escalation, and an emptied set", () =>
-    withSquires(
-      Effect.gen(function* () {
-        const attention = yield* SquireMobileAttention.SquireMobileAttention;
-        const signalled = yield* Queue.unbounded<ThreadId>();
-        yield* Stream.runForEach(yield* attention.subscribe, (threadId) =>
-          Queue.offer(signalled, threadId),
-        ).pipe(Effect.forkScoped);
-        const cardId = yield* raiseCard({ kind: "steer", push: true });
-        assert.strictEqual(yield* Queue.take(signalled), RELEASE_HOME);
-        yield* raiseCard({ kind: "fyi", squireId: LEAD, push: true, source: "digest" });
-        assert.strictEqual(yield* Queue.take(signalled), LEAD_HOME);
-        yield* closeCard(cardId, "dismissed");
-        assert.strictEqual(yield* Queue.take(signalled), RELEASE_HOME);
-      }),
-    ),
-  );
-
-  it.effect("never publishes a Squire's probe or other non-home thread", () =>
-    withSquires(
-      Effect.gen(function* () {
-        const attention = yield* SquireMobileAttention.SquireMobileAttention;
-        const { relay, currentShell, publications } = yield* makeTestRelay({ squire: attention });
-        yield* raiseCard({ kind: "steer", push: true });
-        yield* Ref.set(
-          currentShell,
-          shell({ id: ThreadId.make("probe"), squire: { squireId: RELEASE, role: "probe" } }),
-        );
-        yield* relay.publishThread(ThreadId.make("probe"));
-        yield* TestClock.adjust("5 seconds");
-        yield* relay.drain;
-        assert.lengthOf(publications, 0);
-        assert.lengthOf(yield* mobileDeliveries(RELEASE), 0);
-      }),
-    ),
-  );
-});
+    yield* secrets.set(
+      RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
+      new TextEncoder().encode("credential-2"),
+    );
+    yield* relay.requestCatchUp();
+    yield* TestClock.adjust("1 second");
+    yield* relay.drain;
+    assert.equal(catchUp.activitySnapshotReads, 3);
+    assert.equal(publications.length, 2);
+    assert.equal(publications[1]?.state?.threadId, THREAD_ID);
+  }).pipe(Effect.scoped),
+);

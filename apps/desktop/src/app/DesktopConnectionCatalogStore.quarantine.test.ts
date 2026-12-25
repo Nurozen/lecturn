@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -22,7 +23,7 @@ const safeStorageLayer = Layer.succeed(ElectronSafeStorage.ElectronSafeStorage, 
   isEncryptionAvailable: Effect.succeed(true),
   encryptString: (value) => Effect.succeed(textEncoder.encode(`encrypted:${value}`)),
   decryptString: (value) => Effect.succeed(textDecoder.decode(value).slice("encrypted:".length)),
-  selectedStorageBackend: Effect.succeed(Option.none()),
+  selectedStorageBackend: Effect.succeedNone,
 } satisfies ElectronSafeStorage.ElectronSafeStorage["Service"]);
 
 // Each call builds a fresh store, which stands in for a new desktop process.
@@ -39,10 +40,19 @@ function makeLayer(baseDir: string) {
     runningUnderArm64Translation: false,
   }).pipe(
     Layer.provide(
-      Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({ LECTURN_HOME: baseDir })),
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        DesktopConfig.layerTest({ LECTURN_HOME: baseDir }),
+      ),
     ),
   );
-  const dependencies = Layer.mergeAll(environmentLayer, safeStorageLayer, NodeServices.layer);
+  const dependencies = Layer.mergeAll(
+    environmentLayer,
+    safeStorageLayer,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
   return DesktopConnectionCatalogStore.layer.pipe(
     Layer.provideMerge(DesktopSavedEnvironments.layer.pipe(Layer.provideMerge(dependencies))),
     Layer.provideMerge(dependencies),

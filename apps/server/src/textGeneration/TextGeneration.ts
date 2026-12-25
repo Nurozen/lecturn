@@ -1,7 +1,19 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type { ProviderInstanceId } from "@lecturn/contracts";
+import type { ModelSelection, ProviderInstanceId } from "@lecturn/contracts";
+import {
+  isProviderAvailable,
+  isProviderTextGenerationCapable,
+  resolveProjectProviderInstanceEnabled,
+} from "@lecturn/contracts";
+import * as DateTime from "effect/DateTime";
+import { exhaustedUsageWindow } from "@lecturn/shared/usageLimits";
+import {
+  defaultTextGenerationModel,
+  fallbackTextGenerationModelSelection,
+} from "@lecturn/shared/serverSettings";
+import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@lecturn/provider-core/server/textGeneration";
 import { TextGenerationError } from "@lecturn/contracts";
 
@@ -9,6 +21,8 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import type { ProviderInstance } from "@lecturn/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
+import * as TextGenerators from "./TextGenerators.ts";
+import * as TextGenerationOperations from "@lecturn/provider-core/server/textGenerationOperations";
 
 export type {
   BranchNameGenerationInput,
@@ -26,6 +40,8 @@ export type {
   SquireTurnSummaryGenerationInput,
   ThreadTitleGenerationInput,
   ThreadTitleGenerationResult,
+  TranscriptionPostProcessingInput,
+  TranscriptionPostProcessingResult,
   WorkflowSummaryGenerationInput,
   WorkflowSummaryGenerationResult,
 } from "@lecturn/provider-core/server/textGeneration";
@@ -44,7 +60,8 @@ type TextGenerationOp =
   | "generateSquireTurnSummary"
   | "generateDecisionNotes"
   | "checkDecisionWriter"
-  | "generateReviewGuide";
+  | "generateReviewGuide"
+  | "generateTranscriptionPostProcessing";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -75,105 +92,251 @@ export type RoutedTextGeneration = TextGeneration["Service"] &
     >
   >;
 
+// Review guides investigate the checkout read-only; the other drivers reject that request.
+const INVESTIGATING_DRIVERS = new Set(["codex", "claudeAgent"]);
+
+/** Without `serverSettings` an exhausted provider is used as selected, with no fallback. */
 export const makeTextGenerationFromRegistry = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
   sourceControl: SourceControlProviderRegistry.SourceControlProviderRegistry["Service"],
-): RoutedTextGeneration => ({
-  checkDecisionWriter: (input) =>
-    resolveInstance(registry, "checkDecisionWriter", input.modelSelection.instanceId).pipe(
-      Effect.flatMap(
-        (textGeneration) =>
-          textGeneration.checkDecisionWriter?.(input) ??
-          Effect.succeed({
-            supported: false,
-            reason: "This provider does not support isolated Decisions writing.",
-          }),
+  serverSettings?: ServerSettings.ServerSettingsService["Service"],
+  textGenerators?: Pick<TextGenerators.TextGenerators["Service"], "runner">,
+): RoutedTextGeneration => {
+  const generatorFor = Effect.fn("TextGeneration.generatorFor")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const runner = yield* textGenerators?.runner(instanceId) ?? Effect.undefined;
+    if (runner === undefined) return undefined;
+    // A model API sees only the prompt, so it also qualifies for the isolated summaries.
+    return {
+      ...TextGenerationOperations.fromRunner("TextGenerator", runner),
+      generateContextualSummary: TextGenerationOperations.contextualSummaryFromRunner(
+        "TextGenerator",
+        runner,
       ),
-    ),
-  generateDecisionNotes: (input) =>
-    resolveInstance(registry, "generateDecisionNotes", input.modelSelection.instanceId).pipe(
-      Effect.flatMap(
-        (textGeneration) =>
-          textGeneration.generateDecisionNotes?.(input) ??
-          Effect.fail(
-            new TextGenerationError({
-              operation: "generateDecisionNotes",
-              detail: "This provider does not support isolated Decisions writing.",
-            }),
+      generateSquireTurnSummary: TextGenerationOperations.squireTurnSummaryFromRunner(
+        "TextGenerator",
+        runner,
+      ),
+    } satisfies ProviderTextGeneration;
+  });
+  /** The generator or agent an operation without a provider fallback runs on. */
+  const resolveSelected = Effect.fn("TextGeneration.resolveSelected")(function* (
+    operation: TextGenerationOp,
+    instanceId: ProviderInstanceId,
+  ) {
+    return (
+      (yield* generatorFor(instanceId)) ?? (yield* resolveInstance(registry, operation, instanceId))
+    );
+  });
+  const generate = Effect.fn("TextGeneration.generate")(function* <A>(
+    operation: TextGenerationOp,
+    selection: ModelSelection,
+    invoke: (
+      service: ProviderTextGeneration,
+      modelSelection: ModelSelection,
+    ) => Effect.Effect<A, TextGenerationError>,
+  ) {
+    // A review guide reaches a text generator only through a fallback; it needs an agent instead.
+    const textGeneratorId = selection.instanceId;
+    const textGenerator = yield* generatorFor(textGeneratorId);
+    const textGeneratorCannotRun =
+      textGenerator !== undefined && operation === "generateReviewGuide";
+    if (textGenerator !== undefined && !textGeneratorCannotRun) {
+      return yield* invoke(textGenerator, selection);
+    }
+    if (serverSettings !== undefined) {
+      const snapshots = yield* registry.listInstances.pipe(
+        Effect.flatMap((instances) =>
+          Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot),
+        ),
+      );
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
+      // Only a failed probe counts: a pending one is also not installed yet.
+      const unusable =
+        textGeneratorCannotRun ||
+        (selected?.enabled === true &&
+          selected.status === "error" &&
+          (!selected.installed || selected.auth.status === "unauthenticated"));
+      if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(
+            (cause) =>
+              new TextGenerationError({
+                operation,
+                detail: "Could not read fallback model settings.",
+                cause,
+              }),
           ),
-      ),
-    ),
-  generateCommitMessage: (input) =>
-    resolveInstance(registry, "generateCommitMessage", input.modelSelection.instanceId).pipe(
-      Effect.flatMap((textGeneration) => textGeneration.generateCommitMessage(input)),
-    ),
-  generatePrContent: (input) =>
-    resolveInstance(registry, "generatePrContent", input.modelSelection.instanceId).pipe(
-      Effect.flatMap((textGeneration) => textGeneration.generatePrContent(input)),
-    ),
-  generateBranchName: (input) =>
-    resolveInstance(registry, "generateBranchName", input.modelSelection.instanceId).pipe(
-      Effect.flatMap((textGeneration) => textGeneration.generateBranchName(input)),
-    ),
-  generateContextualSummary: (input) =>
-    resolveInstance(registry, "generateContextualSummary", input.modelSelection.instanceId).pipe(
-      Effect.flatMap(
-        (generation) =>
-          generation.generateContextualSummary?.(input) ??
-          Effect.fail(
-            new TextGenerationError({
-              operation: "generateContextualSummary",
-              detail: "This provider does not support isolated Contextual summaries.",
+        );
+        selection =
+          fallbackTextGenerationModelSelection(
+            settings.providerInstances,
+            (instanceId, driver) => {
+              const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
+              return (
+                instanceId !== selection.instanceId &&
+                provider?.enabled === true &&
+                resolveProjectProviderInstanceEnabled(settings, null, instanceId) &&
+                provider.installed &&
+                provider.auth.status !== "unauthenticated" &&
+                provider.status !== "error" &&
+                isProviderAvailable(provider) &&
+                isProviderTextGenerationCapable(provider) &&
+                (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(driver)) &&
+                !exhaustedUsageWindow(provider, now, defaultTextGenerationModel(driver))
+              );
+            },
+            { includeConfiguredInstances: true },
+          ) ?? selection;
+      }
+    }
+    if (textGeneratorCannotRun && selection.instanceId === textGeneratorId) {
+      return yield* new TextGenerationError({
+        operation,
+        detail:
+          "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex or Claude as the review guide model in Settings → Source control.",
+      });
+    }
+    return yield* resolveInstance(registry, operation, selection.instanceId).pipe(
+      Effect.flatMap((service) => invoke(service, selection)),
+    );
+  });
+  return {
+    checkDecisionWriter: Effect.fn("TextGeneration.checkDecisionWriter")(function (input) {
+      return resolveInstance(registry, "checkDecisionWriter", input.modelSelection.instanceId).pipe(
+        Effect.flatMap(
+          (textGeneration) =>
+            textGeneration.checkDecisionWriter?.(input) ??
+            Effect.succeed({
+              supported: false,
+              reason: "This provider does not support isolated Decisions writing.",
             }),
-          ),
-      ),
-    ),
-  // Fails rather than falling back, so callers can treat this error as "unsupported" and keep
-  // the deterministic summary.
-  generateSquireTurnSummary: (input) =>
-    resolveInstance(registry, "generateSquireTurnSummary", input.modelSelection.instanceId).pipe(
-      Effect.flatMap(
-        (generation) =>
-          generation.generateSquireTurnSummary?.(input) ??
-          Effect.fail(
-            new TextGenerationError({
-              operation: "generateSquireTurnSummary",
-              detail: "This provider does not support isolated Squire summaries.",
-            }),
-          ),
-      ),
-    ),
-  generateWorkflowSummary: (input) =>
-    resolveInstance(registry, "generateWorkflowSummary", input.modelSelection.instanceId).pipe(
-      Effect.flatMap((textGeneration) => textGeneration.generateWorkflowSummary(input)),
-    ),
-  generateReviewGuide: (input) =>
-    resolveInstance(registry, "generateReviewGuide", input.modelSelection.instanceId).pipe(
-      Effect.flatMap((textGeneration) => textGeneration.generateReviewGuide(input)),
-    ),
-  generateThreadTitle: (input) =>
-    resolveInstance(registry, "generateThreadTitle", input.modelSelection.instanceId).pipe(
-      Effect.flatMap((textGeneration) =>
-        Effect.gen(function* () {
-          const linkedContext =
-            input.linkedContext ??
-            (yield* ThreadTitleLinks.resolveThreadTitleLinks(input).pipe(
-              Effect.provideService(
-                SourceControlProviderRegistry.SourceControlProviderRegistry,
-                sourceControl,
+        ),
+      );
+    }),
+    generateDecisionNotes: Effect.fn("TextGeneration.generateDecisionNotes")(function (input) {
+      return resolveInstance(
+        registry,
+        "generateDecisionNotes",
+        input.modelSelection.instanceId,
+      ).pipe(
+        Effect.flatMap(
+          (textGeneration) =>
+            textGeneration.generateDecisionNotes?.(input) ??
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generateDecisionNotes",
+                detail: "This provider does not support isolated Decisions writing.",
+              }),
+            ),
+        ),
+      );
+    }),
+    generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
+      return generate("generateCommitMessage", input.modelSelection, (service, modelSelection) =>
+        service.generateCommitMessage({ ...input, modelSelection }),
+      );
+    }),
+    generatePrContent: Effect.fn("TextGeneration.generatePrContent")(function (input) {
+      return generate("generatePrContent", input.modelSelection, (service, modelSelection) =>
+        service.generatePrContent({ ...input, modelSelection }),
+      );
+    }),
+    generateBranchName: Effect.fn("TextGeneration.generateBranchName")(function (input) {
+      return generate("generateBranchName", input.modelSelection, (service, modelSelection) =>
+        service.generateBranchName({ ...input, modelSelection }),
+      );
+    }),
+    generateContextualSummary: Effect.fn("TextGeneration.generateContextualSummary")(
+      function (input) {
+        return resolveSelected("generateContextualSummary", input.modelSelection.instanceId).pipe(
+          Effect.flatMap(
+            (generation) =>
+              generation.generateContextualSummary?.(input) ??
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateContextualSummary",
+                  detail: "This provider does not support isolated Contextual summaries.",
+                }),
               ),
-            ));
-          return yield* textGeneration.generateThreadTitle({ ...input, linkedContext });
-        }),
-      ),
+          ),
+        );
+      },
     ),
-});
+    // Fails rather than falling back, so callers can treat this error as "unsupported" and keep
+    // the deterministic summary.
+    generateSquireTurnSummary: Effect.fn("TextGeneration.generateSquireTurnSummary")(
+      function (input) {
+        return resolveSelected("generateSquireTurnSummary", input.modelSelection.instanceId).pipe(
+          Effect.flatMap(
+            (generation) =>
+              generation.generateSquireTurnSummary?.(input) ??
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateSquireTurnSummary",
+                  detail: "This provider does not support isolated Squire summaries.",
+                }),
+              ),
+          ),
+        );
+      },
+    ),
+    generateWorkflowSummary: Effect.fn("TextGeneration.generateWorkflowSummary")(function (input) {
+      return resolveSelected("generateWorkflowSummary", input.modelSelection.instanceId).pipe(
+        Effect.flatMap((textGeneration) => textGeneration.generateWorkflowSummary(input)),
+      );
+    }),
+    generateReviewGuide: Effect.fn("TextGeneration.generateReviewGuide")(function (input) {
+      return generate("generateReviewGuide", input.modelSelection, (service, modelSelection) =>
+        service.generateReviewGuide({ ...input, modelSelection }),
+      );
+    }),
+    generateTranscriptionPostProcessing: Effect.fn(
+      "TextGeneration.generateTranscriptionPostProcessing",
+    )(function (input) {
+      return generate(
+        "generateTranscriptionPostProcessing",
+        input.modelSelection,
+        (service, modelSelection) =>
+          service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
+      );
+    }),
+    generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
+      return generate(
+        "generateThreadTitle",
+        input.modelSelection,
+        (textGeneration, modelSelection) =>
+          Effect.gen(function* () {
+            const linkedContext =
+              input.linkedContext ??
+              (yield* ThreadTitleLinks.resolveThreadTitleLinks(input).pipe(
+                Effect.provideService(
+                  SourceControlProviderRegistry.SourceControlProviderRegistry,
+                  sourceControl,
+                ),
+              ));
+            return yield* textGeneration.generateThreadTitle({
+              ...input,
+              linkedContext,
+              modelSelection,
+            });
+          }),
+      );
+    }),
+  };
+};
 
-/** @public Service construction is part of the canonical Effect module API. */
+/** @public */
 export const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const sourceControl = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
-  return makeTextGenerationFromRegistry(registry, sourceControl);
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const textGenerators = yield* TextGenerators.TextGenerators;
+  return makeTextGenerationFromRegistry(registry, sourceControl, serverSettings, textGenerators);
 });
 
-export const layer = Layer.effect(TextGeneration, make);
+export const layer = Layer.effect(TextGeneration, make).pipe(
+  Layer.provideMerge(TextGenerators.layer),
+);

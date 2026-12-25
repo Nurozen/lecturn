@@ -82,7 +82,10 @@ export function mountEmbed(container: HTMLElement, options: MountEmbedOptions): 
   const doc = container.ownerDocument;
   const win = doc.defaultView;
   if (win === null) {
-    throw new EmbedViewError("load-failed", "The container is not in a window's document.");
+    throw new EmbedViewError({
+      reason: "load-failed",
+      message: "The container is not in a window's document.",
+    });
   }
   const locale = Intl.DateTimeFormat().resolvedOptions().locale;
   const listeners = new Map<string, Set<(payload: never) => void>>();
@@ -150,7 +153,8 @@ export function mountEmbed(container: HTMLElement, options: MountEmbedOptions): 
   container.appendChild(iframe);
 
   const requireLive = () => {
-    if (destroyed) throw new EmbedViewError("guest-gone", "The embed view was destroyed.");
+    if (destroyed)
+      throw new EmbedViewError({ reason: "guest-gone", message: "The embed view was destroyed." });
   };
 
   return {

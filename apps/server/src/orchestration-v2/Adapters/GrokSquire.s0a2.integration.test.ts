@@ -1,21 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Live harness: local HTTP fakes and evidence files.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - Live harness: local HTTP fakes and evidence files.
 /**
- * S0a2 for Grok: a Squire home and probe on the real `grok agent
- * stdio`. Spends provider tokens, so it runs only with
- * SQUIRE_S0A2_PROVIDER=grok and an installed, signed-in `grok`.
- *
- * The user's side is a temp HOME whose `.grok` holds a copy of the real
- * login plus sentinels: a user MCP server that logs when spawned, a skill,
- * AGENTS.md and a rule asking for a sentinel word, and Claude-compat files
- * under HOME. The scratch cwd carries project sentinels too. Every model
- * request goes through a recording proxy (GROK_MODELS_BASE_URL), so the
- * evidence is what Grok actually sent: its tool list and its context.
- *
- * - home start: one turn calls a Squire tool, then asks for a shell command,
- *   a file write, and a read outside the workspace;
- * - home resume: a new process loads the same session;
- * - probe start: a fresh session with no server (portable fork shape).
- * Evidence goes to artifacts/squire-bar/s0a2/grok/.
+ * S0a2 for Grok: a Squire home and probe on the real `grok agent stdio`. Spends tokens, so it runs
+ * only with SQUIRE_S0A2_PROVIDER=grok and a signed-in `grok`. A temp HOME holds the login plus user
+ * and project sentinels; a recording proxy (GROK_MODELS_BASE_URL) captures what Grok sent. Covers
+ * home start, home resume and probe start; evidence goes to artifacts/squire-bar/s0a2/grok/.
  */
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -23,6 +11,7 @@ import * as NodeHttps from "node:https";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -72,9 +61,12 @@ const GROK_S0A2_SETTINGS = Schema.decodeSync(GrokSettings)({ binaryPath: grokBin
 
 const layerTest = Layer.mergeAll(
   NodeServices.layer,
+  NodeCrypto.layer,
   IdAllocator.layer,
   McpProviderSessions.layer,
-  TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
+  TestProviderHost.layer().pipe(
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  ),
 );
 
 const listen = (handler: NodeHttp.RequestListener) =>
@@ -243,6 +235,7 @@ const plantUserHomes = (root: string) => {
 };
 
 describe.runIf(enabled)("S0a2 Grok Squire isolation live", () => {
+  // oxlint-disable-next-line lecturn/no-test-timeout-or-unreasoned-skip -- a live provider run behind an env gate, on real model latency, not a hidden wait.
   it.live(
     "home and probe reach only Lecturn's Squire tools on start and resume",
     () =>
@@ -257,7 +250,7 @@ describe.runIf(enabled)("S0a2 Grok Squire isolation live", () => {
         const mcpPort = yield* fakeLecturnMcp(lecturnLog);
         const instanceId = ProviderInstanceId.make("grok-s0a2");
         const environment = {
-          PATH: process.env.PATH ?? "",
+          PATH: (yield* HostProcess.Environment).PATH ?? "",
           HOME: homes.userHome,
           GROK_HOME: homes.grokHome,
           GROK_MODELS_BASE_URL: `http://127.0.0.1:${proxyPort}/v1`,

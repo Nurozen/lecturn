@@ -1,8 +1,11 @@
+import * as Schema from "effect/Schema";
 import Stripe from "stripe";
 import { STRIPE_API_VERSION } from "../billing/StripeClient.ts";
-export class InvalidTeamWebhookError extends Error {
-  override readonly name = "InvalidTeamWebhookError";
-}
+export class InvalidTeamWebhookError extends Schema.TaggedError<InvalidTeamWebhookError>()(
+  "InvalidTeamWebhookError",
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {}
+export const isInvalidTeamWebhookError = Schema.is(InvalidTeamWebhookError);
 export interface TeamBillingConfig {
   secretKey: string;
   webhookSecret: string;
@@ -360,7 +363,7 @@ export function createTeamStripeClient(
         );
         if (event.api_version !== STRIPE_API_VERSION) throw new Error("Webhook version mismatch");
       } catch (cause) {
-        throw new InvalidTeamWebhookError("Invalid Teams webhook", { cause });
+        throw new InvalidTeamWebhookError({ message: "Invalid Teams webhook", cause });
       }
       const object = event.data.object as {
         customer?: string | { id: string };

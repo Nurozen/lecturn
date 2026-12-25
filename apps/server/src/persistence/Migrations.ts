@@ -100,6 +100,45 @@ import Migration0080 from "./Migrations/080_ProjectionProjectsAppBinding.ts";
 // Lecturn's own 79 and 80.
 import Migration0081 from "./Migrations/064_CanonicalizeThreadPullRequestLinks.ts";
 import Migration0082 from "./Migrations/082_Squire.ts";
+// Upstream published these as 65 and 66, which Lecturn's ledger already used
+// (ProjectionThreadsActiveOrderCompatibility, ProjectionThreadPullRequestsCompatibility),
+// so they run here as 83 and 84, after Squire.
+import Migration0083 from "./Migrations/065_CodexUsageNativeTurnIndex.ts";
+import Migration0084 from "./Migrations/066_RepairClientSettlementTimestamps.ts";
+// Upstream published this as 67, which Lecturn's ledger already used
+// (MessageContextTitleStateCompatibility), so it runs here as 85.
+import Migration0085 from "./Migrations/067_WebhookDedupe.ts";
+// Upstream published these as 68 and 69, which Lecturn's ledger already used
+// (PullRequestFilesViewedCompatibility, ProjectionThreadsAutoSettleDisabledAtCompatibility),
+// so they run here as 86 and 87.
+import Migration0086 from "./Migrations/068_ShellStopRequestIndex.ts";
+import Migration0087 from "./Migrations/069_ThreadMessageSearch.ts";
+// Upstream published these as 70 to 72, which Lecturn's ledger already used
+// (OrchestrationV2 through ScheduledTaskWebhooks), so they run here as 88 to 90.
+import Migration0088 from "./Migrations/070_PeerLinks.ts";
+import Migration0089 from "./Migrations/071_PeerLinkFence.ts";
+import Migration0090 from "./Migrations/072_WaitingLinkRequestIndex.ts";
+import Migration0091 from "./Migrations/091_SquireChatFirst.ts";
+// Upstream published this as 73, which Lecturn's ledger already used
+// (WebhookRelayDeliveries), so it runs here as 92.
+import Migration0092 from "./Migrations/073_ActiveTurnItemIndexes.ts";
+// Upstream published these as 74 and 75, which Lecturn's ledger already used
+// (McpAppModelContext, ThreadSnapshotWindowIndexes), so they run here as 93 and 94.
+import Migration0093 from "./Migrations/074_ExcludeAttachmentPlaceholdersFromSearch.ts";
+import Migration0094 from "./Migrations/075_SubagentDeliveryState.ts";
+// Upstream published this as 76, which Lecturn's ledger already used
+// (PullRequestReviewGuides), so it runs here as 95.
+import Migration0095 from "./Migrations/076_ProjectionProjectsPinArchive.ts";
+// Upstream published this as 77, which Lecturn's ledger already used
+// (ThreadFailureLookupIndex), so it runs here as 96.
+import Migration0096 from "./Migrations/077_RepairBooleanSettledOverride.ts";
+// Upstream published these as 78 and 79, which Lecturn's ledger already used
+// (DropUnusedV1Projections, AppRegistrations), so they run here as 97 and 98.
+import Migration0097 from "./Migrations/078_DropOrchestrationEventCorrelationIndex.ts";
+import Migration0098 from "./Migrations/079_DelegatedRecoveryIndexes.ts";
+// Upstream published this as 80, which Lecturn's ledger already used
+// (ProjectionProjectsAppBinding), so it runs here as 99.
+import Migration0099 from "./Migrations/080_ScheduledTaskThreadMode.ts";
 
 // Upstream published a different migration 49. Its ledger skips Lecturn's
 // lifecycle schema, which must exist before pending migration 50 can run.
@@ -133,6 +172,130 @@ const ThreadFailureLookupIndexCompatibility = Effect.gen(function* () {
   yield* Migration0077;
 });
 
+// Upstream 65 creates its index without IF NOT EXISTS. A database that already
+// ran it under upstream's id keeps that index, so only create it when missing.
+const CodexUsageNativeTurnIndexCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_provider_turns_codex_native_id_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0083;
+});
+
+// Upstream 67 adds a column and tables without IF NOT EXISTS. A database that
+// already ran it under upstream's id keeps that schema, so only add it when
+// missing. Migrations run in a transaction, so the schema is all or nothing.
+const WebhookDedupeCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table' AND name = 'scheduled_task_webhook_replay_keys'
+  `;
+  if (tables.length > 0) return;
+  yield* Migration0085;
+});
+
+// Upstream 68 creates its index without IF NOT EXISTS. A database that already
+// ran it under upstream's id keeps that index, so only create it when missing.
+const ShellStopRequestIndexCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_stop_request_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0086;
+});
+
+// Upstream 69 reads "table already exists" as an SQLite without FTS5 trigrams
+// and warns that search will scan. A database that already ran it under
+// upstream's id keeps a working index, so only build the index when missing.
+const ThreadMessageSearchCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table' AND name = 'orchestration_v2_message_search'
+  `;
+  if (tables.length > 0) return;
+  yield* Migration0087;
+});
+
+// Upstream 71 adds a column without IF NOT EXISTS. A database that already ran
+// it under upstream's id keeps that column, so only add it when missing.
+const PeerLinkFenceCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(peer_environment_links)`;
+  if (columns.some((column) => column.name === "fenced")) return;
+  yield* Migration0089;
+});
+
+// Upstream 72 creates its index without IF NOT EXISTS. A database that already
+// ran it under upstream's id keeps that index, so only create it when missing.
+const WaitingLinkRequestIndexCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_waiting_link_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0090;
+});
+
+// Upstream 73 creates its indexes without IF NOT EXISTS. A database that already
+// ran it under upstream's id keeps them, so only create them when missing.
+const ActiveTurnItemIndexesCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_active_ordinal_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0092;
+});
+
+// Upstream 75 adds a column and an index without IF NOT EXISTS. A database that
+// already ran it under upstream's id keeps that schema, so only add it when missing.
+const SubagentDeliveryStateCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{
+    readonly name: string;
+  }>`PRAGMA table_info(orchestration_v2_projection_subagents)`;
+  if (columns.some((column) => column.name === "completion_delivery_state")) return;
+  yield* Migration0094;
+});
+
+// Upstream 76 adds columns without IF NOT EXISTS. A database that already ran
+// it under upstream's id keeps them, so only add them when missing.
+const ProjectionProjectsPinArchiveCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
+  if (columns.some((column) => column.name === "pinned_at")) return;
+  yield* Migration0095;
+});
+
+// Upstream 79 creates its indexes without IF NOT EXISTS. A database that already
+// ran it under upstream's id keeps them, so only create them when missing.
+const DelegatedRecoveryIndexesCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_projection_threads_subagent_result_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0098;
+});
+
+// Upstream 80 adds a column without IF NOT EXISTS. A database that already ran
+// it under upstream's id keeps that column and its backfill, so only run it when missing.
+const ScheduledTaskThreadModeCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(scheduled_tasks)`;
+  if (columns.some((column) => column.name === "thread_mode")) return;
+  yield* Migration0099;
+});
+
 /**
  * Lecturn-only migrations at ids that a later upstream remap may also take.
  * The migrator skips an id once any migration is recorded there, so when a
@@ -151,7 +314,7 @@ const selfRepairingMigrationIds: ReadonlySet<number> = new Set(
   selfRepairingMigrations.map(([id]) => id),
 );
 
-export const migrationEntries = [
+const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
   [2, "OrchestrationCommandReceipts", Migration0002],
   [3, "CheckpointDiffBlobs", Migration0003],
@@ -245,6 +408,38 @@ export const migrationEntries = [
   // database that already ran it under upstream's id is safe to run again here.
   [81, "CanonicalizeThreadPullRequestLinks", Migration0081],
   squireMigration,
+  // Upstream 65.
+  [83, "CodexUsageNativeTurnIndex", CodexUsageNativeTurnIndexCompatibility],
+  // Upstream 66. It only rewrites settlements still at their sweep time, so a
+  // database that already ran it under upstream's id is safe to run again here.
+  [84, "RepairClientSettlementTimestamps", Migration0084],
+  // Upstream 67.
+  [85, "WebhookDedupe", WebhookDedupeCompatibility],
+  // Upstream 68.
+  [86, "ShellStopRequestIndex", ShellStopRequestIndexCompatibility],
+  // Upstream 69.
+  [87, "ThreadMessageSearch", ThreadMessageSearchCompatibility],
+  // Upstream 70 to 72. PeerLinks creates its table only if missing.
+  [88, "PeerLinks", Migration0088],
+  [89, "PeerLinkFence", PeerLinkFenceCompatibility],
+  [90, "WaitingLinkRequestIndex", WaitingLinkRequestIndexCompatibility],
+  [91, "SquireChatFirst", Migration0091],
+  // Upstream 73.
+  [92, "ActiveTurnItemIndexes", ActiveTurnItemIndexesCompatibility],
+  // Upstream 74 and 75.
+  [93, "ExcludeAttachmentPlaceholdersFromSearch", Migration0093],
+  [94, "SubagentDeliveryState", SubagentDeliveryStateCompatibility],
+  // Upstream 76.
+  [95, "ProjectionProjectsPinArchive", ProjectionProjectsPinArchiveCompatibility],
+  // Upstream 77. It only rewrites boolean overrides, so a database that already
+  // ran it under upstream's id is safe to run again here.
+  [96, "RepairBooleanSettledOverride", Migration0096],
+  // Upstream 78 and 79. DropOrchestrationEventCorrelationIndex drops only if the
+  // index exists, so a database that already ran it under upstream's id is safe.
+  [97, "DropOrchestrationEventCorrelationIndex", Migration0097],
+  [98, "DelegatedRecoveryIndexes", DelegatedRecoveryIndexesCompatibility],
+  // Upstream 80.
+  [99, "ScheduledTaskThreadMode", ScheduledTaskThreadModeCompatibility],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -262,12 +457,7 @@ const makeMigrationLoader = (throughId?: number) =>
 // them from 55, which Lecturn's ledger already used for its own migrations).
 const FIRST_V2_MIGRATION_ID = 70;
 
-/**
- * Fail before migrating when the migrator would skip one of V2's own
- * migrations. It skips every id up to the highest recorded one, whatever name
- * was recorded, so a database that took a V2 id for another migration would
- * start without V2's schema and fail on first use.
- */
+// Migrators skip ids up to the highest recorded; reject collisions that would skip V2 schema.
 const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function* (
   throughId?: number,
 ) {

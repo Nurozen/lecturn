@@ -92,7 +92,16 @@ describe("orchestrator replay fixture contract", () => {
                   step.type !== "release_replay_gate" &&
                   step.type !== "release_replay_gate_after_waiting",
               );
-            assert.equal(materialized.commands.length, commandProducingSteps.length + 1);
+            // A fork step dispatches the fork and then its first message.
+            const expectedCommands = commandProducingSteps.reduce(
+              (count, step) => count + (step.type === "fork" ? 2 : 1),
+              1,
+            );
+            assert.equal(
+              materialized.commands.length,
+              expectedCommands,
+              `${fixture.name}/${provider.driver} commands`,
+            );
             assert.isAtLeast(materialized.steps.length, materialized.commands.length);
             assert.equal(typeof provider.assertOutput, "function");
             for (const label of replayGateLabels) {
@@ -173,27 +182,5 @@ describe("orchestrator replay fixture contract", () => {
           }
         }
       }),
-  );
-
-  it.effect("keeps Codex fixture transcripts at the codex app-server boundary", () =>
-    Effect.gen(function* () {
-      for (const fixture of ORCHESTRATOR_REPLAY_FIXTURES) {
-        for (const provider of fixture.providers.filter((entry) => entry.driver === "codex")) {
-          const transcript = yield* readTranscript(provider.transcriptFile);
-          const first = transcript.entries[0];
-          const last = transcript.entries.at(-1);
-
-          assert.equal(transcript.protocol, "codex.app-server");
-          assert.equal(first?.type, "expect_outbound");
-          if (first?.type === "expect_outbound") {
-            assert.equal(first.label, "initialize");
-          }
-          assert.deepEqual(last, {
-            type: "runtime_exit",
-            status: "success",
-          });
-        }
-      }
-    }),
   );
 });

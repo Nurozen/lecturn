@@ -146,6 +146,7 @@ const fixture = (
       generateThreadTitle: () => Effect.die("unused"),
       generateWorkflowSummary: () => Effect.die("unused"),
       generateReviewGuide: () => Effect.die("unused"),
+      generateTranscriptionPostProcessing: () => Effect.die("unused"),
     };
     const configured = yield* Effect.service(ServerSettingsService).pipe(
       Effect.provide(settingsLayer()),

@@ -6,6 +6,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import type { OtlpEndpointSource } from "@lecturn/contracts";
+
 import { OtlpHeadersFromString, OtlpProtocol, type SignalExport } from "./observability.ts";
 
 type OtlpSignalName = "TRACES" | "METRICS" | "LOGS";
@@ -15,6 +17,7 @@ export type OtelSignal = Data.TaggedEnum<{
   Off: {};
   Export: {
     readonly url: string;
+    readonly variable: string;
     readonly protocol: OtlpProtocol;
     readonly headers: Readonly<Record<string, string>> | undefined;
   };
@@ -135,7 +138,6 @@ const NOT_EXPORTED = "so the signals it configures are not exported";
 
 const endpoint = (name: string) =>
   readOrWarn(name, parseHttpUrl, `${name} is not an http or https URL, ${NOT_EXPORTED}`);
-
 const decodeOtlpProtocol = Schema.decodeUnknownOption(OtlpProtocol);
 
 // The specification reads enum values case-insensitively.
@@ -241,6 +243,7 @@ const endpointSignal = (name: OtlpSignalName, own: Settings, generic: Settings):
   return {
     signal: OtelSignal.Export({
       url: url.toString(),
+      variable: ownEndpoint ? `OTEL_EXPORTER_OTLP_${name}_ENDPOINT` : "OTEL_EXPORTER_OTLP_ENDPOINT",
       protocol: protocol.value ?? "http/protobuf",
       headers: headers.value,
     }),
@@ -248,16 +251,14 @@ const endpointSignal = (name: OtlpSignalName, own: Settings, generic: Settings):
   };
 };
 
-export const load: Effect.Effect<OtelEnvironment> = Config.all({
+const sdkFlags = {
   lecturn: flag(
     "LECTURN_OTEL_SDK_DISABLED",
     LECTURN_TRUE,
     LECTURN_FALSE,
     (value) => `LECTURN_OTEL_SDK_DISABLED=${value} is not a yes or a no and was ignored`,
   ),
-  // The specification: a boolean it defines is true "only by the
-  // case-insensitive string `true`", implementations "MUST NOT" accept other
-  // values as true, and should warn about unrecognized ones.
+  // OTEL booleans are true only for case-insensitive true; warn on unrecognized values.
   spec: flag(
     "OTEL_SDK_DISABLED",
     ["true"],
@@ -265,6 +266,10 @@ export const load: Effect.Effect<OtelEnvironment> = Config.all({
     (value) =>
       `OTEL_SDK_DISABLED=${value} was read as false; the OpenTelemetry specification recognizes only the string true, so use OTEL_SDK_DISABLED=true or LECTURN_OTEL_SDK_DISABLED to say it any other way`,
   ),
+};
+
+export const load: Effect.Effect<OtelEnvironment> = Config.all({
+  ...sdkFlags,
   resource: resourceAttributes,
   generic: settings("OTEL_EXPORTER_OTLP_"),
   traces: settings("OTEL_EXPORTER_OTLP_TRACES_"),
@@ -313,44 +318,72 @@ export const load: Effect.Effect<OtelEnvironment> = Config.all({
   Effect.orDie,
 );
 
+export const isRelayTracingEnabled = (env: Readonly<Record<string, string | undefined>>) =>
+  Config.all({
+    ...sdkFlags,
+    telemetry: flag("LECTURN_TELEMETRY_ENABLED", LECTURN_TRUE, LECTURN_FALSE, String),
+  }).pipe(
+    Effect.map(
+      ({ telemetry, lecturn, spec }) =>
+        telemetry.value !== false && !(lecturn.value ?? spec.value ?? false),
+    ),
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
+    Effect.orDie,
+    Effect.runSync,
+  );
+
 export type SignalName = "traces" | "metrics" | "logs";
 
 export interface SignalEndpoint {
   readonly url: string;
   readonly export: SignalExport;
+  readonly source: OtlpEndpointSource;
+  /** The environment variable that set the endpoint, when `source` is `environment`. */
+  readonly variable?: string;
 }
 
 export const resolveSignalEndpoint = (
   otel: OtelEnvironment,
   signal: SignalName,
   lecturn: { readonly url: string | undefined; readonly export: SignalExport },
-  ...fallbackUrls: ReadonlyArray<string | undefined>
+  fallback: { readonly bootstrapUrl: string | undefined; readonly settingsUrl: string | undefined },
 ): SignalEndpoint | undefined => {
   if (otel.disabled) {
     return undefined;
   }
   const lecturnUrl = blankAsUnset(lecturn.url);
   if (lecturnUrl !== undefined) {
-    return { url: lecturnUrl, export: lecturn.export };
+    return {
+      url: lecturnUrl,
+      export: lecturn.export,
+      source: "environment",
+      variable: `LECTURN_OTLP_${signal.toUpperCase()}_URL`,
+    };
   }
   return OtelSignal.$match(otel[signal], {
-    Export: ({ url, protocol, headers }): SignalEndpoint => ({
+    Export: ({ url, variable, protocol, headers }): SignalEndpoint => ({
       url,
       export: { protocol, headers, exportIntervalMs: lecturn.export.exportIntervalMs },
+      source: "environment",
+      variable,
     }),
     Off: () => undefined,
-    Unset: () => {
-      const url = fallbackUrls.map(blankAsUnset).find((candidate) => candidate !== undefined);
-      return url === undefined ? undefined : { url, export: lecturn.export };
+    Unset: (): SignalEndpoint | undefined => {
+      const settingsUrl = blankAsUnset(fallback.settingsUrl);
+      // The desktop forwards the saved setting as its bootstrap URL, so only a differing one is
+      // the desktop's own.
+      const url = blankAsUnset(fallback.bootstrapUrl) ?? settingsUrl;
+      if (url === undefined) return undefined;
+      return {
+        url,
+        export: lecturn.export,
+        source: url === settingsUrl ? "settings" : "bootstrap",
+      };
     },
   });
 };
 
-/**
- * Provide this around Effect's OTLP exporters, which read
- * `OTEL_RESOURCE_ATTRIBUTES` for themselves and die when it does not decode,
- * so they see what `load` accepted instead.
- */
+/** Give OTLP exporters the accepted resource attributes so their own decoding cannot fail. */
 export const layerResourceAttributes = (attributes: Readonly<Record<string, string>>) =>
   ConfigProvider.layerAdd(
     ConfigProvider.fromEnv({

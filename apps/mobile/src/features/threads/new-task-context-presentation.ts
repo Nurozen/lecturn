@@ -1,7 +1,9 @@
 import { resolveProjectGitCwd } from "@lecturn/client-runtime/state/projectGit";
 import type { OrchestrationProjectShell } from "@lecturn/contracts";
 import { sanitizeNewRefName } from "@lecturn/shared/git";
-import { parseChangeRequestUrl } from "@lecturn/shared/changeRequestUrl";
+import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
+import { resolveSendEnvMode } from "@lecturn/shared/projectSettings";
+import type { ComposerDraftWorkspaceSelection } from "../../state/use-composer-drafts";
 
 type WorkspaceMode = "local" | "worktree";
 
@@ -19,6 +21,27 @@ export function resolveNewTaskGitCwd(
   return resolveProjectGitCwd({ project }) || null;
 }
 
+/**
+ * Directory a draft's header reads git status from. `cwd` is the composer's directory: a worktree
+ * path answers for itself, but a Stave space root is not a repository, so its primary repo does.
+ */
+export function resolveDraftHeaderGitCwd(
+  project: NewTaskProjectLike,
+  cwd: string | null,
+): string | null {
+  return cwd === project.workspaceRoot ? resolveNewTaskGitCwd(project) : cwd;
+}
+
+export function resolveNewTaskWorkspaceSelection(input: {
+  readonly selection: ComposerDraftWorkspaceSelection | undefined;
+  readonly fallback: ComposerDraftWorkspaceSelection;
+  readonly isGitRepo: boolean;
+}): ComposerDraftWorkspaceSelection {
+  const selection = input.selection ?? input.fallback;
+  const mode = resolveSendEnvMode({ requestedEnvMode: selection.mode, isGitRepo: input.isGitRepo });
+  return input.isGitRepo ? selection : { mode, branch: null, worktreePath: null };
+}
+
 export function resolveNewTaskWorkspaceLabel(input: {
   readonly workspaceMode: WorkspaceMode;
   readonly worktreePath: string | null;
@@ -30,11 +53,9 @@ export function resolveNewTaskWorkspaceLabel(input: {
 }
 
 /**
- * Worktree a local-mode draft should run in when the picked branch lives in
- * one. `projectCwd` is the git cwd the branch list was fetched from, so the
- * checkout itself never counts as a worktree. Stave threads always run in
- * the space root: any path the primary repo's branch list reports is that
- * repo's checkout, never a thread worktree, so it is dropped.
+ * Worktree a local-mode draft runs in when the picked branch lives in one. `projectCwd`
+ * is the git cwd the branch list came from, so the checkout never counts. Stave threads
+ * always run in the space root, so a path from the primary repo's branch list is dropped.
  */
 export function resolveNewTaskBranchWorktreePath(input: {
   readonly workspaceMode: WorkspaceMode;
@@ -94,8 +115,8 @@ export function resolveNewTaskBranchLabel(input: {
   readonly pullRequestReference?: string;
 }): string {
   if (input.workspaceMode === "worktree" && input.pullRequestReference) {
-    const pr = parseChangeRequestUrl(input.pullRequestReference);
-    if (pr) return `From PR #${pr.number}`;
+    const parsed = sourceControlClients.parseChangeRequestUrl(input.pullRequestReference);
+    if (parsed) return `From ${parsed.definition.changeRequest.shortLabel} #${parsed.link.number}`;
   }
   if (!input.branchName) {
     return "Choose branch";
@@ -105,8 +126,8 @@ export function resolveNewTaskBranchLabel(input: {
     return input.branchName;
   }
 
-  const baseRef = input.startFromOrigin ? `origin/${input.branchName}` : input.branchName;
-  return `From ${baseRef}`;
+  // Only the server can determine a local branch's configured remote.
+  return input.startFromOrigin ? `From ${input.branchName} (remote)` : `From ${input.branchName}`;
 }
 
 export function shouldCheckoutNewTaskBranch(input: {
@@ -130,4 +151,86 @@ export function filterNewTaskBranches<T extends { readonly name: string }>(
   return query.length === 0
     ? branches
     : branches.filter((branch) => branch.name.toLowerCase().includes(query));
+}
+
+/**
+ * A worktree with no chosen base starts from the default branch, and a local
+ * selection the user just switched to follows the current checkout until refs
+ * load. Both are derived, never written back, so a late ref list or lecturn.json
+ * default still wins.
+ */
+export function fillNewTaskWorkspaceBranch(input: {
+  readonly selection: ComposerDraftWorkspaceSelection;
+  readonly branches: ReadonlyArray<{
+    readonly name: string;
+    readonly current: boolean;
+    readonly isDefault: boolean;
+    readonly isRemote?: boolean;
+    readonly worktreePath?: string | null;
+  }>;
+  readonly projectCwd: string | null;
+  readonly worktreeDefaultSettled: boolean;
+  readonly staveProject?: boolean;
+}): ComposerDraftWorkspaceSelection {
+  const { selection } = input;
+  if (selection.branch !== null) return selection;
+  if (selection.mode === "worktree") {
+    // The default may only exist as origin/<default>, so search remote refs too.
+    const base =
+      input.branches.find((branch) => branch.isDefault) ??
+      input.branches.find((branch) => !branch.isRemote && branch.current) ??
+      null;
+    return input.worktreeDefaultSettled && base
+      ? { ...selection, branch: base.name, worktreePath: null }
+      : selection;
+  }
+  if (!selection.followsCurrentCheckout || input.projectCwd === null) return selection;
+  const local = resolveNewTaskLocalWorkspaceSelection({
+    branches: input.branches.filter((branch) => !branch.isRemote),
+    projectCwd: input.projectCwd,
+    ...(input.staveProject !== undefined ? { staveProject: input.staveProject } : {}),
+  });
+  return local.awaitsCurrentBranch
+    ? selection
+    : { ...selection, branch: local.branch, worktreePath: local.worktreePath };
+}
+
+/**
+ * The workspace a new-task draft starts in: its own selection, else the
+ * project's default mode, with the branch filled in as above. The new-task
+ * flow, its send path and the home pending-drafts list all resolve through
+ * this, so what each shows is what is sent.
+ */
+export function resolveNewTaskDraftWorkspace(input: {
+  readonly selection: ComposerDraftWorkspaceSelection | undefined;
+  readonly canChooseWorkspace: boolean;
+  readonly defaultMode: WorkspaceMode;
+  readonly defaultModeSettled: boolean;
+  readonly isGitRepo: boolean;
+  readonly branches: Parameters<typeof fillNewTaskWorkspaceBranch>[0]["branches"];
+  readonly projectCwd: string | null;
+  /** A Stave space's mode, which beats a stale explicit pick left in the draft. */
+  readonly forcedMode?: WorkspaceMode;
+  /** A Stave thread never has a worktree, whatever an older draft recorded. */
+  readonly staveProject?: boolean;
+}): ComposerDraftWorkspaceSelection {
+  const chosen = input.canChooseWorkspace ? input.selection : undefined;
+  const selection =
+    chosen !== undefined && input.forcedMode !== undefined && chosen.mode !== input.forcedMode
+      ? { ...chosen, mode: input.forcedMode }
+      : chosen;
+  const resolved = fillNewTaskWorkspaceBranch({
+    selection: resolveNewTaskWorkspaceSelection({
+      selection,
+      fallback: { mode: input.defaultMode, branch: null, worktreePath: null },
+      isGitRepo: input.isGitRepo,
+    }),
+    branches: input.branches,
+    projectCwd: input.projectCwd,
+    worktreeDefaultSettled: selection?.mode !== undefined || input.defaultModeSettled,
+    ...(input.staveProject !== undefined ? { staveProject: input.staveProject } : {}),
+  });
+  return input.staveProject === true && resolved.worktreePath !== null
+    ? { ...resolved, worktreePath: null }
+    : resolved;
 }

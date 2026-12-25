@@ -1,18 +1,8 @@
 /**
- * A connected app's tools on Lecturn's `/mcp`, for threads in that app's
- * projects. The interceptor (AppToolInterceptor.ts) reaches this through
- * `AppToolSource`.
- *
- * `call` runs in a fixed order, and each later step's policy lives in its own
- * file so its owner never edits this one:
- *   1. resolve the app and the tool's tier;
- *   2. live tools: check the lease;
- *   3. AppToolGate.decide;
- *   4. ask for approval if the gate says so (appToolApproval.ts);
- *   5. forward with Lecturn's `_meta`;
- *   6. if the app answers `lecturn/approval-required`, gate and ask again, then
- *      re-send with `{ approved: true, requestId }`;
- *   7. wrap the result for cards (AppCardEnvelope.ts).
+ * A connected app's tools on Lecturn's `/mcp`, for threads in that app's projects. `call` order,
+ * each policy in its own file: resolve app and tier; check a live tool's lease; AppToolGate.decide;
+ * ask approval if needed; forward with Lecturn's `_meta`; on `lecturn/approval-required` gate, ask
+ * and re-send `{ approved: true, requestId }`; wrap for cards (AppCardEnvelope.ts).
  */
 import {
   APP_TOOL_APPROVAL_META_KEY,
@@ -115,11 +105,9 @@ const omit = <T extends Readonly<Record<string, unknown>>>(
 ) => Object.fromEntries(Object.entries(record).filter(([key]) => !keys.includes(key)));
 
 /**
- * Adapters store a result's `lecturn/*` keys with the tool item, so an app
- * could otherwise forge Lecturn's approval or context there; the row summary
- * is the only one kept, as one short line of plain text. A card reference is
- * Lecturn's to attach: an app-supplied one would point a card at any
- * attachment.
+ * Adapters store a result's `lecturn/*` keys with the tool item, so an app could forge Lecturn's
+ * approval or context there; only the row summary is kept, as one short plain-text line. A card
+ * reference is Lecturn's to attach: an app-supplied one could point a card at any attachment.
  */
 const sanitizeResult = (result: McpSchema.CallToolResult): McpSchema.CallToolResult => {
   const structured = result.structuredContent;
@@ -178,29 +166,31 @@ export const makeAppToolkit = Effect.fn("AppToolkit.make")(function* (
             ),
           );
 
-  const appTools = (scope: McpAppInvocationScope, record: AppRecord) =>
-    Effect.gen(function* () {
-      const cached = yield* registry.cachedTools(scope.app.appId);
-      const tools: Array<AppTool> = [];
-      const seen = new Set<string>();
-      const add = (tier: AppToolTier, list: ReadonlyArray<McpSchema.Tool>) => {
-        for (const tool of list) {
-          if (seen.has(tool.name)) continue;
-          seen.add(tool.name);
-          tools.push({ tier, tool });
-        }
-      };
-      add("headless", yield* headlessTools(scope, record, cached.headless));
-      if (record.registration.liveTools)
-        add(
-          "live",
-          Option.getOrElse(cached.live, () => []),
-        );
-      return tools;
-    });
+  const appTools = Effect.fn("AppToolkit.appTools")(function* (
+    scope: McpAppInvocationScope,
+    record: AppRecord,
+  ) {
+    const cached = yield* registry.cachedTools(scope.app.appId);
+    const tools: Array<AppTool> = [];
+    const seen = new Set<string>();
+    const add = (tier: AppToolTier, list: ReadonlyArray<McpSchema.Tool>) => {
+      for (const tool of list) {
+        if (seen.has(tool.name)) continue;
+        seen.add(tool.name);
+        tools.push({ tier, tool });
+      }
+    };
+    add("headless", yield* headlessTools(scope, record, cached.headless));
+    if (record.registration.liveTools)
+      add(
+        "live",
+        Option.getOrElse(cached.live, () => []),
+      );
+    return tools;
+  });
 
-  const listFor: AppToolkit["Service"]["listFor"] = (invocation) =>
-    Effect.gen(function* () {
+  const listFor: AppToolkit["Service"]["listFor"] = Effect.fn("AppToolkit.listFor")(
+    function* (invocation) {
       const scope = appInvocationScope(invocation);
       if (scope === undefined) return [];
       const record = yield* grantedApp(scope.app.appId);
@@ -209,33 +199,33 @@ export const makeAppToolkit = Effect.fn("AppToolkit.make")(function* (
       return (yield* appTools(scope, record.value))
         .filter(({ tool }) => visibleToModel(tool))
         .map(({ tool }) => presentTool(prefix, tool));
-    });
+    },
+  );
 
-  const contextMeta = (scope: McpAppInvocationScope) =>
-    Effect.gen(function* () {
-      const binding = yield* projects.resolveAppForProject(scope.app.projectId);
-      if (Option.isNone(binding) || binding.value.appId !== scope.app.appId) {
-        return yield* new AppsError({
-          code: "forbidden",
-          message: `Project ${scope.app.projectId} does not belong to ${scope.app.appId}.`,
-        });
-      }
-      const running = Option.getOrUndefined(
-        yield* projection.getRunningTurnContext(scope.thread.threadId).pipe(Effect.option),
-      );
-      return {
-        meta: {
-          projectId: scope.app.projectId,
-          threadId: scope.thread.threadId,
-          workspaceRoot: binding.value.workspaceRoot,
-          turnId: running?.providerTurn?.id ?? null,
-        } satisfies AppToolContextMeta,
-        runModelSelection: running?.run?.modelSelection,
-      };
-    });
+  const contextMeta = Effect.fn("AppToolkit.contextMeta")(function* (scope: McpAppInvocationScope) {
+    const binding = yield* projects.resolveAppForProject(scope.app.projectId);
+    if (Option.isNone(binding) || binding.value.appId !== scope.app.appId) {
+      return yield* new AppsError({
+        code: "forbidden",
+        message: `Project ${scope.app.projectId} does not belong to ${scope.app.appId}.`,
+      });
+    }
+    const running = Option.getOrUndefined(
+      yield* projection.getRunningTurnContext(scope.thread.threadId).pipe(Effect.option),
+    );
+    return {
+      meta: {
+        projectId: scope.app.projectId,
+        threadId: scope.thread.threadId,
+        workspaceRoot: binding.value.workspaceRoot,
+        turnId: running?.providerTurn?.id ?? null,
+      } satisfies AppToolContextMeta,
+      runModelSelection: running?.run?.modelSelection,
+    };
+  });
 
-  const call: AppToolkit["Service"]["call"] = (invocation, name, args, meta) =>
-    Effect.gen(function* () {
+  const call: AppToolkit["Service"]["call"] = Effect.fn("AppToolkit.call")(
+    function* (invocation, name, args, meta) {
       const scope = appInvocationScope(invocation);
       if (scope === undefined) {
         return yield* new AppsError({
@@ -318,74 +308,73 @@ export const makeAppToolkit = Effect.fn("AppToolkit.make")(function* (
         });
       // The user can change the app's ceiling and the thread's mode while a
       // call waits on them or on the app, so later decisions read both again.
-      const gateNow = (stage: AppToolGate.AppToolGateInput["stage"]) =>
-        Effect.gen(function* () {
-          const current = yield* requireGranted;
-          return gate(stage, current.status.runtimeCeiling, yield* resolvePolicy);
-        });
-      const approve = (
+      const gateNow = Effect.fn("AppToolkit.gateNow")(function* (
+        stage: AppToolGate.AppToolGateInput["stage"],
+      ) {
+        const current = yield* requireGranted;
+        return gate(stage, current.status.runtimeCeiling, yield* resolvePolicy);
+      });
+      const approve = Effect.fn("AppToolkit.approve")(function* (
         decision: AppToolGate.AppToolGateDecision,
         source: "static" | "app",
         reason: string | null,
-      ) =>
-        Effect.gen(function* () {
-          switch (decision.kind) {
-            case "refuse":
-              return { refused: decision.reason } as const;
-            case "forward":
-              return { approval: { approved: decision.approved } satisfies AppToolApprovalMeta };
-            case "ask": {
-              const answer = yield* extensions.requestApproval({
-                scope,
-                info: { appId, appName: registration.name, toolName: name, reason, source },
-              });
-              return answer.approved
-                ? {
-                    approval: {
-                      approved: true,
-                      requestId: answer.requestId,
-                    } satisfies AppToolApprovalMeta,
-                  }
-                : ({ refused: answer.message } as const);
-            }
+      ) {
+        switch (decision.kind) {
+          case "refuse":
+            return { refused: decision.reason } as const;
+          case "forward":
+            return { approval: { approved: decision.approved } satisfies AppToolApprovalMeta };
+          case "ask": {
+            const answer = yield* extensions.requestApproval({
+              scope,
+              info: { appId, appName: registration.name, toolName: name, reason, source },
+            });
+            return answer.approved
+              ? {
+                  approval: {
+                    approved: true,
+                    requestId: answer.requestId,
+                  } satisfies AppToolApprovalMeta,
+                }
+              : ({ refused: answer.message } as const);
           }
-        });
+        }
+      });
 
-      const forward = (
+      const forward = Effect.fn("AppToolkit.forward")(function* (
         approval: AppToolApprovalMeta,
         stage: AppToolGate.AppToolGateInput["stage"],
-      ) =>
-        Effect.gen(function* () {
-          const request: AppToolCallRequest = {
-            name: bare,
-            arguments: args,
-            meta: {
-              ...withoutLecturnKeys(meta),
-              [APP_TOOL_CONTEXT_META_KEY]: context.meta,
-              [APP_TOOL_APPROVAL_META_KEY]: approval,
-            },
+      ) {
+        const request: AppToolCallRequest = {
+          name: bare,
+          arguments: args,
+          meta: {
+            ...withoutLecturnKeys(meta),
+            [APP_TOOL_CONTEXT_META_KEY]: context.meta,
+            [APP_TOOL_APPROVAL_META_KEY]: approval,
+          },
+        };
+        // An approval can wait for minutes, so everything read before it is
+        // stale: an app revoked or closed meanwhile is not contacted, and an
+        // approved call is gated again on the ceiling and mode it has now.
+        if (approval.requestId === undefined) {
+          yield* requireGranted;
+        } else {
+          const decision = yield* gateNow(stage);
+          if (decision.kind === "refuse") return { request, refused: decision.reason } as const;
+        }
+        if (appTool.tier === "headless") {
+          return { request, result: yield* headless.call(appId, projectId, request) };
+        }
+        const current = yield* leases.current(appId);
+        if (Option.isNone(current)) {
+          return {
+            request,
+            result: errorResult(`${registration.name} is closed; open it to use ${name}.`),
           };
-          // An approval can wait for minutes, so everything read before it is
-          // stale: an app revoked or closed meanwhile is not contacted, and an
-          // approved call is gated again on the ceiling and mode it has now.
-          if (approval.requestId === undefined) {
-            yield* requireGranted;
-          } else {
-            const decision = yield* gateNow(stage);
-            if (decision.kind === "refuse") return { request, refused: decision.reason } as const;
-          }
-          if (appTool.tier === "headless") {
-            return { request, result: yield* headless.call(appId, projectId, request) };
-          }
-          const current = yield* leases.current(appId);
-          if (Option.isNone(current)) {
-            return {
-              request,
-              result: errorResult(`${registration.name} is closed; open it to use ${name}.`),
-            };
-          }
-          return { request, result: yield* live.call(current.value, request) };
-        });
+        }
+        return { request, result: yield* live.call(current.value, request) };
+      });
 
       // A refused call still gets its card, shown as cancelled.
       const refuse = (request: AppToolCallRequest, reason: string) =>
@@ -436,7 +425,8 @@ export const makeAppToolkit = Effect.fn("AppToolkit.make")(function* (
         request: sent.request,
         result: sanitizeResult(sent.result),
       });
-    });
+    },
+  );
 
   return AppToolkit.of({ listFor, call });
 });
@@ -463,16 +453,18 @@ const layerToolSource = Layer.effect(
   Effect.gen(function* () {
     const toolkit = yield* AppToolkit;
     return AppToolSource.of({
-      listFor: (scope) =>
-        toolkit.listFor(scope).pipe(
+      listFor: Effect.fn("AppToolSource.listFor")(function (scope) {
+        return toolkit.listFor(scope).pipe(
           Effect.map((tools) => tools.map((tool) => encodeTool(tool))),
           Effect.orDie,
-        ),
-      call: (scope, name, args, meta) =>
-        toolkit.call(scope, name, isRecord(args) ? args : {}, meta ?? {}).pipe(
+        );
+      }),
+      call: Effect.fn("AppToolSource.call")(function (scope, name, args, meta) {
+        return toolkit.call(scope, name, isRecord(args) ? args : {}, meta ?? {}).pipe(
           Effect.catch((error) => Effect.succeed(errorResult(error.message))),
           Effect.map((result) => encodeResult(result)),
-        ),
+        );
+      }),
     });
   }),
 );

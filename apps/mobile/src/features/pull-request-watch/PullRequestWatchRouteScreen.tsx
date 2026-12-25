@@ -33,15 +33,16 @@ import {
   type ThreadId,
 } from "@lecturn/contracts";
 import * as Cause from "effect/Cause";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { uuidv4 } from "../../lib/uuid";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import {
   useThreadShell,
-  useThreadShells,
+  useVisibleThreadShells,
   useProjects,
   useEnvironmentServerConfig,
 } from "../../state/entities";
@@ -51,6 +52,7 @@ import { environmentSession } from "../../state/session";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 
 function Action(props: {
   readonly label: string;
@@ -187,14 +189,16 @@ export function PullRequestWatchRouteScreen({
     </View>
   );
   return (
-    <PullRequestWatchAccountGuard
-      environmentId={route.params.environmentId}
-      accountId={route.params.accountId}
-    >
-      <AccountTintScope environmentId={EnvironmentId.make(route.params.environmentId)}>
-        {content}
-      </AccountTintScope>
-    </PullRequestWatchAccountGuard>
+    <NativeHeaderPage title="Pull request watch">
+      <PullRequestWatchAccountGuard
+        environmentId={route.params.environmentId}
+        accountId={route.params.accountId}
+      >
+        <AccountTintScope environmentId={EnvironmentId.make(route.params.environmentId)}>
+          {content}
+        </AccountTintScope>
+      </PullRequestWatchAccountGuard>
+    </NativeHeaderPage>
   );
 }
 
@@ -207,13 +211,14 @@ function PullRequestWatchControls({
 }) {
   const { themeAppearance } = useAppearancePreferences();
   const navigation = useNavigation();
+  const openThread = useOpenThreadOverPage();
   const focused = useIsFocused();
   const projects = useProjects();
   const config = useEnvironmentServerConfig(environmentId);
   const [viewport, setViewport] = useState({ y: 0, height: 0 });
   const [cardLayouts, setCardLayouts] = useState<Record<string, { y: number; height: number }>>({});
   const sagaIndex = useMobileSagaIndex(projects, true);
-  const threads = useThreadShells();
+  const threads = useVisibleThreadShells();
   const runtime = useRemoteEnvironmentRuntime(environmentId);
   const access = useEnvironmentQuery(environmentSession.sessionStateAtom(environmentId));
   const connected = runtime?.connectionState === "connected";
@@ -253,14 +258,8 @@ function PullRequestWatchControls({
   const recipient = watch ? selectMergeHandoffThread(watch, eligibleManagers) : null;
   const legacyAuthorization =
     watch?.authorization && !["merged", "needs-authorization"].includes(watch.authorization.status);
-  // Keep the current access and target available before dispatch.
-  const current = useRef({ canOperate, watch });
-  useEffect(() => {
-    current.current = { canOperate, watch };
-  }, [canOperate, current, watch]);
-
   const command = async (input: Omit<PullRequestWatchCommandInput, "requestId" | "watchId">) => {
-    if (!current.current.canOperate || !current.current.watch || busyRef.current) return;
+    if (!canOperate || !watch || busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -420,7 +419,7 @@ function PullRequestWatchControls({
         </View>
       ) : null}
       {query.error || error ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           {error ?? query.error}
         </Text>
       ) : null}
@@ -517,9 +516,7 @@ function PullRequestWatchControls({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`Open managing thread: ${manager.title}`}
-                onPress={() =>
-                  navigation.navigate("Thread", { environmentId, threadId: manager.id })
-                }
+                onPress={() => openThread({ environmentId, threadId: manager.id })}
               >
                 <Text className="font-lecturn-medium text-foreground" numberOfLines={2}>
                   {manager.title}
@@ -585,7 +582,9 @@ function PullRequestWatchControls({
             </GlassCard>
           ) : null}
           {watch.error || watch.authorization?.message ? (
-            <Text className="text-destructive">{watch.error ?? watch.authorization?.message}</Text>
+            <Text className="text-danger-foreground">
+              {watch.error ?? watch.authorization?.message}
+            </Text>
           ) : null}
           {!canOperate ? (
             <Text className="text-foreground-muted">
@@ -736,12 +735,7 @@ function PullRequestWatchControls({
                 <Action
                   label="Open thread"
                   icon="text.bubble"
-                  onPress={() =>
-                    navigation.navigate("Thread", {
-                      environmentId,
-                      threadId: watch.managerThreadId!,
-                    })
-                  }
+                  onPress={() => openThread({ environmentId, threadId: watch.managerThreadId! })}
                 />
                 <Action
                   label="Unassign"

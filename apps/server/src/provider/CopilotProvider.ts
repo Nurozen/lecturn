@@ -12,7 +12,7 @@ import { causeErrorTag } from "@lecturn/shared/observability";
 import { createModelCapabilities } from "@lecturn/shared/model";
 import { fromLenientJson } from "@lecturn/shared/schemaJson";
 import { resolveSpawnCommand } from "@lecturn/shared/shell";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -84,13 +84,8 @@ function copilotModels(
 }
 
 /**
- * Reads the model ids listed under the `model` key of `copilot help config`:
- *
- *       `model`: AI model to use for Copilot CLI; ...
- *         - "claude-sonnet-5"
- *         - "gpt-5-mini"
- *
- *       `contextTier`: ...
+ * Reads the indented `- "claude-sonnet-5"` lines under the `model` key of `copilot help config`,
+ * up to the next key.
  */
 export function parseCopilotHelpConfigModels(output: string): ReadonlyArray<ServerProviderModel> {
   const models: ServerProviderModel[] = [];
@@ -151,11 +146,9 @@ const readCopilotConfigLogin = Effect.fn("readCopilotConfigLogin")(function* (
 });
 
 /**
- * Asks the CLI itself: `initialize` then `authenticate` in one short-lived `copilot --acp`
- * process that is closed right after. Neither request opens a session. Environment tokens
- * and `config.json` are not trusted on their own because Copilot falls back to its keychain
- * login. An `auth_required` answer is "unauthenticated"; any other failure or a timeout is
- * "unknown".
+ * Asks a short-lived `copilot --acp` (`initialize`, `authenticate`; no session). Env tokens and
+ * `config.json` are not trusted alone because Copilot falls back to its keychain login.
+ * `auth_required` is "unauthenticated"; any other failure or a timeout is "unknown".
  */
 export const resolveCopilotAuth = Effect.fn("resolveCopilotAuth")(function* (
   settings: GithubCopilotSettings,
@@ -163,7 +156,10 @@ export const resolveCopilotAuth = Effect.fn("resolveCopilotAuth")(function* (
 ): Effect.fn.Return<
   ServerProviderAuth,
   never,
-  ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto | FileSystem.FileSystem | Path.Path
+  | ChildProcessSpawner.ChildProcessSpawner
+  | SecureRandom.SecureRandom
+  | FileSystem.FileSystem
+  | Path.Path
 > {
   const handshake = yield* Effect.gen(function* () {
     const acp = yield* makeCopilotAcpRuntime({
@@ -200,45 +196,42 @@ export const resolveCopilotAuth = Effect.fn("resolveCopilotAuth")(function* (
   return { status: "unknown" };
 });
 
-export function buildInitialCopilotProviderSnapshot(
-  settings: GithubCopilotSettings,
-): Effect.Effect<ServerProviderDraft> {
-  return Effect.gen(function* () {
-    const checkedAt = yield* Effect.map(DateTime.now, DateTime.formatIso);
-    return buildServerProvider({
-      presentation: COPILOT_PRESENTATION,
-      enabled: settings.enabled,
-      checkedAt,
-      models: copilotModels(settings.customModels),
-      probe: {
-        installed: settings.enabled,
-        version: null,
-        status: "warning",
-        auth: { status: "unknown" },
-        message: settings.enabled
-          ? "Checking GitHub Copilot CLI availability..."
-          : "GitHub Copilot is disabled in Lecturn settings.",
-      },
-    });
+export const buildInitialCopilotProviderSnapshot = Effect.fn(
+  "CopilotProvider.buildInitialCopilotProviderSnapshot",
+)(function* (settings: GithubCopilotSettings): Effect.fn.Return<ServerProviderDraft> {
+  const checkedAt = yield* Effect.map(DateTime.now, DateTime.formatIso);
+  return buildServerProvider({
+    presentation: COPILOT_PRESENTATION,
+    enabled: settings.enabled,
+    checkedAt,
+    models: copilotModels(settings.customModels),
+    probe: {
+      installed: settings.enabled,
+      version: null,
+      status: "warning",
+      auth: { status: "unknown" },
+      message: settings.enabled
+        ? "Checking GitHub Copilot CLI availability..."
+        : "GitHub Copilot is disabled in Lecturn settings.",
+    },
   });
-}
+});
 
-const runCopilotCliCommand = (
+const runCopilotCliCommand = Effect.fn("CopilotProvider.runCopilotCliCommand")(function* (
   settings: GithubCopilotSettings,
   args: ReadonlyArray<string>,
   environment: NodeJS.ProcessEnv,
-) =>
-  Effect.gen(function* () {
-    const command = settings.binaryPath || "copilot";
-    const spawnCommand = yield* resolveSpawnCommand(command, args, { env: environment });
-    return yield* spawnAndCollect(
-      command,
-      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: environment,
-        shell: spawnCommand.shell,
-      }),
-    );
-  });
+) {
+  const command = settings.binaryPath || "copilot";
+  const spawnCommand = yield* resolveSpawnCommand(command, args, { env: environment });
+  return yield* spawnAndCollect(
+    command,
+    ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+      env: environment,
+      shell: spawnCommand.shell,
+    }),
+  );
+});
 
 export const checkCopilotProviderStatus = Effect.fn("checkCopilotProviderStatus")(function* (
   settings: GithubCopilotSettings,
@@ -246,7 +239,10 @@ export const checkCopilotProviderStatus = Effect.fn("checkCopilotProviderStatus"
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
-  ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto | FileSystem.FileSystem | Path.Path
+  | ChildProcessSpawner.ChildProcessSpawner
+  | SecureRandom.SecureRandom
+  | FileSystem.FileSystem
+  | Path.Path
 > {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const fallbackModels = copilotModels(settings.customModels);

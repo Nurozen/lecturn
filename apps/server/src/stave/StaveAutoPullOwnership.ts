@@ -14,9 +14,10 @@ export const makeStaveAutoPullOwnerCheck = Effect.fn("makeStaveAutoPullOwnerChec
       const missing: string[] = [];
       while (true) {
         const resolved = yield* fs.realPath(candidate).pipe(
-          Effect.map(Option.some),
-          Effect.catch((error) =>
-            error.reason._tag === "NotFound" ? Effect.succeed(Option.none()) : Effect.fail(error),
+          Effect.asSome,
+          Effect.catchIf(
+            (error) => error.reason._tag === "NotFound",
+            () => Effect.succeedNone,
           ),
         );
         if (Option.isSome(resolved)) {

@@ -2,6 +2,8 @@ import { accountForEnvironment, type AccountSectionContext } from "./accountSect
 import type { EnvironmentId } from "@lecturn/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
 
+import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
+
 export interface HomeListFilterMenuEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -12,26 +14,8 @@ export interface HomeListFilterMenuProject {
   readonly label: string;
 }
 
-type HomeListFilterMenuAction = {
-  readonly type: "action";
-  readonly title: string;
-  readonly subtitle?: string;
-  readonly state?: "on" | "off";
-  readonly onPress: () => void;
-};
-
-type HomeListFilterMenuSubmenu = {
-  readonly type: "submenu";
-  readonly title: string;
-  readonly items: Array<HomeListFilterMenuAction | HomeListFilterMenuSubmenu>;
-};
-
-export interface HomeListFilterMenu {
-  readonly title: string;
-  readonly items: Array<HomeListFilterMenuAction | HomeListFilterMenuSubmenu>;
-}
-
-export function buildHomeListFilterMenu(props: {
+/** Home and the sidebar's filter menu. Lecturn: environments group per Connect account. */
+export function buildHomeListFilterMenuItems(props: {
   readonly accountSections?: AccountSectionContext | undefined;
   readonly accountAttention?: ReadonlyMap<string, string> | undefined;
   readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
@@ -40,76 +24,63 @@ export function buildHomeListFilterMenu(props: {
   readonly selectedProjectKey: string | null;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
-}): HomeListFilterMenu {
-  const items: Array<HomeListFilterMenuAction | HomeListFilterMenuSubmenu> = [];
-
-  items.push({
-    type: "submenu",
-    title: "Environment",
-    items: [
-      {
-        type: "action",
-        title: "All environments",
-        subtitle: "Show threads from every environment",
-        state: props.selectedEnvironmentId === null ? "on" : "off",
-        onPress: () => props.onEnvironmentChange(null),
-      },
-      ...(props.accountSections
-        ? groupAccountFilterEnvironments(
-            props.environments,
-            props.accountSections,
-            props.accountAttention,
-          ).map((group) => ({
-            type: "submenu" as const,
-            title: group.label,
-            items: group.environments.map((environment) => ({
-              type: "action" as const,
-              title: environment.label,
-              state:
-                props.selectedEnvironmentId === environment.environmentId
-                  ? ("on" as const)
-                  : ("off" as const),
-              onPress: () => props.onEnvironmentChange(environment.environmentId),
-            })),
-          }))
-        : props.environments.map((environment) => ({
-            type: "action" as const,
-            title: environment.label,
-            state:
-              props.selectedEnvironmentId === environment.environmentId
-                ? ("on" as const)
-                : ("off" as const),
-            onPress: () => props.onEnvironmentChange(environment.environmentId),
-          }))),
-    ],
+}): AppBarMenuItem[] {
+  const environmentItem = (environment: HomeListFilterMenuEnvironment): AppBarMenuItem => ({
+    id: `environment:${environment.environmentId}`,
+    title: environment.label,
+    selected: props.selectedEnvironmentId === environment.environmentId,
+    onPress: () => props.onEnvironmentChange(environment.environmentId),
   });
+  const items: AppBarMenuItem[] = [
+    {
+      id: "environment",
+      title: "Environment",
+      items: [
+        {
+          id: "environment:all",
+          title: "All environments",
+          subtitle: "Show threads from every environment",
+          selected: props.selectedEnvironmentId === null,
+          onPress: () => props.onEnvironmentChange(null),
+        },
+        ...(props.accountSections
+          ? groupAccountFilterEnvironments(
+              props.environments,
+              props.accountSections,
+              props.accountAttention,
+            ).map((group) => ({
+              id: `account:${group.id}`,
+              title: group.label,
+              items: group.environments.map(environmentItem),
+            }))
+          : props.environments.map(environmentItem)),
+      ],
+    },
+  ];
 
   if (props.projects.length > 0) {
     items.push({
-      type: "submenu",
+      id: "project",
       title: "Project",
       items: [
         {
-          type: "action",
+          id: "project:all",
           title: "All projects",
           subtitle: "Show threads from every project",
-          state: props.selectedProjectKey === null ? "on" : "off",
+          selected: props.selectedProjectKey === null,
           onPress: () => props.onProjectChange(null),
         },
         ...props.projects.map((project) => ({
-          type: "action" as const,
+          id: `project:${project.key}`,
           title: project.label,
-          state: props.selectedProjectKey === project.key ? ("on" as const) : ("off" as const),
+          selected: props.selectedProjectKey === project.key,
           onPress: () => props.onProjectChange(project.key),
         })),
       ],
     });
   }
 
-  return {
-    title: "Thread list options",
-    items,
-  };
+  return items;
 }
 
 export function groupAccountFilterEnvironments(

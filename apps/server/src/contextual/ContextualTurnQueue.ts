@@ -1,15 +1,7 @@
 /**
- * Durable per-thread admission ledger for Contextual turns on the V2 orchestrator.
- *
- * V1 admitted a turn inside the projection transaction of its
- * `thread.turn-start-requested` event and drove its own FIFO worker. On V2 the
- * orchestrator already serializes runs per thread, so a row is admitted by the
- * runtime-only `beforeTurnStart` hook for one run (keyed by run id) and is
- * finished by the run's terminal notice. Projection rebuilds never call either
- * hook, so historical user turns can never be readmitted.
- *
- * `contextual_turn_queue.sequence` is a local monotonic admission counter; the
- * per-thread watermark keeps rejecting anything at or below a finished row.
+ * A row is admitted by the runtime-only `beforeTurnStart` hook for one run and finished by its
+ * terminal notice; projection rebuilds never call either, so historical turns are never readmitted.
+ * The per-thread watermark keeps rejecting anything at or below a finished row.
  */
 import { ContextualError, MessageId, RunId, type ThreadId } from "@lecturn/contracts";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -123,14 +115,16 @@ export const make = Effect.gen(function* () {
     sql.withTransaction,
     Effect.mapError(contextualBoundary),
   );
-  const finishRow = (row: QueueRow, state: "done" | "canceled" | "unknown") =>
-    Effect.gen(function* () {
-      yield* sql`INSERT INTO contextual_turn_watermarks(thread_id,through_sequence) VALUES (${row.thread_id},${row.sequence})
+  const finishRow = Effect.fn("ContextualTurnQueue.finishRow")(function* (
+    row: QueueRow,
+    state: "done" | "canceled" | "unknown",
+  ) {
+    yield* sql`INSERT INTO contextual_turn_watermarks(thread_id,through_sequence) VALUES (${row.thread_id},${row.sequence})
         ON CONFLICT(thread_id) DO UPDATE SET through_sequence=MAX(through_sequence,excluded.through_sequence)`;
-      yield* sql`UPDATE contextual_turn_queue SET state=${state},event_json=NULL,updated_at=${yield* contextualNow} WHERE event_id=${row.event_id}`;
-      // Watermarks permanently reject readmission after compact tombstones are removed.
-      yield* sql`DELETE FROM contextual_turn_queue WHERE thread_id=${row.thread_id} AND state IN ('done','canceled','unknown') AND sequence < ${row.sequence}-4096`;
-    });
+    yield* sql`UPDATE contextual_turn_queue SET state=${state},event_json=NULL,updated_at=${yield* contextualNow} WHERE event_id=${row.event_id}`;
+    // Watermarks permanently reject readmission after compact tombstones are removed.
+    yield* sql`DELETE FROM contextual_turn_queue WHERE thread_id=${row.thread_id} AND state IN ('done','canceled','unknown') AND sequence < ${row.sequence}-4096`;
+  });
   /** Finishes one run's row. Unlike V1 any row may finish: V2 owns run order. */
   const finish = Effect.fn("Contextual.finishQueuedTurn")(
     function* (runId: RunId, state: "done" | "canceled" | "unknown") {

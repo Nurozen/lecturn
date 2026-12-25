@@ -30,9 +30,9 @@ export function LegacyDecisionsFunding(props: FundingProps) {
   );
 }
 function ConfiguredDecisionsFunding(props: FundingProps) {
-  const controller = useCloudLinkController();
-  const { user } = useUser();
   const primaryId = usePrimaryEnvironmentId();
+  const controller = useCloudLinkController(primaryId);
+  const { user } = useUser();
   const remoteLink = useAtomCommand(linkRemoteDecisionEnvironment, { reportFailure: false });
   const configs = useServerConfigs();
   return (
@@ -230,7 +230,7 @@ function FundingControls({
               </a>
               <div>
                 <Button size="xs" disabled={busy} onClick={() => void act("redeem")}>
-                  I approved — finish linking
+                  I approved, finish linking
                 </Button>
               </div>
             </div>

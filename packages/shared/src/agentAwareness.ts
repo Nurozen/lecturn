@@ -1,8 +1,11 @@
-import type {
-  EnvironmentId,
-  OrchestrationV2ThreadShell,
-  Project,
-  ThreadId,
+import {
+  isListedThreadLineage,
+  type EnvironmentId,
+  isProviderNativeSubagentThread,
+  type OrchestrationV2ThreadShell,
+  type Project,
+  type RuntimeRequestId,
+  type ThreadId,
 } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -16,6 +19,31 @@ export type AgentAwarenessPhase =
   | "completed"
   | "failed"
   | "stale";
+
+export interface SubagentRequestAwareness {
+  readonly requestId: RuntimeRequestId;
+  /** The child's own update time, which moves whenever its request changes. */
+  readonly updatedAt: DateTime.Utc;
+}
+
+/** Provider-native subagents ask on their parent; the coordinator answers child questions. */
+export function subagentAwaitsApproval(
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "activityRunStatus" | "creationSource" | "lineage" | "pendingRuntimeRequest"
+  >,
+): boolean {
+  const kind = thread.pendingRuntimeRequest?.kind;
+  return (
+    kind !== undefined &&
+    kind !== "auth_refresh" &&
+    kind !== "user_input" &&
+    thread.lineage.relationshipToParent === "subagent" &&
+    !isProviderNativeSubagentThread(thread) &&
+    // The activity run stays set when a follow-up is queued behind a blocked run.
+    thread.activityRunStatus != null
+  );
+}
 
 export interface AgentAwarenessState {
   readonly environmentId: EnvironmentId;
@@ -45,6 +73,7 @@ export interface ProjectThreadAwarenessV2Input {
     | "activityRunStatus"
     | "id"
     | "lineage"
+    | "latestRunStopRequested"
     | "modelSelection"
     | "pendingBackgroundTasks"
     | "pendingRuntimeRequest"
@@ -54,22 +83,31 @@ export interface ProjectThreadAwarenessV2Input {
     | "title"
     | "updatedAt"
   >;
+  /** The approval a live subagent below this thread is waiting on. */
+  readonly pendingSubagentRequest?: SubagentRequestAwareness | null;
 }
 
 export function projectThreadAwarenessV2(
   input: ProjectThreadAwarenessV2Input,
 ): AgentAwarenessState | null {
   const { environmentId, project, thread } = input;
-  if (thread.lineage.relationshipToParent === "subagent") return null;
+  if (!isListedThreadLineage(thread.lineage)) return null;
   // Lecturn: a Squire's own threads wake on every batch; publishing them would
   // turn each into an "Agent working" Live Activity and push. Checked here
   // rather than on clients so apps that predate the marker are covered too.
   if (thread.squire !== undefined) return null;
-  // Lecturn: putting a conversation away removes its activity; finishing a
-  // turn still publishes Done until the user settles the conversation.
-  if (thread.settledOverride === "settled") return null;
-  const phase = resolveThreadAwarenessPhaseV2(thread);
+  const subagentRequest = input.pendingSubagentRequest ?? null;
+  const phase = resolveThreadAwarenessPhaseV2(thread, subagentRequest !== null);
   if (phase === null) {
+    return null;
+  }
+  if (phase === "completed" && thread.latestRunStopRequested === true) return null;
+  // Resolve the phase first so live or waiting work stays visible after settlement.
+  if (
+    thread.settledOverride === "settled" &&
+    (phase === "completed" || phase === "failed") &&
+    !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+  ) {
     return null;
   }
   const detail =
@@ -87,23 +125,31 @@ export function projectThreadAwarenessV2(
     headline: headlineForPhase(phase),
     ...(detail === undefined ? {} : { detail }),
     modelTitle: thread.modelSelection.model,
-    updatedAt: DateTime.formatIso(thread.updatedAt),
+    // A child's request leaves the parent's own timestamp alone. Alerts are
+    // keyed by phase and time, so a second wait needs the child's time.
+    updatedAt: DateTime.formatIso(
+      subagentRequest === null
+        ? thread.updatedAt
+        : DateTime.max(thread.updatedAt, subagentRequest.updatedAt),
+    ),
     deepLink: buildAgentAwarenessDeepLink({ environmentId, threadId: thread.id }),
   };
 }
 
 function resolveThreadAwarenessPhaseV2(
   thread: ProjectThreadAwarenessV2Input["thread"],
+  childAwaitsApproval: boolean,
 ): AgentAwarenessPhase | null {
-  if (thread.pendingRuntimeRequest?.kind === "user_input") {
-    return "waiting_for_input";
-  }
+  if (thread.pendingRuntimeRequest?.kind === "user_input") return "waiting_for_input";
   if (
     thread.pendingRuntimeRequest !== null &&
     thread.pendingRuntimeRequest.kind !== "auth_refresh"
   ) {
     return "waiting_for_approval";
   }
+  // The parent can finish its own turn while a delegated child keeps working,
+  // so a child's request outranks the parent's run status.
+  if (childAwaitsApproval) return "waiting_for_approval";
   switch (thread.activityRunStatus ?? thread.status) {
     case "preparing":
     case "starting":

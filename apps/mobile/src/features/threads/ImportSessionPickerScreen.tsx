@@ -7,30 +7,27 @@ import type {
   OrchestrationV2ThreadShell,
 } from "@lecturn/contracts";
 import { LegendList } from "@legendapp/list/react-native";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { memo, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
+import { AppBar } from "../../components/ui/AppBar";
+import type { AppBarSearch } from "../../components/ui/AppBar.types";
+import { useSearchToolbarInset } from "../../components/ui/useBarInset";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/time";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { Toolbar } from "../../components/ui/Toolbar";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { environmentProjects } from "../../state/projects";
 import { externalSessionsEnvironment } from "../../state/externalSessions";
 import { environmentThreadShells } from "../../state/threads";
 import { getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
-import {
-  createNativeMailSearchToolbarItem,
-  NATIVE_MAIL_SEARCH_TOOLBAR_CONTENT_INSET,
-  NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED,
-} from "../layout/native-mail-search-toolbar";
+import { replaceNewTaskFlowWithThread } from "../projects/replaceNewTaskFlowWithThread";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import {
   collectImportedSessionIds,
@@ -168,7 +165,7 @@ export function ImportSessionPickerRouteScreen() {
   });
 
   const project = flow.selectedProject;
-  const { draftKey, interactionMode, planModeEnabled, runtimeMode } = flow;
+  const { draftKey, runtimeMode } = flow;
   const environmentId = project?.environmentId ?? null;
   const availability = useThreadImportAvailability(environmentId);
   const instances = availability.available ? availability.providers : null;
@@ -195,6 +192,7 @@ export function ImportSessionPickerRouteScreen() {
     readonly merged: ReturnType<typeof mergeExternalSessionResults>;
   } | null>(null);
 
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- lists provider sessions from the server for the request key and drops superseded replies
   useEffect(() => {
     if (requestKey === null || environmentId === null || instanceIds === null) return;
     let cancelled = false;
@@ -299,9 +297,6 @@ export function ImportSessionPickerRouteScreen() {
       ...resolveImportThreadModes({
         draftRuntimeMode: draft?.runtimeMode,
         flowRuntimeMode: runtimeMode,
-        draftInteractionMode: draft?.interactionMode,
-        flowInteractionMode: interactionMode,
-        planModeEnabled,
       }),
     }).finally(() => {
       importingRef.current = false;
@@ -310,12 +305,10 @@ export function ImportSessionPickerRouteScreen() {
     if (imported === null) return;
     // The Thread route renders its loading state until the imported
     // thread's shell arrives, matching the fork flow.
-    (navigation.getParent() ?? navigation).dispatch(
-      StackActions.replace("Thread", {
-        environmentId: String(imported.environmentId),
-        threadId: String(imported.threadId),
-      }),
-    );
+    replaceNewTaskFlowWithThread(navigation, {
+      environmentId: String(imported.environmentId),
+      threadId: String(imported.threadId),
+    });
   };
 
   const renderRow = ({ item, index }: { readonly item: SessionRow; readonly index: number }) => (
@@ -328,13 +321,21 @@ export function ImportSessionPickerRouteScreen() {
     />
   );
 
-  const usesNativeMailSearchToolbar = Platform.OS === "ios" && NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED;
+  const search: AppBarSearch = {
+    value: searchQuery,
+    onChangeText: setSearchQuery,
+    placeholder: SEARCH_PLACEHOLDER,
+    mode: "inline",
+    compactToolbar: true,
+  };
+  const searchToolbarInset = useSearchToolbarInset(search);
   const listContentStyle = {
-    paddingBottom: usesNativeMailSearchToolbar
-      ? NATIVE_MAIL_SEARCH_TOOLBAR_CONTENT_INSET + 16
-      : Platform.OS === "ios"
-        ? 16
-        : Math.max(insets.bottom, 16) + 16,
+    paddingBottom:
+      searchToolbarInset > 0
+        ? searchToolbarInset + 16
+        : Platform.OS === "ios"
+          ? 16
+          : Math.max(insets.bottom, 16) + 16,
     paddingHorizontal: 16,
     paddingTop: 12,
   };
@@ -363,9 +364,7 @@ export function ImportSessionPickerRouteScreen() {
         <View
           className="flex-1 items-center justify-center gap-3 px-4"
           style={{
-            marginBottom: usesNativeMailSearchToolbar
-              ? NATIVE_MAIL_SEARCH_TOOLBAR_CONTENT_INSET
-              : 0,
+            marginBottom: searchToolbarInset,
           }}
         >
           {requestKey !== null && merged === null ? <ActivityIndicator /> : null}
@@ -375,6 +374,7 @@ export function ImportSessionPickerRouteScreen() {
       </ScrollView>
     ) : (
       <LegendList
+        renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
         alwaysBounceVertical={false}
         automaticallyAdjustsScrollIndicatorInsets
         automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
@@ -392,66 +392,10 @@ export function ImportSessionPickerRouteScreen() {
       />
     );
 
-  if (Platform.OS === "android") {
-    return (
-      <View className="flex-1 bg-sheet" collapsable={false}>
-        <NativeStackScreenOptions options={{ headerShown: false }} />
-        <AndroidScreenHeader title={SCREEN_TITLE} onBack={() => navigation.goBack()} />
-        <View className="px-4 pb-2 pt-3">
-          <TextInput
-            autoCapitalize="none"
-            autoCorrect={false}
-            className="h-11 rounded-xl bg-card px-4 font-sans text-base text-foreground"
-            onChangeText={setSearchQuery}
-            placeholder={SEARCH_PLACEHOLDER}
-            placeholderTextColorClassName={"accent-placeholder"}
-            value={searchQuery}
-          />
-        </View>
-        {content}
-      </View>
-    );
-  }
-
   return (
-    <>
-      <NativeStackScreenOptions
-        options={{
-          headerShown: true,
-          title: SCREEN_TITLE,
-          unstable_headerToolbarItems: usesNativeMailSearchToolbar
-            ? () => [
-                createNativeMailSearchToolbarItem({
-                  onSearchTextChange: setSearchQuery,
-                  placeholder: SEARCH_PLACEHOLDER,
-                  searchTextChangeId: "import-session-search-text",
-                  showsSearchDismissButton: true,
-                }),
-              ]
-            : undefined,
-          headerSearchBarOptions: usesNativeMailSearchToolbar
-            ? undefined
-            : {
-                allowToolbarIntegration: true,
-                autoCapitalize: "none",
-                hideNavigationBar: false,
-                obscureBackground: false,
-                placeholder: SEARCH_PLACEHOLDER,
-                onChangeText: (event) => {
-                  setSearchQuery(event.nativeEvent.text);
-                },
-                onCancelButtonPress: () => {
-                  setSearchQuery("");
-                },
-              },
-        }}
-      />
-      {usesNativeMailSearchToolbar ? null : (
-        <Toolbar placement="bottom">
-          <Toolbar.SearchBarSlot />
-        </Toolbar>
-      )}
+    <View className="flex-1 bg-sheet" collapsable={false}>
+      <AppBar title={SCREEN_TITLE} onBack={() => navigation.goBack()} search={search} />
       {content}
-    </>
+    </View>
   );
 }

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  CommandId,
   type OrchestrationProjectShell,
   ProjectId,
   SquireId,
@@ -11,12 +12,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as SquireContainers from "./SquireContainers.ts";
 import * as SquireRepository from "./SquireRepository.ts";
 import * as SquireScope from "./SquireScope.ts";
+import * as SquireSwitch from "./SquireSwitch.ts";
+import { handOverOrDropQueuedEvents, retireOutOfScope } from "./squireScopeCascade.ts";
 import {
   createThread,
   dispatchThread,
@@ -63,6 +67,84 @@ const seed = (
   });
 
 describe("SquireScope", () => {
+  it.effect("queued thread events go to the next owner at a pause, an exclusion, or a delete", () =>
+    withScope(
+      Effect.gen(function* () {
+        const scope = yield* SquireScope.SquireScope;
+        const repository = yield* SquireRepository.SquireRepository;
+        const off = SquireId.make("squire:toggled-off");
+        yield* seed(
+          [
+            squireRow(release, { created_at: "2026-11-01T00:00:00.000Z" }),
+            squireRow(off, {
+              created_at: "2026-11-02T00:00:00.000Z",
+              events_json: '{"turnFinished":false}',
+            }),
+            squireRow(billing, { created_at: "2026-11-03T00:00:00.000Z" }),
+          ],
+          [
+            grantRow(release, "project", projectA),
+            grantRow(off, "project", projectA),
+            grantRow(billing, "project", projectA),
+          ],
+        );
+        const threadId = ThreadId.make("thread:handover");
+        yield* createThread(threadId, projectA);
+        const event = (
+          stateKey: string,
+          kind: string,
+          thread: ThreadId | null = threadId,
+        ): Omit<SquireRepository.SquireEventRow, "id"> => ({
+          squire_id: release,
+          thread_id: thread,
+          kind,
+          state_key: stateKey,
+          payload_json: null,
+          status: "pending",
+          defer_reason: null,
+          not_before: "2026-11-01T00:00:00.000Z",
+          batch_id: null,
+          created_at: "2026-11-01T00:00:00.000Z",
+        });
+        yield* repository.insertEvent(event("run-1", "turn-finished"));
+        yield* repository.insertEvent(event("voice-1", "voice-note", null));
+        yield* handOverOrDropQueuedEvents(repository, scope, release);
+        const queued = yield* repository.listEvents({
+          statuses: ["pending", "dropped"],
+        });
+        assert.deepStrictEqual(
+          queued.map((row) => [row.state_key, row.squire_id, row.status]).toSorted(),
+          [
+            ["run-1", billing, "pending"],
+            ["voice-1", release, "dropped"],
+          ],
+        );
+
+        // An exclusion hands over; a duplicate at the new owner is dropped.
+        yield* repository.insertEvent(event("run-2", "turn-finished"));
+        yield* repository.insertEvent(event("run-3", "turn-finished"));
+        yield* repository.insertEvent({ ...event("run-3", "turn-finished"), squire_id: billing });
+        yield* repository.insertGrant(grantRow(release, "exclusion", threadId));
+        yield* retireOutOfScope(repository, scope, {
+          squireId: release,
+          now: "2026-11-01T00:00:00.000Z",
+        });
+        const after = yield* repository.listEvents({ statuses: ["pending", "dropped"] });
+        assert.deepStrictEqual(
+          after
+            .filter((row) => row.state_key === "run-2" || row.state_key === "run-3")
+            .map((row) => [row.state_key, row.squire_id, row.status])
+            .toSorted(),
+          [
+            ["run-2", billing, "pending"],
+            ["run-3", billing, "pending"],
+            ["run-3", release, "dropped"],
+          ],
+        );
+      }),
+    ),
+  );
+
   it.effect("tracks threads created in a granted project after the grant", () =>
     withScope(
       Effect.gen(function* () {
@@ -163,6 +245,39 @@ describe("SquireScope", () => {
     ),
   );
 
+  it.effect("drops a settled thread from project and thread grants until it is unsettled", () =>
+    withScope(
+      Effect.gen(function* () {
+        const scope = yield* SquireScope.SquireScope;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const settled = ThreadId.make("thread:settled");
+        yield* seed(
+          [squireRow(release), squireRow(billing)],
+          [grantRow(release, "project", projectA), grantRow(billing, "thread", settled)],
+        );
+        yield* createThread(settled, projectA);
+        assert.deepStrictEqual(yield* scope.trackersOf(settled), [release, billing]);
+
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("settle"),
+          threadId: settled,
+        });
+        assert.deepStrictEqual(yield* scope.trackersOf(settled), []);
+        assert.isFalse(yield* scope.isTracked(billing, settled));
+        assert.isTrue(Option.isNone(yield* scope.targetOf(settled)));
+
+        yield* orchestrator.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make("unsettle"),
+          threadId: settled,
+          reason: "user",
+        });
+        assert.deepStrictEqual(yield* scope.trackersOf(settled), [release, billing]);
+      }),
+    ),
+  );
+
   it.effect("never tracks a Squire thread, an archived thread, or a deleted one", () =>
     withScope(
       Effect.gen(function* () {
@@ -233,6 +348,80 @@ describe("SquireScope", () => {
     ),
   );
 
+  it.effect("owns a thread by grant rank: thread, saga, space, then project", () =>
+    withScope(
+      Effect.gen(function* () {
+        const scope = yield* SquireScope.SquireScope;
+        const repository = yield* SquireRepository.SquireRepository;
+        const space = SquireId.make("squire:space");
+        const threadId = ThreadId.make("thread:ranked");
+        yield* seed(
+          [
+            squireRow(billing, { created_at: "2026-11-01T00:00:00.000Z" }),
+            squireRow(space, { created_at: "2026-11-02T00:00:00.000Z" }),
+            squireRow(saga, { created_at: "2026-11-03T00:00:00.000Z" }),
+            squireRow(release, { created_at: "2026-11-04T00:00:00.000Z" }),
+          ],
+          [
+            grantRow(billing, "project", projectA),
+            grantRow(space, "staveSpace", "space-a"),
+            grantRow(saga, "staveSaga", "saga-1"),
+          ],
+        );
+        yield* createThread(threadId, projectA);
+        assert.deepStrictEqual(yield* scope.ownerOf(threadId), Option.some(saga));
+        yield* repository.insertGrant(grantRow(release, "thread", threadId));
+        assert.deepStrictEqual(yield* scope.ownerOf(threadId), Option.some(release));
+        yield* repository.deleteGrant({ squireId: release, kind: "thread", targetId: threadId });
+        yield* repository.deleteGrant({ squireId: saga, kind: "staveSaga", targetId: "saga-1" });
+        assert.deepStrictEqual(yield* scope.ownerOf(threadId), Option.some(space));
+        yield* repository.deleteGrant({
+          squireId: space,
+          kind: "staveSpace",
+          targetId: "space-a",
+        });
+        assert.deepStrictEqual(yield* scope.ownerOf(threadId), Option.some(billing));
+      }),
+    ),
+  );
+
+  it.effect("breaks an ownership tie by age and skips paused, deleting, and excluded Squires", () =>
+    withScope(
+      Effect.gen(function* () {
+        const scope = yield* SquireScope.SquireScope;
+        const repository = yield* SquireRepository.SquireRepository;
+        const newest = SquireId.make("squire:newest");
+        const threadId = ThreadId.make("thread:tied");
+        // Inserted newest first, so the winner comes from created_at, not insertion.
+        yield* seed(
+          [
+            squireRow(newest, { created_at: "2026-11-04T00:00:00.000Z" }),
+            squireRow(billing, { created_at: "2026-11-03T00:00:00.000Z" }),
+            squireRow(release, { created_at: "2026-11-02T00:00:00.000Z" }),
+          ],
+          [
+            grantRow(newest, "project", projectA),
+            grantRow(billing, "project", projectA),
+            grantRow(release, "project", projectA),
+          ],
+        );
+        yield* createThread(threadId, projectA);
+        assert.deepStrictEqual(yield* scope.ownerOf(threadId), Option.some(release));
+
+        const patch = (id: SquireId, fields: Partial<SquireRepository.SquireRow>) =>
+          repository.updateSquire({ id, patch: fields, updatedAt: "2026-11-05T00:00:00.000Z" });
+        yield* patch(release, { status: "paused" });
+        assert.deepStrictEqual(yield* scope.ownerOf(threadId), Option.some(billing));
+        yield* patch(billing, { lifecycle: "deleting" });
+        assert.deepStrictEqual(yield* scope.ownerOf(threadId), Option.some(newest));
+        yield* repository.insertGrant(grantRow(newest, "exclusion", threadId));
+        assert.deepStrictEqual(yield* scope.ownerOf(threadId), Option.none());
+        // A paused tracker still tracks; it only stops being woken.
+        assert.isTrue(yield* scope.isTracked(release, threadId));
+      }),
+    ),
+  );
+
   it.effect("checks rule targets against uncommitted grant writes", () =>
     withScope(
       Effect.gen(function* () {
@@ -293,6 +482,7 @@ describe("SquireContainers live layer", () => {
     "project:plain": null,
   };
   const live = SquireContainers.layer.pipe(
+    Layer.provide(SquireSwitch.layerTest(true)),
     Layer.provide(
       Layer.mock(ProjectService.ProjectService)({
         getShell: (projectId) =>

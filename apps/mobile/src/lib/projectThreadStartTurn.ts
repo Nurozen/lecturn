@@ -1,6 +1,7 @@
 import type { ContextualDraft } from "./contextualDraft";
 import {
   CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
   ThreadId,
   type ChatAttachment,
@@ -86,6 +87,44 @@ export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpe
     },
     createdAt: spec.createdAt,
   };
+}
+
+/** Relaunches a thread's first message in the project checkout, after its worktree setup is cancelled. */
+export function buildWorkLocallyStartTurnInput(input: {
+  readonly metadata: Pick<
+    ProjectThreadStartTurnSpec,
+    "commandId" | "messageId" | "threadId" | "createdAt"
+  >;
+  readonly thread: Pick<
+    ProjectThreadStartTurnSpec,
+    "projectId" | "modelSelection" | "runtimeMode"
+  > & { readonly title: string };
+  readonly projectCwd: string;
+  readonly message: {
+    readonly text: string;
+    readonly context?: OrchestrationMessageContext | undefined;
+    readonly attachments: ReadonlyArray<ChatAttachment>;
+  };
+}) {
+  const { metadata, thread, message } = input;
+  return buildProjectThreadStartTurnInput({
+    ...metadata,
+    projectId: thread.projectId,
+    projectCwd: input.projectCwd,
+    text: message.text,
+    titleText: thread.title,
+    ...(message.context ? { context: message.context } : {}),
+    uploadedAttachments: message.attachments,
+    modelSelection: thread.modelSelection,
+    runtimeMode: thread.runtimeMode,
+    // A new thread never inherits an older thread's plan mode; the app has no way to leave it.
+    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    workspaceMode: "local",
+    branch: null,
+    worktreePath: null,
+    startFromOrigin: false,
+    worktreeBranchName: "",
+  });
 }
 
 export function deriveThreadTitleFromPrompt(value: string): string {

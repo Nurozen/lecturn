@@ -1,52 +1,44 @@
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   clearShowcaseRenderSignal,
   getShowcaseRenderSignal,
   isShowcaseNativeContentReady,
   reportShowcaseSceneRendered,
-  subscribeToShowcaseRenderSignal,
 } from "./showcaseRenderSignal";
 
-afterEach(clearShowcaseRenderSignal);
+function ready(scene: "thread" | "terminal" | "review" | "threads", themeId: "lecturn" | "grove") {
+  return isShowcaseNativeContentReady({ scene, themeId, renderSignal: getShowcaseRenderSignal() });
+}
 
-describe("showcase native content readiness", () => {
-  it("does not gate scenes whose content is rendered by React Native", () => {
-    expect(
-      isShowcaseNativeContentReady({ scene: "environments", themeId: "grove", renderSignal: null }),
-    ).toBe(true);
-  });
-
-  it("waits for the native review surface to draw the active theme", () => {
-    expect(
-      isShowcaseNativeContentReady({ scene: "review", themeId: "grove", renderSignal: null }),
-    ).toBe(false);
-    expect(
-      isShowcaseNativeContentReady({
-        scene: "review",
-        themeId: "grove",
-        renderSignal: { scene: "review", themeId: "ocean" },
-      }),
-    ).toBe(false);
-    expect(
-      isShowcaseNativeContentReady({
-        scene: "review",
-        themeId: "grove",
-        renderSignal: { scene: "review", themeId: "grove" },
-      }),
-    ).toBe(true);
-  });
-
-  it("clears a draw when the runner requests another scene", () => {
-    const listener = vi.fn();
-    const unsubscribe = subscribeToShowcaseRenderSignal(listener);
-
-    reportShowcaseSceneRendered({ scene: "review", themeId: "iris" });
-    expect(getShowcaseRenderSignal()).toEqual({ scene: "review", themeId: "iris" });
+describe("showcase render signal", () => {
+  it("holds thread and terminal captures until their content reports drawn", () => {
     clearShowcaseRenderSignal();
-    expect(getShowcaseRenderSignal()).toBeNull();
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(ready("thread", "lecturn")).toBe(false);
+    expect(ready("terminal", "lecturn")).toBe(false);
+    expect(ready("threads", "lecturn")).toBe(true);
 
-    unsubscribe();
+    reportShowcaseSceneRendered({ scene: "thread", themeId: "lecturn" });
+    expect(ready("thread", "lecturn")).toBe(true);
+    expect(ready("terminal", "lecturn")).toBe(false);
+  });
+
+  it("keeps each scene's report when another mounted surface reports", () => {
+    clearShowcaseRenderSignal();
+    reportShowcaseSceneRendered({ scene: "terminal", themeId: "lecturn" });
+    reportShowcaseSceneRendered({ scene: "thread", themeId: "lecturn" });
+    expect(ready("terminal", "lecturn")).toBe(true);
+    expect(ready("thread", "lecturn")).toBe(true);
+  });
+
+  it("requires the report to match the applied palette and a fresh report after a new request", () => {
+    clearShowcaseRenderSignal();
+    reportShowcaseSceneRendered({ scene: "review", themeId: "grove" });
+    expect(ready("review", "lecturn")).toBe(false);
+
+    reportShowcaseSceneRendered({ scene: "review", themeId: "lecturn" });
+    expect(ready("review", "lecturn")).toBe(true);
+    clearShowcaseRenderSignal();
+    expect(ready("review", "lecturn")).toBe(false);
   });
 });

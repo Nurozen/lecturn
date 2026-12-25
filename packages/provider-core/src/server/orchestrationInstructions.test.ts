@@ -1,96 +1,30 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  LECTURN_DEVICE_TOOL_INSTRUCTIONS,
+  LECTURN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   LECTURN_ORCHESTRATION_INSTRUCTIONS,
   lecturnAcpInstructionState,
   lecturnAcpPromptWithInstructions,
-  lecturnOrchestrationPromptForFirstRun,
+  lecturnOrchestrationPrompt,
   lecturnOrchestrationSystemPrompt,
+  redactLecturnAcpInstructions,
 } from "./orchestrationInstructions.ts";
 
 describe("Lecturn orchestration provider instructions", () => {
-  it("distinguishes delegated subagents from ordinary top-level threads", () => {
-    assert.include(LECTURN_ORCHESTRATION_INSTRUCTIONS, "Use `delegate_task`");
-    assert.include(LECTURN_ORCHESTRATION_INSTRUCTIONS, "ordinary top-level Lecturn conversations");
-    assert.include(LECTURN_ORCHESTRATION_INSTRUCTIONS, "Never use them merely");
-    assert.include(LECTURN_ORCHESTRATION_INSTRUCTIONS, "cross-provider");
-    assert.include(LECTURN_ORCHESTRATION_INSTRUCTIONS, "call `delegate_task` again");
-    assert.include(
-      LECTURN_ORCHESTRATION_INSTRUCTIONS,
-      "Do not use `lecturn_thread_send` on `childThreadId`",
-    );
-  });
-
-  it("documents structured schedules instead of JSON strings", () => {
-    assert.include(LECTURN_ORCHESTRATION_INSTRUCTIONS, "structured object, never as JSON text");
-    assert.include(LECTURN_ORCHESTRATION_INSTRUCTIONS, '"everyMs":3600000');
-    assert.include(LECTURN_ORCHESTRATION_INSTRUCTIONS, "bindToCurrentThread=false");
-  });
-
-  it("injects prompt fallback only for an MCP-enabled first run", () => {
-    const prompt = "Inspect the repository.";
-    const injected = lecturnOrchestrationPromptForFirstRun({
-      prompt,
-      runOrdinal: 1,
-      hasLecturnMcp: true,
-    });
-
-    assert.include(injected, "<lecturn_orchestration_instructions>");
-    assert.include(injected, `<user_request>\n${prompt}\n</user_request>`);
-    assert.equal(
-      lecturnOrchestrationPromptForFirstRun({ prompt, runOrdinal: 2, hasLecturnMcp: true }),
-      prompt,
-    );
-    assert.equal(
-      lecturnOrchestrationPromptForFirstRun({ prompt, runOrdinal: 1, hasLecturnMcp: false }),
-      prompt,
-    );
-  });
-
-  it("only exposes the system prompt when the Lecturn MCP server is attached", () => {
-    assert.equal(lecturnOrchestrationSystemPrompt(false), undefined);
-    assert.equal(lecturnOrchestrationSystemPrompt(true), LECTURN_ORCHESTRATION_INSTRUCTIONS);
-  });
-
-  it("gives ACP sessions provider-neutral mode, browser, and orchestration guidance", () => {
-    const injected = lecturnAcpPromptWithInstructions({
-      prompt: "Inspect the repository.",
-      state: { interactionMode: "default", hasLecturnMcp: true },
-    });
-
-    assert.include(injected, "Lecturn interaction mode: Default");
-    assert.include(injected, "Lecturn collaborative browser");
-    assert.include(injected, "Lecturn orchestration");
-    assert.include(injected, "<user_request>\nInspect the repository.\n</user_request>");
-  });
-
-  it("reinjects ACP guidance only when mode or tool availability changes", () => {
-    const prompt = "Continue.";
-    const defaultState = { interactionMode: "default", hasLecturnMcp: true } as const;
-
-    assert.equal(
-      lecturnAcpPromptWithInstructions({
-        prompt,
-        state: defaultState,
-        previousState: defaultState,
+  it("lets replay recorders redact the instructions block an ACP prompt carries", () => {
+    const prompt = lecturnAcpPromptWithInstructions({
+      prompt: "Fly the rocket.",
+      state: lecturnAcpInstructionState({
+        interactionMode: "default",
+        hasLecturnMcp: true,
+        hasDeviceTools: true,
       }),
-      prompt,
-    );
-    assert.include(
-      lecturnAcpPromptWithInstructions({
-        prompt,
-        state: { ...defaultState, interactionMode: "plan" },
-        previousState: defaultState,
-      }),
-      "Lecturn interaction mode: Plan",
-    );
-    const withoutMcp = lecturnAcpPromptWithInstructions({
-      prompt,
-      state: { interactionMode: "default", hasLecturnMcp: false },
     });
-    assert.include(withoutMcp, "Lecturn interaction mode: Default");
-    assert.notInclude(withoutMcp, "Lecturn collaborative browser");
-    assert.notInclude(withoutMcp, "Lecturn orchestration");
+    assert.equal(
+      redactLecturnAcpInstructions(prompt),
+      "<lecturn_instructions>\n<any>\n</lecturn_instructions>\n\n<user_request>\nFly the rocket.\n</user_request>",
+    );
   });
 
   it("sends a connected app's instructions once, and again when they change", () => {
@@ -99,6 +33,7 @@ describe("Lecturn orchestration provider instructions", () => {
     const state = lecturnAcpInstructionState({
       interactionMode: "default",
       hasLecturnMcp: true,
+      hasDeviceTools: false,
       appInstructions,
     });
 
@@ -114,6 +49,7 @@ describe("Lecturn orchestration provider instructions", () => {
     const changedState = lecturnAcpInstructionState({
       interactionMode: "default",
       hasLecturnMcp: true,
+      hasDeviceTools: false,
       appInstructions: changed,
     });
     assert.include(
@@ -127,17 +63,22 @@ describe("Lecturn orchestration provider instructions", () => {
     );
 
     // Threads outside an app keep the state, and so the bytes, they had.
-    assert.deepEqual(lecturnAcpInstructionState({ interactionMode: "plan", hasLecturnMcp: true }), {
-      interactionMode: "plan",
-      hasLecturnMcp: true,
-    });
     assert.deepEqual(
       lecturnAcpInstructionState({
         interactionMode: "plan",
         hasLecturnMcp: true,
+        hasDeviceTools: false,
+      }),
+      { interactionMode: "plan", hasLecturnMcp: true, hasDeviceTools: false },
+    );
+    assert.deepEqual(
+      lecturnAcpInstructionState({
+        interactionMode: "plan",
+        hasLecturnMcp: true,
+        hasDeviceTools: false,
         appInstructions: "  ",
       }),
-      { interactionMode: "plan", hasLecturnMcp: true },
+      { interactionMode: "plan", hasLecturnMcp: true, hasDeviceTools: false },
     );
   });
 
@@ -147,29 +88,116 @@ describe("Lecturn orchestration provider instructions", () => {
     const state = lecturnAcpInstructionState({
       interactionMode: "default",
       hasLecturnMcp: true,
+      hasDeviceTools: true,
       squireInstructions,
     });
     const first = lecturnAcpPromptWithInstructions({ prompt, state, squireInstructions });
     assert.include(first, squireInstructions.join("\n\n"));
     assert.notInclude(first, LECTURN_ORCHESTRATION_INSTRUCTIONS.trim());
-    assert.notInclude(first, "## Lecturn collaborative browser");
+    assert.notInclude(first, "## Lecturn browser");
+    assert.notInclude(first, "## Lecturn devices");
+    assert.notInclude(first, "acp-mcp-call");
     assert.equal(
       lecturnAcpPromptWithInstructions({ prompt, state, previousState: state, squireInstructions }),
       prompt,
     );
 
     assert.equal(
-      lecturnOrchestrationSystemPrompt(true, squireInstructions),
+      lecturnOrchestrationSystemPrompt(true, true, squireInstructions),
       squireInstructions.join("\n\n"),
     );
     assert.include(
-      lecturnOrchestrationPromptForFirstRun({
+      lecturnOrchestrationPrompt({
         prompt,
-        runOrdinal: 1,
         hasLecturnMcp: true,
+        hasDeviceTools: true,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
         squireInstructions,
       }),
       "Stay quiet by default.",
+    );
+  });
+});
+
+describe("Lecturn device instructions", () => {
+  it("route device work through device_open and give Claude the line that loads the tools", () => {
+    for (const intent of ["`device_list`", "`device_open`", "`agent-device`", "ssh", "`hostId`"]) {
+      assert.include(LECTURN_DEVICE_TOOL_INSTRUCTIONS, intent);
+    }
+    assert.notInclude(LECTURN_DEVICE_TOOL_INSTRUCTIONS, "ToolSearch");
+    const loadLine =
+      " Load them with ToolSearch `select:mcp__lecturn__device_list,mcp__lecturn__device_open,mcp__lecturn__device_screenshot,mcp__lecturn__device_close`.";
+    assert.include(LECTURN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, loadLine);
+    assert.equal(
+      LECTURN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.replace(loadLine, ""),
+      LECTURN_DEVICE_TOOL_INSTRUCTIONS,
+    );
+  });
+
+  it("open the app before the returned command's snapshots, screenshots and input", () => {
+    assert.include(
+      LECTURN_DEVICE_TOOL_INSTRUCTIONS,
+      "its snapshots, screenshots and input need `open <app>` first,",
+    );
+  });
+
+  it("keep the failure rule from taking over or closing a session another thread holds", () => {
+    // agent-device's DEVICE_IN_USE advice is to rerun with the owner's --session or close it first.
+    assert.include(
+      LECTURN_DEVICE_TOOL_INSTRUCTIONS,
+      "follow its advice once, but never reuse or close another session; if it still fails,",
+    );
+  });
+
+  it("reach OpenCode and Cursor only when the session holds device access", () => {
+    assert.include(lecturnOrchestrationSystemPrompt(true, true), LECTURN_DEVICE_TOOL_INSTRUCTIONS);
+    assert.notInclude(lecturnOrchestrationSystemPrompt(true, false), "## Lecturn devices");
+    assert.isUndefined(lecturnOrchestrationSystemPrompt(false, true));
+
+    const firstRun = (hasDeviceTools: boolean) =>
+      lecturnOrchestrationPrompt({
+        prompt: "Check the login screen.",
+        hasLecturnMcp: true,
+        hasDeviceTools,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
+      });
+    assert.include(firstRun(true), LECTURN_DEVICE_TOOL_INSTRUCTIONS);
+    assert.notInclude(firstRun(false), "## Lecturn devices");
+
+    const laterRun = (deviceInstructionsDelivered: boolean) =>
+      lecturnOrchestrationPrompt({
+        prompt: "Check the login screen.",
+        hasLecturnMcp: true,
+        hasDeviceTools: true,
+        orchestrationDelivered: true,
+        deviceInstructionsDelivered,
+      });
+    assert.include(laterRun(false), LECTURN_DEVICE_TOOL_INSTRUCTIONS);
+    assert.notInclude(laterRun(false), LECTURN_ORCHESTRATION_INSTRUCTIONS.trim());
+    assert.equal(laterRun(true), "Check the login screen.");
+  });
+
+  it("reach ACP agents again when device access changes mid-thread", () => {
+    const state = {
+      interactionMode: "default",
+      hasLecturnMcp: true,
+      hasDeviceTools: false,
+    } as const;
+    const withDevices = lecturnAcpPromptWithInstructions({
+      prompt: "Check the login screen.",
+      state: { ...state, hasDeviceTools: true },
+      previousState: state,
+    });
+    assert.include(withDevices, LECTURN_DEVICE_TOOL_INSTRUCTIONS);
+    assert.equal(
+      lecturnAcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
+      "Again.",
+    );
+    assert.notInclude(
+      lecturnAcpPromptWithInstructions({ prompt: "Hi.", state }),
+      "## Lecturn devices",
     );
   });
 });

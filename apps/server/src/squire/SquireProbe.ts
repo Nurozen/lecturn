@@ -2,13 +2,9 @@
 import * as NodeCrypto from "node:crypto";
 
 /**
- * "Ask about this": the user's question about a card goes to a
- * temporary fork of the card's target thread, marked as a probe, so it runs
- * the deny runtime with auto-decline, gets no MCP session, and is refused
- * every command from outside Squire modules. The answer lands in the card's
- * `ask_json` when the reactor sees the probe's run end; the probe is then
- * deleted, since an archived shell still streams. Nothing is written to the
- * source thread or to the Squire's home thread.
+ * The probe fork runs the deny runtime with auto-decline, gets no MCP session, and is refused every command from
+ * outside Squire modules. It is deleted after its run ends, since an archived shell still streams.
+ * Nothing is written to the source thread or to the Squire's home thread.
  */
 import {
   CommandId,
@@ -38,6 +34,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { withSquireDispatchOrigin } from "./SquireDispatchOrigin.ts";
 import { orSquireError } from "./SquireLifecycle.ts";
 import * as SquireRepository from "./SquireRepository.ts";
+import * as SquireSwitch from "./SquireSwitch.ts";
 import * as SquireService from "./SquireService.ts";
 
 export class SquireProbe extends Context.Service<
@@ -124,6 +121,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const service = yield* SquireService.SquireService;
   const config = yield* ServerConfig.ServerConfig;
+  const squireSwitch = yield* SquireSwitch.SquireSwitch;
   // Asks are rare; one at a time keeps two different requests on one card from both forking.
   const asking = yield* Semaphore.make(1);
 
@@ -186,7 +184,7 @@ const make = Effect.gen(function* () {
 
   const ask: SquireProbe["Service"]["ask"] = Effect.fn("SquireProbe.ask")(
     function* (input) {
-      if (!config.squireEnabled) {
+      if (!(yield* squireSwitch.isOn)) {
         return yield* refuse("disabled_by_server", "Squires are turned off on this server.");
       }
       if (!config.threadForkingEnabled) {
@@ -306,36 +304,38 @@ const make = Effect.gen(function* () {
     yield* deleteProbe(input.threadId);
   }, orSquireError("store the answer"));
 
-  const reconcileCard = (card: SquireRepository.SquireCardRow, current: SquireCardAsk) =>
-    Effect.gen(function* () {
-      const threadId = probeThreadIdFor(card.id, current.requestId);
-      const probe = yield* projections.getThreadShell(threadId);
-      const { messages } =
-        probe === null
-          ? { messages: [] }
-          : yield* projections.getThreadRecords(threadId, ["messages"], {
-              messageIds: [probeMessageId(card.id, current.requestId)],
-            });
-      const runId = messages[0]?.runId ?? null;
-      if (runId === null) {
-        if (messages.length > 0) return; // Queued; the worker starts it.
-        if (card.target_thread_id === null) {
-          return yield* storeAsk(card.id, {
-            ...current,
-            status: "failed",
-            error: "The question stopped before it was answered.",
+  const reconcileCard = Effect.fn("SquireProbe.reconcileCard")(function* (
+    card: SquireRepository.SquireCardRow,
+    current: SquireCardAsk,
+  ) {
+    const threadId = probeThreadIdFor(card.id, current.requestId);
+    const probe = yield* projections.getThreadShell(threadId);
+    const { messages } =
+      probe === null
+        ? { messages: [] }
+        : yield* projections.getThreadRecords(threadId, ["messages"], {
+            messageIds: [probeMessageId(card.id, current.requestId)],
           });
-        }
-        return yield* startProbe(card, card.target_thread_id, current);
+    const runId = messages[0]?.runId ?? null;
+    if (runId === null) {
+      if (messages.length > 0) return; // Queued; the worker starts it.
+      if (card.target_thread_id === null) {
+        return yield* storeAsk(card.id, {
+          ...current,
+          status: "failed",
+          error: "The question stopped before it was answered.",
+        });
       }
-      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
-        runIds: [runId],
-      });
-      const run = runs[0];
-      // A live run reaches the reactor when runtime recovery ends it.
-      if (run === undefined || !TERMINAL_RUN_STATUSES.has(run.status)) return;
-      yield* finish({ squireId: card.squire_id, threadId, runId, status: run.status });
+      return yield* startProbe(card, card.target_thread_id, current);
+    }
+    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+      runIds: [runId],
     });
+    const run = runs[0];
+    // A live run reaches the reactor when runtime recovery ends it.
+    if (run === undefined || !TERMINAL_RUN_STATUSES.has(run.status)) return;
+    yield* finish({ squireId: card.squire_id, threadId, runId, status: run.status });
+  });
 
   const reconcileStartup: SquireProbe["Service"]["reconcileStartup"] = Effect.gen(function* () {
     for (const card of yield* repository.listCards({})) {

@@ -1,6 +1,7 @@
 import { EnvironmentRelinks } from "./EnvironmentRelinks.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync or sign.
 import * as NodeCrypto from "node:crypto";
+import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
 import type {
   RelayEnvironmentLinkProofPayload,
   RelayEnvironmentLinkRequest,
@@ -16,6 +17,7 @@ import * as Schema from "effect/Schema";
 
 import { TeamRuntime } from "../teams/TeamRuntime.ts";
 
+import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
 import * as EnvironmentCredentials from "./EnvironmentCredentials.ts";
@@ -24,6 +26,8 @@ import * as ManagedAccess from "../billing/ManagedAccess.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as EnvironmentLinker from "./EnvironmentLinker.ts";
 import * as ManagedEndpointProvider from "./ManagedEndpointProvider.ts";
+
+const succeedUndefined = Effect.undefined;
 
 const relayKeyPair = NodeCrypto.generateKeyPairSync("ed25519", {
   privateKeyEncoding: { format: "pem", type: "pkcs8" },
@@ -52,6 +56,7 @@ const config = RelayConfiguration.RelayConfiguration.of({
   managedEndpointNamespace: undefined,
 });
 const isEnvironmentLinkProofInvalid = Schema.is(EnvironmentLinker.EnvironmentLinkProofInvalid);
+const decodeJsonText = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 function signTestJwt(payload: object, typ: string, privateKey: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "EdDSA", typ })).toString("base64url");
@@ -124,7 +129,7 @@ function layerTest(input?: {
   readonly deprovision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["deprovision"];
 }) {
   return EnvironmentLinker.layer.pipe(
-    Layer.provideMerge(RelayTokens.layer),
+    Layer.provideMerge(RelayTokens.layer.pipe(Layer.provide(CloudMintSigner.layer))),
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(EnvironmentRelinks, {
@@ -173,6 +178,7 @@ function layerTest(input?: {
         }),
       ),
     ),
+    Layer.provideMerge(EffectNodeCrypto.layerSignature),
   );
 }
 
@@ -189,8 +195,8 @@ describe("EnvironmentLinker", () => {
           prepared++;
           return undefined;
         }),
-      access: () => Effect.succeed(undefined),
-      funding: () => Effect.succeed(undefined),
+      access: () => succeedUndefined,
+      funding: () => succeedUndefined,
       unlinked: () => Effect.void,
       policy: () => Effect.succeed(null),
     };
@@ -303,9 +309,7 @@ describe("EnvironmentLinker", () => {
       const result = yield* linker.link({ userId: "user_123", request });
       // This is an externally deployed protocol identifier, deliberately not derived from shared constants.
       expect(
-        yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
-          Buffer.from(request.proof.split(".")[0]!, "base64url").toString(),
-        ),
+        yield* decodeJsonText(Buffer.from(request.proof.split(".")[0]!, "base64url").toString()),
       ).toEqual({ alg: "EdDSA", typ: "lecturn-env-link+jwt" });
       expect(payload.iss).toBe("lecturn-env:env-link-test");
       expect(result.environmentId).toBe(payload.environmentId);

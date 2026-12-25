@@ -154,13 +154,13 @@ their tests.
 
 Call sites in upstream files, which must survive a merge:
 
-- `apps/web/src/components/Sidebar.tsx` (very high churn): one import and one
-  `<AccountMark environmentId={thread.environmentId} />` line before
-  `{pinIndicator}` in each visible `SidebarThreadRow` layout, slim and card.
+- `apps/web/src/components/sidebar/SidebarThreadRow.tsx` (very high churn): one
+  import and one `<AccountMark environmentId={thread.environmentId} />` line before
+  `{pinIndicator}` in each visible row layout, slim and card.
   If upstream reshapes a row, re-add the single line; never the tooltip.
 - `apps/web/src/components/Sidebar.tsx`, segmented sidebar. Wrap, never
-  extract: upstream's list body stays where it is. Nine sites, all small:
-  1. the `./sidebar/*` imports next to `AccountMark`;
+  extract: upstream's list body stays where it is. Eight sites, all small:
+  1. the `./sidebar/*` imports;
   2. `const sidebarSegmentation = useSidebarSegmentation();` before
      `unsortedProjectGroups`, whose memo calls
      `snapshotsPerAccount(sidebarSegmentation, buildSidebarProjectSnapshots)({...})`
@@ -184,15 +184,11 @@ Call sites in upstream files, which must survive a merge:
      `<li>` after it stays as the second child: it renders in the one-list
      sidebar only, and `SidebarSegments.tsx` carries a copy for segments, so
      restyle both together;
-  7. `SidebarDraftBlock` reads `const ownsEnvironment = useSegmentOwnsEnvironment();`,
+  7. `sidebar/SidebarDraftBlock.tsx` reads `const ownsEnvironment = useSegmentOwnsEnvironment();`,
      skips a session when `!ownsEnvironment(session.environmentId)`, and lists
      `ownsEnvironment` in the `drafts` memo's deps. It is how a draft whose
      project is not loaded still lands in its account's segment;
-  8. `handlePinnedDragEnd` plans with
-     `orderedIds: pinnedReorderKeysWithinSegment(sidebarSegments.segments, newOrder, activeKey)`
-     and lists `sidebarSegments.segments` in its deps, so a drop never writes to
-     another account's environment. The optimistic order stays the whole block's;
-  9. `projectScopeItems` maps `nameGroupsByAccount(sidebarSegmentation, projectGroups)`
+  8. `projectScopeItems` maps `nameGroupsByAccount(sidebarSegmentation, projectGroups)`
      and lists `sidebarSegmentation` in its deps.
 - `apps/web/src/components/LegacySidebar.tsx`: the `AccountMark` and
   `accountProjectGroups` imports, `<AccountMark environmentId={thread.environmentId} />`
@@ -228,18 +224,18 @@ Call sites in upstream files, which must survive a merge:
   the gate, and renders `account.picker` on the publish step.
 - `apps/web/src/components/CommandPalette.tsx` (very high churn): three lines.
   The `useConnectAccountPaletteItems` import, `const connectAccountItems =
-useConnectAccountPaletteItems();` above `const actionItems`, and
+  useConnectAccountPaletteItems();` above `const actionItems`, and
   `actionItems.push(...connectAccountItems);` right before `buildRootGroups`.
   The builder is in `clerk/connectAccountCommands.ts`, not in
   `CommandPalette.logic.ts`. Never import `@clerk/react` from the palette.
-- `apps/web/src/components/settings/ConnectionsSettings.tsx` (very high churn),
+- `apps/web/src/components/settings/SavedEnvironmentRows.tsx` (very high churn),
   all inside `ConfiguredCloudLinkRow`: the `useConnectAccountPicker("publish", ...)`
   call, the options passed to `useCloudLinkController`, `unlinkBlocked` in the
   destructure, the `unlinkButton` constant, the "Publish as" `SettingsRow`, the
   gate's `accountId`, and the unlink row's control, which shows the mismatch
   action next to `unlinkButton`. Take upstream's rows and re-add these.
 - `apps/web/src/cloud/useCloudLinkController.ts`: takes `{ accountId,
-onSelectAccount }`, reads every token through `readToken(accountId)`, and gets
+  onSelectAccount }`, reads every token through `readToken(accountId)`, and gets
   its mismatch state from `describePublishAccount`. It must not call
   `useClerk` or `setActive`.
 - `apps/web/src/components/cloud/{BillingAccount,TeamsAccount,TeamSelector}.tsx`:
@@ -397,11 +393,15 @@ line or one spread unless noted:
   wakeups) and the `embedPersistence` import first in `main.tsx`. Losing any
   one lets the embed authenticate with the user's cookie.
 - `apps/web/src/components/ChatView.tsx`: `useEmbedPresentation()` and
-  `useEmbedAwareNavigate()` instead of `useNavigate()`; the
+  `useEmbedAwareNavigate()` instead of `useNavigate()`, also in the `chat/use*`
+  hooks that navigate (`useComposerSend`, `useProposedPlanSend`,
+  `useComposerSelection`, `useThreadLifecycle`, `useMultipleModelSend`,
+  `usePullRequestDraftThread`, `useSystemComposerBanners`); the
   `embedPresentation === null` guards on the right panel, preview mini
   player, open-in picker, header, git controls, thread details panel and
   terminals; `useAppClosedBanner` joined into the banner items;
-  `AppThreadImportSessionLink` under the composer; `useFollowEndWhenDrawerDocks`.
+  `AppThreadImportSessionLink` under the composer. `useFollowEndWhenDrawerDocks`
+  is in `chat/useTimelineFollow.ts`.
 - `apps/web/src/components/chat/ChatComposer.tsx`: `insertMention` and
   `setDraft` on `ChatComposerHandle`; `<AppRefChipStrip>` above the prompt
   editor; `foldAppRefChips` before submit and `settleAppRefChips` after;
@@ -409,15 +409,18 @@ line or one spread unless noted:
   `appApprovalTestId` attributes on the approval banner;
   `useComposerPhoneViewport()` for `isMobileViewport`; the footer wrapped in
   `<EmbedComposerFooter>` with `embedFooterStacked` beside `isComposerResting`.
+  `embedFooterStacked` is also read by `chat/ComposerControlsBar.tsx`.
 - `apps/web/src/components/chat/MessagesTimeline.tsx`: `<AppThreadTitle>` at
-  the top of the conversation, `<EmbedUserAvatar />` in the user row,
-  `timelineMinimapShown(items.length, embedded)`, and the
-  `appToolRowOutcome` selector choosing `AppToolWorkRow` over `WorkLogRow`.
+  the top of the conversation. Moved rows: `<EmbedUserAvatar />` in
+  `chat/TimelineUserMessageRow.tsx`, `timelineMinimapShown(items.length, embedded)`
+  in `chat/TimelineMinimap.tsx`, and the `appToolRowOutcome` selector choosing
+  `AppToolWorkRow` over `WorkLogRow` in `chat/TimelineWorkEntryRow.tsx`.
 - `apps/web/src/components/Sidebar.tsx`: the apps imports;
   `appProjectKeys` from `useListedProjects()` and through
   `partitionForkSidebarThreads` (`partitionThreadsByProjectKeys`, which
   keeps app threads out of the list and in `appSearchThreads`);
-  `<AppThreadBadge>` in search rows; `sidebarMode` with its early returns in
+  `<AppThreadBadge>` in the search rows of `sidebar/SidebarThreadRow.tsx`;
+  `sidebarMode` with its early returns in
   keyboard navigation and new thread; the `modeSwitch`, `showScopeRow`,
   `SidebarScopeTrigger`, `onScopeAdd` and `newThreadDisabled` props of
   `SidebarThreadHeader`; `<AppsSidebar />` swapped for the project list in
@@ -428,8 +431,8 @@ line or one spread unless noted:
   shows `<StandaloneAppsSidebar />` instead of the legacy sidebar in Apps
   mode; `LegacySidebar.tsx` has `<AppsModeSwitch />` in its fixed header.
 - `apps/web/src/components/CommandPalette.tsx`: the `useAppsPaletteItems`
-  call, `actionItems.push(...appsPalette.actions)`, the `open-app` intent
-  and view, and `<AppThreadBadge>` on thread items.
+  call, `actionItems.push(...appsPalette.actions)`, and the `open-app` intent
+  and view. `<AppThreadBadge>` on thread items is in `CommandPaletteThreadItems.tsx`.
 - `apps/mobile/src/Stack.tsx`: the `AppThreads` screen and the
   `APP_THREAD_LINKING_PATH` alias on the thread screen's linking.
 
@@ -471,6 +474,25 @@ from upstream's side.
   `app.t3.context-fragment`, `data-t3-context-fragment` and `t3-context:` are
   shared wire formats with contracts and the composer editor; keep them.
   Vendored third-party tarballs keep upstream file names (`*-t3.N.tgz`).
+- **Mobile `RequestActionButton` (upstream deleted it in the shared-controls
+  series, sync to be6dd8b7).** `apps/mobile/src/features/threads/RequestActionButton.tsx`
+  stays fork-owned for the fork-only `squires/*` cards and
+  `apps/AppPairingRow`. Upstream-owned files use `ui/Button`. Delete it only
+  after those callers move to `ui/Button`.
+- **Fork pieces next to upstream reverts (sync to 758d773f).** Upstream's
+  reverts remove only upstream code:
+  - #22242: the web command palette keeps the "No project" entry and the
+    import-session/folder views, and Apps mode keeps its Cmd+N new-thread
+    target.
+  - #21950 (server-update chip): `BranchToolbar` keeps the `isStaveProject`
+    strip rule.
+  - #8034 (`MessagesTimeline` overlay wrapper): the fork reveal, notes and
+    `AppThreadTitleBeside` stay.
+  - #22222 (takeover revert) removes AppImage stale-mount stripping.
+    `ShellEnvironment` keeps the fork's darwin 15 s timeout and macOS fallback
+    locale.
+  - #22253 (runtime prune): `lecturn update` keeps the
+    `RuntimeReleaseArchivesPublished` gate and prunes old runtimes.
 
 **Upstream changes taken in a Lecturn shape (sync to upstream 791feeb0).**
 
@@ -528,10 +550,9 @@ from upstream's side.
   bar/toolbar/FAB APIs, text-role tokens and `Dialog.alert` presenter are
   adopted; fork-only screens use `Dialog.alert` too. `GlassSurface` keeps the
   fork's radius 28 continuous curve and glass palette (not `MOBILE_SHAPE.glass`
-  32). `SegmentedControl` follows upstream's file layout (sync to 16918b57):
-  iOS keeps the fork glass pill in `ui/SegmentedControl.ios.tsx`; the shared
-  `ui/SegmentedControl.tsx` (used by Android) is upstream's flattened capsule
-  (#20163); `ui/SegmentedControl.android.tsx` is gone. Upstream's native iOS
+  32). In `components/ui`, `X.tsx` is the iOS file and `X.android.tsx` the
+  Android override (sync to 33db45ef), so the fork glass pill lives in
+  `ui/SegmentedControl.tsx`. Upstream's native iOS
   view is `LecturnSegmentedControlView`, registered in
   `lecturn-native-controls` but unused by JS. Upstream `font-t3-*` utility
   classes map to `font-lecturn-*`.
@@ -608,8 +629,28 @@ from upstream's side.
   ends at the last full sentence (`oxlint-plugin-lecturn/test/utils.ts`,
   `infra/relay/src/environments/ManagedEndpointReaper.ts`) or finishes the sentence from
   its pre-prune text (`apps/server/src/cloud/ManagedEndpointRuntime.ts`: "...says nothing
-  about the tunnel."; `packages/provider-opencode/src/server/v2/adapter.ts` keeps its
-  whole session-fork sentence).
+  about the tunnel."). The `packages/provider-opencode/src/server/v2/adapter.ts`
+  session-fork comment the fork once finished was deleted whole when upstream dropped it
+  in #21514.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 68d5b7ac, comment halving #21514/#24675).**
+
+- **Four-line cap.** `lecturn/no-low-value-comments` now also fails comment blocks over four
+  lines (license headers exempt), bare `#123` issue/PR refs (`owner/repo#123` and URLs are
+  fine) and `@public` boilerplate. Fork comments follow it: keep the constraint (security
+  gates, Squire/Stave/Decision Ingestion/Lecturn Apps ownership, wire-compat notes), drop the
+  background. Do not split a block to dodge the cap.
+- Fork `@module X` tags and "Name - ..." header lines were dropped where a module header had
+  to fit the cap; upstream carries almost none. Long fork design-spec headers (Squire
+  companion rig/emblem/fx, embed-host e2e scenario steps) were compressed to four lines; if
+  that spec text is wanted, it belongs in `docs/internals/`, not code.
+- `apps/server/src/stave/StaveError.ts`: the host error-code table comment is gone; the
+  codes live in `STAVE_HOST_ERROR_CODES` in contracts.
+- Mechanical resolution: translate base and theirs T3->Lecturn before diff3 so fork-renamed
+  comment lines match upstream deletions, then prove JS/TS files comment-only with a
+  code-token compare (parse diagnostics catch a stray ` * ...` line left outside a comment).
+  A fork-deleted file (DU) may have been deleted in an earlier sync merge: check
+  `git cat-file -e HEAD:<path>` rather than `git log --diff-filter=D`.
 
 **Upstream changes taken in a Lecturn shape (sync to upstream 16918b57).**
 
@@ -634,6 +675,10 @@ from upstream's side.
   `useComposerProviderModel`.
 - **MessagesTimeline.** `CollapsibleUserMessageBody` stays controlled by its
   parent so citations can expand it.
+- **MessagesTimeline empty placeholder.** The `hideEmptyPlaceholder`
+  `[data-timeline-loading]` div stays transparent (no upstream `bg-background`,
+  #11169). ChatView's `.lecturn-chat-surface` root paints the opaque fill and the
+  night sky, so new-thread drafts keep the art (test: "chat surface background").
 - **ConnectOnboardingDialog.** The multi-account request queue stays in effects
   (time-stamped); the rest is render-phase like upstream.
 - **Mobile app store row (#20422).** Not taken until Lecturn store links exist.
@@ -674,12 +719,11 @@ from upstream's side.
   (LegendList keeps stale row closures); no render-time ref writes.
   A `useEffectEvent` result never reaches a dependency (a `useFocusEffect`
   callback, a memoized gesture or value): React returns a new function every
-  render. `AdaptiveWorkspaceLayout` keeps ref-based inspector registration and
-  upstream's memoized pane derivations (325a7e2ae4, #21867); without both,
-  every screen with an inspector pane loops on "Maximum update depth". The
-  fork keeps queue reordering (upstream later deletes `QueueDragHandle`); its
-  gesture comes from a builder held in `useState` (upstream's
-  `SettingsDragHandle` pattern), rebuilt only when `disabled` changes.
+  render. `AdaptiveWorkspaceLayout` takes upstream's `useFocusEffect` inspector
+  registration (#25817) with its memoized pane derivations; the fork's compiled
+  loop tests in `AdaptiveWorkspaceLayout.test.tsx` guard the "Maximum update
+  depth" regression. Queue reordering follows upstream #25846 (removed for the
+  Send now row, web and mobile); the fork's only delta was a compiler fix.
 - **Mobile Git sheets.** Fork sections (Space repositories, Selected
   repository, project PRs with Watch, read-only) use upstream
   `ListSection`/`ListRow`; `SheetListRow`/`MetaCard`/`SheetGroupCard` are retired.
@@ -764,14 +808,18 @@ from upstream's side.
     `appsSidebarActiveThreadKey`; Apps shortcuts start from that row.
   - App-thread notifications use upstream's hashed `threadNotificationTag`
     (#12289).
-  - Android (#21071 dropped the rail): the bottom bar has Chats/Apps/Pulls, and
-    each split-view sidebar toolbar has "Show <tab>" buttons for the other two
-    lists. When the threads sidebar row cannot fit the full wordmark beside
-    four buttons (320 dp at default font; `resolveSidebarHeaderButtons` scales
-    with the font), they move into a "More actions" menu (upstream's
-    `AndroidScreenHeader` overflow), and the `CompactBrandTitle` wordmark is
-    single-line, so "Lecturn" never wraps.
+  - Android navigation (#20813 brought the rail back): the bottom bar and the
+    split-view rail switch Chats/Apps/Pulls/Settings (the rail labels Pulls
+    "Pull requests"); `LecturnWorkspaceNavigationModule.kt` keeps the fork Apps
+    tab. The rail replaced the fork's split-view "Show <tab>" buttons, "More
+    actions" menu and `resolveSidebarHeaderButtons`; do not bring them back.
+    Tab headers are `AppBar` + `WorkspaceBrandTitle` inside
+    `WorkspaceAppBarScope` (sync to upstream 34701646); `AppsToolbar.android`
+    follows them, never a hand-drawn row, and the `CompactBrandTitle` wordmark
+    stays single-line.
     `ThreadNavigationSidebar` also takes the sidebar half of 325a7e2ae4.
+    If upstream changes the Android workspace navigator key or the Settings workspace
+    wrapper, keep the fixed `workspace` key and `collapsable={false}` (#200).
   - Mobile Apps code follows the compiler rules: promise `.finally` instead of
     try/finally; LegendList rows built in `renderItem` keep `memo`.
   - `ChatComposer` phone viewport is `useComposerPhoneViewport` (the embed keeps
@@ -783,6 +831,1354 @@ from upstream's side.
     turn (upstream), reports `mcp-activation-failed` only when an add fails
     while Lecturn MCP is not yet up for the session, and appends
     `connectedAppInstructionsSection` (fork).
+
+**Upstream changes taken in a Lecturn shape (sync to upstream be6dd8b7).**
+
+- **Patched mobile dependencies are pinned exactly.** Upstream #22043 patches
+  `expo-network@58.0.3` but declares `~58.0.3`. Release smoke resolves a fresh
+  lockfile, picks 58.0.4 and fails with an unused patch, so the fork pins
+  `"expo-network": "58.0.3"` (like `expo-audio`). Bump the patch with the pin.
+
+- **Effect functions (#21989-#22000).** `lecturn/prefer-effect-fn` is an error
+  outside tests, and fork-only files follow it too. Span names are
+  `<Service>.<operation>` and reuse the file's existing span prefix, never a
+  `t3` name. A trailing `Effect.withSpan` folds into `Effect.fn(name)`. Use
+  `Effect.fnUntraced` for per-event, per-row and per-request helpers that run
+  inside an owning span, with a short comment saying why. `Effect.fn`
+  evaluates parameter defaults at run time, so a default that must be
+  captured at call time is passed explicitly. Examples: the mobile
+  `remoteRegistration` device-registration generation, and the
+  `StaveOperations.createProject` `failure` default, which moves into the pipe
+  transform. `AgentAwarenessRelay` keeps the fork `makePublishState` factory.
+  `withRelayClientTracing` wraps the `Effect.fn` call, not its body.
+- **jsdom pragmas (#21937, `lecturn/no-dom-test-environment`).** Fork React
+  tests drop the pragma. Mobile lists them in `apps/mobile/vite.config.ts`
+  `reactTests`. Web tests move to `*.browser.test.ts(x)`.
+- **Relay alerts (#22067+).** Axiom monitors are opt-in through
+  `RELAY_ALERT_NOTIFIER_ID`. Their thresholds were tuned on upstream traffic
+  (traffic-dropped <10k/10min, `alertOnNoData`), so recalibrate them for
+  Lecturn volume before setting the variable. The dashboard is
+  `lecturn-relay-health`. Don't apply `relayPhysicalName` to new resources.
+- **APNs routing (#16350).** Routing fields, including the fork `accountId`,
+  go under `payload.body` (Expo iOS `content.data`), never at the top level.
+  Fork relay `ApnsDeliveries` passes `publishingEnvironmentId: null` where
+  upstream passes `replay: true`.
+- **Codex MCP config (#15839).** Thread config uses dotted keys
+  (`mcp_servers.lecturn`, `mcp_servers.<name>` for Stave memory), so MCP
+  servers passed as launch args survive. Squire threads keep the full
+  `mcp_servers` table. Upstream's `codex mcp list` stall test runs unchanged,
+  because the fork still runs `mcp list` for non-inference text generation.
+- **`thread.stop` (#22052)** is a public command. The fork `createdBy` moves
+  with it and follows the same provenance rules as `run.interrupt`. The fork
+  app commands stay internal.
+- **Server identity.** The Git branch config key is
+  `branch.<b>.lecturn-merge-base-ref`. The fetch-interval key is
+  `lecturn/vcs/VcsAutomaticFetchInterval`. The relay delivery header is
+  `x-lecturn-relay-delivery-id`. The boot service uses
+  `LECTURN_BOOT_SERVICE_UNIT` and
+  `lecturn.service`/`com.cloudgatherer.lecturn.service`. The relay client
+  OTLP variables are `LECTURN_RELAY_CLIENT_OTLP_*`. MCP thread tools are
+  `lecturn_thread_*` with `lecturn-thread://` links. The Pi prompt section is
+  `lecturn_orchestration`, with `mcp__lecturn__` tool names (#18933).
+- **acp-replay-agent.** Upstream's batch-checkpoint-then-send replaces the
+  fork's per-frame advance. The fork keeps its atomic tmp/rename status write
+  and `LECTURN_ACP_REPLAY_*`.
+- **`http.ts`.** The static fallback (asar or no handle) also sends
+  `frame-ancestors` for HTML.
+- **Agent awareness.** The fork keeps the Squire exclusion. Settled threads
+  follow upstream and hide only completed or failed work that holds no
+  background work. Live or waiting work on a settled thread stays visible.
+- **Usage limits.** Hub routing (`hubRedeem`) stays fork. Balances follow
+  upstream's native-account dedup; a hub balance shows only when it is newer
+  than the native credit snapshot.
+- **Cursor tests** load `Cursor` through `CursorSdk.load`, because the fork
+  has no `./sdk.ts` (`@cursor/sdk` loads lazily).
+- **Mobile shared controls (#21914-#21978).**
+  - `SheetActionButton` keeps the fork iOS glass pill; only Android uses
+    `ui/Button`.
+  - `GitCommitSheet` takes upstream's flat layout and keeps the fork's
+    `repoKey`, repo-name line and busy rules. Its iOS `GlassCard` sections are
+    retired.
+  - `ThreadComposer` keeps the fork `COMPOSER_EXPANDED_CHROME` (198) with
+    upstream's `collapsedEditorInset`.
+  - The ConnectionsNew sign-in row is a `SettingsRow` inside a `GlassCard`,
+    not a bare `ListRow`.
+  - `protectedData.ts` looks up `LecturnNativeControls`; a `T3NativeControls`
+    name never finds the module.
+- **Mobile feed cache (#19135).** `deriveThreadFeedPresentation` takes
+  `importedFrom` before the cache. Imported threads skip prefix reuse, because
+  the import divider's position depends on the whole feed.
+- **Web.**
+  - `ConnectOnboardingDialog` keeps the fork request queue. Upstream's
+    hosted-home skip (#19680) consumes the request without opening the dialog.
+  - The hosted `/` empty state is upstream's `HostedEmptyState` with Lecturn
+    copy (`npx lecturn connect`/`pair`, `LecturnConnectSteps`).
+    `DESKTOP_DOWNLOAD_URL` is the Nurozen/lecturn latest release.
+  - The banner z-index (#21441, z-30) lives in fork-only
+    `chat/ChatBannerLane.tsx`.
+  - `providerInstances` keeps `getProviderInstanceEntry` exported for the fork
+    embed.
+  - LaTeX (#18735): fork assistant-text selection uses upstream's
+    formula-aware range helpers.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 758d773f).**
+
+- **Relay migrations.** An upstream relay drizzle migration dated before the
+  fork's newest relay migration gets a new timestamp after it, and its
+  snapshot is rechained onto the fork's latest snapshot.
+- **Relay tunnel reuse (#22059).** `reuseReadyTunnel` applies only to direct
+  tunnels and still runs `managedAccess.check` and completes the managed
+  reservation. Gateway allocations always fully provision.
+- **Patched dependencies are pinned exactly** in their `package.json`, now
+  including `react-native-gesture-handler`, `react-native-image-viewing`,
+  `@react-native-menu/menu` and `expo-notifications`. `expo-modules-core` has
+  one override and one combined patch: upstream's Android layout fix plus the
+  fork's iOS permission-registry lock.
+- **Server migrations.** Upstream 65 runs as fork id 83 (it skips when the
+  index exists) and upstream 66 as fork id 84, after Squire 82.
+- **Claude.** A custom `ANTHROPIC_BASE_URL` overrides the fork's
+  `claude auth status` `loggedIn: false` verdict (#21169). The #15836 TTL
+  gating lives in fork `ClaudeCapabilitiesCache.ts`, and an unauthenticated
+  status invalidates it. #20413 launch append text is ignored for Squire homes
+  and probes.
+- **Idle compaction (#21682).** `compactIdleThreads` defaults to `"onReturn"`, the
+  resume prompt, and legacy booleans still decode. Background compaction
+  (`"beforeCacheExpires"`) stays opt-in, and `idleCompactionWindow` skips Squire threads.
+- **Owner analytics (#21506).** `readClientOwnerParams` hashes the primary
+  signed-in Connect account. `ws.ts` `readClientOwners` records only
+  `isTelemetryIdHash` values. The web device id key is
+  `lecturn:analytics-device-id`, and server resource metrics use the
+  `lecturn_` prefix.
+- **Expo/EAS (#21843).** GraphQL operation names use the Lecturn prefix and
+  EAS session names are "Lecturn · ...". Upstream's `t3` package is
+  `apps/server`, so CI checks Expo operations with `--filter lecturn`
+  (`--filter t3` matches nothing and passes silently).
+- **Connect troubleshooting.** `LECTURN_CONNECT_TROUBLESHOOTING_SECTIONS` and
+  `lecturnConnectTroubleshootingUrl` point at
+  `docs/user/lecturn-connect-troubleshooting.md` on Nurozen/lecturn; anchors
+  follow its Lecturn headings.
+- **Providers.**
+  - Cursor `planRequired` matches the error code, not `instanceof`, because the
+    fork loads `@cursor/sdk` lazily.
+  - Grok `GROK_DETECTION_TIMEOUT_MS` is version + 2x models probe + ACP init +
+    5 s. Recompute it when upstream changes those probe timeouts.
+  - ACP permission admission: the fork app-tool and Squire dispositions live
+    inside upstream's `followsAgentWorkState` admission; Squires skip the
+    "ask" pre-wait.
+- **Git.** `GitVcsDriverCore` caches the Stave `GIT_CEILING` env per cwd for
+  10 minutes. An uncached ancestor walk before every git command hangs
+  upstream's TestClock tests.
+- **Squire locked HTML pages** also reject viewport-height units (#22131).
+- **Nushell live tests** read `LECTURN_TEST_NU_PATH`.
+- **Mobile.**
+  - Android navigation (#20813): see Lecturn Apps above.
+  - New-task branch checkout (#20825): live `readRefs` decides reuse or
+    switch, including for the current branch (no short-circuit). The fork
+    keeps `resolveProjectGitCwd` and the rule that Stave never adopts another
+    worktree; the `refreshStatus` path is retired.
+  - Ended Live Activity dismissal (#21307) runs inside the fork's per-account
+    registration factory and clears ended cards for every account.
+  - `AgentActivity` keeps the square `LecturnMark` and the gold/phase tints;
+    upstream's `widgetURL` link modifiers apply to compact and minimal.
+- **Web.**
+  - The Edit-from-here dialog stays in `ChatView`, not upstream's
+    `ChatOverlayHosts`. Port upstream dialog changes there.
+  - Draft hero headings keep `font-display` (fork serif), including
+    `DraftHeroProjectHeading`.
+  - Fork sidebar rows use `SidebarRowStatusLine` markers and ignore upstream
+    status-slot and pin geometry changes (#11122, #22303).
+  - `PullRequestDetailPanel` always keeps `host` on the reference but strips
+    non-reference fields.
+  - #22242 revert: `_chat.tsx` counts grouped snapshots of
+    `projectsForProjectsMode(projects)`.
+  - `__root.tsx` stays fork. Upstream root coordinators
+    (`HostFreezeToastCoordinator`, `AddProjectToMachineDialogHost`) go into
+    `AppShell.tsx`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream c3540a78).**
+
+- **Server migrations.** Upstream 67 (`067_WebhookDedupe.ts`) runs as fork
+  id 85, after 84. `WebhookDedupeCompatibility` skips it when
+  `scheduled_task_webhook_replay_keys` exists, because upstream's DDL has no
+  `IF NOT EXISTS`. The file keeps its upstream name, as 064-066 do.
+- **Webhook filters and dedupe (#22194, #22234)** are taken whole into the
+  fork webhook automations. The fork keeps the `lecturn/` service keys,
+  `x-lecturn-hook-outcome`, CloudLink and `RelayDeliveryProof`. Tool and docs
+  copy says "Lecturn Connect".
+- **Disposable render lint (#22187).** Upstream's rule runs as
+  `lecturn/require-disposable-render`, with upstream's scope:
+  `apps/web/**/*.test.{ts,tsx}`, error. Fork-only browser tests use a per-file
+  `setup()` that renders through `apps/web/test/render.tsx`
+  (`router: false`) and returns an `AsyncDisposable`. Tests start with
+  `await using _setup = await setup()`, and `root.render` becomes
+  `screen.rerender`. The node-env `apps/web/src/cloud/managedAuth.test.ts`
+  turns the rule off with a file-level `oxlint-disable` and a reason, because
+  the browser helper cannot load in node. Squire companion tests capture
+  console and page errors at module scope, and the file's last test checks
+  them.
+- **Release CI.** `release-desktop.yml` and `scripts/build-npm-launcher.ts`
+  stay deleted. The upstream Windows arm64 cross-build (jsign plus the
+  esbuild verify bundle) is not wired into fork `release.yml`. The supporting
+  `scripts/lib/windows-jsign.ts`, `windows-tar.ts` and
+  `verify-windows-desktop-artifact.ts` stay for when it is. Server tests keep
+  3 shards on `ubuntu-24.04` in both `ci.yml` and `release.yml`; upstream's
+  8-shard Blacksmith split is not taken. The jsign env var is
+  `LECTURN_JSIGN`.
+- **Relay alert throttle (#21405).** The throttle bypass uses upstream
+  `rowPhasesChanged`. The fork's `newlyTerminalRows` still drives finished
+  alerts.
+- **Mobile.**
+  - `ThreadComposer` keeps the fork model tray under the composer and does not
+    render upstream's inline `ComposerModelControl` (#21406, #20812) in the
+    row or the card. The one-row-until-wrap layout and the queued-edit
+    submission lock (#21390) are taken. The new-task draft screen does use
+    `ComposerModelControl`.
+  - The settled thread card keeps Unsettle. Upstream's floating lifecycle
+    pill shows only the snoozed and woke states, behind
+    `allows("thread-actions")`.
+  - The new-task repository check (#21404) queries `resolveNewTaskGitCwd`
+    (the Stave primary repo), so a Stave space root never reads as non-git.
+    `staveForcedEnvMode` outranks the resolved workspace selection.
+- **Web.**
+  - The `ProjectSettingsPanel` removal dialog uses upstream
+    `planProjectRemoval` for the thread and target logic. Its copy stays
+    local, because the fork lists Stave worktree deletions where upstream has
+    the files-on-disk line.
+  - The `ChatOverlayHosts` test covers only `BranchRestoreConfirmHost`. The
+    fork has no `RevertConfirmHost`.
+  - `MenuPopup` (`ui/menu.tsx`) keeps the fork `surface` prop
+    (`panel-glass`) alongside upstream's `width` (#22566 compact approval
+    menu).
+  - Mermaid via pele (#21472) is taken whole, including its MathML
+    allowlist. Upstream deleted `MermaidDiagram.browser.test.tsx`; the fork
+    exports `sanitizeDiagramSvg` and `sanitizeMathDiagramSvg` and keeps a
+    rewritten test of their MathML and link/script stripping.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream a12d6ed9).**
+
+- **Web splits.** A fork edit in a moved block moves with it. Call sites above are
+  updated; the rest:
+  - Sidebar rows (#22696, #22729): `sidebar/SidebarThreadRow.tsx` holds the fork
+    row props, `SidebarRowStatusLine` and the search row; `SidebarDraftBlock.tsx`
+    the draft block. `SidebarListMarkers.tsx` and `SortableThreadRow` are not
+    taken; fork markers and sorting stay in `SidebarDragScope.tsx`.
+  - #22730: the live shell read sits inside the fork rows. `Sidebar.tsx` reads
+    `useQuietThreadShells`. `quietThreadShellsAtom` does not filter, so
+    `useSidebarProjectGroups` filters with `isHiddenSquireThread`.
+  - CommandPalette: `useSortedProjectGroups` in `CommandPaletteLookups.ts`; the
+    archived-Stave filter in `CommandPaletteThreadItems.tsx`.
+  - Connections: `settings/SavedEnvironmentRows.tsx` also holds `CloudLinkRow` and
+    the Lecturn Connect rows; `AuthorizedClientsSettings.tsx` the client rows.
+  - PR page: the route only validates search. Project scoping and the watch
+    section are in `pullRequest/PullRequestsPage.tsx`, the row watch button in
+    `PullRequestListGroups.tsx`, Stave repository match and expected hosts in
+    `usePullRequestListView.ts`, `AccountSurface` in `PullRequestsColumn.tsx`, the
+    lowercase host key in `usePullRequestDetail.ts`.
+  - ChatView hooks: load balancing in `useDraftEnvironmentRouting`; the send path
+    (settled, Stave, `/fork`, app refs, title seed, contextual) in `useComposerSend`;
+    the unsent-import guard in `useComposerSelection`; the settled status line in
+    `useThreadLifecycle`; revert state and forks in `useTimelineRewind`, with the
+    dialog still in `ChatView`.
+  - `ChatBannerLane` takes upstream's props; the fork's lane height lives in
+    `ChatBannerLaneFrame`.
+  - `ComposerAttachButton` is not taken: its input sits in the button and can
+    unmount during the file dialog, so the attach input stays hoisted in `ChatComposer`.
+  - Upstream moved composer chords inside `useChatShortcuts`, which bypasses the
+    Squire allowlist, so `chatViewControls.ts` denies them.
+  - #21503 applies to provider approvals only: the footer stays and a send
+    declines and redirects. App tool approvals keep the send block;
+    `approvalReplacesComposer` now only picks the placeholder.
+  - Sends never decline Lecturn Apps tool approvals, on web or mobile. Web blocks the
+    send while any shown approval is an app tool, including one queued behind a provider
+    card and a preview annotation send, which calls `onSend` past the composer. Mobile
+    never had a block, so with one pending a send declines nothing and follows
+    `followUpBehavior` as before #21503.
+- **Mobile.**
+  - Composer chips (#22518): the Android icon object is `LecturnChipIcons`; the iOS
+    chip font stays system, in `makeAttachmentString`.
+  - `useThreadFeedPresentation` (#22913) carries `importedFrom` and Squire grouping.
+    `TurnDiffStat` opens Review, so `ThreadFeed` hides it unless `allows("git")`
+    (`turnDiffEnabled`).
+  - Thread rows keep the fork's relative time on working rows, not #21394's elapsed
+    label; Woke and Waiting take the duration.
+- **Server and packages.**
+  - `orchestrationInstructions` keeps fork text and `lecturn_*` names, plus upstream's
+    sentence about `search` (#22889), because the model list is now capped.
+  - `providerMaintenanceRunner` keeps `instanceId` and the capped output in the
+    failure log, with upstream's `describeCommand`.
+  - `migrate-dev-db` copies settled threads too (upstream); Squire rows stay out.
+  - A one-line security fix in a block the fork re-indented can fall out of a merge,
+    as the `ws.ts` `isNetworkPath` guard from a12d6ed942 did. Check such fixes on the
+    tree, not in the conflict list.
+- **Identity sweep.** It must map `t3_` tool names, and the `t3-thread-cli` client
+  and `t3` MCP server names. `lecturn thread` (#22732) called `t3_*` tools, and its test stubs the names, so that test cannot catch it. macOS `git grep -E`
+  has no `\b`; scan with Python or `rg`.
+- **Deps and CI.**
+  - Lockfile: seed `:2`, then `pnpm install --lockfile-only --ignore-scripts` with
+    pnpm 12. `packages/embed` and `examples/embed-host` Electron pins move with
+    `apps/desktop`.
+  - `release.yml` stays fork-native Windows: #22584 (Windows on Linux with jsign) is
+    not ported, because it never ran with fork secrets and only saves time.
+  - `vercel-deployment-output.test.cjs` covers only `web-preview.yml`; the fork's
+    `release.yml` has no Vercel step and `web-production.yml` reads no URL back.
+- **Test lints (#22560-#22565).** Rules run under `lecturn/`. Fork tests use
+  `fakeTimers()`, `vi.waitFor` and project timeouts. Suppressions with a reason remain
+  for macrotask boundaries (upstream's wording), env-gated live provider runs, CPU-bound
+  rig and bundle tests, and the `squireRig` per-frame budget.
+- **McpAppFrame activation.** Vitest 5.0.5's first `vi.mock` probes with
+  `page.evaluate`, and Playwright grants about 5 s of real activation. The two
+  idle-page tests wait it out with `idlePage()` before they render.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream bb7783e2).**
+
+- **Node and dependencies.**
+  - Root `engines.node` stays exact (26.12.1, #23165): `apps/server/vite.config.ts` throws
+    on a native build when the host differs, and `setup-ci-deps` keys its cache on it. So
+    `release.yml` sets no `VP_NODE_VERSION`; do not reintroduce it. `apps/server` keeps its
+    range for the npm CLI.
+  - Each entry in `patchedDependencies` has an override at the patched version (#23798,
+    #23988), including fork-only patches.
+- **Workflows not taken.** `relay-preview.yml` and `relay-preview-cleanup.yml` would run PR
+  code on the fork's repo-level Cloudflare, PlanetScale and Axiom secrets, with no protected
+  `relay-preview` environment on the fork, and cleanup crons on a Blacksmith runner.
+  `stale-needs-more-info.yml` closes public issues, which is not fork policy.
+  `mobile-eas-preview-fork.yml` (#27292) runs fork-PR code under `pull_request_target` with an
+  Expo token on a Blacksmith runner. Their doc
+  paragraphs go too. Check each new upstream workflow against the fork's runners,
+  environments, secrets and crons before keeping it.
+- **Server migrations.** Upstream 68 (`ShellStopRequestIndex`) runs as fork id 86 and 69
+  (`ThreadMessageSearch`) as 87, each with a compatibility wrapper like 83 and 85. Files
+  keep upstream's numbers. The wrapper for 87 only prevents a false "search will scan"
+  warning, so tests do not pin it.
+- **Server.**
+  - `ws.ts` keeps `makeWsRpcHandlers` and the five handler groups over upstream's
+    `SplitWsRpc`.
+  - `ThreadSearch` hides Squire threads in both `eligible` and `titleCandidates`; the
+    second is new and leaks through `searchThreads` without the filter.
+  - `server.ts` sits at the 20-argument `pipe` ceiling: fold new layers into the fork
+    `mergeAll`.
+  - `PullRequestService.filterOptions` reads `project.cwd`, not `workspaceRoot`, so a Stave
+    space reads its checkouts. `invocation.ts` adds `resolveEntryPath` without the npm
+    launcher branch.
+  - `appAuthorization.ts` reads payloads through `PayloadByMethod`, one pass over the RPC
+    union. Per-method `Rpc.ExtractTag` is quadratic and hit TS2589 at the 327th method.
+- **ChatView (#23117, #23124).** `ChatView`'s entries hold no replies, so a fork feature
+  that reads reply rows or text moves beside `ThreadTimeline`.
+  - Fork points read `forkPointMessagesFromStructure`; on `ChatView`'s entries every Fork
+    from here would vanish, with no type error.
+  - The Android widget publisher (`useAndroidChatPublisher`) and composer-card row hiding
+    live in `ThreadTimeline`; `useAndroidChatCompose` stays in `ChatView`.
+  - `CommandPalette` New Squire sets `searchTitle: "Squire"`, because the #24343 scorer
+    ignores the leading term.
+- **Web, removed upstream.** npm failure detail survives #23233 in the run toast, the pill
+  and Settings. Route reveal (#23519) does not widen scope for app threads or
+  archived Stave spaces. `useHandleNewThread` keeps `forcedMode` ahead of the offline guard.
+- **Mobile.**
+  - Apps is a `NAVIGATION_TAB_ORDER` section. Four sections plus Settings fill the native
+    slots; a fifth turns on customization and overflow.
+  - Fork new-task routes live on the root stack under `new/...`; `replaceNewTaskFlowWithThread`
+    replaces the flow with the thread from the Stave, import and session-import screens.
+    `AddProjectScreen` opens its draft through upstream `useOpenNewTaskDraft` (#25468).
+  - Not taken: `THREAD_SIDEBAR_ROW_LAYOUT` and `ComposerModelControl`. The model tray stays
+    under the composer on threads and drafts. The inferred project stays draft-free, Contextual
+    moves to the compact row and draft dock, and pending rows keep the glass card.
+- **Test fixtures.**
+  - Fork refresh jitter is up to 10%, so an upstream `TestClock` interval test advances 1.1
+    times the interval (`managedProvider.test.ts`, OpenCode `driver.test.ts`).
+  - The identity sweep can break a case-normalized fixture: GitCafe parsing lowercases, so
+    those use `nurozen/lecturn`.
+- **Lints (#23799, #23983).** Copy placeholders are `-`, as upstream's are. Only the recorded
+  Stave stdout in `staveJsonSamples.ts` suppresses `no-em-dash-copy`. The polling burn-down list
+  stays closed: fork tests await a `SubscriptionRef`, `EventSink.stream` or `awaitSettled`;
+  fake-clock frame steppers and the live-provider s0a2 loop suppress with a reason.
+- **Vendored screens.** `t3-fork.json` in the `t3.43` tarball names `juliusmarminge` while
+  upstream links PixPMusic; tag `t3-v5.0.0-t3.43` resolves to the same object on both.
+- **The identity sweep must not map hostnames.** `t3.codes` became a dead `lecturn.codes` in a
+  curl-to-shell installer line: an unregistered name is remote code execution once someone
+  registers it. Scan URLs on added lines vs `main`; the installer URL is in
+  `docs/user/install.md`. An identity scan cannot catch this, since the output has no T3 name.
+- **`setParams` merges.** Where upstream replaced `navigate("Thread")` with it, route resets must
+  also clear `accountId` and `appId` (`threadRouteSelectionParams`), or a stale
+  notification account marks the next thread unavailable.
+- **Folded rows must open on citations.** Upstream has no user-row citation source, so its tests
+  miss this: decision sources, thread notes and citation links target folded agent rows.
+- **Palette `picks` stay out of app streams.** Upstream's `thread.opens` ships in the shell, thread
+  snapshots and every thread event. `apps/appStreamFilter.ts` strips `picks` for app and embed
+  sessions; any new surface returning a thread needs the same filter.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream e19fe083).**
+
+- **Forge definitions (#23992-#24288).** Fork code reads hosts through the registry:
+  `sourceControlDefinitions` on the server (`sourceControl/sourceControlDefinitions.ts`),
+  `sourceControlClients` in client-runtime. Removed helpers map as follows:
+  `detectSourceControlProviderFrom{Git,}RemoteUrl` to `recognizeRemote`, `pullRequestHostOf`
+  to `changeRequestHost(identity, kind)`, `normalizeGitRemoteUrl` in host-aware code to
+  `repositoryKeyFromRemote`, the `dev.azure.com` checks to `canonicalRepositoryKey` and
+  `findByRepositoryKey`, the public-host fallback to `findByPublicHost` plus
+  `readsPublicHostWithoutCheckout`, and server `threadPullRequestKeyOf` to
+  `sourceControl/threadPullRequests.ts`. Port callers; never stub a removed helper.
+  - `PullRequestService` keeps its own `repositorySelector` (the full Azure path) and its
+    multi-checkout targets. Stave checkout matching lives in client-runtime
+    `changeRequestLinks.findChangeRequestTarget`; `openPullRequestLink.ts` only lends hosts.
+  - `source-control-github` keeps six `./server/*` exports that only fork tests import
+    (Squire CI excerpt, Saga evidence); drop each when its test moves into the package.
+  - Provider kinds are branded: fork fixtures use `SourceControlProviderKind.make(...)`.
+- **Guest links (#24104, beta).** Fork gates around upstream's guest surface:
+  - `GuestShareService.create` refuses Squire threads and threads in an app-bound project
+    (`not_shareable`). Web hides Share with guest for them (`isGuestShareableThread`).
+  - Guests get only `GUEST_THREAD_FIELDS` (`guest/guestView.ts`) in snapshots and thread
+    events: no `opens`, Lecturn Apps metadata, Squire marker, `importedFrom` or `forkOrigin`.
+    A new thread field is withheld until listed; a new whole-thread event fails typecheck in
+    `THREAD_RECORD_EVENTS` until listed. Decision data never enters the guest stream.
+  - App and embed sessions cannot send (`message.dispatch` with `guestMessageId`) or dismiss
+    a guest's pending message; that is the owner's approval. `guestShare.create` needs
+    `access:write` and is in no `APP_RPC_RULES` row.
+  - A fork never inherits `guestShare` or `opens`, run-full (`plan`) or run-less
+    (`planRunlessThreadFork`, which also drops PR watches like `plan`).
+  - Squire classifies the five guest commands as `squire` and `runtime-request.delivery.fail`
+    as `plumbing` (it follows a user's answer).
+- **Socket tickets (#24554).** Clients mint `/api/auth/websocket-ticket/rpc`; it is in
+  `appHttpAuthorization` `SESSION_PATHS` with the bare route, so Lecturn Apps and embeds
+  reach `/ws`. `/media` stays out: app sessions never open device streams.
+- **New ws RPCs and app sessions.** App and embed sessions get a new RPC only through
+  `APP_RPC_RULES`; withhold capability flags for RPCs they cannot call
+  (`shellThreadFamilies` goes to non-app sessions only).
+- **LAN default (#24588).** A managed background service binds `0.0.0.0` unless
+  `LECTURN_HOST` (env, flag or bootstrap) is set; `LECTURN_HOST=127.0.0.1` in `service.env`
+  keeps it local. Connect link proofs are unaffected: the endpoint origin is fixed at
+  `127.0.0.1`, which the wildcard bind also serves.
+- **Background work (#24610).** Commands and monitors hold completion only when awaited, in
+  Squire scheduling too; pass `awaited` with `kind`.
+- **`lecturn-highlights` (#23178, #24544, Nitro since #31188).** Package
+  `@lecturn/mobile-highlights-native`, module dir `modules/lecturn-highlights`, a Nitro module
+  (no Expo module, JNI C file or `expo-module.config.json`): HybridObject `LecturnHighlights`,
+  C++ namespace and Android lib `lecturnhighlights`, pod `LecturnHighlightsNative`, package
+  `com.margelo.nitro.lecturnhighlights`. `Vendor/` stays byte-identical. The sweep misses
+  symbols with no separator, so scan C and generated names in renamed modules.
+- **Mobile.**
+  - `SettingsSheet` and `SettingsContent` are gone: Settings pages are root routes via
+    `openSettings` or `navigate`, sign-in routes are root modals, and `SettingsAddAccount`
+    is in `SETTINGS_MODAL_ROUTES` and the overlay list.
+  - Home and sidebar build through `useThreadListV2` with fork inputs `allThreads` and
+    `moveScopes`, then `buildHomeHierarchyV2Items`.
+  - A new thread-route control needs a `ThreadRouteControl` entry; the guest bar reuses
+    `thread-actions`. New upstream imports in `ThreadFeed` or `AdaptiveWorkspaceLayout`
+    need a stub in `threadRouteControls.test`, whose proxy treats unknown imports as truthy.
+  - Scroll views over an `ArcaneBackdrop` stay `bg-transparent` on every platform; do not
+    take upstream's `bg-screen`/`bg-drawer` scroll surface (UIKit scroll-edge note) on the
+    Settings list, Home or Pull requests.
+- **Web.** Upstream additions to `__root`'s shell go in the lazy `AppShell.tsx`; guest,
+  embed and billing branches return before it loads. The Lecturn Connect row shows on web
+  and desktop (upstream's `isElectron` gate stays out).
+- **Server.** `ThreadMessageIntake.dispatchCommand` runs `refuseClientThreadAppMetadata`
+  before upstream's `withGuestAttachments`. A fork object literal that restates every field
+  of an upstream-extended type merges clean and drops the new fields (`shell.ts` lost
+  `generation`); spread instead.
+- **Deps.** The `@pierre/diffs` patch has no fork delta: take upstream's on each bump. The
+  pnpm 12 lock holds two YAML documents; lock tools read the last `packages:`. Vendored names
+  and third-party paths in `apps/mobile/deps/README.md` and the `allowBuilds` tgz key stay
+  untranslated.
+- **Sweep artifacts to check.** Mixed-case owners (`PingDotGG/T3Code`) become
+  `Nurozen/Lecturn` where parsers expect `nurozen/lecturn`; `T3-code.<tool>` labels become
+  `Lecturn-code.<tool>` (the alias is `lecturn.<tool>`); `t3_code_orchestration_` keys are
+  `lecturn_orchestration_`; `/opt/T3 Code/` loses the space its quoting test needs (use
+  `/opt/Lecturn App/`); `com.t3tools.T3Code.desktop` is `com.cloudgatherer.lecturn.desktop`;
+  `useT3Connect`, `mcp__t3-code__` and `EXPO_PUBLIC_T3_` escape the sweep. A renamed fork
+  test title reads as a dropped test: add a new test instead.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream c8c6deb6).**
+
+- **Task cache (#24693).** Lecturn ships no `.task-cache.json` and runs no cache Worker.
+  `infra/task-cache` stays inert upstream source with Lecturn names (`VP_LECTURN_TASK_CACHE_MODE`);
+  `remoteCacheUrl()`, `setup-ci-deps` (`hashFiles` gate), `install-ci.ts` and
+  `mobile-native-client.ts` all skip without the file. Never restore it or map
+  `*.pinglabs.workers.dev` to a Lecturn name; delete it again if upstream edits it.
+- **Mobile crash telemetry (#19093, lead decision D7).** The relay stack stays off until
+  `MOBILE_TELEMETRY_ENABLED` (deploy-relay.yml, default `false`). Upstream's mobile datasets, ingest
+  token, dashboard, monitors, R2 bucket and upload token are created only through
+  `whenMobileTelemetryEnabled` (`infra/relay/src/observability.ts`, `infra/relay/alchemy.run.ts`);
+  the rate limit and R2 read binding are created in `infra/relay/src/worker.ts` only when
+  `observability.mobileTelemetry` is defined. Off, the Worker serves
+  `MobileTelemetry.layerApiDisabled` (404, body unread). Keep new upstream mobile telemetry
+  resources and bindings behind those gates; enabling is in `docs/operations/relay-observability.md`.
+- **Effect reasons (#26161, #26181, D9; replaced the #24964 effect budget).** Every React
+  effect carries `// oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- <what it
+  syncs with and why>` on the line above. A fork effect that only copies state is rewritten as
+  derivation or a handler when that is small and safe; otherwise it states an honest reason.
+  `scripts/effect-budget.json` and `lecturn/react-effect-budget` are gone; delete either if a
+  merge brings it back.
+- **#24865 New design.** The Beta toggle stays off and the Lecturn look is the default.
+  Upstream's unconditional visual tweaks go behind `redesign:` / `[data-redesign]` (old value
+  first, new under the variant); SVGs with `stroke-width="2"` take the `lucide` class so the
+  redesign stroke rule reaches them. Structural and copy changes are taken as upstream.
+  Palette and font changes count as visual tweaks: `:root`, `.dark`, `[data-app-sidebar]`,
+  diff colors and the sans stack keep the Lecturn values (no Inter by default), and the new
+  values sit in `:root:where([data-redesign])` blocks next to `:root`, so the Lecturn palette
+  and user themes still win.
+- **#25324 New design on by default (lead decision D1).** Lecturn does not take it:
+  `redesignEnabled` decodes to `false` in `packages/contracts/src/settings.ts`, and the Beta row
+  keeps its opt-in copy ("Try the new design: ..."). Redesign palette (canvas and surface)
+  overrides never go in `html.dark[data-redesign]` (upstream's diff-icon blocks there are fine):
+  light values sit in `:root:where([data-redesign])` before the Lecturn palette, and the opt-in
+  true black in `:root.dark:where([data-redesign]):not([data-theme-id])` after it. With the
+  toggle off, `:root`, `.dark` and `[data-app-sidebar]` custom properties equal fork main's.
+- **#24850 instructions.** Take upstream's short sections with Lecturn names; keep the
+  `lecturn-thread://` link rule, Squire and connected-app overrides, and the ACP-only MCP
+  fallback (skipped on Squire homes). Codex connected-app instructions travel as
+  `additionalContext` `lecturn_app_instructions_NN`, never in `collaborationMode`.
+- **Recorded fixtures (`.ndjson`).** Never identity-translate them: resolve as upstream `:3:`
+  plus the fork's client-identity and `runtime_info` token swaps; `/home/replay-user/t3code`
+  paths and the `pingdotgg` remote URL stay verbatim.
+- **Mobile navigation lint (#24710).** Fork pages use `useSelectWorkspaceDetail` for a page
+  and a drill-in (Android selects, iOS `StackActions.push`) to open a thread over a fork page
+  (Squire, Decisions, Contextual, PR watch, one app's threads at `lecturn://apps/<appId>`)
+  through the shared `features/workspace/useOpenThreadOverPage`. The Apps tab list selects. An
+  app's thread or draft never becomes the Threads tab's remembered page
+  (`workspaceSelectionsIn` takes `isAppThread` and `isAppProject`). Screen lists register through
+  `NativeScrollView`/`NativeScrollViewMarker`, never `react-native-screens` directly.
+- **Mobile Settings (#24644, #24766).** `SettingsList` sections may carry `render`; Connect
+  accounts is the `accounts` slot above Connections; Settings pages keep
+  `ScreenScrollViewSurface` `bg-transparent` so `ArcaneBackdrop` shows. `useSelectWorkspaceDetail`
+  replaced `home-thread-navigation`; the router swaps params wholesale, clearing linked
+  `accountId`/`appId`/`prompt`.
+- **Web.** Fork settings routes are `_chat.settings.{apps,relay,squires}` inside the #24847
+  modal (AccountSurface, phone Back to chat, `PhoneSettingsCategorySelect`). `managedAuth.tsx`
+  stays fork (multi-account); `appInit` applies appearance and title (#25004). Fork Stave
+  matching and host lending for PR links live in client-runtime
+  `resolveChangeRequestLinkTarget` (#24738). The fork sidebar root list uses
+  `useOlderSettledShelf`. Account segments and nested saga projects page older settled threads
+  from their own shelves (`partShelves`, `partSettledShelfShort`), and their counts and
+  "Show more" include threads not read yet. Phone Settings keeps the Connect account menu and
+  sign-in in the icon rail footer: it is their only home, and `#connect-accounts` lands there.
+- **Server.** ws.ts has six handler groups (core, orchestration, contextual, apps, squire,
+  lecturn); split by prefix if TS2589 returns. `shellOlderSettled` goes to non-app sessions
+  only, and app/embed shells never take `omitOlderSettled`. PR linked-thread lookups leave out
+  Squire-marked threads. `compactEventStore` is a function (#20877). Compaction now drops
+  middle `turn-item.updated` events (oldest and newest per item stay), and `SquireCompactionFloor`
+  protects only `thread.pull-request-link-updated`: Squire classifiers must rely only on an
+  item's newest state, or extend the floor to `turn-item.updated` above the Squire cursor.
+- **Deps.** Vendored `apps/mobile/deps/*-t3.N*.tgz` the fork never modified (blob equals the
+  merge base) take upstream's newer file with `package.json`, `allowBuilds` and the lock.
+  `docs/operations/development.md` omits upstream's GitCafe mirror section;
+  `mobile-screens-fork.md` follows the committed tarball's tag on the repo that has it.
+- **Docs (#25451).** Lecturn does not ship upstream's `docs/user/faq.md` (upstream voice and
+  hosts, store links, pricing and single-account advice that contradict Lecturn Connect).
+  Delete it again if upstream edits it, and keep its link out of `README.md`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 560ddb14).**
+
+- **Rewritten fork files.** `Sidebar.tsx`, `SidebarThreadRow.tsx` and `ChatView.tsx` resolve
+  from stage `:2` with upstream's diff ported in; a 3-way re-merge splices upstream hunks into
+  fork-only regions. The sidebar's per-environment frontier paging (`partShelves`) is fork.
+- **Web app services (#25233, #25461).** Notification and toast coordinators start in
+  `appInit`. Fork notification features (Squire alerts, app thread titles, listing filter) live
+  in `startThreadNotifications` through registry-readable atoms (`readableAppStatusesAtom`,
+  `readableSquireEnvironmentsAtom`); fork root hosts stay in `AppShell.tsx`.
+- **#25475 second account note.** Shown, never blocking, and without upstream's FAQ link.
+- **PR list restore (#25364).** The fork merge picks a deterministic owner for duplicate rows,
+  so `restorePullRequestList` keeps each pull request's newest kept row before merging.
+- **Mobile cloud accounts (#25150).** `MultiAccountCloudAuthBridge` owns account transitions;
+  upstream's single-account `features/cloud/cloudAccountService.ts` is not taken. The
+  client-runtime `relay/cloudAccountService.ts` is kept for upstream parity (only its test uses it).
+  `CloudAuthProvider` takes upstream's module-level config check and no-config deactivate.
+- **Mobile thread rows (#25415).** The title leads at full width (2 lines). The fork status
+  cluster (queued, pin, Woke or stage badge, time) starts the meta line, never beside the title;
+  account and app markers and fork selection colors stay.
+- **Mobile thread settings (#25468).** The existing-thread sheet takes route params only; the
+  fork Contextual control renders in `ExistingThreadSettingsRouteScreen`.
+- **Server.** Provider-parsed slash commands (`/compact`, Codex/Claude `/goal`) go without the
+  fork `contextPrefix`. `ResourceCleanupService.cleanupAttachments` keeps the fork's
+  `(ids, threadId)` signature: upstream tests pass a thread id and `SqlitePersistence.layerMemory`.
+- **Effect lint (#25099).** Fork relay services reuse the file's span prefix
+  (`ManagedGateway.*`); disabled stubs share one module-level `Effect.fn`; pure forwarders use
+  `Effect.fnUntraced`. Mocks typed `Effect<X | undefined>` hoist one suppressed
+  `succeedUndefined` per test file.
+- **Deps.** A lock regenerated from the fork stage resolves new transitive deps fresh: align
+  them to upstream's versions where the fork has no reason to differ (`@napi-rs/canvas`
+  1.0.13), then verify with `--frozen-lockfile`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 58084690).**
+
+- **#25778 "the new design is the only design" (D1).** Lecturn keeps `redesignEnabled`
+  (default false), `data-redesign` set by appInit `startClientAppearance`, every `redesign:`
+  branch and `[data-redesign]` block, and the classic look as default. Resolve by reversing
+  #25778's hunks on the merged file; later new-design edits (#25066 chips, #24205 labels,
+  #25818) stay on the redesign side. The classic chip keeps its pill (`px-[0.5em]`,
+  `rounded-[0.5em]`, `text-[0.86em]` stay in the `shadcn/no-arbitrary-values` allow-list) and
+  image chips keep the average-color accent. `getStandardPaintedThemeColors(appearance,
+  redesign)` keeps both looks with the Lecturn palette (no upstream `#ebebed`).
+- **Settings regroup (#25651).** The Beta page is `/settings/labs`; its Beta section holds the
+  new-design row with Lecturn's opt-in copy. Fork pages join `SETTINGS_NAV_GROUPS`: Squires
+  under Agents, Connected apps and Relay under Connections. Stave stays last in General;
+  Connect publishing rows stay on Relay.
+- **Composer notices (#25401).** Thread state moves to the timeline end; fork Apps, feedback,
+  clone, usage and branch notices stay attached above the composer, and Squire notices keep
+  `ComposerBanner placement="floating"`. Provider registry (incl. GitHub Copilot) lives in
+  client-runtime `providerClients.ts`; mobile keeps only `getProviderIcon`.
+- **MCP action tools (D4: #25423, #25790, #25785).** Action tools carry `lecturn_*` names
+  (`lecturn_queue`, `lecturn_pending_request`, `lecturn_thread_transfer`,
+  `lecturn_thread_configure`); `lecturn_apps_list` stays its own tool inside `layerTools`; html
+  render, delegate/launch fork fields and Squire tools are unchanged. `agentContextBudget.json`
+  holds the fork measurement; raise it only with the `agent-context-increase` label.
+- **Queue reordering (#25846, D6).** Taken as upstream: no drag reordering, a Send now row.
+- **Palette store (#25733).** The `add-project` intent view lists sources without setting
+  `addProjectEnvironmentId`, so the Stave gate (`useStaveFeatureAvailable`) reads
+  `browseEnvironmentId`; on `addProjectEnvironmentId` the intent path drops New Stave
+  space/saga. `CommandPalette.addProject.browser.test.tsx` covers it.
+- **Sweep misses.** model-manifest `t3CodeRange` becomes `lecturnRange`; effect-acp
+  `_t3_unknown` becomes `_lecturn_unknown`; `EXPO_PUBLIC_T3_FLOATING_TABS` becomes
+  `EXPO_PUBLIC_LECTURN_FLOATING_TABS`; prompt-link tests use the fork owner `Nurozen/lecturn`.
+- **Evals (#24635).** Cases use fork tool names (`lecturn_*`), `lecturn-thread://` links and
+  `lecturn/` branches (map new cases per JSON line, URLs verbatim). `run.ts` advertises
+  `mcp__lecturn__*` tools; captured template names (`mcp__t3-code__*`, `<t3_code_runtime>`)
+  stay as captured until the templates are recaptured from Lecturn.
+- **Server.** Wakeup `application-active-reconnect` stays fork-only (embed token rotation:
+  reset at once, no resubscribe); upstream's long resume is `application-active-long`.
+  Alchemy 2.0.0-beta.84 moved providers to `@alchemy.run/{cloudflare,axiom,drizzle}`.
+- **Mobile root navigation (#25769) and flows.** Notification ownership gating, Live Activity
+  links and Squire home-thread suppression live in `installAgentNotificationNavigation`;
+  Connect onboarding's signed-in check in `connectOnboarding.ts`; launcher recents filter in
+  `appShortcutsRuntime.ts`. New-task fork rules (#25812) live in the provider and
+  `resolveNewTaskDraftWorkspace`/`useNewTaskProjectDefaults`; the remembered last project
+  (#24741) must be listed. The showcase service (#25816, #25857) keeps a per-scene render-signal
+  Map and consumes the scene request on readiness.
+- **Release CI.** #25928's desktop launch check is not wired until
+  `scripts/fixtures/desktop-launch` holds a Lecturn-ledger DB (upstream's fails the fork
+  migrator at `70_OrchestrationV2`); #25929's web boot check runs in `ci.yml` and `release.yml`.
+  OTA source maps upload with the optional secret `MOBILE_SOURCEMAPS_R2`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 3b2f9586).**
+
+- **Linked environments (#16653-#17130, #26201, #26202, #26239; D8).** A Labs beta, off by
+  default, with `lecturn_*` tool names and the `Lecturn-Mode-Limit` header. Fork gates:
+  `PeerForwarding.callerLimits` refuses linked callers and connected-app callers (every
+  forwarded tool, remote `delegate_task`, `lecturn_environment_links`); the mode-limit header
+  only narrows; `SquireMcpGate` runs before interceptors, so Squire credentials reach no
+  `lecturn_*` tool; `SquireCommandHook` classifies `delegated_task.remote.*` and
+  `link_request.record` as `squire`; `peerLinks.*` RPCs need access scopes and are in no
+  `APP_RPC_RULES` row; guests never reach `/mcp` or `/ws`, and `GUEST_THREAD_FIELDS` withholds
+  `linkOrigin` and `delegatedFrom`. The Claude `--settings` launch arg
+  (#22864) is dropped for Squire homes and probes; OpenCode permission updates carry
+  `gatedToolPrefix`. Composer `@` offers machines only where `branch-toolbar` is allowed (never
+  on a Squire home); `matchComposerThreadItems` hides Squire threads by each thread's own
+  environment listing.
+- **Server migrations (D10).** Upstream 70 (`PeerLinks`), 71 (`PeerLinkFence`) and 72
+  (`WaitingLinkRequestIndex`) run as fork ids 88, 89 and 90; 89 and 90 have compatibility
+  wrappers like 83 and 85. Files keep upstream's numbers.
+- **Relay (D11).** Upstream's `20261027210820_delivery_attempts_retention` runs as
+  `20261108000000_delivery_attempts_retention`, its snapshot rechained onto the fork's
+  `20261106` snapshot (SQL byte-identical). `ManagedEndpointReaper` keeps delete concurrency 4
+  for the fork's 20 Hyperdrive connections; upstream's attempt limit 250 is taken.
+- **Auth surfaces (#25281, D1).** `StandalonePage`/`StandalonePageHeader` branch on
+  `redesignEnabled`: the classic look keeps tone backdrops (`tone="error"` on the root error
+  page and prompt-link errors, `tone="pairing"` on pairing), masthead and eyebrow. Fork
+  `auth/AuthSurfaceShell.tsx` stays and wraps ConnectAgentSurface, ConnectCliAuthSurface and
+  DecisionFundingApprovalPage; `StageBackdropArt` stays exported. Clerk element classes sit
+  behind `redesign:`, and only `redesignClerkAppearance` takes upstream's `cssLayerName:
+  "clerk"`, `shimmer: false` and `borderRadius: "0.5rem"`; classic Clerk stays main's, since a
+  layer would let the fork's unlayered CSS (global scrollbars) override it. #26158 (machine
+  icon only) and #26155 (`min-h-[calc(2lh+--spacing(2))]`) apply under the new design; the
+  classic `min-h-19.5` already holds three lines.
+- **Sidebar (#25284, #25877).** `setSidebarProjectScopeKeys` takes multi-project scope; keep
+  `projectScopeKey` a joined string for `useSidebarSegments`. The keyboard tree root is the fork
+  `SidebarSegments` (`attachThreadTreeRef`, role tree); fork shelf toggles carry the treeitem
+  attributes upstream puts in `SidebarListMarkers`. `filterSidebarV2VisibleThreads` and
+  `sortSidebarV2ProjectGroups` take the fork listing after upstream's `delegatedUnderParent`.
+  `AppShell` holds `DevReplayHost` (console hook `window.lecturnDev`) and the
+  `localEnvironmentDisabled` gate on `DesktopWebLinkCoordinator`.
+- **Mobile.** Navigation shells skip archived, unlisted (Squire) and delegated-under-parent
+  threads; fork per-scope drag order reads `navigationThreadShellsAtom`. The thread subtitle
+  shows one origin, nearest first: fork, delegated parent ("Subagent of"), link origin, import.
+- **Sweep misses.** The translator mapped `visibleT3Tools` to `visibleNurozen` (now
+  `visibleLecturnTools`) and renamed the external `fork/t3-mobile` branch and `t3-fork.json`
+  in `apps/mobile/deps/README.md`; the Triage hosted label is `lecturn.cloudgatherer.net`.
+  `agentContextBudget.json` grows with upstream's link tools and prompt text.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 7f39a860).**
+
+- **Legacy sidebar (#21039).** Upstream deletes `LegacySidebar.tsx`; the fork reaches it
+  (`useLegacySidebarEnabled`, the Labs row), so it stays with its setting,
+  `sidebarThreadPreviewCount` and the exports #21039 removed for it. The boring sidebar takes
+  #21039's project folders inside the fork `Sidebar`: folders per account segment (via
+  `ownsEnvironment`), off under saga nesting. New-thread commands check only
+  `legacySidebarEnabled` since sync 57ca5ccb (#26495). #33131 deletes the setting and its Labs
+  row again: keep both (sync 357fb754).
+- **Composer (#25869, #26255).** Resting/scroll collapse and the model strip go in both
+  looks. The Lecturn look keeps controls left, attach beside send, chevrons
+  (`redesign:hidden`), hover boxes and the notched context drawer; the new design takes the
+  grouped row. Provider approvals answer on their timeline row; Lecturn Apps tool approvals
+  keep the composer card (`ComposerPendingApprovalPanel`, `onRespondToApproval`), and the embed
+  card answers every approval. Contextual is the last block outside
+  `composerControlsOwnership`; `ComposerBanner` keeps `placement="floating"` for Squire.
+  Permissions move into the effort menu and the new-thread strip only in the new design
+  (`permissionsInEffortMenu`, `permissionsInContextStrip` from `redesignEnabled`). The
+  Lecturn look keeps main's labelled chip with its chevron at every mode, and the card
+  outline stays clipped open over the drawer (`contextSeamClasses`, Lecturn look only).
+- **T3 Chat (#25931, #26186, #26320, #26369).** T3 Chat is a separate upstream product, never
+  "Lecturn Chat": identifiers, relay paths and copy keep upstream's `T3Chat*`/`T3CHAT_*` names
+  (`infra/relay/src/t3chat/T3ChatAccounts.ts`). The relay never configures the link (no
+  secret in `deploy-relay.yml`), so `available` is false and caps stay at
+  `DEFAULT_MANAGED_TUNNEL_LIMIT`. The web UI has no T3 Chat tab or upsell (`TunnelLimitAlert`
+  takes only `onManageTunnels`), and the tunnel-limit error names no plan.
+- **GitHub app sign-in (#26245).** Inert unless `LECTURN_GITHUB_APP_CLIENT_ID` is set, and
+  nothing sets it. No Lecturn app exists on GitHub, so `APP_SIGN_IN` has no `installUrl`
+  (optional in `SourceControlAppSignIn`); without it, web and mobile settings, the access
+  notice and the clone toast show no install link. Never map upstream's app slug to a
+  Lecturn name; add `installUrl` only once a Lecturn app is registered.
+- **Simlock (#25259).** Labs alpha, off by default; it reaches only hosts listed in
+  `simlockDeviceHosts`.
+- **Device instructions (#25661).** Shared as `LECTURN_DEVICE_TOOL_INSTRUCTIONS[_WITH_TOOL_SEARCH]`
+  with `mcp__lecturn__device_*`; a Squire home skill replaces the orchestration, browser and
+  device sections in every adapter. `DeviceService.agentCli` stays (R5) for
+  `AgentDeviceEnvironment`.
+- **Server.** Upstream migration 73 (`ActiveTurnItemIndexes`) runs as fork 92 with an
+  index-exists compatibility wrapper. The out-of-usage text generation fallback (#26164)
+  wraps commit, PR, branch, review-guide and title only, never Decisions, Contextual, Squire
+  or workflow summaries. `lecturn_thread_list` `allProjects` (#26442) is refused for
+  connected-app credentials.
+- **Relay.** Upstream's `20261028062605_backfill_withdrawn_tunnel_allocations` runs as
+  `20261109000000_backfill_withdrawn_tunnel_allocations`, its snapshot a copy of the fork head
+  snapshot with prevIds rechained (SQL byte-identical, data only). Check with
+  `drizzle-kit generate --out <copy of migrations/postgres>`: it must report no changes.
+- **Release (#26288, #26893).** `apps/server/scripts/cli.ts` publish writes the update track
+  switch's npm field `lecturn.databaseMigration` (`BUILD_MIGRATION_HEAD`); upstream's
+  `scripts/build-npm-launcher.ts` stays deleted. `scripts/generate-release-notes.ts` is not
+  wired (needs `OPENAI_API_KEY`); release notes stay GitHub-generated. Linux CLI archives
+  bundle libatomic (#26912), so `build_linux_cli` installs patchelf.
+- **HTML renders (#23745).** The base CSS adds an 8px html gutter, so a page frame is 16px
+  taller than its content; the fork locked-page test expects that.
+- **Mobile.** `PendingUserInputQuestionList` is shared by thread and Squire question cards, so
+  new `QuestionText` props go through the list and `SquireQuestionAnswer`. The acknowledged
+  message atom lives in the leaf module `state/acknowledged-thread-messages-atom.ts` (import
+  cycle). `GitBranchesSheet` compares worktrees with `selectedThreadGitCwd` (Stave/repoKey).
+- **Marketing (#26960, #26875).** The redesign (Inter, black, blue accent, hero image, font
+  deletions) is not taken; the fork keeps DM Sans/JetBrains Mono and its palette and takes
+  only the responsive fixes.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream cd7791de).**
+
+- **Side chats (#26901).** They share `thread.fork` with fork lineage. The server gives a side
+  chat no `forkOrigin` (`applyForkDeltas`), keeps it out of the run-less fork path (both have
+  no source run), and refuses `sourceMessageId` or a new worktree for it. Readers of
+  imported history keep `hasRunlessHistory`, not `historyOrigin === "v1_import"`.
+- **Side chat gates.** Client `isListedThread` uses `isListedThreadLineage`, so side chats have
+  no row in the sidebar, palettes, notifications or mobile lists; Squire filters still apply.
+  A user side chat of a Squire thread is refused by `SquireCommandHook` (`thread.fork` names
+  the source). Side chats start `approval-required`, so gated app tools still ask. Web offers
+  none in Squire home views or app-bound projects; mobile shows `ThreadSideChatsRow` only when
+  `allows("agents")`. Inside a side chat, fork and turn diff are off. A side chat's first send
+  seeds its title from the message (`resolveTurnTitleSeed`), as upstream.
+- **Side chat server gates.** The orchestrator refuses a side chat whose source is in an
+  app-bound project. Guest "Load earlier turns" pages pass `guestTurnItem`, like the stream.
+  Stave lifecycle anchors skip side chats (a copied pin would hold the space open). A parent
+  delete sends a `deleted` notice per cascaded side chat. `sideChats` is advertised only with
+  `threadForking`.
+- **Side chat client gates.** Embeds offer none (`embedPresentation`) and their switcher lists
+  only `isListedThreadLineage` threads; so do the Squire scope picker and `runningThreadCount`.
+- **GitHub star prompt (#27832).** On since fork PR #204 (product decision 2026-11-15); it
+  points at `Nurozen/lecturn`, never the upstream repo. The server starred RPC stays.
+- **Server migrations.** Upstream 74 (`ExcludeAttachmentPlaceholdersFromSearch`) and 75
+  (`SubagentDeliveryState`) run as fork 93 and 94; files keep upstream's numbers. 94 has a
+  column-exists wrapper (its ALTER and index lack IF NOT EXISTS); 74 recreates triggers, so it
+  re-runs safely.
+- **Expo tokens (#27285).** Every mobile workflow keeps `secrets.EXPO_TOKEN`; upstream's
+  `EXPO_PRODUCTION_TOKEN` and `EXPO_PREVIEW_TOKEN` are not fork secrets.
+- **Stave diff commits (#19941).** The Commits list uses the Stave base ref and shows no commit
+  host link in Stave (its `repositoryIdentity` is not per repo).
+- **Mobile.** Branch lists read `selectedThreadGitCwd` (thread worktree or Stave repo, #23436);
+  `threadListEnvironmentsAtom` lives in `state/presentation`.
+- **Identity sweep.** Never map `t3-context://` inside test strings. Socket-path fixtures sized
+  for `t3-` need 5 fewer bytes under `lecturn-`.
+- **Marketing (#27251).** Homepage quotes and their avatars are not taken; `tweets.ts` stays
+  deleted and `public/pfps` keeps main's set.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream e4d1edaa).**
+
+- **Server migrations.** Upstream 76 (`ProjectionProjectsPinArchive`) runs as fork 95 with a
+  column-exists wrapper (its ALTERs lack IF NOT EXISTS); the file keeps upstream's number.
+- **Versions.** `apps/desktop`, `apps/server`, `apps/web`, `packages/contracts` and
+  `packages/embed` stay on the fork's 0.0.x track (0.0.50 here), never upstream's 0.1.x.
+- **Project pin and archive (#26154).** `Sidebar.tsx` is fork-structured
+  (`partitionForkSidebarThreads`, segments, Stave), so upstream sidebar changes are ported by
+  hand. Fork `archivedProjectKeys` means archived Stave spaces (threads hidden everywhere);
+  upstream's archive is `archivedAt`, read as `group.archived`/`archivedScopeKeys` (scope falls
+  back to all, folder sorts last). Fork `ProjectGroup` adapters (`homeListItems`,
+  `homeThreadList`, `sagaWorkbench`, `useSagaSidebarTree`) set `pinned`/`archived` with
+  some/every over member projects. Sidebar jump hints stay the fork `JumpHintBadge`.
+- **Nested sidebar archive (D13).** `scopeSidebarProjectTree` ranks pinned, open, archived at
+  every level; an archived folder stays only for a non-settled row (settled history hides).
+- **Managed policy (#27197).** Names use Lecturn identity (`LECTURN_DEV_MANAGED_POLICY_PATH`,
+  `/etc/lecturn`, `com.cloudgatherer.lecturn`). The policy-off `CloudLink` also refuses fork
+  link methods (`reconcileDesiredLink`, manual links; `syncManagedEndpointOrigin` false);
+  `ws.ts` withholds `managedPolicy` from app and embed sessions; `lecturn update` checks policy
+  before the no-archives gate.
+- **Policy providers and LegacySidebar.** `KNOWN_DRIVERS` in `managedProviders.ts` lists fork drivers (`githubCopilot`; a test walks `BUILT_IN_DRIVERS`); opt-in `LegacySidebar` does not apply project pin/archive (known divergence).
+- **Model and effort control (#28057).** One shared control; the Lecturn look keeps the
+  labelled permissions chip and model chevron. `permissionsInEffortMenu` now means "the new
+  design hides the default-mode chip".
+- **Child approvals (#28516).** Clients answer on the child thread, so server auth is the
+  child's own (embed project ownership, app sessions; guests have no respond RPC). Web drops
+  `connectedAppTool` approvals from `childThreadApprovalsAtom` and renders the panel only with
+  operate scope outside embeds; mobile shows it only when the route `allows("agents")`.
+- **Desktop shell environment (#28556).** Off macOS the backend gets
+  `shellEnvironmentPrepared` and desktop streams the login-shell result over fd4; on macOS the
+  backend still runs its own probe. `LECTURN_DESKTOP_SHELL_DISCOVERY_PENDING` holds telemetry
+  until desktop reports discovery.
+- **Server.** `ws.ts` config discovery uses upstream `resolveOpenDiscoveryForConfig`;
+  `withLateConfigDiscovery` keeps the fork `environmentChanges` stream last. The
+  `ThreadSettlement` lookup filter (#27897) exempts Stave spaces and saga-merged projects.
+- **Cursor (#28718).** The fork loader in `CursorSdk.ts` (`layerFromRequire`,
+  `CursorSdkNotInstalledError`, `load`/`loadSqlite`) stays; upstream `sdk.ts` and its test stay
+  deleted, so port loader changes into `CursorSdk.ts`.
+- **Mobile.** Upstream `t3-native-controls` additions keep Lecturn names
+  (`LecturnBackgroundGraceSubscriber`); `t3-terminal` JVM tests go to
+  `lecturn-terminal/android/src/test` (`expo.modules.lecturnterminal`). Resume (#27662) keeps
+  the `queued-runs` gate. `PendingUserInputQuestionList` computes RTL (#24050) from its own
+  questions, so Squire cards follow it.
+- **Relay (#24679).** The fork sanitizer already drops Live Activity rows past 3.2 KB, so the
+  upstream request-level fit test runs on an unsanitized state.
+- **Tests.** The OpenCode health refresh has fork jitter (up to 10%), so upstream tests that
+  wait one interval wait 330 seconds. `Sidebar.logic.test.ts` keeps the suites #26920 deleted
+  for helpers the fork still uses (R5). `knip.jsonc` keeps one `scripts` workspace block.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 5b9731ce).**
+
+- **Server migrations.** Upstream 77 (`RepairBooleanSettledOverride`) runs as fork 96; the file
+  keeps upstream's number. It only rewrites boolean `settledOverride`, so a database that ran
+  it under upstream's id runs it again safely (`Migrations.test.ts` covers 95 -> 96).
+- **Release and marketing.** `release.yml` stays the fork's (no #27828 preview channel, no
+  `relay_public_config` job; 0.0.x versions, finalize bumps `packages/embed`).
+  `release-desktop.yml` stays deleted; the #29484 Rosetta step is unneeded while mac x64 builds
+  on `macos-26-intel`. `apps/marketing/src/lib/site.ts` stays the fork's: no build-time star
+  fetch and no star count (#29555/#29362).
+- **Codex MCP servers (#29068).** Codex registers Lecturn's server twice: `lecturn`
+  (`lecturn_thread_wait` disabled, app tool approvals) and direct-only `lecturn-direct`
+  (`enabled_tools: [lecturn_thread_wait]`). App tools are gated by Lecturn's server either way.
+  `codexMcpToolResult.ts` and the shared presentation (`lecturn_direct` too) accept both
+  names; Squire home/probe isolation keeps the single `lecturn` server.
+- **Claude entrypoint (#28410).** Lecturn's Claude processes run with
+  `CLAUDE_CODE_ENTRYPOINT=lecturn` (`LECTURN_CLAUDE_ENTRYPOINT`; a settings `env` value wins).
+  The SDK treats only `sdk-*` as programmatic, so `ClaudeExternalSessions.ts` drops
+  `lecturn` transcripts itself, as the Codex lister drops Lecturn's originator.
+  Per-thread `LECTURN_THREAD_ID` (#28604) goes in Codex `shell_environment_policy`.
+- **Kiro (#14693).** Registered in `BUILT_IN_DRIVERS`, `managedProviders.ts`
+  `PACKAGED_CLIENTS` (Copilot kept) and the model manifest (`lecturnRange` from 0.0.51); the
+  fork `ProviderTextGeneration` gets a `generateWorkflowSummary` stub. Deliberately unsupported:
+  Squire `DRIVER_SUPPORT`, Contextual capabilities, Stave memory wiring.
+- **Thread tags (#29053).** `visibleThreadShellsAtom` drops tag-hidden threads and the
+  Squire threads their environment hides; quiet/navigation shells drop tag-hidden ones. Fork
+  lists read those (sidebar groups and Stave rows, LegacySidebar, Apps sidebar, palette,
+  mobile PR watch); children and side chats follow their parent. Guests never receive tags;
+  embeds cannot dispatch `thread.tag.set`; on a Squire thread it is Squire-only. Hidden threads
+  raise no local notifications (upstream); approvals stay reachable by push and with the
+  filter off. Per-project lists that read `useThreadShellsForProjectRefs` (complete on
+  purpose: BranchToolbar worktree lookup, project-removal counts) filter rows with
+  `useHiddenThreadKeys()`: LegacySidebar project rows and Squire scope setup. A tag-hidden
+  Squire home thread redirects home, not to its Squire view.
+- **Lockfile.** Regenerate `pnpm-lock.yaml` from main's lock (`git show <main>:pnpm-lock.yaml`,
+  then `pnpm install --no-frozen-lockfile`), never from upstream's stage: upstream's lock
+  reverts versions main already moved (here native `expo-app-metrics`, which changes the
+  mobile fingerprint). Diff resolved versions against main's lock before committing.
+- **Kiro app tools.** `acpLecturnAppToolDisposition` reads Kiro's MCP naming (`@lecturn/<tool>`
+  title, `lecturn::<tool>` `tool_id` with `_meta.kiro.serverName`, request `_meta.kiro.toolId`)
+  and fills a bare permission request from the `tool_call` under the same id.
+- **Native child work (#28629).** `getNativeChildWork` is allowed for embeds on their own
+  threads (`resolve: "threadId"`, like `getTurnItem`); app credentials stay denied.
+- **OpenCode.** Steers repeat the fork system prompt, Squire and app instructions once each
+  (`ActiveOpenCodeTurn` keeps them); Squire turns run without an agent on steers too. Text
+  generation times out each operation at 3 minutes (upstream).
+- **Clients.** Mobile #28789 draft rows take upstream's card layout inside the fork
+  `GlassCard`; `ThreadFeed` keeps the fork tail-disclosure early return before #29545's motion
+  capture. Sidebars (#26690) drop roving tabindex: lists `role=presentation`, rows
+  `role=button tabIndex=0`; `SIDEBAR_TREE_PROPS` is gone (LegacySidebar too).
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 07846fca, Effect 4.1.2, alchemy
+beta.85).** Checkpoint scope: 47 first-parent commits, #26833 (Effect 4.0.5 -> 4.1.2, alchemy
+beta.84 -> beta.85, distilled rc.17 -> rc.18) plus its follow-up #29780 (idx 45) and 45 small
+fixes. Fork-only code follows the same migration rules from now on:
+
+- **Crypto.** `effect/Crypto` is gone: randomness is `effect/crypto/SecureRandom` (`uuidV4`,
+  `uuidV7`, `ulid`, `randomBytes`), hashing `effect/crypto/Digest` (`digest(Digest.sha256, d)`).
+  Ops are infallible, so drop `orDie`/`mapError`/`catchTags({ PlatformError })` around them; a
+  bad size is a defect. `NodeServices.layer` no longer provides crypto: add `NodeCrypto.layer`
+  (`@effect/platform-node/NodeCrypto`) beside it in every entry point and test layer that needs
+  it. Typecheck finds the gap only where `R` is not cast away. Relay tests that also import
+  `node:crypto` as `NodeCrypto` name the layer `NodeCryptoLayer`; Workers use
+  `SecureRandom.layerWebCrypto` + `Digest.layerWebCrypto`.
+- **Request URLs.** `HttpServerRequest.toURL` ignores `X-Forwarded-Proto`. Server code uses
+  `apps/server/src/requestUrl.ts` (OAuth issuer, DPoP `htu`, pairing URLs behind Tailscale Serve
+  or tunnels). The relay keeps `toURL`: on Workers `originalUrl` is the absolute public URL.
+- **MCP.** Tool services are per request: the transport is `layerMcpTransport(registrations)`,
+  and tests that call tools in process use `McpHttpServer.layerInProcessMcpServer` (with
+  `McpInvocationContext` around the call) instead of `McpServer.McpServer.layer`.
+- **Child processes.** `args` and `env` values are `CommandLine.Word` (`string | Redacted`):
+  mocks compare `args.map(String)` and unwrap secrets with `Redacted.value`. Closing a
+  ChildProcess scope ends stdin before the release SIGTERM, so fork code that needs the
+  signal (`HeadlessToolHost` revoke) kills the handle explicitly, bounded by `forceKillAfter`.
+- **Run-time semantics.** `Semaphore` is FIFO (4.0.5 let a running fiber barge), so on an
+  in-memory test DB the fork sqlite writer interleaves statements of concurrent fibers (the
+  production file DB keeps its barging fast path): a test that keeps a started worker alive
+  across fixtures on one DB scopes each fixture (`DecisionWorker.test.ts`). Persisted
+  KV entries gain a `<storeId>:` prefix; the only Effect KVS user is the rebuildable PR read
+  cache. Upstream TestClock refresh tests need ~10% headroom for the fork's refresh jitter and
+  a `shellEnvironment` stub in `ProviderHost` mocks.
+- **Desktop bytecode (#29780).** `prepare-server-compile-cache.cjs` runs a runner file, never
+  `electron -e`: `@effect/platform-node` passes `__filename` (`[eval]` under `-e`) to
+  `createRequire`. The fork keeps its generic afterPack and upstream's Linux
+  `linux-after-pack.ts`.
+- **Carried #30513 (D16).** The beta.85 patches for `alchemy` (Artifacts.cached settles on
+  failure) and `@alchemy.run/drizzle` (relative `out`) are carried ahead of their range
+  position; without them the first relay deploy hangs at "Computing plan". Byte-identical to
+  87f3d93dea, so the later merge of #30513 is clean.
+- **Lockfile (D20).** Seed from main's lock as before, then make alchemy's transitive deps
+  resolve exactly as upstream's lock (here `@effect/sql-d1` 4.1.1 and
+  `@cloudflare/workers-types` 5.20261026.1, the versions upstream deployed with): the relay
+  deploy path cannot be planned locally, so it must not pick newer transitive versions.
+- **Alchemy state store (D19).** The first beta.85 deploy upgrades the account's
+  `alchemy-state-store` v7 -> v8 in place, one way. Afterwards beta.84 checkouts cannot deploy
+  any relay stage (`dev-nurozen`, `stripe-sandbox` included; 409); never revert to beta.84.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 57ca5ccb).** 219 first-parent
+commits up to the `.repos` Effect sync #30481, which starts the next checkpoint.
+
+- **Server migrations (D20).** Upstream 78 (`DropOrchestrationEventCorrelationIndex`) and 79
+  (`DelegatedRecoveryIndexes`) run as fork 97 and 98; the files keep upstream's numbers. 97 is
+  `DROP INDEX IF EXISTS`; 98 runs only when its first index is missing (upstream's
+  `CREATE INDEX` has no `IF NOT EXISTS`). `Migrations.test.ts` runs both on a database at 96.
+- **Event pruning (#29806, D23).** Upstream deletes events older than a day once the
+  projections cover them. That is one-way on user databases and makes a downgrade lossy, so it
+  ships behind `LECTURN_PRUNE_COVERED_EVENTS` (env only, default off). Off runs the fork's
+  earlier compaction (superseded events only) verbatim as `compactSupersededEvents` with
+  `CompactionFloor.pullRequestLinkFloor`, and writes no pruned-through mark, so `ws.ts` replay
+  behaves as before. One difference from main with the switch off is upstream's: `lecturn
+  doctor` no longer refuses on invalid projections, and deletes the same superseded events the
+  running server deletes every 6 hours. On runs upstream's pruning capped by
+  `CompactionFloor.eventFloor` = min (decision ingestion cursor, active Squire cursor, live
+  Stave lifecycle tail cursor; doctor always keeps the Stave cursor; a pass past the cursor of a
+  tail that is not live logs a warning); threads in Lecturn App projects keep their newest
+  history event. Upstream tests that assume covered pruning opt in with `PruneCoveredEvents`;
+  the fork's pre-merge compaction tests run unchanged against the default; fork tests that seed
+  raw events for the on path seed the prune mark a day old and the decision cursor.
+  `layerSquire.layerDatabaseStorage` builds `Layer.fresh(ProjectionMaintenance.layer)`: the
+  layer is memoized and the runtime's floorless instance builds first.
+- **Thread links (#26290, #29815, D17/D24).** Copied links use `DEFAULT_HOSTED_APP_URL`
+  (`https://lecturn.cloudgatherer.net`, web through `configuredHostedAppUrl()`) and the
+  `lecturn-thread:` scheme. `HOSTED_APP_HOST` in `app.config.ts` and the native `hasThreadLink`
+  hosts (Kotlin and Swift) must equal it (`app.config.test.ts` checks all three). The Apple
+  association lists team `BA887884R2` with `com.cloudgatherer.lecturn{,.preview,.dev}`;
+  `assetlinks.json` stays `[]` and the Android intent filter `autoVerify: false` until Lecturn's
+  signing fingerprints are added (human.md). Never ship upstream's `ARK85ZXQ4Z` or its fingerprints. The
+  `/threads/$environmentId/$threadId` route only redirects to `/$environmentId/$threadId`, so
+  pairing, guest, embed and side-chat gates still apply. The translated base shows
+  `data-lecturn-context-fragment`; the wire attribute stays `data-t3-context-fragment` in
+  Kotlin and Swift too.
+- **Star prompt (#29922, #29987, D18).** On top of #204: the star and check RPCs, the link and
+  the fallback name `Nurozen/lecturn`; an unavailable check skips without dismissing (#28364);
+  an embed never counts prompts, asks or throws confetti (`isEmbedLocation`).
+- **Android dictation (#26734, D19).** `apps/mobile/modules/lecturn-voice-transcription` is an
+  Android-only local Expo module (no `package.json`, autolinked from `modules/`): package
+  `expo.modules.lecturnvoicetranscription`, class `LecturnVoiceTranscriptionModule`, JS name
+  `LecturnVoiceTranscription`, gradle group `com.cloudgatherer.voicetranscription`.
+- **Managed policy (#29862, #29911, #29915, D21).** The ADMX uses `SUPPORTED_Lecturn`, the
+  Remote checkbox names `lecturn.cloudgatherer.net`, and the Updates help says a feed URL covers
+  the desktop app now (including remote updates of a desktop-hosted server, which run the desktop
+  updater) and `lecturn update` and background service updates once Lecturn publishes CLI release
+  archives (both refuse until then), as `docs/user/managed-policy.md` does.
+  Without a feed URL, updates use `LECTURN_RELEASE_BASE_URL`, else `Nurozen/lecturn` releases.
+  Copilot stays in the driver list.
+- **`.repos` (#30472, D22).** The sync script is taken but not run; `.repos` stays as on main
+  until the #30481 checkpoint.
+- **Lockfile.** From main's lock as before. A range-bumped dep is pinned to upstream's locked
+  version, not the newest (`@anthropic-ai/claude-agent-sdk` 0.3.284); if pnpm rehashes a
+  patched alchemy package's peer id with identical deps, restore main's id.
+- **Sidebar and composer.** #26495: the boring sidebar's New thread and Cmd+N open the project
+  picker when there are several projects; only `legacySidebarEnabled` starts in the current
+  project. #30275's strip permissions menu stays redesign-only (`permissionsInContextStrip`);
+  #26415's compact `ModelListRow` (check beside the name, jump key after the star) is
+  redesign-only; the Lecturn look keeps the trailing check column and the key before the star.
+- **Relay ingress repair (#27961).** The ready-check is gateway-aware: a gateway allocation
+  matches the ingress rule by `originRequest.httpHostHeader`, then first-match on that rule's
+  origin hostname; otherwise every gateway reconnect rewrites ingress. Each reconnect now reads
+  the tunnel configuration (Tunnel Read on the relay token). A gateway rule pointing at a stale
+  origin hostname is not detected.
+- **Agent session scanner (#23690).** Fork identity rules move into `readGitIdentities`
+  (commondir identity for `gitdir:` pointers; an existing but unreadable commondir counts as a
+  worktree). Tests that pass the `cat` deadline with `TestClock` wait for the readable reads
+  first (`processRunner` override), or the clock kills them too.
+- **Upstream test deletions.** `assetUrls.test.ts` moved verbatim to client-runtime
+  `state/assets.test.ts` (#29741). `TurnItemCompaction.test.ts` is restored: it is the
+  oracle for the default (off) compaction path.
+
+**Vendored `.repos` reference sync (#30481, sync to upstream 43bf0bab).** A checkpoint of its
+own. `.repos/` is always upstream's tree, byte for byte: the fork never edits it, so take the
+incoming tree and check the tree id against the target (here `.repos/effect-smol` became
+`.repos/effect` at Effect 4.1.2, and `.repos/alchemy-effect` moved to 2.0.0-beta.85, the
+versions in the fork's catalog). This includes upstream's two gitlinks under
+`.repos/alchemy-effect/submodules/` with no root `.gitmodules` (the checkout post-step warns;
+the job still passes), its relative symlinks, and the tracked fixture `node_modules` under
+`.repos/alchemy-effect/packages/cloudflare-runtime/` (prune only untracked `node_modules`).
+`sync:repos` is not run by the sync. Nothing imports from `.repos`. Workspace globs, every
+formatter, linter and test project, and every pattern-based CI sparse checkout exclude it; full
+checkouts, Metro's file crawl and the EAS project archive still carry it (cost only). A rename
+needs only the `AGENTS.md` pointer and `scripts/lib/reference-repos.ts`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 34701646).** 69 first-parent
+commits after the `.repos` checkpoint.
+
+- **Relay migrations and patches (#30513, #31016, D27).** `patches/alchemy@*` and
+  `patches/@alchemy.run__test@*` exist once each, byte-identical to upstream's. Drizzle moved
+  to released 1.0.0-rc.5, which carries the fix, so `@alchemy.run__drizzle` is dropped. Relay
+  snapshots are rc.5 base/diff (v9): convert or regenerate them with `drizzle-kit up`/generate
+  on the fork chain, never copy upstream's `snapshot.json` (fork ids and prevIds differ; a
+  leftover v8 snapshot makes `RelaySchema` update). `migration.sql` stays byte-identical, and
+  `generate` must report no changes. `strictPeerDependencies` is on: a later fork dependency
+  satisfies its peers or gets a commented `peerDependencyRules` entry.
+- **tsgo (#31028, #31111, D28/D29).** Every package, fork-only ones included
+  (`packages/embed`, `examples/embed-host`, `infra/auth-email`, `oxlint-plugin-lecturn`),
+  typechecks with `effect-tsgo tsrs --noEmit`; check them one by one, since the root task stops
+  at the first failure. Effect rules (mobile too) are fixed in code, not switched off; a renamed
+  rule renames fork directives the same way (`preferSchemaOverJson` -> `globalJsonInEffect`).
+  `typescript` left the catalog; only `apps/marketing` keeps its own. Knip no longer reads a
+  tsconfig on its own, so `infra/auth-email` sets `"typescript": true` in `knip.jsonc` for its
+  Workers `types`. The filtered auth-email deploy install still links root devDependencies.
+- **Signing (#30474, #30501, #30523, #30529, #30540, D30).** Formats are frozen to main's: same
+  algorithms, headers, claims, key encodings, `lecturn-*` typ strings, HMAC inputs and secret
+  names (`SigningCompatibility.test.ts` in the relay and `signingCompatibility.test.ts` in the
+  server re-mint main's tokens byte for byte). The crypto helpers are Effects now:
+  `constantTimeEquals`, `verifyWebhookSignature`, `decodeRelayJwt`, the desktop bootstrap and
+  APNs job helpers, and `PayloadSigner.verify`. Yield them; a bare call is a truthy object, and
+  the fork's Squire webhook check let every request through that way until it was yielded
+  (`SquireTriggers.test.ts` pins it). Typecheck misses this, so sweep callers each sync. effect/jose
+  `Jwt.decodeUnverified` rejects alg `none`: fake Clerk tokens in tests are RS256-shaped.
+  The two golden-vector tests use `node:crypto` and jose-shaped constants on purpose, to model
+  main's output, so they carry a `nodeBuiltinImport` exemption (server: file-level; relay: on
+  its one import). Keep it there; production signers stay on effect/crypto.
+- **Mobile layout (#26741 to #30500, D31, D35).** Fork screens ride on upstream's
+  AppBar/Inspector/ScreenContent: Home keeps `ArcaneBackdrop` inside `ScreenContent` (first
+  child of the card's inner view; the Android card is opaque); the Apps tab uses `AppBar` +
+  `WorkspaceBrandTitle` in `WorkspaceAppBarScope` (`WorkspaceRootScreen.android`,
+  `AndroidWorkspaceSidebar.android`, `AppsToolbar.android`; empty detail "Select an app");
+  `NewTaskDraftScreen` and thread headers take the sidebar toggle from `PaneContext` (no
+  `sidebar` prop); Keyboard settings uses `SettingsScreen`. Theme: upstream's selected-row
+  visibility rule is kept; the Android dark grouped-card lift skips the default palette.
+  Squire, SquireRoom, Decisions, Contextual, PR watch and App threads use
+  `pageRoute({ header: "solid" })`; `NativeHeaderPage` is a thin wrapper that draws their one
+  `AppBar` on both platforms (iOS writes the route's bar, Android draws it in-tree with the
+  sidebar toggle) above every branch, loading and guards included (D37, rewritten by D51).
+  `WorkspaceEmptyDetail` keeps upstream's card on ScreenContent's default (sheet) surface, not
+  `surface="screen"` (the darkest tone, a slab beside the tablet sidebar; cf. #203).
+- **Versions (D32).** Upstream's "prepare v0.1.7" is not taken; the 0.0.x track stays.
+- **`request_secret` (#30256, #30257, D33).** Taken for normal threads. Guests cannot answer
+  (`secretsAnswerRequest` needs operate scope), embeds and app sessions cannot (absent from
+  `APP_RPC_RULES`, deny by default), and Squire credentials cannot list or call the tool.
+  `agentContextBudget.json` is regenerated with the test, never hand-merged.
+- **MCP Apps and images (#29803, #30389, D34).** Claude `mcp__server__tool` calls render app
+  cards; Lecturn's own server (`mcp__lecturn__`, not upstream's `mcp__t3-code__`) is skipped
+  there. `provider-core` `mcpToolResultOutput` is the one fold per layer: Lecturn `_meta`
+  results keep their MCP shape, others go through shared `mcpToolResultOutput` (images beside
+  structured content). #30511's reported models are subsumed by
+  `mergeClaudeRuntimeModelCatalog`; upstream's probe grace stays, `claudeReportedModels` unwired.
+- **Web Connect (#26464).** Multi-account call sites use
+  `useCloudLinkController(environmentId, { accountId, onSelectAccount })`; the fork link state
+  (`primaryCloudPublisherAtom`, lazy `linkEnvironment` import, connected-generation refresh)
+  lives in `cloud/cloudLinkState.ts`. The primary environment shows "Manage relay"; a saved
+  service shows `CloudLinkRow` inline.
+- **Evals.** New upstream eval tests use the fork tool names (`mcp__lecturn__*`); only the
+  captured-template tests keep upstream's prefixes, which `run.ts` maps.
+- **Test env names.** Upstream names its mobile test platform variable `T3_MOBILE_TEST_PLATFORM`,
+  outside its `T3CODE_` scrub list. The fork name `LECTURN_MOBILE_TEST_PLATFORM` matches the
+  `LECTURN_` scrub in `packages/shared/src/testing/providerEnv.ts`, so it is on that file's keep
+  list; add any later swept test variable there too. Run mobile tests through the package's
+  `test` script: it chains an Android-platform pass that a direct `vp test run` call skips.
+- **Usage-limit auto-resume (#29838).** The resume is agent-created now. `SquireCommandHook`
+  (`allowedUsageLimitResume`) allows it on Squire-marked threads when it has
+  `usageLimitContinuationOfRunId`, `creationSource` `server`, dispatch mode
+  `start_immediately`, no `modelSelection`, and a message id outside `message:squire:`; the
+  orchestrator still requires the armed latest limited run. A failed or refused recovery
+  command waits 30 s, doubling to 5 min, per command id, not every tick and not forever.
+- **Claude MCP Apps (#29803).** App capture skips every `mcp__lecturn__` tool. Upstream's
+  forged-app strip skips a Lecturn tool only when `mcpServerStatus` has exactly one `lecturn`
+  entry, connected, at the URL this process registered (source `dynamic` when reported), and
+  that tool is a unique match listed by it, with no other server's prefix overlapping
+  `mcp__lecturn__` (`lecturn_`, `lecturn.`, `lecturn__x`); otherwise the reference is stripped.
+  In Claude Code 2.1.332 Lecturn's `setMcpServers` entry replaces a user-, local- or
+  project-scope `lecturn` (such as one added from the Connections MCP URL toast), and
+  `mcp__lecturn__*` calls then reach Lecturn's server; the rule does not rely on that.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 4a94658a).** 54 first-parent
+commits after 34701646.
+
+- **Typed-error rules (#31216, #31217, #31218, D41).** `processEnvInEffect`,
+  `effectTryWithoutCatch`, `preferSchemaTaggedError` and `extendsNativeError` are `error` as
+  upstream has them, and fork code is migrated, not switched off. Error tags and messages are
+  the stable surface: a migrated class keeps its old name as `_tag`, keeps its message (a
+  `message` field or a `get message()`), and keeps fields that reach a client, a log or a test.
+  A `Schema.TaggedError` takes one props object; `instanceof` readers become `Schema.is` guards.
+  `name` becomes the tag and `String(error)` reads `Tag: message`. Env reads in Effect go
+  through `HostProcess.Environment` (the live `process.env` by default), still at call time.
+  The relay Worker reads env only through Effect `Config`; nothing it imports may reach
+  `HostProcess`. After such a refactor, sweep every fork caller of a changed helper for bare
+  use (condition, template, `await`), old-shape constructors and `catchAll`/`orElseSucceed`
+  around a check: typecheck misses them.
+- **Allowed disables.** `examples/embed-host` `liveMcp.ts` and `tools/counter-mcp.ts` keep
+  their `RpcError` sentinels as native errors with a next-line `extendsNativeError` disable
+  (no Effect runtime there), as upstream does in `documentTextWorker.ts` (D47). `@lecturn/embed`
+  `EmbedViewError`/`SidecarError` are `Schema.TaggedError` with props-object constructors;
+  `name`, `reason`, `message`, `exitCode` and `instanceof` stay as they were.
+- **`/clear` and fresh sessions (#30323, #30325, #30326, D42).** Web: `/clear` needs the
+  `fresh-session` control in `chatViewControls.ts` (not in `SQUIRE_THREAD_CONTROLS`), plus
+  operate scope, like `/compact`. Mobile: `/clear` needs the `compact` route control, and a typed
+  `/clear` on a Squire home thread stays plain text. Server: `SquireCommandHook` refuses a
+  non-Squire `message.dispatch` with `freshContext` on a Squire-marked thread, since it releases
+  the provider session like the Squire-only `provider-session.detach`; this also covers a
+  scheduled fresh-session run bound to one. App, embed and guest threads follow upstream.
+- **Side chats (#31114, #31709, D43).** Mobile `/side` needs the `agents` route control and is
+  refused on a Squire home thread (`resolveThreadRouteControls` checks the typed command). The
+  server keeps the app-project, guest and embed refusals.
+- **Secret-provider credentials (#31652, #31403, #31226, D44).** Simlock, Antigravity and
+  OpenCode settings take secret references; the Simlock pool stays inert (D7).
+- **Android live transcription (#31300, D45).** Upstream's Kotlin files live in
+  `apps/mobile/modules/lecturn-voice-transcription` with package
+  `expo.modules.lecturnvoicetranscription`; `patches/expo-audio@58.0.9.patch` follows
+  upstream. It changes the native fingerprint (store build).
+- **Ultracode (#27034, #30781, D46).** The model picker row and composer chips keep the Lecturn
+  classes; Ultracode adds only its trigger icon and footer toggle.
+- **Migration 080.** Upstream 80 (`ScheduledTaskThreadMode`) runs as fork id 99; the file keeps
+  upstream's number, and a guard skips it when `scheduled_tasks.thread_mode` already exists.
+- **Sidebar markers.** `SidebarListMarkers.tsx` stays deleted; upstream marker fixes go to
+  `SidebarDragBoundary` in `sidebar/SidebarDragScope.tsx` when they apply.
+- **Local SwiftLint.** Without Xcode, `vp run lint:mobile` needs
+  `TOOLCHAIN_DIR=/Library/Developer/CommandLineTools`; `vp` strips `DYLD_FRAMEWORK_PATH`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream fb9f1c6f).** 14 first-parent
+commits after 4a94658a: the mobile shell refactor and environment dictation.
+
+- **Mobile shell contract (D51).** Every route takes an upstream preset (`pageRoute`,
+  `sheetRoute`, `modalRoute`, `immersiveRoute`) in `Stack.tsx`; no raw header options or fork
+  header constants. A screen draws one `AppBar` (or `SheetHeader` in a sheet); `embedded` is for
+  the workspace shell only. The Android navigator hides every native header. Workspace code
+  lives in `features/layout/workspace` (fork tabs, `WORKSPACE_TABS` order, `WorkspaceExtraTab`,
+  Apps and Usage tabs). Lecturn Apps keeps `AppsToolbar.android` as a typed `AppBar`; Usage puts
+  its environment filter in an `AppBar` menu; Pulls keeps the transparent scroll surface for
+  `ArcaneBackdrop`. Home's account grouping lives in `buildHomeListFilterMenuItems`
+  (`accountSections`/`accountAttention`), shared by Home and the thread sidebar. Fork sheets keep
+  the iOS corner radius 30 inside `sheetRoute`, except those main left at the system radius
+  (`iosSystemCorners`: thread settings pickers, PR files, Add Environment). Fork pages open threads through
+  `useOpenThreadOverPage` -> `useOpenWorkspaceDetail`. The tablet stack keeps #200's fixed
+  `workspace` screen key (`createWorkspaceStackNavigator.android`).
+- **Thread bar (D51).** One typed `AppBar` on both platforms: a Files action ("Open files"/
+  "Close files"), menus "Git controls" (with "Merge back to source", gated by `merge-back`),
+  "Terminal", and "Thread actions" (Squire details, Decisions, Fork thread, Track/Stop
+  tracking) built in `ThreadRouteScreen` from `threadRouteHeaderActions`. `ThreadHeader` gates
+  git, files and terminal with `controls`. No native header items or Android-only fork button
+  or tracking menu remain.
+- **FlatList scroll views (D62).** React Native's `FlatList` calls `renderScrollComponent` as a
+  function inside a class render, so the compiled `NativeScrollView` throws "Invalid hook call"
+  there. Upstream `162f81fd05` passed it on Android too (Review's Changed files, PR Reviewers); those
+  use `renderNativeScrollView`, pinned by `NativeScrollViewMarker.test.tsx`. `LegendList` takes
+  the component. Upstream drops `FlatList` later (#34513): take that and delete the helper.
+- **iPadOS 18-25 sidebar search (D55).** Upstream's native stacked search bar
+  (`WorkspaceListHeader`) replaces the fork's GlassCard field: a `UISearchBar` cannot take the
+  glass card. Restore a glass look only if the captures show it breaks the Lecturn look.
+- **Dictation (D52, D56).** Off until the user grants audio to one environment (web/desktop);
+  mobile stays on-device by default; transcript cleanup is a separate grant, off by default.
+  Model and detector downloads use upstream's hosts verbatim and start only from a button.
+  iOS native files live in `apps/mobile/modules/lecturn-voice-transcription/ios` (pod
+  `LecturnVoiceTranscription`, class `LecturnVoiceTranscriptionModule`, JS name
+  `LecturnVoiceTranscription`); never re-add `t3-voice-transcription`. Web: dictation is the
+  `dictation` ChatViewControl (denied on Squire home) and embeds get no destination.
+  Server: `/api/voice/*`, `/ws/voice` and the media WebSocket ticket are refused to app and embed
+  sessions only by the `appHttpAuthorization` path allowlist (embed tokens hold
+  `orchestration:operate`); keep them out of `ROUTES_BY_SUBJECT` (pinned by
+  `appAuthorization.test.ts`). Fork text generation providers (Copilot, Scripted) implement or
+  refuse every new `ProviderTextGeneration` op; Copilot appends a JSON-key line where upstream
+  relies on a schema flag.
+- **Grant owner (D57).** Web and mobile store the owning Connect account with the audio grant
+  and drop it when the environment's owner differs or cannot be determined (a direct
+  environment has none); mobile then records on-device. Mobile re-checks at dispatch, after
+  native decoding (`activeVoiceGrantAtom` in `voiceDestination.ts`). Web re-checks the owner on
+  every send too: `bindAudioGrant` takes an owner lookup read from the atom registry at call
+  time, used by streaming, upload and cleanup (upstream checks only the stored grant).
+- **Squire home dictation (D58).** Mobile keeps main's on-device mic there; the
+  `environment-dictation` route control (denied in `SQUIRE_THREAD_CONTROLS`) is what lets a
+  composer use the chosen environment; `dictationStaysOnDevice` also keeps a home thread on the
+  device until its environment's config is known.
+- **Secret references (D53).** A secret request answered with a provider reference uses the
+  same `secrets.answerRequest` RPC and D33 gates (operate scope, absent from `APP_RPC_RULES`,
+  no Squire tool); removing a provider unsets only the fields its dialog lists.
+  `secretProviderUses` covers every group in `SECRET_PROVIDER_USE_GROUPS`, Simlock hosts included
+  (upstream omits them); its test derives the groups that hold references from `ServerSettings`.
+- **Native speech workers.** `speech/native.ts` spawns both workers with the server's
+  environment minus `LECTURN_*`, provider prefixes and credential-named variables (upstream
+  passes all of `process.env`); loader, GPU, temp, `TRANSCRIBE_*` and packaging variables pass.
+- **Locked versions (D54).** Packages the range adds resolve to upstream's locked versions
+  (koffi 3.3.6), taken verbatim from upstream's lock, with no override.
+- **Citation editor.** `AssistantCitationCommentEditor` takes upstream's `AssistantCitation`
+  and `RefObject`; fork note editors (`NotesPanel`, `ThreadNoteSelectionEditor`) pass real
+  citations.
+- **Swept test literals.** An upstream test with a multi-word "T3 Code" literal can be swept to
+  "Lecturn" in the expectation but "Lecturn Code" in the input; check new tests after the sweep.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 240446e2).** 167 first-parent
+commits after fb9f1c6f: Nitro lexer, commit batching, tool-call visibility, marketing SEO.
+
+- **Nitro modules (D65).** Fork Nitro modules use `lecturn<name>` for the C++ namespace and
+  Android lib, `Lecturn<Name>Native` for the pod, and `com.margelo.nitro.lecturn<name>`.
+  Regenerate `nitrogen/generated` with `generate:nitro` (never translate or hand-edit it) and
+  compare it with upstream's after name mapping. Git rename detection can drop a new upstream
+  file into a sibling `lecturn-*` module (the `Package.kt` landed in `lecturn-terminal`).
+- **Android notification icon.** When upstream moves the icon into `AgentNotifications.base()`,
+  keep the fork's `notification_icon` lookup; the fork ships no `agent_activity_mark`.
+- **Commit batching (D66).** `LECTURN_PROVIDER_COMMIT_BATCHING` defaults on. Fork writers go
+  through `EventSink.write`/`commit*`, which wait on the batch barrier; a fork hook added to
+  `RunExecutionService`'s provider `process` path runs inside the shared transaction and must
+  not wait on another fiber's `EventSink` write (deadlock). Decisions read the committed log;
+  `FoundationPersistence.test.ts` pins once-in-order delivery and rollback of a failed snapshot.
+- **Tool-call visibility (D67).** Default `showAll`. `workEntryHiddenByToolCallVisibility`
+  keeps Lecturn App rows (`isAppToolSource`) only; built-in tools hide as upstream's do. Web
+  (`workEntryKeptByToolCallVisibility`) and mobile (`activityKeptByToolCallVisibility`) also
+  keep app rows and every `approval_request` row in zen. Secret, link, MCP app, HTML render,
+  Squire and Decision cards are not hideable rows. No `squire_*` tool row renders as more than
+  a plain tool line, so those hide too.
+- **Squire quiet runs (D72).** Web derives `quietRunIds` (and anything else read from raw tool
+  rows) from the unfiltered `timelineEntries`, as mobile's `ThreadFeed` reads the raw feed;
+  hiding tool calls must not drop the `squire_stay_quiet` signal with its row.
+- **Evals.** `threads-vs-tasks.ndjson` had kept upstream's `t3_*` tool names; all its cases now use
+  `lecturn_*` and `lecturn-thread://`, like the other case files.
+- **MCP `mcp:` hint (D72).** `threadNotFound` takes the caller's scope and names an `mcp:<uuid>`
+  thread only when an app caller's project reaches it.
+- **Usage-limit rows (D71).** The shared thread atom drops usage-limit failure rows because the
+  recovery card replaces them, so the card renders wherever the rows are dropped. On a mobile
+  Squire home (`usage-limits` denied) it is read-only: reason and reset time, no Resume, Snooze
+  or Wake. The web banner is not gated; the guest page keeps the rows.
+- **Antigravity identity (D68).** agy 1.5.1+ gets `lecturn`/`Lecturn`; older versions keep `zed`.
+- **Marketing (D69).** `seo.ts` and `llms.txt.ts` state Lecturn facts only (host
+  `lecturn.cloudgatherer.net`, maintained by Cloud Gatherer Labs LLC, MIT); no offers, store,
+  npm, Discord or copycat text. The footer credits T3 Code. No fork workflow deploys
+  `apps/marketing`; `web-production.yml` deploys `apps/web` only.
+- **Release CI (D70).** `release.yml` takes only `compression-level: 0`: the fork builds the
+  CLI after the desktop artifact (notarization waits inline), publishes the full `lecturn`
+  package, has no bundle job and attaches no APK. Watch for upstream steps auto-merged into
+  fork jobs. `release-desktop.yml` stays deleted.
+- **Server shapes.** `htmlRender/publicProxy.ts` is fork-shaped (`socksProxy(resolve)` with
+  `publicProxy`/`offlineProxy`): port upstream proxy changes into the factory.
+  `CodexTextGeneration.ts` and `ws.ts` conflict as whole-file layout: rebuild from the fork
+  side and apply `git diff <base> <target> -- <file>` hunk by hunk.
+- **Web.** Sidebar drag fixes land in `sidebar/SidebarDragScope.tsx` (`Sidebar.tsx` has no
+  `DndContext`). The classic `SettingsRow` description stays `max-w-xl`; the 200-character
+  lint cap assumes upstream's wider column, so classic text may wrap to three lines.
+- **Mobile.** `deriveThreadFeedPresentation` keeps the fork's `importedFrom` before `cache`;
+  upstream tests calling it positionally need a `null` there.
+- **Lockfile.** After a fresh resolve, pin new transitives to upstream's locked versions by
+  editing the lock, then `pnpm install --frozen-lockfile`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 357fb754).** 121 first-parent
+commits after 240446e2: cloud dictation, Labs cleanup, CLI install offer, iOS socket compression.
+
+- **Cloud dictation off (D73).** `LECTURN_CLOUD_DICTATION` (Effect Config, on only for `1`/`true`)
+  sets `ServerConfig.cloudDictationEnabled`. Off: no `cloudVoiceTranscription` capability; the
+  four cloud speech routes answer 404 before a body or key is read (`transcribeCloud` in
+  `EnvironmentVoiceBodyLimit` by `endpoint.identifier`, key save via `handleRaw`). Settings
+  refuses new `voice-cloud-*` values (the redacted marker passes only over a saved value),
+  `materializeSettingsSecrets` blanks `cloudSpeechCredentials`, and removing a secret provider
+  leaves saved cloud speech references as they were. Web gates: `useVoiceTranscriptionDestination`
+  (`cloudRefused` unless the config advertises the capability), `secretProviderUses(..., {
+  cloudVoice })`, the `cloudVoiceOnly` search flag and `VoiceSettingsPanel`'s capability check.
+  Mobile: `activeVoiceGrantAtom` honors a stored cloud grant only with the capability. Keep every
+  gate when upstream edits voice settings.
+- **Labs cleanup (D74, #33131).** Plan mode, the context window meter and the tool-call setting
+  move are taken on web, desktop and mobile; server `interactionMode` stays, plan cards render,
+  and a thread left in plan mode moves to build on its next send. Stored `planModeEnabled` /
+  `contextWindowMeterEnabled` keys still decode. Imports start in the default mode. Labs keeps
+  `LegacyFeaturesSection` (legacy sidebar only) and the `legacy-features` moved anchor.
+- **Prompt suggestions (#28047, D80).** Never for Squire, side chats or Lecturn App projects.
+  Server: `ProviderSessionManager.promptSuggestionsFor` is asked per turn through the adapter's
+  `promptSuggestionsAllowed`, because Codex threads share one session. Web: `ChatView`
+  `promptSuggestionAllowed`; add new restricted thread kinds in both.
+- **HTML `path` source (D81, #32833).** A locked (Squire) caller may not pass `path`: the html
+  toolkit refuses it and `HtmlRender.publish`/`preview` refuse it again before reading.
+- **CLI install (D76).** Command `lecturn`, home `~/.lecturn`, `LECTURN_INSTALL_BIN_DIR`. The
+  `cli/install.ts` offer stays inert (no npm launcher); hints and the web install commands use
+  `Nurozen/lecturn` `scripts/install.{sh,ps1}` (D78), never `t3.codes`, and never replace
+  another program's `lecturn`.
+- **iOS socket compression (D77).** `modules/lecturn-web-socket`, pod/module `LecturnWebSocket`,
+  class `LecturnWebSocketModule`; JS falls back to the stock socket when the binary lacks it.
+  Git rename detection can put an upstream `t3-X` hunk in the wrong `lecturn-Y` twin (a
+  composer-editor `build.gradle` hunk landed in review-diff): check every module file against
+  its upstream path, not only the conflicted ones.
+- **Desktop launch CI (D79, #33146).** Not wired into `ci.yml`, and `ci-changes.cjs`
+  `desktop_launch` forces no Build, until a Lecturn fixture replaces
+  `scripts/fixtures/desktop-launch/statev2.sqlite`. Web icons come from
+  `export-lecturn-icons.ts` (never upstream's T3 PNGs, #30420).
+- **Composer.** Only `/fork` is a standalone slash command; other lone slash text sends as a
+  message. Sidebar context drag outside the reorder scope goes through
+  `SidebarContextDragList`; reorder-locked scopes use `SidebarDragScope` `contextOnly`.
+- **Fixtures and deps.** New upstream replay fixtures use `<lecturn_instructions>` in
+  registry/codex transcripts. `apps/mobile/deps/README.md` names the external enriched-markdown
+  fork (`fork/t3-mobile`, `t3-fork.json`, `pack-t3.mjs`, `-t3.N` tarballs): keep verbatim.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 33db45ef).** 70 first-parent
+commits after 357fb754: Welcome page, text generators, MCP app sign-in, native DPoP, platform UI
+files, Legend List 3.7.2.
+
+- **Text generators (D86, D94, D97, #33147).** `server.listTextGeneratorModels` needs
+  `settings:write`, and also `providers:manage` when it carries `config` (shared
+  `clientRpcRequiredScopes`, so client and server agree). A redacted key is reused only while
+  `kind` and `baseUrl` equal the saved ones; upstream sends the saved key to any URL, and its test
+  asserted that. The RPC stays out of `APP_RPC_RULES`, and `filterServerSettingsForSubject`
+  blanks `textGenerators` for app and embed sessions. `TextGeneration.ts` `resolveSelected` serves
+  Contextual, Squire and workflow summaries from a generator; Decisions stay on `resolveInstance`
+  and review guides fall back to a coding agent. D97: settings writes follow the same key rule
+  (`movesSavedTextGeneratorKey` in `settingsSecrets.ts`, shared by `TextGenerators.ts` and
+  `ensureSavedKeysStay` in `serverSettings.ts`), also when an older client echoes a secret
+  reference as the marker. The refusal travels in the fork-only `ServerSettingsError.detail`.
+- **Use in another app (D87, #33196).** Approval codes are one-use, 5 minutes, bound to one
+  level, and refused to app and embed sessions. Copy says "Lecturn" and shows only the
+  environment's own Connect URL. Open the dialog through `mcp/useInAnotherAppState.ts`, never from
+  the dialog file, so Clerk stays out of the command palette.
+- **Connect turn-on.** `resolveLecturnConnectTurnOn` has a fork-only `localBrowser` input
+  (upstream turns Connect on from the desktop app only). SSH computers use the server's
+  `linkableHere: false`: a link made there would name the forwarded port.
+- **Welcome page (D88, #33209).** `WelcomePage.tsx` replaces the setup wizard and carries the
+  fork's phone-local sign-in: keep `PhoneAuthControls`, `PhoneAuthTerminal` and the `phoneLocal`
+  branch when upstream edits `AgentInstallTerminal`. `AppShell.tsx` hides the sidebar on
+  `/welcome`. `onboardingCompletedAt` still decides who sees it. The phone QR is the public
+  TestFlight link.
+- **Native DPoP (D89, #31998).** Types are `LecturnDpopKeys` in `lecturn-native-controls`; the
+  storage key stays `lecturn.cloud.dpop-proof-key` in the same format, so nobody is signed out.
+- **Cursor Origin (D90, #33093).** #33483 is already applied in `OriginCli.ts` (a static undici
+  import breaks the CLI executable); expect a no-op conflict when its range arrives.
+- **Legend List (D91, #28125).** Upstream dropped the whole patch. The fork keeps one web-only part
+  of it (`react.js`, `react.mjs`): at most 8 measuring passes per commit chain, because short
+  messages after a tall one otherwise mount one row per nested commit until React unmounts the list
+  (`MessagesTimeline.browser.test.tsx`, two window heights). iOS lists under a bar use
+  `contentInsetAdjustmentBehavior="never"` with `contentInset.top`. One fork rule stays:
+  `isThreadFeedTailDisclosure` keeps the end pinned when the last disclosure opens.
+- **Android feed inset (#33611).** Already applied: upstream's 33db45ef hides the end of every
+  Android thread behind the composer, because Legend List 3.7.2 subtracts a `contentInset` our
+  keyboard-controller patch never adds to its report. So `ThreadFeed.tsx` passes no `contentInset`
+  on Android, `deriveThreadFeedInitialContentInset` is gone and `scrollsChildToFocus` is false.
+  Expect a no-op conflict when its range arrives. "feed end inset" in `ThreadDetailScreen.test.tsx`
+  is the fork's test; run it after every Legend List or keyboard-controller bump.
+- **Model chip icons (#31207).** `sync:chip-icons` draws Claude from `CLAUDE_EMBLEM` and adds
+  `githubCopilot`. After a merge that touches `assets/context-chip-icons`, rerun it instead of
+  taking upstream's `provider-claudeAgent.png`.
+- **Marketing locales (D92, #33155).** Pages under `pages/[...locale]` are the fork's pages with
+  upstream's locale wiring. A new upstream string needs a Lecturn version in all nine
+  `i18n/*.ts` files, or removal. `vercel.ts` stays the fork's.
+- **Windows payload (D93).** Run `scripts/check-windows-payload.ts` after dependency or server
+  chunk changes and compare it with `WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT`.
+- **Agent Activity widget (#21163).** One widget per device, several Connect accounts: publish
+  only `combineAgentActivityWidgetSources` over `widgetSources` in `remoteRegistration.ts`.
+- **Relay.** `projectThreadAwarenessV2` returns null for Squire threads before it reads
+  `pendingSubagentRequest`.
+- **Sidebar and composer.** `LegacySidebar` and the Apps sidebar pass
+  `previewFocus`/`previewOpen`; repeat upstream shortcut-context changes there. Keep
+  `SidebarDragScope`'s bag, ref and item list stable and run the `renders` project after sidebar
+  merges. `getFallbackThreadIdAfterDelete` skips Squire threads. Model mentions appear only where
+  the view allows `model-picker`. `ProviderInstanceIcon` takes logo colors from
+  `providerDriverIcon`, not upstream's client list.
+- **Mobile mocks** name the platform file (`./AndroidScreenHeader.android`), not the plain path.
 
 ## Recurring mechanical conflicts
 
@@ -805,14 +2201,24 @@ ids above them.
   tilde range). Keep the exact pin: `scripts/release-smoke.ts` re-resolves a fresh lockfile, and a
   newer patch release makes pnpm reject the unused `patches/expo-audio@<version>.patch`. When
   upstream bumps expo-audio and its patch, take theirs and pin the new exact version.
+- `apps/mobile/.editorconfig` keeps `ktlint_standard_blank-line-before-declaration = disabled`
+  (fix PR #224): unpinned Homebrew ktlint 2.0.0 began failing 19 unchanged Kotlin files. Keep the
+  line when upstream edits the file; drop it only once upstream's Kotlin passes or ktlint is pinned.
+- `ThemeAppearanceSection.tsx` theme cards use `w-[47%] min-w-36 grow`, not
+  `flex-1 basis-[47%]` (fix PR #225): Yoga keeps a percentage flex-basis from the first layout,
+  which left one card per row in a new iPad split column. Keep it when upstream touches the card,
+  and avoid percentage flex-basis in mobile layouts.
+- `WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT` is Lecturn's own count (94 for 86 files), not upstream's:
+  our Windows job builds on Windows, so it ships a compile cache file per server startup chunk, plus
+  Stave and legal files. Keep `WINDOWS_FILE_EXCLUSIONS` and `scripts/check-windows-payload.ts`.
+  When a sync adds native packages or startup chunks, recount from the check's group list and
+  exclude unused copies before raising the limit.
 
 **Test fixtures.** Incoming fixtures may hardcode upstream product names and
 domains. The fork's copies expect Lecturn strings. Take upstream's assertion _logic_, keep
 the fork's expected strings. Files:
 `apps/server/src/cli/{config.test.ts,triagePrompt.ts}`,
 `apps/mobile/src/lib/mobileTheme.test.ts`, `.github/triage/PLAYBOOK.md`,
-`apps/web/src/components/desktopUpdate.toast.test.tsx`,
-`apps/web/src/components/sidebar/SidebarUpdateReleaseNotes.test.tsx`,
 `apps/desktop/src/app/*.test.ts`.
 
 **`pnpm-lock.yaml`.** Resolve dependency manifests and fork patches first,
@@ -827,6 +2233,173 @@ fails on the `duplicatePackage` diagnostic.
 `apps/web/src/routeTree.gen.ts`,
 `apps/desktop/src/preview/AnnotationStyles.generated.ts`,
 `apps/mobile/generated-uniwind-*`, `packages/*/src/_generated/*.gen.ts`.
+
+## Upstream test pruning (sync to upstream 05696c63, #22557)
+
+Upstream deletes tests it judges low-signal for its own code, and removes
+exports only those tests used. Lecturn's own tests must not be lost with them.
+Apply these per test, not per file, and judge what a test pins, not just the size
+of the fork's test-file delta. R4 overrides R2 and R3:
+
+- **R1.** A fork-added test (title absent from the same file in the translated merge
+  base) stays, even when upstream deleted the file. A retained file holds the fork
+  tests and only the setup they need.
+- **R2.** An upstream-origin test with only identity delta: take the deletion.
+- **R3.** An upstream-origin test the fork edited: keep it if the edit makes it
+  assert fork-owned behavior (a fork feature or fork fix); take the deletion if the
+  edit only adapted names, APIs or the harness.
+- **R4.** Tests pinning stop targets or past sync regressions stay whatever their
+  origin: `McpAppFrame.browser.test.tsx` and server `mcpApps/McpAppRequests.test.ts`
+  (#18548), `HtmlRenderDialog.browser.test.tsx`
+  (#20281 `p-4`), `apps/server/src/htmlRender/HtmlRender.test.ts` (#16872 exit code
+  and signal), the `lockedHtmlRenderDocument` tests in
+  `packages/shared/src/htmlRender.test.ts` (#165), and the
+  `MermaidDiagram.browser.test.tsx` sanitizers. So does the only guard of a
+  fork-carried patch to a dependency or of generated output that a fork-editable
+  input can drift: in `apps/mobile/scripts/`, `notification-center-manager.test.ts`
+  (`patches/expo-notifications@58.1.5.patch`), `permissions-service.test.ts`
+  (`EXPermissionsService` in the `expo-modules-core` patch) and
+  `generate-uniwind-themes.test.ts`. So does the fork migration ledger: "keeps
+  released migrations contiguous" in `055_OrchestrationV2.test.ts`, the only pin on
+  ids below 70. "Fork-carried" means the patch differs from upstream's:
+  `network-module.test.ts` guarded `patches/expo-network@58.0.3.patch`, which is
+  identical upstream, so it went under R2.
+- **R5.** Fork-only test files stay and are repaired when a removed helper breaks
+  them. Keep a production export, helper or non-TS fixture (`.swift`, `.m`, `.ndjson`
+  read by URL, which typecheck cannot catch) upstream removed when a fork file or
+  kept test needs it. Otherwise take the removal. Upstream #26238 deletes both Expo
+  guard fixtures, and `PermissionsServiceRegression.m` would go without a conflict:
+  restore them then.
+- **R6.** "Obsolete" means the code under test is gone from the merged tree or an
+  exact duplicate remains. "Low signal" is not obsolete for a fork test. Record
+  each drop with its path, title and reason in the batch's `obsolete-tests.tsv`.
+- **R7.** Later prune passes (#22588, #22589, #22591, #22592, #22593, #22599, #24058
+  with its restores #23991, #24011, #23980, #23977) follow the same rule.
+
+**Audit.** Per file, list the `(path, title)` pairs in fork `main` whose title is
+absent from the same file in the merge base, plus the test files only the fork has.
+A repo-wide comparison hides pairs. Each must be on the merged tree or recorded
+under R6. Translate base paths and titles first, in this order: `com.t3tools.t3code`
+to `com.cloudgatherer.lecturn`, `@t3tools/` to `@lecturn/`, `T3 Code` to `Lecturn`,
+`T3CODE_` to `LECTURN_`, `t3code` to `lecturn`, then at a word start `T3Code` to
+`Lecturn`, `T3_` to `LECTURN_`, `.t3` to `.lecturn`, and `T3`/`t3` (standalone, before
+a capital, or `t3-`) to `Lecturn`/`lecturn`.
+The translation misses mid-word camelCase `T3`, `t3_`, and owner or host names,
+and `t3-context://` is mapped although the fork keeps it, so some pairs and deltas
+are false positives; check those by hand. A title regex misses dynamic titles
+(`scenario.name`, `$name`) and `.each`/`.for` rows, so compare those with a parser or
+by hand. A clean re-merge can also drop an import a kept fork test still uses, so
+typecheck after it.
+
+**CI wiring, on each prune.** Re-check:
+
+- Package `test` scripts: a package with surviving tests keeps one.
+- `test:perf:v2-wire` in the root `package.json` and `reactTests` in
+  `apps/mobile/vite.config.ts`: a kept file stays listed, a deleted one goes. Upstream
+  dropped `packages/client-runtime/src/state/threadDetail.test.ts`; the fork lists it.
+- Test paths hard-coded in `.github/workflows`, and the `ci.yml` relay step's
+  `git grep -l BILLING_TEST_DATABASE_URL`, which fails if it finds no test.
+- `apps/server/src/testUtils/shardWeights.json`: leave upstream's re-recorded weights.
+  Unrecorded files fall back to 0.6s. Re-record with
+  `apps/server/scripts/update-test-shard-weights.ts` when shard times skew.
+
+The two Expo guards under R4 skip off macOS and CI's mobile tests run on Ubuntu, so
+run them on a Mac.
+
+**R5 keeps.**
+
+- `apps/server/src/orchestration-v2/builtInProviderAdapterDrivers.ts` (upstream
+  deleted the file): `CopilotAdapterV2.test.ts` reads its driver kinds.
+- `packages/provider-grok/src/server.ts` `GrokAdapterV2Driver`:
+  `builtInProviderAdapterDrivers.ts` imports it.
+- `apps/server/src/http.ts` `isLoopbackHostname`: `apps/server/src/apps/pairingGuard.ts`
+  imports it.
+- `apps/server/src/cli/invocation.ts` `formatCliCommand`: `invocation.test.ts`.
+- `apps/server/src/relay/AgentAwarenessRelay.ts` `shouldPublishAgentAwarenessEvent`:
+  `AgentAwarenessRelay.test.ts`.
+- `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`
+  `projectCodexDynamicToolItem`: `CodexAdapterV2.test.ts` and `codexMcpToolResult.test.ts`.
+- `apps/web/src/uiStateStore.ts` `setSidebarProjectScopeKey`: `uiStateStore.test.ts`.
+- `packages/provider-grok/src/server/adapter.ts` `GrokProviderCapabilitiesV2`:
+  `presentationParity.test.ts`.
+- `packages/ssh/src/tunnel.ts` `buildRemoteLaunchScript`: `tunnel.test.ts`.
+- Provider drivers `CodexAdapterV2Driver` (with `DEFAULT_CODEX_SETTINGS`), `ClaudeAdapterV2Driver`
+  and provider-cursor `CursorAdapterV2Driver`: `builtInProviderAdapterDrivers.ts` and
+  `squire/testkit/barProviders.ts`.
+- `apps/server/src/background/BackgroundPolicy.ts` `subscribe` and `reportHostPowerState`:
+  `DecisionWorker.ts`, `SquirePresence.ts` and their tests (the WS RPCs went).
+- `CloudLink.ts` `reconcileDesiredLink`: `CloudLink.fork.test.ts`. `terminal/Manager.ts`
+  `restart`: fork tests in `Manager.test.ts`.
+- `AntigravityAcpRuntimeInput.agentDeviceEnvironment` and `withAgentDeviceEnvironment`: fork
+  provider-acp device env. `DelegatedTaskAnalytics` and `AnalyticsService.layerTest`: fork tests.
+- shared `formatSchemaError` (`stave/staveJson.ts`), `resolveProjectAutoPull`
+  (`serverRuntimeStartup.ts`, `VcsStatusBroadcaster.ts`), `readMcpAppResourceUri`
+  (`AppCardEnvelope.ts`); client-runtime `workEntryIndicatesToolSuccess`
+  (`AppToolWorkRow.logic.ts`); web `findFirstUnansweredPendingUserInputQuestionIndex`
+  (`SquireQuestionAnswer.tsx`). Their upstream tests stay with them.
+- `scripts/lib/brand-assets.ts` `resolveWebAssetBrandForPackageVersion` and
+  `scripts/lib/public-config.ts` `resolvePublicConfig`: `apps/server/scripts/cli.ts`, which
+  `release.yml` runs for build-exe and npm publish.
+- Relay: `ApnsClient.make` (`SquireAttentionDelivery.test.ts`); `Api.ts`
+  `RELAY_LIFECYCLE_REQUEST_DEADLINE_MS` and `revokeEnvironmentLinkRecord` (`Api.test.ts`);
+  `DeliveryAttempts.record` and the optional `sourceJobId` (billing sends without a job);
+  `ManagedEndpointAllocations.make` and `ManagedEndpointProvider.make`
+  (`ManagedGatewayStore.test.ts`).
+- `apps/web/src/components/GitActionsControl.tsx` toolbar mode (Group, result toasts):
+  `StaveGitOverview.tsx` passes `displayMode="toolbar"`; panel is the default.
+- `apps/mobile/src/features/settings/components/SettingsChoiceRow.tsx` (iOS glass row): fork
+  settings screens and their test mocks. Upstream uses `ListChoiceRow` directly.
+- Exports kept for fork tests: mobile `MOBILE_THEME_VARIABLE_NAMES`, `AgentActivity`; web
+  `observeAssistantCitationSource`. For fork code: `useThreadProjection`, `ChatShortcutsInput`,
+  `SidebarThreadDropPlan`, and `authPrompt` (always `null`) from `useLecturnConnectAuthPrompt`.
+
+One export stays with no caller, marked `@public` for knip because the fork's code
+no longer uses it and upstream's deleted test was its last consumer:
+`cliArchivePlatformKey` (`packages/shared/src/cliRelease.ts`). Upstream still calls
+it, so keeping it lets its edits merge. `formatWorkingDurationLabel` left
+`Sidebar.logic.ts` for good: upstream's callers now use client-runtime's `state/models.ts`.
+
+**Package test scripts.** Upstream removed the `test` script from `apps/marketing`
+and `packages/provider-testing` when they lost their tests. The fork keeps both
+scripts, because `homeMotion.test.ts` and `releases.test.ts` (marketing) and
+`replayGate.test.ts` (provider-testing, which also keeps its `vite-plus` devDependency)
+remain. `examples/embed-host` gained a `test` script so its fork tests reach CI.
+
+**Generated Uniwind guard.** `apps/mobile/scripts/generate-uniwind-themes.test.ts`
+keeps "keeps the committed outputs current", which upstream deleted. No other check
+catches a stale `generated-uniwind-theme-names.json` or `clerk-theme.json`, and the
+fork's palette edits can drift them.
+
+## Dead-code deletion (#26238, sync to upstream 67661cfbb5)
+
+Upstream deletes code that nothing in its own tree reaches. Take a deletion (file, export,
+test, asset, script, CI step) only when nothing in the merged fork tree reaches it: fork
+files and tests, kept tests (R1, R3, R4), native code, workflows, package scripts and non-TS
+consumers (`.swift`/`.m` fixtures, `.ndjson` read by URL, assets by path, `patches/`).
+Search the whole worktree first. Otherwise keep it and list it under the R5 keeps. Such a
+pass never deletes fork-only code. When upstream simplifies a shared function, keep the fork
+parameter or branch and fold upstream's change around it. Where upstream moved a function
+(client-runtime `state/project-grouping`, `state/thread-sort`, `@lecturn/shared/favicon`), fork
+call sites follow the move.
+
+- **Older-server fallbacks (D12).** Taken: legacy context send, the `attachmentUploads`
+  gate, PR capability checks, and per-flag gates that now only need a loaded server config.
+  Main clients already block pre-protocol-v2 servers, and the oldest protocol-v2 nightly
+  lacks only `mergeMethods`/`stackActions`, which degrade without failing. Fork tests that
+  pinned the old branches (and effect-outbox lease expiry) follow the new contract.
+- **Not restored (D13).** contracts `ProviderRuntimeEvent` family and `CanonicalItemType`:
+  the fork users (`ContextualCapabilities.ts`, `ExternalSessionPresentation.ts`) carry local
+  structural types. `ProjectionStore.layerMemory` went, so the parity tests are SQL-only.
+- **Live Activity push-to-start (D13).** It went with the relay start kind, since the fork's
+  chooser never picked it. The `relay_live_activities` remote-start and push-to-start token
+  columns stay until a later migration. Mobile `remoteRegistration.ts` follows upstream's
+  removal of the environment-connection registry.
+- **Relay Worker default export (D13).** Alchemy imports `src/worker.ts` and reads its default
+  export. #26238 dropped `export default layer`, and upstream restored it in #26303. Keep it
+  and the `src/worker.ts!` knip entry. CI does not plan alchemy, so only deploy-relay fails.
+- **Props.** When upstream drops a prop the fork still reads (ChatComposer `isServerThread`),
+  keep the prop and its ChatView pass-through. The inspector "Roll back" chain and the
+  `rollback` ChatView control went with their only render path.
 
 ## Verifying
 

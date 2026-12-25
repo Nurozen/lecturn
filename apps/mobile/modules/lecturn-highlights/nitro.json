@@ -1,0 +1,20 @@
+{
+  "$schema": "https://nitro.margelo.com/nitro.schema.json",
+  "cxxNamespace": ["lecturnhighlights"],
+  "ios": {
+    "iosModuleName": "LecturnHighlightsNative"
+  },
+  "android": {
+    "androidNamespace": ["lecturnhighlights"],
+    "androidCxxLibName": "lecturnhighlights"
+  },
+  "autolinking": {
+    "LecturnHighlights": {
+      "all": {
+        "language": "c++",
+        "implementationClassName": "HybridLecturnHighlights"
+      }
+    }
+  },
+  "ignorePaths": ["node_modules", "Vendor"]
+}

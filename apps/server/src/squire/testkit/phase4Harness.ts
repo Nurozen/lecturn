@@ -1,18 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off - The database directory is made synchronously before the layer builds.
 /**
- * The server's Squire wiring (`layerSquire`, switch on or off) over a real
- * orchestrator with the scripted provider and the Squire command allowlist,
- * on a Sqlite file in a temp Lecturn home. Building it again over the same
- * home is a restart. Home-thread turns run the scripts set through
- * `SquireFakeScripts`.
+ * The server's Squire wiring over a real orchestrator with the scripted provider, on a Sqlite file in a temp Lecturn
+ * home. Building it again over the same home is a restart.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ProviderInstance } from "@lecturn/provider-core/server/driver";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
-import type * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
+import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@lecturn/provider-testing/TestProviderHost";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import {
@@ -77,13 +75,14 @@ import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import * as LayerSquire from "../layerSquire.ts";
+import * as SquireSwitch from "../SquireSwitch.ts";
 import * as SquireCommandHook from "../SquireCommandHook.ts";
 import * as SquireFakeScripts from "../SquireFakeScripts.ts";
 import * as SquireRepository from "../SquireRepository.ts";
 import { ALL_INSTANCES, scripted, scriptedModel } from "./lifecycleHarness.ts";
 
 export interface Phase4Options {
-  /** `LECTURN_SQUIRE`; on unless set. */
+  /** The Squires switch at build; on unless set. */
   readonly squireEnabled?: boolean;
   /** The summary model; absent, summaries keep their deterministic fields. */
   readonly generateSquireTurnSummary?: TextGeneration["Service"]["generateSquireTurnSummary"];
@@ -110,6 +109,8 @@ export interface Phase4Options {
   ) => Effect.Effect<ThreadManagement.ThreadManagementService["Service"]>;
   /** `threadForkingEnabled`; on unless set. */
   readonly threadForkingEnabled?: boolean;
+  /** `LECTURN_PRUNE_COVERED_EVENTS`; off unless set. */
+  readonly pruneCoveredEvents?: boolean;
   /**
    * The server's Stave space lock, with Stave's admission of a turn or new
    * thread: it waits up to `STAVE_ADMISSION_WAIT` for an operation holding its
@@ -139,37 +140,36 @@ const layerStaveSpaceAdmission = (options: NonNullable<Phase4Options["staveSpace
                 Effect.map((shell) => shell?.projectId),
                 Effect.orDie,
               )
-            : Effect.succeed(undefined);
+            : Effect.undefined;
       yield* hooks.register({
         name: "stave",
-        aroundThreadLock: (command, dispatch) =>
-          Effect.gen(function* () {
-            const projectId = yield* projectOf(command);
-            if (projectId === undefined) return yield* dispatch;
-            const project = yield* projects.get(projectId).pipe(Effect.orDie);
-            if (Option.isNone(project)) return yield* dispatch;
-            const root = project.value.workspaceRoot;
-            const now = yield* locks.withSharedSpaceLock(root, dispatch, Duration.zero);
-            if (Option.isSome(now)) return now.value;
-            // Timed here rather than by the lock, which resolves the root with
-            // real I/O before its timer starts: this timer exists once
-            // `onWaiting` runs, so a test's TestClock adjustment never races it.
-            const granted = yield* Deferred.make<void>();
-            const admitted = yield* locks
-              .withSharedSpaceLock(
-                root,
-                Deferred.succeed(granted, undefined).pipe(Effect.andThen(dispatch)),
-              )
-              .pipe(Effect.map(Option.getOrThrow), Effect.forkChild);
-            yield* options.onWaiting ?? Effect.void;
-            const inTime = yield* Deferred.await(granted).pipe(
-              Effect.timeoutOption(STAVE_ADMISSION_WAIT),
-            );
-            if (Option.isSome(inTime)) return yield* Fiber.join(admitted);
-            yield* Fiber.interrupt(admitted);
-            yield* options.onRefused ?? Effect.void;
-            return yield* staveSpaceBusyRejection();
-          }),
+        aroundThreadLock: Effect.fn("aroundThreadLock")(function* (command, dispatch) {
+          const projectId = yield* projectOf(command);
+          if (projectId === undefined) return yield* dispatch;
+          const project = yield* projects.get(projectId).pipe(Effect.orDie);
+          if (Option.isNone(project)) return yield* dispatch;
+          const root = project.value.workspaceRoot;
+          const now = yield* locks.withSharedSpaceLock(root, dispatch, Duration.zero);
+          if (Option.isSome(now)) return now.value;
+          // Timed here rather than by the lock, which resolves the root with
+          // real I/O before its timer starts: this timer exists once
+          // `onWaiting` runs, so a test's TestClock adjustment never races it.
+          const granted = yield* Deferred.make<void>();
+          const admitted = yield* locks
+            .withSharedSpaceLock(
+              root,
+              Deferred.succeed(granted, undefined).pipe(Effect.andThen(dispatch)),
+            )
+            .pipe(Effect.map(Option.getOrThrow), Effect.forkChild);
+          yield* options.onWaiting ?? Effect.void;
+          const inTime = yield* Deferred.await(granted).pipe(
+            Effect.timeoutOption(STAVE_ADMISSION_WAIT),
+          );
+          if (Option.isSome(inTime)) return yield* Fiber.join(admitted);
+          yield* Fiber.interrupt(admitted);
+          yield* options.onRefused ?? Effect.void;
+          return yield* staveSpaceBusyRejection();
+        }),
       });
     }),
   );
@@ -185,11 +185,13 @@ const scriptedRegistry = (
     Effect.gen(function* () {
       const fakes = yield* SquireFakeScripts.SquireFakeScripts;
       const source = ScriptedScriptSource.of({
-        scriptFor: (input) =>
-          (deliveryGate !== undefined && input.message.notification?.source?.kind === "squire"
-            ? deliveryGate
-            : Effect.void
-          ).pipe(Effect.andThen(fakes.scriptFor(input.threadId, input.message))),
+        scriptFor: Effect.fn("ScriptedScriptSource.scriptFor")(function (input) {
+          return (
+            deliveryGate !== undefined && input.message.notification?.source?.kind === "squire"
+              ? deliveryGate
+              : Effect.void
+          ).pipe(Effect.andThen(fakes.scriptFor(input.threadId, input.message)));
+        }),
       });
       return ProviderAdapterRegistry.layerFromAdapters([
         yield* makeScriptedAdapterV2({ instanceId: scripted, environment: {} }).pipe(
@@ -202,7 +204,7 @@ const scriptedRegistry = (
     Layer.provide(
       Layer.mergeAll(IdAllocator.layer, TestProviderHost.layer(), SquireFakeScripts.layer),
     ),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
 // Run summaries pick the thread's provider as the summary model when it can
@@ -223,7 +225,9 @@ const instancesLayer = (models: Readonly<Record<string, string>>) => {
     };
   }) as unknown as ReadonlyArray<ProviderInstance>;
   return Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-    getInstance: (id) => Effect.succeed(summarizing.find((entry) => entry.instanceId === id)),
+    getInstance: Effect.fn("ProviderInstanceRegistry.getInstance")(function (id) {
+      return Effect.succeed(summarizing.find((entry) => entry.instanceId === id));
+    }),
     listInstances: Effect.succeed(summarizing),
     listUnavailable: Effect.succeed([]),
     streamChanges: Stream.empty,
@@ -260,40 +264,39 @@ const projectService = Layer.unwrap(
             })),
           ),
         ),
-      create: (input) =>
-        Effect.gen(function* () {
-          const now = yield* DateTime.now;
-          const planned = planProjectCommand({
-            command: {
-              type: "project.create",
-              commandId: input.commandId,
-              projectId: input.projectId,
-              title: input.title,
-              workspaceRoot: input.workspaceRoot,
-            },
-            state: { project: undefined, workspaceOwner: undefined, appWorkspaceOwner: undefined },
-            eventId: EventId.make(`event:${input.commandId}`),
-            now,
-          });
-          yield* eventSink.commitProjectCommand({
+      create: Effect.fn("create")(function* (input) {
+        const now = yield* DateTime.now;
+        const planned = planProjectCommand({
+          command: {
+            type: "project.create",
             commandId: input.commandId,
             projectId: input.projectId,
-            commandType: "project.create",
-            acceptedAt: now,
-            event: Result.getOrThrow(planned),
-          });
-          const row = Option.getOrThrow(yield* projects.get(input.projectId));
-          return {
-            id: row.projectId,
-            title: row.title,
-            workspaceRoot: row.workspaceRoot,
-            defaultModelSelection: row.defaultModelSelection,
-            scripts: row.scripts,
-            createdAt: row.createdAt,
-            updatedAt: row.updatedAt,
-            deletedAt: row.deletedAt,
-          };
-        }).pipe(Effect.orDie),
+            title: input.title,
+            workspaceRoot: input.workspaceRoot,
+          },
+          state: { project: undefined, workspaceOwner: undefined, appWorkspaceOwner: undefined },
+          eventId: EventId.make(`event:${input.commandId}`),
+          now,
+        });
+        yield* eventSink.commitProjectCommand({
+          commandId: input.commandId,
+          projectId: input.projectId,
+          commandType: "project.create",
+          acceptedAt: now,
+          event: Result.getOrThrow(planned),
+        });
+        const row = Option.getOrThrow(yield* projects.get(input.projectId));
+        return {
+          id: row.projectId,
+          title: row.title,
+          workspaceRoot: row.workspaceRoot,
+          defaultModelSelection: row.defaultModelSelection,
+          scripts: row.scripts,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+          deletedAt: row.deletedAt,
+        };
+      }, Effect.orDie),
     });
   }),
 );
@@ -315,25 +318,28 @@ const hostPowerUnknown = Layer.effect(
         stale: true,
         updatedAt,
       }),
-      report: () => Effect.void,
+      report: Effect.fn("HostPowerMonitor.report")(function () {
+        return Effect.void;
+      }),
       streamChanges: Stream.never,
     }),
   ),
 );
 
 export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
-  const squireEnabled = options.squireEnabled ?? true;
   const config = Layer.effect(
     ServerConfig.ServerConfig,
     Effect.map(ServerConfig.ServerConfig, (current) => ({
       ...current,
-      squireEnabled,
       threadForkingEnabled: options.threadForkingEnabled ?? current.threadForkingEnabled,
+      ...(options.pruneCoveredEvents ? { pruneCoveredEventsEnabled: true } : {}),
     })),
   ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)));
   const dbPath = NodePath.join(baseDir, "userdata", "state.sqlite");
   NodeFS.mkdirSync(NodePath.dirname(dbPath), { recursive: true });
-  const database = SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer));
+  const database = SqlitePersistence.layerFromPath(dbPath).pipe(
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
   // `SquireRepository.layer` is the instance the server shares (memoized),
   // so the hook, the tests, and the Squire services see one change stream.
   const stores = Layer.mergeAll(
@@ -348,12 +354,19 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
       ? Layer.merge(SquireCommandHook.layer, layerStaveSpaceAdmission(options.staveSpaceLock))
       : SquireCommandHook.layer
   ).pipe(Layer.provideMerge(LecturnOrchestrationHooks.layer));
+  const settings = ServerSettings.layerTest({
+    defaultModelSelection: scriptedModel,
+    // Thread management refuses dispatches to an instance the settings do not enable.
+    providerInstances: {
+      [scripted]: { driver: ProviderDriverKind.make("scripted"), enabled: true },
+    },
+  });
   // Merged below, so a test can register a contribution beside the server's.
   const orchestration = ProviderReplayHarness.layerWithRegistry(
     { name: "squire-phase4" },
     scriptedRegistry(options.deliveryGate, options.extraAdapters).pipe(
       Layer.provide(config),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
     {
       databaseLayer: database,
@@ -366,20 +379,13 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
         ? {}
         : {
             runtimePolicy: RuntimePolicy.layerFromProjectStore.pipe(
-              Layer.provide(Layer.merge(ProjectStore.layer, instances)),
+              Layer.provide(Layer.mergeAll(ProjectStore.layer, instances, settings)),
               Layer.provide(database),
               Layer.orDie,
             ),
           }),
     },
   ).pipe(Layer.provideMerge(hooks));
-  const settings = ServerSettings.layerTest({
-    defaultModelSelection: scriptedModel,
-    // Thread management refuses dispatches to an instance the settings do not enable.
-    providerInstances: {
-      [scripted]: { driver: ProviderDriverKind.make("scripted"), enabled: true },
-    },
-  });
   // One BackgroundPolicy, below the orchestration and Squire layers that read
   // it, over the harness settings and a host that reports nothing.
   const background = BackgroundPolicy.layer.pipe(Layer.provide(hostPowerUnknown));
@@ -420,12 +426,14 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
         Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void }),
         Layer.mock(GitWorkflow.GitWorkflowService)({}),
         Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
-          runForThread: () => Effect.succeed({ status: "no-script" as const }),
+          runForThread: Effect.fn("ProjectSetupScriptRunner.runForThread")(function () {
+            return Effect.succeed({ status: "no-script" as const });
+          }),
         }),
         ProviderRegistryMock.layer(),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: "/projects",
-          folderForThread: () => Effect.succeed(Option.none()),
+          folderForThread: () => Effect.succeedNone,
         }),
         receipts,
         IdAllocator.layer,
@@ -441,12 +449,15 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
     // The server's runtime layer provides it; the showcase route publishes into it.
     Layer.provideMerge(AppRuntimeState.layer),
     Layer.provideMerge(settings),
+    // Flipped through `SquireSwitchControl`, as a settings write flips the server's.
+    Layer.provideMerge(SquireSwitch.layerTest(options.squireEnabled ?? true)),
     Layer.provideMerge(stores),
     // The server provides it beside the Squire layer; only `staveSpaceLock` admits through it.
     Layer.provideMerge(StaveSpaceLock.layer),
+    Layer.provideMerge(McpProviderSessions.layer),
     Layer.provideMerge(config),
     Layer.provideMerge(database),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 };
 

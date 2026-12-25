@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["LecturnVoiceTranscriptionModule"],
+    "podspecPath": "ios/LecturnVoiceTranscription.podspec"
+  },
+  "android": {
+    "modules": ["expo.modules.lecturnvoicetranscription.LecturnVoiceTranscriptionModule"]
+  }
+}

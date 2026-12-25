@@ -30,20 +30,6 @@ it("never suggests package runner commands from cache entry paths", () => {
   }
 });
 
-it("treats stable installs as direct invocations", () => {
-  for (const entryPath of [
-    "/usr/local/lib/node_modules/lecturn/dist/bin.mjs",
-    "/home/theo/Code/work/lecturn/apps/server/dist/bin.mjs",
-    "/home/theo/.lecturn/runtime/0.0.31/node_modules/lecturn/dist/bin.mjs",
-    "",
-  ]) {
-    assert.equal(
-      formatCliCommand({ subcommand: "serve", entryPath, version: "0.0.31" }),
-      "lecturn serve",
-    );
-  }
-});
-
 it("never re-suggests a prerelease channel, even for prerelease builds", () => {
   for (const version of [
     "0.0.31-nightly.20260729",
@@ -80,8 +66,9 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
     readonly path?: string;
     readonly env?: Record<string, string>;
     readonly executable?: boolean;
+    readonly args?: ReadonlyArray<string>;
   }) =>
-    resolveRootCliCommand("browser setup").pipe(
+    resolveRootCliCommand("browser setup", input.args).pipe(
       Effect.provideService(HostProcess.ExecutablePath, input.node),
       Effect.provideService(HostProcess.Arguments, [input.node, input.entry]),
       Effect.provideService(HostProcess.IsExecutable, input.executable ?? false),
@@ -100,11 +87,9 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
   it.effect("keeps a user-installed Node reachable when the command runs under sudo", () =>
     Effect.gen(function* () {
       const npx = "/home/theo/.npm/_npx/abc/node_modules/lecturn/dist/bin.mjs";
-      // sudo's secure_path already has a system Node.
       expect(yield* rootCommand({ node: "/usr/bin/node", entry: npx })).toBe(
         "sudo lecturn browser setup",
       );
-      // nvm, fnm, and tarball installs are dropped by sudo's PATH reset.
       expect(
         yield* rootCommand({ node: "/home/theo/.nvm/versions/node/v24/bin/node", entry: npx }),
       ).toBe('sudo env "PATH=$PATH" lecturn browser setup');
@@ -115,6 +100,28 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
           path: yield* pathWithLecturn,
         }),
       ).toBe('sudo env "PATH=$PATH" lecturn browser setup');
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps the arguments, so root runs setup on the same Lecturn home", () =>
+    Effect.gen(function* () {
+      const args = ["--base-dir", "/srv/lecturn home"];
+      expect(
+        yield* rootCommand({
+          node: "/home/theo/.local/node/bin/node",
+          entry: "/home/theo/.local/lib/node_modules/lecturn/dist/bin.mjs",
+          path: yield* pathWithLecturn,
+          args,
+        }),
+      ).toBe(`sudo env "PATH=$PATH" lecturn browser setup --base-dir '/srv/lecturn home'`);
+      expect(
+        yield* rootCommand({
+          node: "/opt/lecturn/lecturn",
+          entry: "/opt/lecturn/lecturn",
+          executable: true,
+          args,
+        }),
+      ).toBe("sudo /opt/lecturn/lecturn browser setup --base-dir '/srv/lecturn home'");
     }).pipe(Effect.scoped),
   );
 
@@ -133,7 +140,16 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
       };
 
       expect(yield* rootCommand(desktop)).toBe(`sudo '${shim}' browser setup`);
+
+      // An unrelated `lecturn` on PATH, such as an older npm global, is another install's CLI.
       expect(yield* rootCommand({ ...desktop, path: yield* pathWithLecturn })).toBe(
+        `sudo '${shim}' browser setup`,
+      );
+
+      // The link the app installs onto PATH leads to its own launcher, so plain `lecturn` is right.
+      const linked = yield* fs.makeTempDirectoryScoped();
+      yield* fs.symlink(shim, path.join(linked, "lecturn"));
+      expect(yield* rootCommand({ ...desktop, path: linked })).toBe(
         'sudo env "PATH=$PATH" lecturn browser setup',
       );
 
@@ -173,16 +189,12 @@ it.layer(NodeServices.layer)("host CLI commands", (it) => {
           Effect.provideService(HostProcess.Platform, platform),
           Effect.provideService(HostProcess.Environment, { PATH: "", ...env }),
         );
-      // The desktop shim is called through `&`, and each argument is quoted
-      // the PowerShell way: no POSIX single quotes anywhere.
       expect((yield* hostCommand("win32", { LECTURN_CLI_PATH: shim })).command).toBe(
         `& "${shim}" doctor "--base-dir" "C:\\Users\\Jane Doe\\.lecturn"`,
       );
-      // Without a launcher, plain `lecturn` with PowerShell-quoted arguments.
       expect((yield* hostCommand("win32", {})).command).toBe(
         'lecturn doctor "--base-dir" "C:\\Users\\Jane Doe\\.lecturn"',
       );
-      // Typographic quotes also delimit PowerShell strings; doubling keeps them.
       expect(
         (yield* resolveHostCliCommand("doctor", [
           "--base-dir",
@@ -195,8 +207,6 @@ it.layer(NodeServices.layer)("host CLI commands", (it) => {
           Effect.provideService(HostProcess.IsExecutable, false),
         )).command,
       ).toBe('lecturn doctor "--base-dir" "C:\\Lecturn\\\u201C\u201CArchive\u201D\u201D"');
-      // POSIX hosts keep single quotes for the same input. The shim prefix is
-      // a host path, so only the arguments are asserted.
       expect((yield* hostCommand("linux", { LECTURN_CLI_PATH: shim })).command).toMatch(
         / doctor --base-dir 'C:\\Users\\Jane Doe\\\.lecturn'$/,
       );

@@ -14,6 +14,7 @@ import {
 } from "../persistence/StaveLifecycleRepository.ts";
 import { TerminalManager } from "../terminal/Manager.ts";
 import * as StaveSpaceLock from "./StaveSpaceLock.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -56,6 +57,7 @@ import type {
   StaveSpaceStatus,
 } from "./staveJson.ts";
 import {
+  deferLifecycle,
   layerWith,
   layer as productionOperationsLayer,
   StaveOperations,
@@ -336,6 +338,7 @@ const makeHarness = (roots: Roots, options: HarnessOptions) =>
                 Effect.sync(() => {
                   analytics.push({ event, properties });
                 }),
+              recordOwners: () => Effect.void,
               flush: Effect.void,
             }),
           ),
@@ -352,7 +355,7 @@ const makeHarness = (roots: Roots, options: HarnessOptions) =>
             }),
           options.configReaderLayer ?? configReader,
           Layer.mock(StaveLifecycleRepository)({
-            getByWorkspaceRoot: () => Effect.succeed(Option.none()),
+            getByWorkspaceRoot: () => Effect.succeedNone,
             ...options.lifecycle,
           }),
           Layer.mock(TerminalManager)({
@@ -363,7 +366,7 @@ const makeHarness = (roots: Roots, options: HarnessOptions) =>
           }),
           StaveSpaceLock.layer,
           Layer.mock(StaveWorkspaceReader)({
-            load: options.readerLoad ?? (() => Effect.succeed(Option.none())),
+            load: options.readerLoad ?? (() => Effect.succeedNone),
             invalidate: (workspaceRoot) =>
               Ref.update(invalidated, (roots) => [...roots, workspaceRoot]),
           }),
@@ -424,7 +427,7 @@ const makeHarness = (roots: Roots, options: HarnessOptions) =>
           StaveAdmission.layerNoop,
         ),
       ),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Layer.orDie,
     );
 
@@ -462,7 +465,7 @@ const scenario = <Options extends HarnessOptions, A, E>(
       resolved,
     );
     return yield* body(harness, resolved).pipe(Effect.provide(harness.layer));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 // ── Event helpers ─────────────────────────────────────────────
 
@@ -969,13 +972,13 @@ describe("StaveOperations pre-flight", () => {
         Effect.gen(function* () {
           const real = roots.path.join(roots.agentWorkDir, "A");
           const alias = roots.path.join(roots.agentWorkDir, "B");
-          yield* roots.fs.makeDirectory(real).pipe(Effect.orDie);
-          yield* roots.fs.symlink(real, alias).pipe(Effect.orDie);
+          yield* roots.fs.makeDirectory(real);
+          yield* roots.fs.symlink(real, alias);
           return {
             agentWorkDir: real,
             shellProjects: [projectShell("aliased", roots.path.join(alias, SPACE_ID))],
           };
-        }),
+        }).pipe(Effect.orDie),
       (harness) =>
         Effect.gen(function* () {
           const ops = yield* StaveOperations;
@@ -1536,8 +1539,7 @@ it.effect("terminal recovery refuses a recreated incarnation at the same project
           fixture,
           activeProject: project("p", root),
           lifecycle: fixture.service,
-          readerLoad: () =>
-            Effect.succeed(Option.some({ ...infoFor(), createdAt: "2026-09-02T00:00:00Z" })),
+          readerLoad: () => Effect.succeedSome({ ...infoFor(), createdAt: "2026-09-02T00:00:00Z" }),
         };
       }).pipe(Effect.orDie),
     (harness, options) =>
@@ -1571,7 +1573,7 @@ describe("StaveOperations lifecycle and edits", () => {
             root,
             seen,
             activeProject: project("p", root),
-            readerLoad: () => Effect.succeed(Option.some(infoFor())),
+            readerLoad: () => Effect.succeedSome(infoFor()),
             cliExtra: {
               spaceAdd: () =>
                 Effect.sync(() => {
@@ -1650,7 +1652,7 @@ describe("StaveOperations lifecycle and edits", () => {
         Effect.gen(function* () {
           const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
           yield* roots.fs.makeDirectory(root).pipe(Effect.orDie);
-          return { root, readerLoad: () => Effect.succeed(Option.some(infoFor())) };
+          return { root, readerLoad: () => Effect.succeedSome(infoFor()) };
         }),
       (harness, options) =>
         Effect.gen(function* () {
@@ -1768,11 +1770,11 @@ describe("StaveOperations lifecycle and edits", () => {
             );
             const configReaderLayer = StaveConfigReader.layer.pipe(
               Layer.provide(Layer.mergeAll(binaryLayer, settingsLayer, cliLayer)),
-              Layer.provide(NodeServices.layer),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             );
             const executionLayer = StaveExecution.layer.pipe(
               Layer.provide(Layer.mergeAll(binaryLayer, settingsLayer)),
-              Layer.provide(NodeServices.layer),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             );
             const fixture = lifecycleFixture(root);
             return {
@@ -1788,7 +1790,7 @@ describe("StaveOperations lifecycle and edits", () => {
               executionLayer,
               lifecycle: fixture.service,
               activeProject: project("p", root),
-              readerLoad: () => Effect.succeed(Option.some(infoFor())),
+              readerLoad: () => Effect.succeedSome(infoFor()),
               onQuiesce: settings
                 .updateSettings({ stave: { configPath: configB, binaryPath: "/binary-b" } })
                 .pipe(
@@ -1841,7 +1843,7 @@ describe("StaveOperations lifecycle and edits", () => {
             quiesced,
             lifecycle: fixture.service,
             activeProject: project("p", root),
-            readerLoad: () => Effect.succeed(Option.some(infoFor())),
+            readerLoad: () => Effect.succeedSome(infoFor()),
             cliExtra: {
               sagaList: Effect.succeed([]),
               spaceDestroy: () =>
@@ -1936,7 +1938,7 @@ describe("StaveOperations lifecycle and edits", () => {
             inventoryCalls,
             lifecycle: fixture.service,
             activeProject: project("p", root),
-            readerLoad: () => Effect.succeed(Option.some(infoFor())),
+            readerLoad: () => Effect.succeedSome(infoFor()),
             cliExtra: {
               spaceList: () =>
                 Effect.sync(() => {
@@ -2060,7 +2062,7 @@ it.effect("renews the lifecycle lease while Stave is running", () =>
           finish,
           renewed,
           activeProject: project("p", root),
-          readerLoad: () => Effect.succeed(Option.some(infoFor())),
+          readerLoad: () => Effect.succeedSome(infoFor()),
           lifecycle: {
             ...fixture.service,
             renewLease: () => Deferred.succeed(renewed, undefined).pipe(Effect.as(true)),
@@ -2105,7 +2107,7 @@ it.effect("fails closed when a saga roster is unreadable", () =>
           root,
           fixture,
           activeProject: project("p", root),
-          readerLoad: () => Effect.succeed(Option.some(infoFor())),
+          readerLoad: () => Effect.succeedSome(infoFor()),
           lifecycle: fixture.service,
           cliExtra: {
             sagaList: Effect.succeed([
@@ -2150,8 +2152,8 @@ it.effect(
         Effect.gen(function* () {
           const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
           const archived = roots.path.join(roots.agentWorkDir, ".archive", SPACE_ID);
-          yield* roots.fs.makeDirectory(root).pipe(Effect.orDie);
-          yield* roots.fs.makeDirectory(archived, { recursive: true }).pipe(Effect.orDie);
+          yield* roots.fs.makeDirectory(root);
+          yield* roots.fs.makeDirectory(archived, { recursive: true });
           const fixture = lifecycleFixture(root);
           return {
             root,
@@ -2159,7 +2161,7 @@ it.effect(
             fixture,
             activeProject: project("p", root),
             readerLoad: (candidate: string) =>
-              Effect.succeed(Option.some(infoFor(candidate === archived ? "archived" : "live"))),
+              Effect.succeedSome(infoFor(candidate === archived ? "archived" : "live")),
             lifecycle: fixture.service,
             cliExtra: {
               spaceArchive: () =>
@@ -2173,7 +2175,7 @@ it.effect(
                 Effect.succeed([{ ...listRow(root), error: "unrelated unreadable manifest" }]),
             },
           };
-        }),
+        }).pipe(Effect.orDie),
       (harness, options) =>
         Effect.gen(function* () {
           const ops = yield* StaveOperations;
@@ -2232,7 +2234,7 @@ it.effect(
             attempts,
             lifecycle: fixture.service,
             activeProject: project("p", root),
-            readerLoad: () => Effect.succeed(Option.some(infoFor())),
+            readerLoad: () => Effect.succeedSome(infoFor()),
             cliExtra: {
               sagaList: Ref.get(enrolled).pipe(
                 Effect.map((member) =>
@@ -2338,7 +2340,7 @@ it.effect("previews confirmed saga removal and guarded destroy without mutating 
         return {
           root,
           previewed,
-          readerLoad: () => Effect.succeed(Option.some(infoFor())),
+          readerLoad: () => Effect.succeedSome(infoFor()),
           cliExtra: {
             sagaList: Effect.succeed([
               {
@@ -2418,7 +2420,7 @@ const archivedMemberScenario = (roots: Roots) =>
       activeProject: project("p", root),
       lifecycle: fixture.service,
       readerLoad: (candidate: string) =>
-        Effect.succeed(Option.some(infoFor(candidate === archived ? "archived" : "live"))),
+        Effect.succeedSome(infoFor(candidate === archived ? "archived" : "live")),
       cliExtra: {
         sagaList: Effect.sync(() => [
           {
@@ -2569,7 +2571,7 @@ it.effect("uses durable lifecycle cleanup when a partial already has a project",
           root,
           fixture,
           activeProject: project("p", root),
-          readerLoad: () => Effect.succeed(Option.some(infoFor())),
+          readerLoad: () => Effect.succeedSome(infoFor()),
           lifecycle: fixture.service,
         };
       }),
@@ -2668,7 +2670,7 @@ it.effect("reconciles a restore that renamed the archive before failing", () =>
           fixture,
           activeProject: project("p", archived),
           readerLoad: (candidate: string) =>
-            Effect.succeed(Option.some(infoFor(candidate === archived ? "archived" : "live"))),
+            Effect.succeedSome(infoFor(candidate === archived ? "archived" : "live")),
           lifecycle: fixture.service,
           cliExtra: {
             spaceRestore: (input: { from?: string | undefined }) =>
@@ -2730,7 +2732,7 @@ const restoreScenario = (adopt: boolean) =>
           ensured,
           shellProjects: adopt ? [projectShell("owner", gone)] : [],
           readerLoad: (candidate: string) =>
-            Effect.succeed(Option.some(infoFor(candidate === archived ? "archived" : "live"))),
+            Effect.succeedSome(infoFor(candidate === archived ? "archived" : "live")),
           lifecycle: {
             ...fixture.service,
             listActiveBySpaceId: () =>
@@ -2823,7 +2825,7 @@ it.effect.each([
           finish,
           renewed,
           activeProject: project("p", root),
-          readerLoad: () => Effect.succeed(Option.some(infoFor())),
+          readerLoad: () => Effect.succeedSome(infoFor()),
           lifecycle: {
             ...fixture.service,
             renewLease: () => Deferred.succeed(renewed, undefined).pipe(Effect.as(retained)),
@@ -3047,20 +3049,18 @@ describe("StaveOperations sagas", () => {
               cliExtra: {
                 sagaCreate: (input) =>
                   Effect.gen(function* () {
-                    expect(yield* roots.fs.readFileString(input.spec!).pipe(Effect.orDie)).toBe(
-                      "# Saga spec",
-                    );
+                    expect(yield* roots.fs.readFileString(input.spec!)).toBe("# Saga spec");
                     seen.push(input.spec!);
                     expect(input.references).toEqual(["api:main"]);
                     const root = roots.path.join(roots.agentWorkDir, input.id);
-                    yield* roots.fs.makeDirectory(root).pipe(Effect.orDie);
+                    yield* roots.fs.makeDirectory(root);
                     return {
                       sagaId: input.id,
                       spacePath: root,
                       manifest: { ...manifest(input.id), kind: "saga", saga: { members: [] } },
                       notes: [],
                     };
-                  }),
+                  }).pipe(Effect.orDie),
                 spaceStatus: (id) =>
                   Effect.succeed({
                     ...statusResult(id, roots.path.join(roots.agentWorkDir, id)),
@@ -3830,7 +3830,7 @@ it.effect(
             root,
             fixture,
             lifecycle: fixture.service,
-            readerLoad: () => Effect.succeed(Option.some(infoFor())),
+            readerLoad: () => Effect.succeedSome(infoFor()),
           };
         }),
       (harness, options) =>
@@ -3865,69 +3865,78 @@ it.effect(
     ),
 );
 
-it.effect("revalidates automatic eligibility after quiescence and prevents the disk verb", () =>
-  scenario(
-    (roots) =>
-      Effect.gen(function* () {
-        const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
-        yield* roots.fs.makeDirectory(root).pipe(Effect.orDie);
-        const fixture = lifecycleFixture(root, "pending_archive");
-        let eligible = true;
-        const archiveCalls: string[] = [];
-        return {
-          root,
-          archiveCalls,
-          fixture,
-          lifecycle: fixture.service,
-          readerLoad: () => Effect.succeed(Option.some(infoFor())),
-          onQuiesce: Effect.sync(() => {
-            eligible = false;
-          }),
-          validate: Effect.suspend(() =>
-            eligible
-              ? Effect.void
-              : new StaveRefusalError({
-                  code: "space_transitioning",
-                  message: "Thread became active",
-                  details: null,
+it.effect.each([
+  { deferred: false, disposition: "refused" },
+  { deferred: true, disposition: "live" },
+] as const)(
+  "revalidates automatic eligibility after quiescence and prevents the disk verb (deferred: $deferred)",
+  ({ deferred, disposition }) =>
+    scenario(
+      (roots) =>
+        Effect.gen(function* () {
+          const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
+          yield* roots.fs.makeDirectory(root).pipe(Effect.orDie);
+          const fixture = lifecycleFixture(root, "pending_archive");
+          let eligible = true;
+          const archiveCalls: string[] = [];
+          return {
+            root,
+            archiveCalls,
+            fixture,
+            lifecycle: fixture.service,
+            readerLoad: () => Effect.succeedSome(infoFor()),
+            onQuiesce: Effect.sync(() => {
+              eligible = false;
+            }),
+            validate: Effect.suspend(() =>
+              eligible
+                ? Effect.void
+                : deferred
+                  ? deferLifecycle("A side chat is running")
+                  : new StaveRefusalError({
+                      code: "space_transitioning",
+                      message: "Thread became active",
+                      details: null,
+                    }),
+            ),
+            cliExtra: {
+              spaceList: (input) => Effect.succeed(input?.archived ? [] : [listRow(root)]),
+              spaceArchive: (input) =>
+                Effect.sync(() => {
+                  archiveCalls.push(input.id);
+                  throw new Error("archive must not be invoked");
                 }),
-          ),
-          cliExtra: {
-            spaceList: (input) => Effect.succeed(input?.archived ? [] : [listRow(root)]),
-            spaceArchive: (input) =>
-              Effect.sync(() => {
-                archiveCalls.push(input.id);
-                throw new Error("archive must not be invoked");
-              }),
-          },
-        };
-      }),
-    (harness, options) =>
-      Effect.gen(function* () {
-        const ops = yield* StaveOperations;
-        const error = yield* Effect.flip(
-          ops.executeLifecycle(
-            {
-              kind: "lifecycleAction",
-              projectId: ProjectId.make("p"),
-              workspaceRoot: options.root,
-              expectedManifestCreatedAt: CREATED_AT,
-              action: "retry",
-              target: "archive",
-              force: false,
-              memory: "keep",
             },
-            options.validate,
-          ),
-        );
-        expect(error.code).toBe("space_transitioning");
-        expect(
-          (yield* Ref.get(harness.cliCalls)).filter((call) => call.method === "spaceDestroy"),
-        ).toEqual([]);
-        expect(options.archiveCalls).toEqual([]);
-        expect(options.fixture.row().disposition).toBe("refused");
-      }),
-  ),
+          };
+        }),
+      (harness, options) =>
+        Effect.gen(function* () {
+          const ops = yield* StaveOperations;
+          const error = yield* Effect.flip(
+            ops.executeLifecycle(
+              {
+                kind: "lifecycleAction",
+                projectId: ProjectId.make("p"),
+                workspaceRoot: options.root,
+                expectedManifestCreatedAt: CREATED_AT,
+                action: "retry",
+                target: "archive",
+                force: false,
+                memory: "keep",
+              },
+              options.validate,
+            ),
+          );
+          expect(error.code).toBe("space_transitioning");
+          expect(
+            (yield* Ref.get(harness.cliCalls)).filter((call) => call.method === "spaceDestroy"),
+          ).toEqual([]);
+          expect(options.archiveCalls).toEqual([]);
+          // A deferral reconciles the row without recording a refusal, so the next sweep retries.
+          expect(options.fixture.row().disposition).toBe(disposition);
+          expect(options.fixture.row().refusalCode).toBe(deferred ? null : "space_transitioning");
+        }),
+    ),
 );
 
 it.effect("requires an explicit reviewed cleanup verb and the recorded incarnation", () =>
@@ -3940,7 +3949,7 @@ it.effect("requires an explicit reviewed cleanup verb and the recorded incarnati
           root,
           fixture,
           lifecycle: fixture.service,
-          readerLoad: () => Effect.succeed(Option.some({ ...infoFor(), spaceId: "replacement" })),
+          readerLoad: () => Effect.succeedSome({ ...infoFor(), spaceId: "replacement" }),
         };
       }),
     (harness, options) =>
@@ -3969,9 +3978,12 @@ it.effect("requires an explicit reviewed cleanup verb and the recorded incarnati
   ),
 );
 
-it.effect(
-  "automatic saga revalidates every participant before quiescence and again before CLI",
-  () =>
+it.effect.each([
+  { deferred: false, disposition: "refused", refusalCode: "space_transitioning" },
+  { deferred: true, disposition: "live", refusalCode: null },
+] as const)(
+  "automatic saga revalidates every participant before quiescence and again before CLI (deferred: $deferred)",
+  ({ deferred, disposition, refusalCode }) =>
     scenario(
       (roots) =>
         Effect.gen(function* () {
@@ -4014,19 +4026,29 @@ it.effect(
               (id) =>
                 Effect.suspend(() => {
                   validated.push(id);
-                  return id === "b" && validated.filter((value) => value === "b").length === 2
-                    ? new StaveRefusalError({
+                  if (id !== "b" || validated.filter((value) => value === "b").length !== 2)
+                    return Effect.void;
+                  return deferred
+                    ? deferLifecycle("A side chat is running")
+                    : new StaveRefusalError({
                         code: "space_transitioning",
                         message: "Member became active",
                         details: null,
-                      })
-                    : Effect.void;
+                      });
                 }),
             ),
           );
           expect(error.code).toBe("space_transitioning");
           expect(validated.filter((id) => id === "b")).toHaveLength(2);
           expect(fixture.history).not.toContain("cli");
+          // A deferral reconciles every member without recording a refusal.
+          expect(fixture.rows.size).toBeGreaterThan(1);
+          for (const row of fixture.rows.values())
+            expect([row.projectId, row.disposition, row.refusalCode]).toEqual([
+              row.projectId,
+              disposition,
+              refusalCode,
+            ]);
         }),
     ),
 );
@@ -4160,7 +4182,7 @@ it.effect("refuses archive of an archived incarnation before preview or mutation
       Effect.gen(function* () {
         const root = roots.path.join(roots.agentWorkDir, ".archive", SPACE_ID);
         yield* roots.fs.makeDirectory(root, { recursive: true }).pipe(Effect.orDie);
-        return { root, readerLoad: () => Effect.succeed(Option.some(infoFor("archived"))) };
+        return { root, readerLoad: () => Effect.succeedSome(infoFor("archived")) };
       }),
     (harness, options) =>
       Effect.gen(function* () {
@@ -4192,7 +4214,7 @@ it.effect("quiesces providers and terminals before detaching memory", () =>
           root,
           quiesced,
           activeProject: project("p", root),
-          readerLoad: () => Effect.succeed(Option.some(infoFor())),
+          readerLoad: () => Effect.succeedSome(infoFor()),
           cliExtra: {
             memoryDetach: () =>
               Effect.sync(() => {
@@ -4372,7 +4394,7 @@ it.effect("restore recovery clears the previous expired archive schedule", () =>
       Effect.gen(function* () {
         const live = roots.path.join(roots.agentWorkDir, SPACE_ID);
         const archive = roots.path.join(roots.agentWorkDir, ".archive", SPACE_ID);
-        yield* roots.fs.makeDirectory(live).pipe(Effect.orDie);
+        yield* roots.fs.makeDirectory(live);
         const fixture = lifecycleFixture(archive, "restoring");
         yield* fixture.service.updateDisposition!({
           projectId: ProjectId.make("p"),
@@ -4380,7 +4402,7 @@ it.effect("restore recovery clears the previous expired archive schedule", () =>
           ownerToken: "seed",
           now: NOW,
           patch: { anchorAt: CREATED_AT, scheduledAt: CREATED_AT, archiveDeadlineAt: CREATED_AT },
-        }).pipe(Effect.orDie);
+        });
         return {
           live,
           fixture,
@@ -4392,7 +4414,7 @@ it.effect("restore recovery clears the previous expired archive schedule", () =>
             spaceList: (input) => Effect.succeed(input?.archived ? [] : [listRow(live)]),
           } satisfies Partial<StaveCliShape>,
         };
-      }),
+      }).pipe(Effect.orDie),
     (_, options) =>
       Effect.gen(function* () {
         const ops = yield* StaveOperations;
@@ -4505,7 +4527,7 @@ it.effect.each(["settings", "server"] as const)(
   (disabled) =>
     scenario(
       (roots) =>
-        Effect.gen(function* () {
+        Effect.sync(() => {
           const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
           const recoveryReads: string[] = [];
           const fixture = lifecycleFixture(root, "archiving");

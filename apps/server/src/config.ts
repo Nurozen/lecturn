@@ -1,3 +1,4 @@
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -8,12 +9,24 @@ import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import type { AppSidecarBootstrap } from "@lecturn/contracts";
+import type { AppSidecarBootstrap, OtlpEndpointSource } from "@lecturn/contracts";
 
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
-import { DEFAULT_SIGNAL_EXPORT, type SignalExport } from "@lecturn/shared/observability";
+import {
+  DEFAULT_SIGNAL_EXPORT,
+  nodeProcessRuntimeAttributes,
+  processServiceInstanceId,
+  type SignalExport,
+} from "@lecturn/shared/observability";
 import * as OtelEnvironment from "@lecturn/shared/otelEnvironment";
+import { type ReleaseChannel, releaseResourceAttributes } from "@lecturn/shared/releaseResource";
 import packageJson from "../package.json" with { type: "json" };
+
+// Official release workflows set this telemetry channel; other builds report dev.
+// Unlike __LECTURN_BUILD_CHANNEL__, this is not the sign-in page's latest/nightly channel.
+declare const __LECTURN_TELEMETRY_CHANNEL__: ReleaseChannel | undefined;
+export const telemetryChannel: ReleaseChannel =
+  typeof __LECTURN_TELEMETRY_CHANNEL__ === "undefined" ? "dev" : __LECTURN_TELEMETRY_CHANNEL__;
 
 export const DEFAULT_PORT = 3773;
 
@@ -31,6 +44,7 @@ export interface ServerDerivedPaths {
   readonly environmentThemesDir: string;
   readonly providerStatusCacheDir: string;
   readonly worktreesDir: string;
+  readonly worktreeCheckoutCacheDir: string;
   readonly attachmentsDir: string;
   readonly browserArtifactsDir: string;
   readonly logsDir: string;
@@ -63,10 +77,18 @@ export class ServerConfig extends Context.Service<
     readonly otlpTracesExport: SignalExport;
     readonly otlpMetricsExport: SignalExport;
     readonly otlpLogsExport: SignalExport;
+    readonly otlpTracesSource?: OtlpEndpointSource;
+    readonly otlpTracesVariable?: string;
+    readonly otlpMetricsSource?: OtlpEndpointSource;
+    readonly otlpMetricsVariable?: string;
+    readonly otlpLogsSource?: OtlpEndpointSource;
+    readonly otlpLogsVariable?: string;
     readonly otelEnvironment: OtelEnvironment.OtelEnvironment;
     readonly mode: RuntimeMode;
     readonly port: number;
     readonly host: string | undefined;
+    /** Set when the host was defaulted to a private-network listener for the service. */
+    readonly privateNetworkOnly?: boolean | undefined;
     readonly cwd: string;
     readonly baseDir: string;
     readonly staticDir: string | undefined;
@@ -115,12 +137,20 @@ export class ServerConfig extends Context.Service<
      */
     readonly staveEnabled: boolean;
     /**
-     * Kill switch for Squires (`LECTURN_SQUIRE`, else the saved
-     * `squire.enabled` setting; default off), fixed for the process: drives the
-     * advertised `squire` capability and gates every Squire RPC, reactor,
-     * and timer. Guard rails for Squire-marked threads stay on regardless.
+     * `LECTURN_SQUIRE`, when set: pins the Squires switch for the process.
+     * Unset, the saved `squire.enabled` setting drives it live (SquireSwitch).
      */
-    readonly squireEnabled: boolean;
+    readonly squireEnabledOverride?: boolean | undefined;
+    /**
+     * `LECTURN_PRUNE_COVERED_EVENTS` (default off): event maintenance also deletes events the
+     * projections cover once a day old. Off, it deletes only superseded events.
+     */
+    readonly pruneCoveredEventsEnabled?: boolean | undefined;
+    /**
+     * `LECTURN_CLOUD_DICTATION` (default off): cloud dictation ships off in Lecturn builds. Off,
+     * the capability is not advertised and every cloud speech route and key write refuses.
+     */
+    readonly cloudDictationEnabled?: boolean | undefined;
   }
 >()("lecturn/config/ServerConfig") {
   static readonly layerTest = (
@@ -131,6 +161,17 @@ export class ServerConfig extends Context.Service<
 
 export const make = (config: ServerConfig["Service"]) => ServerConfig.of(config);
 
+/** Read by the server's config and by `doctor`, which prunes with no server config. */
+export const PruneCoveredEventsConfig = Config.Boolean("LECTURN_PRUNE_COVERED_EVENTS").pipe(
+  Config.withDefault(false),
+);
+
+/** On only for `1` or `true`; anything else, or unset, keeps cloud dictation off. */
+export const CloudDictationConfig = Config.String("LECTURN_CLOUD_DICTATION").pipe(
+  Config.withDefault(""),
+  Config.map((value) => ["1", "true"].includes(value.trim().toLowerCase())),
+);
+
 export const otlpResource = (
   config: Pick<ServerConfig["Service"], "mode" | "otelEnvironment">,
   hostName: string,
@@ -140,8 +181,11 @@ export const otlpResource = (
   attributes: {
     "service.namespace": "lecturn",
     "service.runtime": "lecturn-server",
-    "service.mode": config.mode,
+    "lecturn.server.managed_by": config.mode === "desktop" ? "desktop" : "standalone",
+    "service.instance.id": processServiceInstanceId(config.otelEnvironment.resourceAttributes),
+    ...releaseResourceAttributes(telemetryChannel, config.otelEnvironment.resourceAttributes),
     "host.name": config.otelEnvironment.resourceAttributes["host.name"] || hostName,
+    ...nodeProcessRuntimeAttributes(),
   },
 });
 
@@ -170,6 +214,7 @@ export const deriveServerPaths = Effect.fn(function* (
     environmentThemesDir: join(stateDir, "themes"),
     providerStatusCacheDir,
     worktreesDir: join(baseDir, "worktrees"),
+    worktreeCheckoutCacheDir: join(providerStatusCacheDir, "worktree-checkouts"),
     attachmentsDir,
     browserArtifactsDir: join(stateDir, "browser-artifacts"),
     logsDir,
@@ -204,6 +249,14 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
     ],
     { concurrency: "unbounded" },
   );
+  // Logs, traces and the database are written with the process umask; keep them owner-only.
+  yield* fs
+    .chmod(derivedPaths.stateDir, 0o700)
+    .pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not restrict state directory permissions.", { cause }),
+      ),
+    );
 
   const swept = sweepStalePendingAttachments({
     attachmentsDir: derivedPaths.attachmentsDir,
@@ -223,7 +276,9 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
   const baseDir =
     typeof baseDirOrPrefix === "string"
       ? baseDirOrPrefix
-      : yield* fs.makeTempDirectoryScoped({ prefix: baseDirOrPrefix.prefix });
+      : // macOS temp dirs live under the /var -> /private/var symlink; storage cleanup's
+        // symlink guards compare resolved paths, so generated test dirs must be real paths.
+        yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: baseDirOrPrefix.prefix }));
   const derivedPaths = yield* deriveServerPaths(baseDir, devUrl);
   yield* ensureServerDirectories(derivedPaths);
 
@@ -251,7 +306,6 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
     tailscaleServePort: 443,
     threadForkingEnabled: true,
     staveEnabled: true,
-    squireEnabled: false,
     port: 0,
     host: undefined,
     desktopBootstrapToken: undefined,

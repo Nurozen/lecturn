@@ -835,37 +835,35 @@ const FAKE_STAVE_ENV_KEYS = [
   "FAKE_STAVE_ARGV_FILE",
 ] as const;
 
+// The spawned fake binary inherits the real process environment, so the test must set it.
+const setFakeStaveEnv = (
+  values: Partial<Record<(typeof FAKE_STAVE_ENV_KEYS)[number], string>>,
+): (() => void) => {
+  const previous = new Map(FAKE_STAVE_ENV_KEYS.map((key) => [key, process.env[key]] as const));
+  const apply = (next: (key: (typeof FAKE_STAVE_ENV_KEYS)[number]) => string | undefined) => {
+    for (const key of FAKE_STAVE_ENV_KEYS) {
+      const value = next(key);
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  };
+  apply((key) => values[key]);
+  return () => apply((key) => previous.get(key));
+};
+
 /** Sets the fake binary's env for the duration of `effect`, restoring the host env after. */
 const withFakeStaveEnv = <A, E, R>(
   values: Partial<Record<(typeof FAKE_STAVE_ENV_KEYS)[number], string>>,
   effect: Effect.Effect<A, E, R>,
-) => {
-  const previous = new Map(FAKE_STAVE_ENV_KEYS.map((key) => [key, process.env[key]] as const));
-  return Effect.acquireUseRelease(
-    Effect.sync(() => {
-      for (const key of FAKE_STAVE_ENV_KEYS) {
-        const value = values[key];
-        if (value === undefined) {
-          delete process.env[key];
-        } else {
-          process.env[key] = value;
-        }
-      }
-    }),
+) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => setFakeStaveEnv(values)),
     () => effect,
-    () =>
-      Effect.sync(() => {
-        for (const key of FAKE_STAVE_ENV_KEYS) {
-          const value = previous.get(key);
-          if (value === undefined) {
-            delete process.env[key];
-          } else {
-            process.env[key] = value;
-          }
-        }
-      }),
+    (restore) => Effect.sync(restore),
   );
-};
 
 it.layer(NodeServices.layer)("StaveCli real process", (it) => {
   const installFakeStave = Effect.gen(function* () {

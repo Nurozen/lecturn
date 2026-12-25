@@ -1,5 +1,7 @@
 import { ThreadDecisionError } from "@lecturn/contracts";
-import { Context, Effect, Layer, Ref, Semaphore, Stream, type Scope } from "effect";
+import { Context, Effect, Layer, Option, Ref, Semaphore, Stream, type Scope } from "effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import { toPersistenceSqlError } from "../persistence/Errors.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { DecisionJobRepository } from "./DecisionJobRepository.ts";
 import { decisionSourceEvent } from "./DecisionSourceEvents.ts";
@@ -44,10 +46,9 @@ export const make = Effect.gen(function* () {
           Effect.mapError(() => unavailable("Decision history could not be read.")),
         );
       if (page.length === 0) {
-        // History compaction deletes an event only once a newer one for the same
-        // entity exists. A target below the high-water whose range is gone was
-        // compacted away. Leave the cursor where it is; draining the newer event
-        // continues from it.
+        // Compaction deletes an event only once a newer one for its entity exists, and covered
+        // pruning stops at this cursor (`compactionFloor` below), so an empty range below the
+        // high-water held nothing to replay. Leave the cursor; draining the newer event continues.
         if ((yield* latestSequence) > sequence) return;
         return yield* unavailable("Decision history has a gap before its committed boundary.");
       }
@@ -99,3 +100,17 @@ export const make = Effect.gen(function* () {
   return DecisionIngestion.of({ start, drainThrough, catchUp });
 });
 export const layer = Layer.effect(DecisionIngestion, make);
+
+/**
+ * For event pruning: ingestion has not read the events above its cursor yet. A database older than
+ * the decision migrations has no cursor and nothing to keep.
+ */
+export const compactionFloor = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'decision_ingestion_cursor'`;
+  if (tables.length === 0) return Option.none<number>();
+  const rows = yield* sql<{ readonly sequence: number }>`
+    SELECT sequence FROM decision_ingestion_cursor WHERE id = 1`;
+  return Option.fromNullishOr(rows[0]?.sequence);
+}).pipe(Effect.mapError(toPersistenceSqlError("DecisionIngestion.compactionFloor")));

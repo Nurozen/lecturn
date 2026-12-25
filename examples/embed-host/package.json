@@ -7,11 +7,12 @@
   "scripts": {
     "start": "node scripts/start.ts",
     "e2e": "node e2e/run.ts",
-    "typecheck": "tsc-rs --noEmit"
+    "test": "vp test run",
+    "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
     "@lecturn/embed": "workspace:*",
-    "electron": "44.4.5",
+    "electron": "44.10.1",
     "lecturn": "workspace:*"
   },
   "devDependencies": {

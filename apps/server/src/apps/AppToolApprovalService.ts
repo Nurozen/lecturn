@@ -1,17 +1,8 @@
 /**
- * Raises a connected-app tool approval inside the calling provider turn and
- * waits for the user's answer.
- *
- * The request is an ordinary `permission` request with a `live` capability on
- * the calling session, so clients that predate connected apps still decode
- * and render it. `connectedAppTool` is what routes the answer back here
- * instead of to the adapter (`RuntimeRequestService`).
- *
- * Every way a request can end is a committed `runtime-request.updated`: the
- * answer, an interrupt or Stop of the run (which cancels the run's pending
- * requests), expiry, the app being revoked or removed, and its ceiling being
- * lowered to one that refuses the call. The call reads its outcome from that
- * event, so it ends exactly when the card does.
+ * Raises a connected-app tool approval as an ordinary `permission` request with a `live`
+ * capability, so clients that predate connected apps still render it; `connectedAppTool` routes the
+ * answer here, not to the adapter. Every ending (answer, interrupt or Stop, expiry, revoke, lowered
+ * ceiling) is a committed `runtime-request.updated`, so the call ends exactly when the card does.
  */
 import {
   type AppId,
@@ -206,8 +197,8 @@ const make = Effect.gen(function* () {
    * definitions the toolkit lists (headless first, as there). A title that
    * cannot be read leaves the request on the tool's name.
    */
-  const withToolTitle = (info: ConnectedAppToolApprovalInfo) =>
-    Effect.gen(function* () {
+  const withToolTitle = Effect.fn("AppToolApprovalService.withToolTitle")(
+    function* (info: ConnectedAppToolApprovalInfo) {
       if (info.toolTitle !== undefined) return info;
       const found = yield* apps.get(info.appId);
       if (Option.isNone(found)) return info;
@@ -222,7 +213,9 @@ const make = Effect.gen(function* () {
       ].find((definition) => definition.name === bare);
       const toolTitle = tool === undefined ? undefined : appToolTitle(tool);
       return toolTitle === undefined ? info : { ...info, toolTitle };
-    }).pipe(Effect.orElseSucceed(() => info));
+    },
+    (effect, info) => effect.pipe(Effect.orElseSucceed(() => info)),
+  );
 
   const settleFromEvents = (
     threadId: ThreadId,
@@ -249,31 +242,33 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const expireAfterTtl = (threadId: ThreadId, requestId: RuntimeRequestId) =>
-    Effect.gen(function* () {
-      yield* Effect.sleep(APPROVAL_TTL);
-      const expired = yield* orchestrator
-        .dispatch({
-          type: "runtime-request.app-expire",
-          commandId: CommandId.make(`apps:approval-expire:${requestId}`),
-          threadId,
-          requestId,
-        })
-        .pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
+  const expireAfterTtl = Effect.fn("AppToolApprovalService.expireAfterTtl")(function* (
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    yield* Effect.sleep(APPROVAL_TTL);
+    const expired = yield* orchestrator
+      .dispatch({
+        type: "runtime-request.app-expire",
+        commandId: CommandId.make(`apps:approval-expire:${requestId}`),
+        threadId,
+        requestId,
+      })
+      .pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+    // Refused when the request already ended; that end is the outcome.
+    const ended = expired
+      ? "expired"
+      : yield* projections.getRuntimeRequest(threadId, requestId).pipe(
+          Effect.map((request) =>
+            request === undefined ? undefined : outcomeFromRequest(request),
+          ),
+          Effect.orElseSucceed(() => undefined),
         );
-      // Refused when the request already ended; that end is the outcome.
-      const ended = expired
-        ? "expired"
-        : yield* projections.getRuntimeRequest(threadId, requestId).pipe(
-            Effect.map((request) =>
-              request === undefined ? undefined : outcomeFromRequest(request),
-            ),
-            Effect.orElseSucceed(() => undefined),
-          );
-      yield* registry.resolve(requestId, ended ?? "expired");
-    });
+    yield* registry.resolve(requestId, ended ?? "expired");
+  });
 
   // The agent gave up on the call (or the server is stopping); nobody acts on an answer now.
   const withdraw = (threadId: ThreadId, requestId: RuntimeRequestId) =>
@@ -288,11 +283,9 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore);
 
   /**
-   * The request records for the thread's running turn, or undefined when the
-   * thread has none. A gated call outside one has nobody to show the request
-   * to. The caller's session id is not compared with the turn's: a toolkit
-   * call carries its MCP credential's id, which is per thread and outlives
-   * provider sessions, so it never equals the provider session id.
+   * The request records for the thread's running turn, or undefined when it has none. The caller's
+   * session id is not compared with the turn's: a toolkit call carries its MCP credential's
+   * per-thread id, which never equals the provider session id.
    */
   const buildRequest = Effect.fnUntraced(function* (
     context: AppToolApprovalContext,
@@ -402,62 +395,59 @@ const make = Effect.gen(function* () {
   });
 
   return AppToolApprovalService.of({
-    request: (context, info) =>
-      Effect.scoped(
+    request: Effect.fn("AppToolApprovalService.request")(function* (context, info) {
+      const shown = yield* withToolTitle(info);
+      const raised = yield* buildRequest(context, shown).pipe(
+        Effect.mapError(unavailable("Could not prepare the app tool approval")),
+      );
+      if (raised === undefined) return NOT_RAISED;
+      const { requestId } = raised;
+      // Claimed before the commit, so an answer that races the write still finds its waiter.
+      yield* registry.register(requestId);
+      const afterSequence = yield* eventSink
+        .latestSequence({ threadId: context.threadId })
+        .pipe(Effect.mapError(unavailable("Could not raise the app tool approval")));
+      const wait = Effect.gen(function* () {
+        yield* Effect.forkScoped(settleFromEvents(context.threadId, requestId, afterSequence));
+        yield* Effect.forkScoped(expireAfterTtl(context.threadId, requestId));
+        yield* cancelIfShutOut(info.appId);
+        const outcome = yield* registry.awaitDecision(requestId);
+        const reason = outcome === "cancelled" ? cancelReasons.get(requestId) : undefined;
+        return (
+          reason === undefined ? { outcome, requestId } : { outcome, requestId, reason }
+        ) satisfies AppToolApprovalAnswer;
+      });
+      // From the commit on, a call that stops waiting has a card to take down.
+      return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const shown = yield* withToolTitle(info);
-          const raised = yield* buildRequest(context, shown).pipe(
-            Effect.mapError(unavailable("Could not prepare the app tool approval")),
-          );
-          if (raised === undefined) return NOT_RAISED;
-          const { requestId } = raised;
-          // Claimed before the commit, so an answer that races the write still finds its waiter.
-          yield* registry.register(requestId);
-          const afterSequence = yield* eventSink
-            .latestSequence({ threadId: context.threadId })
+          const { committed } = yield* eventSink
+            .writeIfRunCurrent({
+              threadId: context.threadId,
+              runId: raised.runId,
+              activeAttemptId: raised.activeAttemptId,
+              expectedStatus: "running",
+              events: raised.events,
+            })
             .pipe(Effect.mapError(unavailable("Could not raise the app tool approval")));
-          const wait = Effect.gen(function* () {
-            yield* Effect.forkScoped(settleFromEvents(context.threadId, requestId, afterSequence));
-            yield* Effect.forkScoped(expireAfterTtl(context.threadId, requestId));
-            yield* cancelIfShutOut(info.appId);
-            const outcome = yield* registry.awaitDecision(requestId);
-            const reason = outcome === "cancelled" ? cancelReasons.get(requestId) : undefined;
-            return (
-              reason === undefined ? { outcome, requestId } : { outcome, requestId, reason }
-            ) satisfies AppToolApprovalAnswer;
+          // The run settled between the read and the write; nobody can answer the request now.
+          if (!committed) return NOT_RAISED;
+          waiting.set(requestId, {
+            threadId: context.threadId,
+            appId: info.appId,
+            appName: info.appName,
           });
-          // From the commit on, a call that stops waiting has a card to take down.
-          return yield* Effect.uninterruptibleMask((restore) =>
-            Effect.gen(function* () {
-              const { committed } = yield* eventSink
-                .writeIfRunCurrent({
-                  threadId: context.threadId,
-                  runId: raised.runId,
-                  activeAttemptId: raised.activeAttemptId,
-                  expectedStatus: "running",
-                  events: raised.events,
-                })
-                .pipe(Effect.mapError(unavailable("Could not raise the app tool approval")));
-              // The run settled between the read and the write; nobody can answer the request now.
-              if (!committed) return NOT_RAISED;
-              waiting.set(requestId, {
-                threadId: context.threadId,
-                appId: info.appId,
-                appName: info.appName,
-              });
-              return yield* restore(wait).pipe(
-                Effect.onInterrupt(() => withdraw(context.threadId, requestId)),
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    waiting.delete(requestId);
-                    cancelReasons.delete(requestId);
-                  }),
-                ),
-              );
-            }),
+          return yield* restore(wait).pipe(
+            Effect.onInterrupt(() => withdraw(context.threadId, requestId)),
+            Effect.ensuring(
+              Effect.sync(() => {
+                waiting.delete(requestId);
+                cancelReasons.delete(requestId);
+              }),
+            ),
           );
         }),
-      ),
+      );
+    }, Effect.scoped),
   });
 });
 

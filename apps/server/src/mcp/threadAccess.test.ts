@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -12,7 +13,6 @@ import {
 } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
@@ -23,6 +23,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -73,8 +74,7 @@ const threadsLayer = Layer.mock(ThreadManagement.ThreadManagementService)({
 });
 
 const projectsLayer = Layer.mock(ProjectService.ProjectService)({
-  getShell: (projectId) =>
-    Effect.succeed(Option.some(projectShell(projectId, projectId === appProject))),
+  getShell: (projectId) => Effect.succeedSome(projectShell(projectId, projectId === appProject)),
 });
 
 const threadScope = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
@@ -109,6 +109,38 @@ const asCaller = (scope: McpInvocationContext.McpInvocationScope) =>
   );
 
 describe("thread access for a connected app's thread", () => {
+  // Lecturn (D72): the bare-uuid hint must not confirm a thread outside the app's project.
+  it.effect("hints an mcp: thread only within the caller's reach", () =>
+    Effect.gen(function* () {
+      const bareAppMcp = ThreadId.make("7a1c2e3f-0b4d-4e5f-8a9b-0c1d2e3f4a5b");
+      const bareOtherMcp = ThreadId.make("9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d");
+      const mcpShells = new Map([
+        [`mcp:${bareAppMcp}`, inProject(ThreadId.make(`mcp:${bareAppMcp}`), appProject)],
+        [`mcp:${bareOtherMcp}`, inProject(ThreadId.make(`mcp:${bareOtherMcp}`), otherProject)],
+      ]);
+      const mcpThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (threadId) =>
+          Effect.succeed(shells.get(threadId) ?? mcpShells.get(threadId) ?? null),
+      });
+      const message = (threadId: ThreadId, scope: McpInvocationContext.McpInvocationScope) =>
+        readThread(threadId).pipe(
+          Effect.as(""),
+          Effect.catchTags({
+            OrchestratorMcpFailure: (failure) => Effect.succeed(failure.message),
+          }),
+          Effect.provide(
+            Layer.mergeAll(
+              mcpThreads,
+              Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+            ),
+          ),
+        );
+      expect(yield* message(bareAppMcp, appCaller)).toContain(`mcp:${bareAppMcp}`);
+      expect(yield* message(bareOtherMcp, appCaller)).toBe("The thread was not found.");
+      expect(yield* message(bareOtherMcp, plainCaller)).toContain(`mcp:${bareOtherMcp}`);
+    }),
+  );
+
   it.effect("reads threads of its own project only", () =>
     Effect.gen(function* () {
       expect(yield* outcome(readThread(appSibling)).pipe(asCaller(appCaller))).toBe("ok");
@@ -162,7 +194,7 @@ const probeServer = McpHttpServer.toolkitRegistration(
       () => Effect.succeed({ ran: "ok" }),
     ),
   }),
-).pipe(Layer.provideMerge(McpServer.McpServer.layer), Layer.provideMerge(threadsLayer));
+).pipe(Layer.provideMerge(McpHttpServer.layerInProcessMcpServer), Layer.provideMerge(threadsLayer));
 
 const mcpClient = McpSchema.McpServerClient.of({
   clientId: 1,
@@ -212,6 +244,7 @@ const orchestratorLayer = OrchestratorMcpService.layer.pipe(
       threadsLayer,
       projectsLayer,
       NodeServices.layer,
+      NodeCrypto.layer,
       ServerSettings.layerTest(),
       Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
       Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
@@ -220,6 +253,7 @@ const orchestratorLayer = OrchestratorMcpService.layer.pipe(
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(SecretRequests.SecretRequests)({}),
+      Layer.mock(RemoteDelegation.RemoteDelegation)({}),
       Layer.mock(ScheduledTaskService.ScheduledTaskService)({
         list: () => Effect.succeed({ tasks: [] }) as never,
       }),
@@ -259,3 +293,34 @@ describe("orchestrator tools for a connected app's thread", () => {
     }).pipe(Effect.provide(orchestratorLayer)),
   );
 });
+
+const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
+const client: McpInvocationContext.McpInvocationScope = {
+  environmentId: EnvironmentId.make("environment:thread-access"),
+  requestNamespace: "client:thread-access",
+  thread: undefined,
+  client: { sessionId: "thread-access", label: "Claude Code", access: "full-access" },
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 1,
+};
+
+const readBare = (existing: ReadonlyArray<ThreadId>) =>
+  readThread(bareId).pipe(
+    Effect.flip,
+    Effect.provideService(McpInvocationContext.McpInvocationContext, client),
+    Effect.provide(
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (threadId) =>
+          Effect.succeed(existing.includes(threadId) ? liveThreadShell(threadId) : null),
+      }),
+    ),
+  );
+
+it.effect("points a bare uuid at the mcp: thread it belongs to", () =>
+  Effect.gen(function* () {
+    const error = yield* readBare([ThreadId.make(`mcp:${bareId}`)]);
+
+    expect(error.code).toBe("thread_not_found");
+    expect(error.message).toBe(`The thread was not found. Did you mean \`mcp:${bareId}\`?`);
+  }),
+);

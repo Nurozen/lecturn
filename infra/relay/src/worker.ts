@@ -26,17 +26,21 @@ import {
 } from "./environments/ManagedGatewayHttpClient.ts";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Alchemy from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
-import * as Drizzle from "alchemy/Drizzle/Postgres";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Drizzle from "@alchemy.run/drizzle/Postgres";
 import * as Config from "effect/Config";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
+import * as Mac from "effect/crypto/Mac";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Signature from "effect/crypto/Signature";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { parseBillingConfig } from "./billing/BillingConfig.ts";
 import { parseManagedGatewayConfig } from "./billing/ManagedGatewayConfig.ts";
@@ -73,6 +77,7 @@ import {
   traceRelayHttpRequestWith,
   withoutCapturedParentSpan,
 } from "./http/Api.ts";
+import * as CloudMintSigner from "./auth/CloudMintSigner.ts";
 import * as RelayHttpApi from "./http/Api.ts";
 import { ManagedEndpointZone, RelayApiZone, RelayDeploymentConfig } from "./zone.ts";
 import { relayStageSlug } from "./deploymentConfig.ts";
@@ -106,30 +111,26 @@ import * as ApnsClient from "./agentActivity/ApnsClient.ts";
 import * as ApnsProviderTokens from "./agentActivity/ApnsProviderTokens.ts";
 import * as ApnsDeliveryQueue from "./agentActivity/ApnsDeliveryQueue.ts";
 import * as ApnsDeliveries from "./agentActivity/ApnsDeliveries.ts";
+import * as CloudflareApiPause from "./environments/CloudflareApiPause.ts";
 import * as EnvironmentConnector from "./environments/EnvironmentConnector.ts";
 import * as EnvironmentLinker from "./environments/EnvironmentLinker.ts";
 import * as EnvironmentPublishSignatures from "./environments/EnvironmentPublishSignatures.ts";
 import * as ManagedEndpointProvider from "./environments/ManagedEndpointProvider.ts";
 import * as ManagedEndpointReaper from "./environments/ManagedEndpointReaper.ts";
 import * as ManagedTunnelLimits from "./environments/ManagedTunnelLimits.ts";
+import * as T3ChatAccounts from "./t3chat/T3ChatAccounts.ts";
 import * as MobileRegistrations from "./agentActivity/MobileRegistrations.ts";
 import * as HookForwarder from "./hooks/HookForwarder.ts";
 import * as HeldHooks from "./hooks/HeldHooks.ts";
 import * as HookInbox from "./hooks/HookInbox.ts";
 import * as HookInboxObject from "./hooks/HookInboxObject.ts";
+import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
 
-const layerWebcrypto = Layer.succeed(
-  Crypto.Crypto,
-  Crypto.make({
-    randomBytes: (size) => globalThis.crypto.getRandomValues(new Uint8Array(size)),
-    digest: (algorithm, data) =>
-      Effect.promise(async () => {
-        const input = new Uint8Array(data.length);
-        input.set(data);
-        return new Uint8Array(await globalThis.crypto.subtle.digest(algorithm, input.buffer));
-      }),
-  }),
-);
+const layerWebcrypto = Layer.mergeAll(
+  Digest.layerWebCrypto,
+  Mac.layerWebCrypto,
+  Signature.layerWebCrypto,
+).pipe(Layer.provideMerge(SecureRandom.layerWebCrypto));
 
 const layerHttpPlatformNotSupported = Layer.succeed(HttpPlatform.HttpPlatform, {
   platform: "web",
@@ -137,8 +138,16 @@ const layerHttpPlatformNotSupported = Layer.succeed(HttpPlatform.HttpPlatform, {
     algorithms: new Set<HttpPlatform.CompressionAlgorithm>(),
     compressResponse: (response) => Effect.succeed(response),
   },
-  fileResponse: () => Effect.die("Relay API does not serve filesystem responses"),
-  fileWebResponse: () => Effect.die("Relay API does not serve file responses"),
+  fileResponse: Effect.fn("HttpPlatform.fileResponse")(function () {
+    return Effect.die("Relay API does not serve filesystem responses");
+  }),
+  fileWebResponse: Effect.fn("HttpPlatform.fileWebResponse")(function () {
+    return Effect.die("Relay API does not serve file responses");
+  }),
+});
+
+const teamsDisabled = Effect.fn("TeamBillingService.teamsDisabled")(function () {
+  return Effect.fail(new TeamError({ code: "unavailable", message: "Teams disabled" }));
 });
 
 const layerRelayApi = Layer.mergeAll(
@@ -155,6 +164,11 @@ const CloudMintKeyPair = Alchemy.KeyPair("CloudMintKeyPair");
 const ApnsDeliveryJobSigningSecret = Alchemy.makeRandom("ApnsDeliveryJobSigningSecret", {
   bytes: 32,
 });
+
+class ManagedGatewayOriginHopError extends Schema.TaggedError<ManagedGatewayOriginHopError>()(
+  "ManagedGatewayOriginHopError",
+  { cause: Schema.Defect() },
+) {}
 
 class ManagedGatewayRuntime extends Context.Service<
   ManagedGatewayRuntime,
@@ -176,6 +190,10 @@ export const layer = Api.make(
         date: "2026-05-22",
         flags: ["nodejs_compat"],
       },
+      // Requests run several Postgres queries in sequence. At the user's edge
+      // each one paid the round trip to the database (~300 ms from JNB); next
+      // to PlanetScale `us-west` the request pays that distance once.
+      placement: { region: "aws:us-west-2" },
       domain: relayPublicDomain,
     })),
     Effect.orDie,
@@ -271,7 +289,8 @@ export const layer = Api.make(
     const identityReconciliation = yield* Config.Boolean(
       "BILLING_IDENTITY_RECONCILIATION_ENABLED",
     ).pipe(Config.withDefault(false));
-    const billingConfig = yield* Effect.try(() =>
+    // A malformed billing config must stop the worker, so a parse throw stays a defect.
+    const billingConfig = yield* Effect.sync(() =>
       parseBillingConfig({
         ...Object.fromEntries(Object.entries(billingExtra).filter(([, value]) => value !== "")),
         BILLING_MODE: billingMode,
@@ -285,7 +304,7 @@ export const layer = Api.make(
         STRIPE_ANNUAL_PRICE_ID: annualPrice,
         STRIPE_PORTAL_CONFIGURATION_ID: portalConfiguration,
       }),
-    ).pipe(Effect.orDie);
+    );
     const decisionsSettings = yield* Effect.all(
       Object.fromEntries(
         extensionEnvironmentKeys.map((key) => [
@@ -357,9 +376,9 @@ export const layer = Api.make(
         ].map((name) => [name, Config.String(name).pipe(Config.withDefault("false"))]),
       ),
     );
-    const gatewayConfig = yield* Effect.try(() =>
+    const gatewayConfig = yield* Effect.sync(() =>
       parseManagedGatewayConfig(gatewayFlags, billingConfig, stage),
-    ).pipe(Effect.orDie);
+    );
     if (billingConfig.checkoutEnabled && !Redacted.value(clerkBillingWebhook)) {
       return yield* Effect.die(
         "Checkout requires a dedicated Clerk billing lifecycle webhook secret",
@@ -377,15 +396,14 @@ export const layer = Api.make(
     )
       return yield* Effect.die("Clerk and Stripe environment mismatch");
 
+    // Lecturn has no T3 Chat counterpart, so the relay never configures the T3 Chat
+    // account link: T3ChatAccounts stays unavailable and tunnel caps keep their defaults.
     const cloudMintPrivateKey = yield* cloudMintKeyPair.privateKey;
     const cloudMintPublicKey = yield* cloudMintKeyPair.publicKey;
     const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(yield* RelayDb.RelayHyperdrive);
-    // Named prepared statements collide behind Hyperdrive's transaction-mode
-    // pool: sql-pg < 4.0.0-rc.117 names them `effect1..N` per connection, and
-    // inside a transaction a Bind can reach another request's statement
-    // (#14070, Effect-TS/effect#8320). Unnamed statements cannot collide.
-    const db = yield* Drizzle.Postgres(hyperdrive.connectionString, undefined, {
-      prepare: false,
+    // Named statements collide behind Hyperdrive transaction pooling (Effect-TS/effect#8320); use unnamed statements.
+    const db = yield* Drizzle.Postgres(hyperdrive.connectionString, {
+      client: { prepare: false },
     });
 
     const managedEndpointTunnelBinding = yield* Cloudflare.Tunnel.ReadWriteTunnel();
@@ -400,8 +418,7 @@ export const layer = Api.make(
     const legacyTunnelGraceMinutes = Option.getOrUndefined(
       yield* RelayConfiguration.legacyTunnelGraceMinutesConfig,
     );
-    // Keys are endpoint keys or hashes over them, which already differ per
-    // stage, so stages sharing an account cannot collide in these namespaces.
+    // Endpoint keys and their hashes differ by stage, including in shared accounts.
     const hookRateLimit = yield* Cloudflare.RateLimit("HOOK_RATE_LIMIT", {
       namespaceId: 1001,
       simple: {
@@ -417,6 +434,28 @@ export const layer = Api.make(
       },
     });
     const hookInboxes = yield* HookInboxObject.HookInboxObject;
+    // Bound only with MOBILE_TELEMETRY_ENABLED; off, the route answers 404 (see observability.ts).
+    const mobileTelemetryResources = observability.mobileTelemetry;
+    const mobileTelemetryBindings =
+      mobileTelemetryResources === undefined
+        ? undefined
+        : {
+            rateLimit: yield* Cloudflare.RateLimit("MOBILE_TELEMETRY_RATE_LIMIT", {
+              namespaceId: 1003,
+              simple: {
+                limit: MobileTelemetry.MOBILE_TELEMETRY_RATE_LIMIT.limit,
+                period: MobileTelemetry.MOBILE_TELEMETRY_RATE_LIMIT.periodSeconds,
+              },
+            }),
+            sourceMaps: yield* Cloudflare.R2.ReadBucket(mobileTelemetryResources.mobileSourceMaps),
+            token: yield* mobileTelemetryResources.mobileTelemetryIngestToken.token,
+            tracesUrl: yield* observability.traces.otelTracesEndpoint,
+            tracesDataset: yield* observability.traces.name,
+            logsUrl: yield* mobileTelemetryResources.mobileLogs.otelLogsEndpoint,
+            logsDataset: yield* mobileTelemetryResources.mobileLogs.name,
+            metricsUrl: yield* mobileTelemetryResources.mobileMetrics.otelMetricsEndpoint,
+            metricsDataset: yield* mobileTelemetryResources.mobileMetrics.name,
+          };
 
     const alchemyRuntimeContext: Alchemy.BaseRuntimeContext = yield* Cloudflare.Worker;
 
@@ -433,15 +472,15 @@ export const layer = Api.make(
           stage,
           baseDomain: yield* managedEndpointZoneName,
         });
-        const sync = (userId: string) =>
-          Effect.gen(function* () {
+        const sync = Effect.fn("ManagedGateway.sync")(
+          function* (userId: string) {
             const snapshot = yield* store.capture(userId);
             yield* gatewayNamespace.getByName(userId).update(snapshot);
-          }).pipe(
-            Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
-            Effect.timeout("5 seconds"),
-            Effect.catchCause(() => Effect.fail(gatewayUnavailable())),
-          );
+          },
+          Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+          Effect.timeout("5 seconds"),
+          Effect.catchCause(() => Effect.fail(gatewayUnavailable())),
+        );
         return { store, sync };
       }).pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
     );
@@ -460,51 +499,66 @@ export const layer = Api.make(
             ),
           );
         return ManagedGatewayEnrollment.of({
-          enabledFor: (userId) =>
-            Effect.succeed(
+          enabledFor: Effect.fn("ManagedGateway.enabledFor")(function (userId) {
+            return Effect.succeed(
               gatewayConfig.enabled &&
                 (gatewayConfig.enforcementUsers.includes("*") ||
                   gatewayConfig.enforcementUsers.includes(userId)),
-            ),
-          get: ({ userId, environmentId }) => mappingFor(userId, environmentId),
-          registerPending: (input) =>
-            available(store.registerPending(input)).pipe(
+            );
+          }),
+          get: Effect.fn("ManagedGateway.get")(function ({ userId, environmentId }) {
+            return mappingFor(userId, environmentId);
+          }),
+          registerPending: Effect.fn("ManagedGateway.registerPending")(function (input) {
+            return available(store.registerPending(input)).pipe(
               Effect.map((mapping) => ({
                 ...mapping,
                 originDnsRecordId: mapping.originDnsRecordId ?? null,
               })),
-            ),
-          recordOriginDns: (input) => available(store.recordOriginDns(input)),
-          checkpointAllocation: (input) => available(store.checkpointAllocation(input)),
-          withAllocation: (input, effect) =>
-            store
+            );
+          }),
+          recordOriginDns: Effect.fn("ManagedGateway.recordOriginDns")(function (input) {
+            return available(store.recordOriginDns(input));
+          }),
+          checkpointAllocation: Effect.fn("ManagedGateway.checkpointAllocation")(function (input) {
+            return available(store.checkpointAllocation(input));
+          }),
+          withAllocation: Effect.fn("ManagedGateway.withAllocation")(function <A, E, R>(
+            input: Parameters<ManagedGatewayEnrollment["Service"]["withAllocation"]>[0],
+            effect: Effect.Effect<A, E, R>,
+          ) {
+            return store
               .withAllocation(input, effect)
-              .pipe(Effect.catchTags({ BillingError: () => Effect.fail(gatewayUnavailable()) })),
-          markReady: (input) =>
-            Effect.gen(function* () {
-              const mapping = yield* mappingFor(input.userId, input.environmentId);
-              if (!mapping || mapping.deleting || mapping.generation !== input.generation)
-                return false;
-              return yield* available(store.markReady(mapping));
-            }),
-          pause: (input) =>
-            available(store.pause(input)).pipe(Effect.map((mapping) => mapping !== undefined)),
-          remove: (input) =>
-            Effect.gen(function* () {
-              const mapping = yield* mappingFor(input.userId, input.environmentId);
-              if (!mapping || mapping.generation !== input.generation) return false;
-              return (
-                (yield* available(
-                  store.remove(
-                    input.userId,
-                    input.environmentId,
-                    mapping.originHostname,
-                    input.generation,
-                  ),
-                )) !== undefined
-              );
-            }),
-          finalizeRemove: (input) => available(store.finalizeRemove(input)),
+              .pipe(Effect.catchTags({ BillingError: () => Effect.fail(gatewayUnavailable()) }));
+          }),
+          markReady: Effect.fn("ManagedGateway.markReady")(function* (input) {
+            const mapping = yield* mappingFor(input.userId, input.environmentId);
+            if (!mapping || mapping.deleting || mapping.generation !== input.generation)
+              return false;
+            return yield* available(store.markReady(mapping));
+          }),
+          pause: Effect.fn("ManagedGateway.pause")(function (input) {
+            return available(store.pause(input)).pipe(
+              Effect.map((mapping) => mapping !== undefined),
+            );
+          }),
+          remove: Effect.fn("ManagedGateway.remove")(function* (input) {
+            const mapping = yield* mappingFor(input.userId, input.environmentId);
+            if (!mapping || mapping.generation !== input.generation) return false;
+            return (
+              (yield* available(
+                store.remove(
+                  input.userId,
+                  input.environmentId,
+                  mapping.originHostname,
+                  input.generation,
+                ),
+              )) !== undefined
+            );
+          }),
+          finalizeRemove: Effect.fn("ManagedGateway.finalizeRemove")(function (input) {
+            return available(store.finalizeRemove(input));
+          }),
           sync,
         });
       }),
@@ -545,12 +599,21 @@ export const layer = Api.make(
           ),
         );
     const layerHookInbox = Layer.succeed(HookInbox.HookInbox, {
-      hold: ({ endpointKey, baseUrl, hook }) =>
-        hookInboxes.getByName(endpointKey).hold(hook, baseUrl).pipe(inboxCall("hold", endpointKey)),
-      wake: ({ endpointKey, baseUrl }) =>
-        hookInboxes.getByName(endpointKey).wake(baseUrl).pipe(inboxCall("wake", endpointKey)),
-      clear: ({ endpointKey }) =>
-        hookInboxes.getByName(endpointKey).clear().pipe(inboxCall("clear", endpointKey)),
+      hold: Effect.fn("HookInbox.hold")(function ({ endpointKey, baseUrl, hook }) {
+        return hookInboxes
+          .getByName(endpointKey)
+          .hold(hook, baseUrl)
+          .pipe(inboxCall("hold", endpointKey));
+      }),
+      wake: Effect.fn("HookInbox.wake")(function ({ endpointKey, baseUrl }) {
+        return hookInboxes
+          .getByName(endpointKey)
+          .wake(baseUrl)
+          .pipe(inboxCall("wake", endpointKey));
+      }),
+      clear: Effect.fn("HookInbox.clear")(function ({ endpointKey }) {
+        return hookInboxes.getByName(endpointKey).clear().pipe(inboxCall("clear", endpointKey));
+      }),
     });
 
     const relayTraceLayer = Layer.unwrap(
@@ -570,8 +633,8 @@ export const layer = Api.make(
         return makeManagedGatewayHttpClient({
           fallback,
           hostnameSuffix: `-g-${relayStageSlug(stage)}.${baseDomain}`,
-          dispatch: (request) =>
-            Effect.gen(function* () {
+          dispatch: Effect.fn("ManagedGateway.dispatch")(
+            function* (request) {
               const mapping = yield* store.lookupPublicHostname(new URL(request.url).hostname);
               if (!mapping) return new Response("Unknown managed environment", { status: 404 });
               yield* sync(mapping.userId);
@@ -579,7 +642,9 @@ export const layer = Api.make(
                 .getByName(mapping.userId)
                 .fetch(HttpServerRequest.fromWeb(request));
               return HttpServerResponse.toWeb(mutableGatewayBindingResponse(response));
-            }).pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
+            },
+            Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+          ),
         });
       }),
     ).pipe(Layer.provide(gatewayRuntimeLayer));
@@ -622,8 +687,8 @@ export const layer = Api.make(
               Effect.gen(function* () {
                 const runtime = yield* ManagedGatewayRuntime;
                 return {
-                  sync: (userId: string) =>
-                    runtime.sync(userId).pipe(
+                  sync: Effect.fn("TeamGatewaySync.sync")(function (userId: string) {
+                    return runtime.sync(userId).pipe(
                       Effect.mapError(
                         () =>
                           new TeamError({
@@ -631,28 +696,24 @@ export const layer = Api.make(
                             message: "Team connection update is pending. Please retry.",
                           }),
                       ),
-                    ),
+                    );
+                  }),
                 };
               }),
             ).pipe(Layer.provide(gatewayRuntimeLayer)),
           ),
         )
       : Layer.succeed(TeamBillingService, {
-          checkout: () =>
-            Effect.fail(new TeamError({ code: "unavailable", message: "Teams disabled" })),
-          preview: () =>
-            Effect.fail(new TeamError({ code: "unavailable", message: "Teams disabled" })),
-          confirm: () =>
-            Effect.fail(new TeamError({ code: "unavailable", message: "Teams disabled" })),
-          reconcile: () =>
-            Effect.fail(new TeamError({ code: "unavailable", message: "Teams disabled" })),
-          portal: () =>
-            Effect.fail(new TeamError({ code: "unavailable", message: "Teams disabled" })),
-          receiveWebhook: () =>
-            Effect.fail(new TeamError({ code: "unavailable", message: "Teams disabled" })),
-          closeOrganization: () =>
-            Effect.fail(new TeamError({ code: "unavailable", message: "Teams disabled" })),
-          processPending: () => Effect.void,
+          checkout: teamsDisabled,
+          preview: teamsDisabled,
+          confirm: teamsDisabled,
+          reconcile: teamsDisabled,
+          portal: teamsDisabled,
+          receiveWebhook: teamsDisabled,
+          closeOrganization: teamsDisabled,
+          processPending: Effect.fn("TeamBillingService.processPending")(function () {
+            return Effect.void;
+          }),
         });
 
     const layerRuntime = Layer.empty
@@ -688,10 +749,12 @@ export const layer = Api.make(
           FcmDeliveries.layer.pipe(
             Layer.provide(
               Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
-                send: (body) =>
-                  fcmDeliveryQueueSender
-                    .send(body)
-                    .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
+                send: Effect.fn("FcmDeliveryQueueSender.send")(
+                  function* (body) {
+                    return yield* fcmDeliveryQueueSender.send(body);
+                  },
+                  Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                ),
               }),
             ),
             Layer.provideMerge(
@@ -712,6 +775,7 @@ export const layer = Api.make(
         Layer.provideMerge(EnvironmentCredentials.layer),
         Layer.provideMerge(
           Layer.mergeAll(
+            CloudflareApiPause.layer,
             EnvironmentLinks.layer,
             ManagedEndpointAllocations.layer,
             ManagedTunnelLimits.layer,
@@ -740,9 +804,9 @@ export const layer = Api.make(
             ),
           ),
         ),
-        Layer.provideMerge(LiveActivities.layer),
+        Layer.provideMerge(Layer.mergeAll(LiveActivities.layer, T3ChatAccounts.layer)),
         Layer.provideMerge(DeliveryAttempts.layer),
-        Layer.provideMerge(RelayTokens.layer),
+        Layer.provideMerge(RelayTokens.layer.pipe(Layer.provideMerge(CloudMintSigner.layer))),
         Layer.provideMerge(
           RelayDb.RelayTransactions.layer.pipe(
             Layer.provideMerge(Layer.succeed(RelayDb.RelayDb, db)),
@@ -752,18 +816,19 @@ export const layer = Api.make(
       )
       .pipe(Layer.provideMerge(layerWebcrypto));
 
-    // Fails open: a limiter outage must not drop webhooks the environment would accept.
+    // Fails open: a limiter outage must not drop webhooks or app telemetry.
     const allowWith =
-      (limiter: typeof hookRateLimit) =>
+      (
+        limiter: typeof hookRateLimit,
+        failedOpenAttribute = "relay.hook.rate_limiter_failed_open",
+      ) =>
       (key: string): Effect.Effect<boolean> =>
         limiter.limit({ key }).pipe(
           Effect.map((result) => result.success),
           Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
           Effect.catch((error) =>
-            Effect.logWarning("Hook rate limiter unavailable", { error: error.message }).pipe(
-              Effect.andThen(
-                Effect.annotateCurrentSpan({ "relay.hook.rate_limiter_failed_open": true }),
-              ),
+            Effect.logWarning("Rate limiter unavailable", { error: error.message }).pipe(
+              Effect.andThen(Effect.annotateCurrentSpan({ [failedOpenAttribute]: true })),
               Effect.as(true),
             ),
           ),
@@ -776,10 +841,76 @@ export const layer = Api.make(
     // like every other internal request; a same-zone fetch would not reach them.
     const layerHookHttpClient = Layer.effect(
       HttpClient.HttpClient,
-      Effect.gen(function* () {
-        return yield* ManagedGatewayHttpClient;
-      }),
+      Effect.service(ManagedGatewayHttpClient),
     ).pipe(Layer.provide(gatewayHttpClientLayer));
+
+    const layerMobileTelemetryApi =
+      mobileTelemetryBindings === undefined
+        ? MobileTelemetry.layerApiDisabled
+        : yield* Effect.gen(function* () {
+            // `fetch` rebuilds its layers per request; the source map cache must outlive one.
+            const mobileSourceMapLookups = yield* MobileTelemetry.SourceMaps.pipe(
+              Effect.provide(MobileTelemetry.layerSourceMaps),
+              Effect.provideService(MobileTelemetry.SourceMapObjects, {
+                get: (key) =>
+                  mobileTelemetryBindings.sourceMaps.get(key).pipe(
+                    Effect.map((object) =>
+                      object === null
+                        ? undefined
+                        : {
+                            size: object.size,
+                            text: object.text().pipe(
+                              Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                              Effect.mapError(
+                                (cause) => new MobileTelemetry.SourceMapObjectError({ key, cause }),
+                              ),
+                            ),
+                          },
+                    ),
+                    Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                    Effect.mapError(
+                      (cause) => new MobileTelemetry.SourceMapObjectError({ key, cause }),
+                    ),
+                  ),
+              }),
+            );
+            const layerMobileTelemetry = MobileTelemetry.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.effect(
+                    MobileTelemetry.MobileTelemetrySettings,
+                    Effect.gen(function* () {
+                      return MobileTelemetry.MobileTelemetrySettings.of({
+                        axiomToken: yield* mobileTelemetryBindings.token,
+                        destinations: {
+                          traces: {
+                            url: yield* mobileTelemetryBindings.tracesUrl,
+                            dataset: yield* mobileTelemetryBindings.tracesDataset,
+                          },
+                          logs: {
+                            url: yield* mobileTelemetryBindings.logsUrl,
+                            dataset: yield* mobileTelemetryBindings.logsDataset,
+                          },
+                          metrics: {
+                            url: yield* mobileTelemetryBindings.metricsUrl,
+                            dataset: yield* mobileTelemetryBindings.metricsDataset,
+                          },
+                        },
+                      });
+                    }),
+                  ),
+                  Layer.succeed(MobileTelemetry.MobileTelemetryRateLimiter, {
+                    allow: allowWith(
+                      mobileTelemetryBindings.rateLimit,
+                      "relay.mobile_telemetry.rate_limiter_failed_open",
+                    ),
+                  }),
+                  Layer.succeed(MobileTelemetry.SourceMaps, mobileSourceMapLookups),
+                ),
+              ),
+            );
+            return MobileTelemetry.layerApi.pipe(Layer.provide(layerMobileTelemetry));
+          });
 
     const layerApp = Layer.mergeAll(
       layerRelayApi,
@@ -795,6 +926,7 @@ export const layer = Api.make(
         appOrigin: billingConfig.appOrigin,
         additionalAppOrigins: billingConfig.additionalAppOrigins ?? [],
       }),
+      layerMobileTelemetryApi,
     ).pipe(
       Layer.provideMerge(RelayHttpApi.layerClientAuth),
       Layer.provideMerge(RelayHttpApi.layerDpopClientAuth),
@@ -860,6 +992,11 @@ export const layer = Api.make(
                 Effect.flatMap((relinks) => relinks.drain()),
               ),
             ),
+            Effect.andThen(
+              DeliveryAttempts.DeliveryAttempts.pipe(
+                Effect.flatMap((attempts) => attempts.pruneExpired),
+              ),
+            ),
             Effect.catchCause((cause) =>
               Cause.hasInterrupts(cause)
                 ? Effect.interrupt
@@ -879,8 +1016,16 @@ export const layer = Api.make(
                 : Effect.logWarning("Failed to clean up inactive managed tunnels", { cause }),
             ),
           ),
+          AgentActivityPublisher.AgentActivityPublisher.pipe(
+            Effect.flatMap((publisher) => publisher.endIdleLiveActivities),
+            Effect.catchCause((cause) =>
+              Cause.hasInterrupts(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Failed to end idle Live Activities", { cause }),
+            ),
+          ),
         ],
-        { concurrency: 2, discard: true },
+        { concurrency: 3, discard: true },
       ).pipe(
         Effect.withSpan("relay.cron.prune_expired_state"),
         // Export cron spans to Axiom like HTTP spans; the scope flushes them before the run ends.
@@ -932,14 +1077,14 @@ export const layer = Api.make(
             );
           }
           // Independent deadlines keep provider outages from starving cutoff and health reporting.
-          yield* Effect.all(
-            tasks.map((task) =>
+          yield* Effect.forEach(
+            tasks,
+            (task) =>
               task.pipe(
                 Effect.catch(() =>
                   Effect.logWarning("An independent billing maintenance task failed"),
                 ),
               ),
-            ),
             { concurrency: "unbounded", discard: true },
           );
         }).pipe(Effect.provide(layerRuntime), (maintenance) =>
@@ -1078,13 +1223,15 @@ export const layer = Api.make(
             return yield* Effect.gen(function* () {
               if (originHop) {
                 const secret = Redacted.value(yield* gatewaySecret);
-                const response = yield* Effect.tryPromise(() =>
-                  managedGatewayOriginHop(webRequest, {
-                    secret,
-                    originSuffix: baseDomain,
-                    fetch: globalThis.fetch,
-                  }),
-                );
+                const response = yield* Effect.tryPromise({
+                  try: () =>
+                    managedGatewayOriginHop(webRequest, {
+                      secret,
+                      originSuffix: baseDomain,
+                      fetch: globalThis.fetch,
+                    }),
+                  catch: (cause) => new ManagedGatewayOriginHopError({ cause }),
+                });
                 return gatewayHttpResponse(response);
               }
               if (
@@ -1128,6 +1275,7 @@ export const layer = Api.make(
         Layer.provideMerge(Cloudflare.Tunnel.ReadWriteTunnelBinding),
         Layer.provideMerge(Cloudflare.DNS.ReadWriteDnsHttp),
         Layer.provideMerge(Cloudflare.Workers.RateLimitBinding),
+        Layer.provideMerge(Cloudflare.R2.ReadBucketBinding),
         Layer.provideMerge(HookInboxObject.layer),
         Layer.provideMerge(ManagedGatewayLive),
       ),

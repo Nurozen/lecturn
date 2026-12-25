@@ -6,7 +6,7 @@ import {
   useProjects,
   useServerConfigs,
   useThreadListingCapabilities,
-  useThreadShells,
+  useVisibleThreadShells,
 } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
 import {
@@ -27,7 +27,7 @@ export function useAppsSidebarApps(
 ): ReadonlyArray<AppsSidebarApp> {
   const statuses = useAppStatuses();
   const projects = useProjects();
-  const threads = useThreadShells(options.withThreads);
+  const threads = useVisibleThreadShells(options.withThreads);
   const environments = useEnvironmentIdentities();
   const serverConfigs = useServerConfigs();
   const listing = useThreadListingCapabilities();

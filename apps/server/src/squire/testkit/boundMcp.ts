@@ -1,12 +1,10 @@
-// @effect-diagnostics preferSchemaOverJson:off globalFetch:off - a raw JSON-RPC client exercises the gate's parsing.
+// @effect-diagnostics globalJsonInEffect:off globalFetch:off - a raw JSON-RPC client exercises the gate's parsing.
 /**
- * The production `/mcp` route set (every registered toolkit, the auth
- * middleware with `SquireMcpGate`, a real `McpSessionRegistry`) served on the
- * test HTTP server. Services behind the tools are stubs: the gate refuses
- * before dispatch, so they only run for calls it lets through. Only the
- * calling-thread lookup and `html_render`'s file store are real enough to
- * succeed. Needs `NodeHttpServer.layerTest`.
+ * Services behind the tools are stubs: the gate refuses before dispatch, so they only run for calls it lets through.
+ * Only the calling-thread lookup and `html_render`'s file store are real enough to succeed.
+ * Needs `NodeHttpServer.layerTest`.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
@@ -15,12 +13,13 @@ import {
   type SquireRole,
   type ThreadId,
 } from "@lecturn/contracts";
+import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import type { McpProviderSessionConfig } from "@lecturn/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpRouter, HttpServer } from "effect/http";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -39,11 +38,17 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
+import * as PeerForwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import * as ProjectCloneTracker from "../../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as PullRequestReviewGuideService from "../../pullRequest/PullRequestReviewGuideService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -52,6 +57,9 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as SourceControlRepositoryService from "../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../../vcs/VcsStatusBroadcaster.ts";
+import * as AssetSigner from "../../assets/AssetSigner.ts";
+import * as PayloadSigner from "../../auth/PayloadSigner.ts";
+import * as SquireSwitch from "../SquireSwitch.ts";
 import * as SquireTools from "../SquireTools.ts";
 
 /** `McpToolAccessTestkit.liveThreadShell` callers run on this instance. */
@@ -75,23 +83,27 @@ const layerStubServices = Layer.mergeAll(
   Layer.mock(GitVcsDriver.GitVcsDriver)({}),
   Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
   Layer.mock(PreviewManager.PreviewManager)({}),
+  Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
   Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
   Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
   Layer.mock(ThreadSearch.ThreadSearch)({}),
+  Layer.mock(PeerForwarding.PeerForwarding)({}),
+  Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+  Layer.mock(PeerLinks.PeerLinks)({}),
+  Layer.mock(RemoteDelegation.RemoteDelegation)({}),
   // No installed browser, so `html_render` publishes without launching one.
-  Layer.mock(PreviewBrowser.PreviewBrowser)({ installed: Effect.succeed(Option.none()) }),
+  Layer.mock(PreviewBrowser.PreviewBrowser)({ installed: Effect.succeedNone }),
+  // A fixed key: tests check that asset links resolve, not which key signed them.
+  Layer.effect(AssetSigner.AssetSigner, PayloadSigner.fromSecret(new Uint8Array(32))).pipe(
+    Layer.provide(NodeCrypto.layer),
+  ),
 );
 
 const layerConfig = (squireEnabled: boolean) =>
-  Layer.effect(
-    ServerConfig.ServerConfig,
-    Effect.gen(function* () {
-      const config = yield* ServerConfig.ServerConfig;
-      return ServerConfig.make({ ...config, squireEnabled });
-    }),
-  ).pipe(
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-bound-mcp-" })),
+  Layer.merge(
+    ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-bound-mcp-" }),
+    SquireSwitch.layerTest(squireEnabled),
   );
 
 const layerEnvironment = Layer.succeed(
@@ -110,10 +122,13 @@ const layerExternalClient = (
   client === undefined
     ? Layer.empty
     : Layer.succeed(McpHttpServer.McpClientAuthenticator, {
-        authenticate: (request) =>
-          Effect.succeed(
-            request.headers.authorization === `Bearer ${client.token}` ? client.scope : undefined,
-          ),
+        authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
+          function (request) {
+            return Effect.succeed(
+              request.headers.authorization === `Bearer ${client.token}` ? client.scope : undefined,
+            );
+          },
+        ),
       });
 
 export interface BoundMcp {
@@ -128,6 +143,8 @@ export interface BoundMcp {
   }) => Effect.Effect<McpProviderSessionConfig>;
   /** An ordinary thread's credential. */
   readonly issueNormal: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig>;
+  /** Flips the Squires switch, as a settings write would. */
+  readonly setSquireEnabled: (on: boolean) => Effect.Effect<void>;
 }
 
 /**
@@ -145,12 +162,16 @@ export const serveBoundMcp = (options: {
   Effect.gen(function* () {
     // Built once, so tests can read the pages the server stores.
     const config = yield* Layer.build(layerConfig(options.squireEnabled)).pipe(
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Effect.orDie,
     );
     const registry = yield* McpSessionRegistry.__testing
       .make()
-      .pipe(Effect.provide(Layer.merge(layerEnvironment, NodeServices.layer)));
+      .pipe(
+        Effect.provide(
+          Layer.merge(layerEnvironment, Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      );
     const routes = McpHttpServer.layer.pipe(
       Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
       Layer.provide(AppToolInterceptor.layerNoAppTools),
@@ -163,10 +184,12 @@ export const serveBoundMcp = (options: {
     );
     yield* HttpRouter.serve(routes, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provide(PreviewAutomationBroker.layer),
+      Layer.provide(McpProviderSessions.layer),
       Layer.provide(layerStubServices),
+      Layer.provide(DocumentText.layer),
       Layer.provide(Layer.succeedContext(config)),
       Layer.provide(layerEnvironment),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       Layer.build,
       Effect.orDie,
     );
@@ -183,6 +206,8 @@ export const serveBoundMcp = (options: {
         }),
       issueNormal: (threadId) =>
         issue({ threadId, providerInstanceId: boundMcpProviderInstanceId }),
+      setSquireEnabled: (on) =>
+        SubscriptionRef.set(Context.get(config, SquireSwitch.SquireSwitchControl), on),
     } satisfies BoundMcp;
   });
 

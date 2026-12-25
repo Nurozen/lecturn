@@ -51,7 +51,7 @@ export function ContextualMessageDisclosure({
       accessibilityLabel="Contextual message"
     >
       <Text className="text-xs font-lecturn-bold text-primary">Contextual</Text>
-      {outcome ? <Text className="text-sm text-muted-foreground">{outcome}</Text> : null}
+      {outcome ? <Text className="text-sm text-foreground-muted">{outcome}</Text> : null}
       {item ? (
         <Text className="text-sm text-foreground">
           {item.retention !== "available"

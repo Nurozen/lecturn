@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { migrationEntries, runMigrations } from "../Migrations.ts";
+import { migrationManifest as migrationEntries, runMigrations } from "../Migrations.ts";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layer({ filename: ":memory:" })));
@@ -13,7 +13,7 @@ layer("055_OrchestrationV2", (it) => {
     Effect.sync(() => {
       assert.deepStrictEqual(
         migrationEntries.map(([id]) => id),
-        Array.from({ length: 82 }, (_, index) => index + 1),
+        Array.from({ length: 99 }, (_, index) => index + 1),
       );
     }),
   );
@@ -39,6 +39,23 @@ layer("055_OrchestrationV2", (it) => {
         [80, "ProjectionProjectsAppBinding"],
         [81, "CanonicalizeThreadPullRequestLinks"],
         [82, "Squire"],
+        [83, "CodexUsageNativeTurnIndex"],
+        [84, "RepairClientSettlementTimestamps"],
+        [85, "WebhookDedupe"],
+        [86, "ShellStopRequestIndex"],
+        [87, "ThreadMessageSearch"],
+        [88, "PeerLinks"],
+        [89, "PeerLinkFence"],
+        [90, "WaitingLinkRequestIndex"],
+        [91, "SquireChatFirst"],
+        [92, "ActiveTurnItemIndexes"],
+        [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+        [94, "SubagentDeliveryState"],
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
 
@@ -67,6 +84,23 @@ layer("055_OrchestrationV2", (it) => {
         { migration_id: 80, name: "ProjectionProjectsAppBinding" },
         { migration_id: 81, name: "CanonicalizeThreadPullRequestLinks" },
         { migration_id: 82, name: "Squire" },
+        { migration_id: 83, name: "CodexUsageNativeTurnIndex" },
+        { migration_id: 84, name: "RepairClientSettlementTimestamps" },
+        { migration_id: 85, name: "WebhookDedupe" },
+        { migration_id: 86, name: "ShellStopRequestIndex" },
+        { migration_id: 87, name: "ThreadMessageSearch" },
+        { migration_id: 88, name: "PeerLinks" },
+        { migration_id: 89, name: "PeerLinkFence" },
+        { migration_id: 90, name: "WaitingLinkRequestIndex" },
+        { migration_id: 91, name: "SquireChatFirst" },
+        { migration_id: 92, name: "ActiveTurnItemIndexes" },
+        { migration_id: 93, name: "ExcludeAttachmentPlaceholdersFromSearch" },
+        { migration_id: 94, name: "SubagentDeliveryState" },
+        { migration_id: 95, name: "ProjectionProjectsPinArchive" },
+        { migration_id: 96, name: "RepairBooleanSettledOverride" },
+        { migration_id: 97, name: "DropOrchestrationEventCorrelationIndex" },
+        { migration_id: 98, name: "DelegatedRecoveryIndexes" },
+        { migration_id: 99, name: "ScheduledTaskThreadMode" },
       ]);
 
       const tables = yield* sql<{ readonly name: string }>`

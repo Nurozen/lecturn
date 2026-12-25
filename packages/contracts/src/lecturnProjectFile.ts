@@ -13,8 +13,7 @@ export const LECTURN_PROJECT_FILE_SCHEMA_URL =
 const LECTURN_PROJECT_FILE_PATH_MAX_LENGTH = 512;
 const LECTURN_PROJECT_FILE_MAX_SCRIPTS = 50;
 
-// Annotations go on the encoded (string) side so they survive into the
-// published JSON Schema; decoding still trims and re-validates non-emptiness.
+// Encoded-side annotations survive into JSON Schema; decoding still trims and rejects empty strings.
 const trimmedNonEmpty = (annotations: { readonly description: string }, maxLength?: number) => {
   const annotated = Schema.String.annotate(annotations);
   const encoded =
@@ -46,6 +45,12 @@ export const LecturnProjectFileScript = Schema.Struct({
     Schema.Boolean.annotate({
       description:
         "When true, the script runs in the thread's worktree each time the thread settles, for example to delete build output. Threads without their own worktree skip it.",
+    }),
+  ),
+  stopOnSettle: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "When true, Lecturn stops this action's terminal and child processes when its thread settles.",
     }),
   ),
   async: Schema.optionalKey(
@@ -112,19 +117,12 @@ export const LecturnProjectFile = Schema.Struct({
 });
 export type LecturnProjectFile = typeof LecturnProjectFile.Type;
 
-/**
- * A key here must be nullable on `ServerSettings` (null means inherit) so both
- * the project override and the environment value can defer to the file; `field`
- * names the lecturn.json field carrying the same value and `builtIn` is what applies
- * when every tier is unset.
- */
+/** Keys must be nullable in ServerSettings so both environment and project overrides can inherit lecturn.json. */
 export const PROJECT_FILE_BACKED_SETTINGS = {
   defaultThreadEnvMode: { field: "defaultThreadEnvMode", builtIn: "local" },
   worktreeSubmodules: { field: "worktreeSubmodules", builtIn: "recursive" },
 } as const satisfies {
-  // `providerInstances` is scoped per project but overrides field by field
-  // rather than replacing a whole `ServerSettings` value (see its doc comment
-  // in settings.ts), so it cannot be file-backed and is excluded here.
+  // providerInstances overrides individual fields, so it cannot use whole-setting file inheritance.
   readonly [K in ProjectScopedServerSettingKey & keyof ServerSettings]?: {
     readonly field: {
       readonly [F in keyof LecturnProjectFile]: LecturnProjectFile[F] extends

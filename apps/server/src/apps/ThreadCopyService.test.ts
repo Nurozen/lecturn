@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -63,6 +64,7 @@ import {
 } from "../attachmentStore.ts";
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -191,12 +193,13 @@ const makeEnvironmentLayer = (name: string, gate?: PromotionGate) =>
         }),
         Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
           resolvePath: () => Effect.succeed(null),
+          invalidate: () => Effect.void,
         }),
       ),
     ),
     Layer.provide(
       Layer.mock(AppRegistryService)({
-        get: () => Effect.succeed(Option.some({ status: { name: APP_NAME } } as never)),
+        get: () => Effect.succeedSome({ status: { name: APP_NAME } } as never),
       }),
     ),
     Layer.provide(
@@ -223,7 +226,7 @@ const makeEnvironmentLayer = (name: string, gate?: PromotionGate) =>
     ),
     Layer.provideMerge(
       Layer.merge(
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
           resolveLink: () => Effect.die("unused"),
         }),
@@ -1872,11 +1875,12 @@ describe("copied card assets", () => {
           Effect.provide(
             Layer.mergeAll(
               authorizationLayer,
-              ServerSecretStore.layer,
+              AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer)),
               NativeAppIconResolver.layer,
               WorkspacePaths.layer,
               Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
                 resolvePath: () => Effect.succeed(null),
+                invalidate: () => Effect.void,
               }),
             ),
           ),

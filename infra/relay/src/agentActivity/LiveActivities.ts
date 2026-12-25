@@ -14,7 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 
 import { claimPushToken, displacedTokenRows } from "./PushTokenClaims.ts";
 import * as RelayDb from "../db.ts";
@@ -49,13 +49,23 @@ export class LiveActivityTargetListPersistenceError extends Schema.TaggedError<L
   }
 }
 
+export class LiveActivityIdleTargetListPersistenceError extends Schema.TaggedError<LiveActivityIdleTargetListPersistenceError>()(
+  "LiveActivityIdleTargetListPersistenceError",
+  {
+    deliveredBefore: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to list idle Live Activities delivered before ${this.deliveredBefore}.`;
+  }
+}
+
 export class LiveActivityDeliveryMarkPersistenceError extends Schema.TaggedError<LiveActivityDeliveryMarkPersistenceError>()(
   "LiveActivityDeliveryMarkPersistenceError",
   {
     operation: Schema.Literals([
       "mark-delivery",
-      "mark-start-queued",
-      "clear-start-queued",
       "invalidate-delivery-token",
       "mark-push-notified",
       "lock-push-notified",
@@ -108,10 +118,16 @@ export class LiveActivities extends Context.Service<
     readonly listTargets: (input: {
       readonly userId: string;
     }) => Effect.Effect<ReadonlyArray<TargetRow>, LiveActivityTargetListPersistenceError>;
+    readonly listIdleArmedTargets: (input: {
+      readonly deliveredBefore: string;
+    }) => Effect.Effect<
+      ReadonlyArray<{ readonly user_id: string; readonly device_id: string }>,
+      LiveActivityIdleTargetListPersistenceError
+    >;
     readonly markDelivery: (input: {
       readonly userId: string;
       readonly deviceId: string;
-      readonly kind: RelayDeliveryKind;
+      readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
       readonly aggregate: RelayAgentActivityAggregateState | null;
       readonly deliveredAt: string;
     }) => Effect.Effect<void, LiveActivityDeliveryMarkPersistenceError>;
@@ -126,19 +142,10 @@ export class LiveActivities extends Context.Service<
       readonly deviceId: string;
       readonly events: ReadonlyArray<NotifiedPushEvent>;
     }) => Effect.Effect<void, LiveActivityDeliveryMarkPersistenceError>;
-    readonly markStartQueued: (input: {
-      readonly userId: string;
-      readonly deviceId: string;
-      readonly queuedAt: string;
-    }) => Effect.Effect<void, LiveActivityDeliveryMarkPersistenceError>;
-    readonly clearStartQueued: (input: {
-      readonly userId: string;
-      readonly deviceId: string;
-    }) => Effect.Effect<void, LiveActivityDeliveryMarkPersistenceError>;
     readonly invalidateDeliveryToken: (input: {
       readonly userId: string;
       readonly deviceId: string;
-      readonly kind: RelayDeliveryKind;
+      readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
       readonly invalidatedAt: string;
     }) => Effect.Effect<void, LiveActivityDeliveryMarkPersistenceError>;
   }
@@ -151,7 +158,7 @@ const encodeRelayAgentActivityAggregateStateJson = Schema.encodeEffect(
   Schema.fromJsonString(RelayAgentActivityAggregateStateSchema),
 );
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const db = yield* RelayDb.RelayDb;
 
   return LiveActivities.of({
@@ -320,6 +327,32 @@ export const make = Effect.gen(function* () {
         );
     }),
 
+    listIdleArmedTargets: Effect.fn("relay.live_activities.list_idle_armed_targets")(
+      function* (input) {
+        return yield* db
+          .select({
+            user_id: relayLiveActivities.userId,
+            device_id: relayLiveActivities.deviceId,
+          })
+          .from(relayLiveActivities)
+          .where(
+            and(
+              isNotNull(relayLiveActivities.activityPushToken),
+              sql`coalesce(${relayLiveActivities.lastLiveActivityDeliveryAt}, ${relayLiveActivities.remoteStartedAt}, ${relayLiveActivities.updatedAt}) < ${input.deliveredBefore}`,
+            ),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new LiveActivityIdleTargetListPersistenceError({
+                  deliveredBefore: input.deliveredBefore,
+                  cause,
+                }),
+            ),
+          );
+      },
+    ),
+
     markDelivery: Effect.fn("relay.live_activities.mark_delivery")(function* (input) {
       yield* Effect.annotateCurrentSpan({
         "relay.mobile.device_id": input.deviceId,
@@ -339,7 +372,7 @@ export const make = Effect.gen(function* () {
           .values({
             userId: input.userId,
             deviceId: input.deviceId,
-            remoteStartedAt: input.kind === "live_activity_start" ? input.deliveredAt : null,
+            remoteStartedAt: null,
             remoteStartQueuedAt: null,
             endedAt: input.kind === "live_activity_end" ? input.deliveredAt : null,
             lastAggregateJson: aggregateJson,
@@ -350,28 +383,19 @@ export const make = Effect.gen(function* () {
           .onConflictDoUpdate({
             target: [relayLiveActivities.userId, relayLiveActivities.deviceId],
             set: {
-              // A delivered start begins a NEW activity generation: the stored
-              // update token belongs to the previous activity (dead once a new
-              // one starts, and certainly dead after an end), so keep it only
-              // for plain updates.
               activityPushToken:
                 input.kind === "live_activity_update"
                   ? sql`${relayLiveActivities.activityPushToken}`
                   : null,
-              remoteStartedAt:
-                input.kind === "live_activity_start"
-                  ? input.deliveredAt
-                  : sql`coalesce(
+              remoteStartedAt: sql`coalesce(
                       ${relayLiveActivities.remoteStartedAt},
                       excluded.remote_started_at
                     )`,
               remoteStartQueuedAt: null,
               endedAt:
-                input.kind === "live_activity_start"
-                  ? null
-                  : input.kind === "live_activity_end"
-                    ? input.deliveredAt
-                    : relayLiveActivities.endedAt,
+                input.kind === "live_activity_end"
+                  ? input.deliveredAt
+                  : relayLiveActivities.endedAt,
               lastAggregateJson: aggregateJson,
               lastLiveActivityDeliveryAt: input.deliveredAt,
               updatedAt: input.deliveredAt,
@@ -391,50 +415,49 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    withPushNotificationLock: <A, E, R>(
-      target: TargetRow,
-      use: (target: TargetRow) => Effect.Effect<A, E, R>,
-    ) => {
-      const persistenceError = (cause: unknown) =>
-        new LiveActivityDeliveryMarkPersistenceError({
-          operation: "lock-push-notified",
-          userId: target.user_id,
-          deviceId: target.device_id,
-          kind: "push_notification",
-          cause,
-        });
-      return db.$client
-        .withTransaction(
-          Effect.gen(function* () {
-            const rows = yield* db
-              .select({ events: relayMobileDevices.notifiedPushEventsJson })
-              .from(relayMobileDevices)
-              .where(
-                and(
-                  eq(relayMobileDevices.userId, target.user_id),
-                  eq(relayMobileDevices.deviceId, target.device_id),
-                ),
-              )
-              .for("update")
-              .pipe(Effect.mapError(persistenceError));
-            const row = rows[0];
-            if (!row) return null;
-            const json =
-              row.events === null
-                ? null
-                : yield* encodeJsonValue(row.events).pipe(Effect.mapError(persistenceError));
-            // Keep the lock until queueing and markPushNotified have both finished.
-            // A failed queue send rolls back the record, leaving the event retryable.
-            return yield* use({ ...target, notified_push_events_json: json });
-          }),
-        )
-        .pipe(
-          // `use` brings its own error type, so match the transaction's SqlError by guard.
-          Effect.mapError((cause) =>
-            SqlError.isSqlError(cause) ? persistenceError(cause) : cause,
-          ),
-        );
-    },
+    withPushNotificationLock: Effect.fn("relay.live_activities.with_push_notification_lock")(
+      <A, E, R>(target: TargetRow, use: (target: TargetRow) => Effect.Effect<A, E, R>) => {
+        const persistenceError = (cause: unknown) =>
+          new LiveActivityDeliveryMarkPersistenceError({
+            operation: "lock-push-notified",
+            userId: target.user_id,
+            deviceId: target.device_id,
+            kind: "push_notification",
+            cause,
+          });
+        return db.$client
+          .withTransaction(
+            Effect.gen(function* () {
+              const rows = yield* db
+                .select({ events: relayMobileDevices.notifiedPushEventsJson })
+                .from(relayMobileDevices)
+                .where(
+                  and(
+                    eq(relayMobileDevices.userId, target.user_id),
+                    eq(relayMobileDevices.deviceId, target.device_id),
+                  ),
+                )
+                .for("update")
+                .pipe(Effect.mapError(persistenceError));
+              const row = rows[0];
+              if (!row) return null;
+              const json =
+                row.events === null
+                  ? null
+                  : yield* encodeJsonValue(row.events).pipe(Effect.mapError(persistenceError));
+              // Keep the lock until queueing and markPushNotified have both finished.
+              // A failed queue send rolls back the record, leaving the event retryable.
+              return yield* use({ ...target, notified_push_events_json: json });
+            }),
+          )
+          .pipe(
+            // `use` brings its own error type, so match the transaction's SqlError by guard.
+            Effect.mapError((cause) =>
+              SqlError.isSqlError(cause) ? persistenceError(cause) : cause,
+            ),
+          );
+      },
+    ),
 
     markPushNotified: Effect.fn("relay.live_activities.mark_push_notified")(function* (input) {
       yield* Effect.annotateCurrentSpan({
@@ -463,73 +486,6 @@ export const make = Effect.gen(function* () {
         );
     }),
 
-    markStartQueued: Effect.fn("relay.live_activities.mark_start_queued")(function* (input) {
-      yield* Effect.annotateCurrentSpan({
-        "relay.mobile.device_id": input.deviceId,
-      });
-      yield* db
-        .insert(relayLiveActivities)
-        .values({
-          userId: input.userId,
-          deviceId: input.deviceId,
-          remoteStartQueuedAt: input.queuedAt,
-          remoteStartedAt: null,
-          endedAt: null,
-          createdAt: input.queuedAt,
-          updatedAt: input.queuedAt,
-        })
-        .onConflictDoUpdate({
-          target: [relayLiveActivities.userId, relayLiveActivities.deviceId],
-          set: {
-            remoteStartQueuedAt: sql`coalesce(
-              ${relayLiveActivities.remoteStartQueuedAt},
-              excluded.remote_start_queued_at
-            )`,
-            endedAt: null,
-            updatedAt: input.queuedAt,
-          },
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new LiveActivityDeliveryMarkPersistenceError({
-                operation: "mark-start-queued",
-                userId: input.userId,
-                deviceId: input.deviceId,
-                kind: null,
-                cause,
-              }),
-          ),
-        );
-    }),
-
-    clearStartQueued: Effect.fn("relay.live_activities.clear_start_queued")(function* (input) {
-      yield* Effect.annotateCurrentSpan({
-        "relay.mobile.device_id": input.deviceId,
-      });
-      yield* db
-        .update(relayLiveActivities)
-        .set({ remoteStartQueuedAt: null })
-        .where(
-          and(
-            eq(relayLiveActivities.userId, input.userId),
-            eq(relayLiveActivities.deviceId, input.deviceId),
-          ),
-        )
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new LiveActivityDeliveryMarkPersistenceError({
-                operation: "clear-start-queued",
-                userId: input.userId,
-                deviceId: input.deviceId,
-                kind: null,
-                cause,
-              }),
-          ),
-        );
-    }),
-
     invalidateDeliveryToken: Effect.fn("relay.live_activities.invalidate_delivery_token")(
       function* (input) {
         yield* Effect.annotateCurrentSpan({
@@ -548,34 +504,6 @@ export const make = Effect.gen(function* () {
                 and(
                   eq(relayMobileDevices.userId, input.userId),
                   eq(relayMobileDevices.deviceId, input.deviceId),
-                ),
-              );
-            return;
-          }
-
-          if (input.kind === "live_activity_start") {
-            yield* db
-              .update(relayMobileDevices)
-              .set({
-                pushToStartToken: null,
-                updatedAt: input.invalidatedAt,
-              })
-              .where(
-                and(
-                  eq(relayMobileDevices.userId, input.userId),
-                  eq(relayMobileDevices.deviceId, input.deviceId),
-                ),
-              );
-            yield* db
-              .update(relayLiveActivities)
-              .set({
-                remoteStartQueuedAt: null,
-                updatedAt: input.invalidatedAt,
-              })
-              .where(
-                and(
-                  eq(relayLiveActivities.userId, input.userId),
-                  eq(relayLiveActivities.deviceId, input.deviceId),
                 ),
               );
             return;

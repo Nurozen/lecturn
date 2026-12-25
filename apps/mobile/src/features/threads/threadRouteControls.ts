@@ -14,23 +14,24 @@ export type ThreadRouteControl =
   | "load-earlier"
   | "image-preview"
   | "mcp-app-actions"
-  /** Typing, dictation, and the composer's mention and skill menus. */
+  /** Typing, on-device dictation, and the composer's mention and skill menus. */
   | "composer-text"
   | "send"
   | "stop"
+  /** The menu entry for a Squire's pause, scope, and rules. */
+  | "squire-details"
   // Denied there.
-  /** The iOS "Thread" header menu and the Android Squire tracking menu. */
+  /** Dictation sent to the environment Voice settings chose; without it the mic stays on-device. */
+  | "environment-dictation"
+  /** The thread bar's "Thread actions" menu. */
   | "thread-actions"
   | "decisions"
   | "squire-tracking"
-  /** Fork thread, in the iOS menu and as the Android header action. */
+  /** Fork thread, in the "Thread actions" menu. */
   | "fork"
   | "fork-from-response"
   | "edit-pending-message"
-  /**
-   * The git menu (with Review changes) and the git inspector. On iOS the native header group
-   * also carries terminal, files, and scripts, so it shows only while git is allowed.
-   */
+  /** The thread bar's git menu (with Review changes) and the git inspector. */
   | "git"
   | "merge-back"
   | "terminal"
@@ -40,8 +41,6 @@ export type ThreadRouteControl =
   /** The model and reasoning settings row, and its "Model unavailable" prompt. */
   | "model-picker"
   | "runtime-mode"
-  /** Plan and default modes, including `/plan` and `/default`. */
-  | "interaction-mode"
   /** Attach buttons and pasted images or files. */
   | "attachments"
   | "compact"
@@ -68,6 +67,7 @@ export const SQUIRE_THREAD_CONTROLS: ThreadRouteControls = new Set<ThreadRouteCo
   "composer-text",
   "send",
   "stop",
+  "squire-details",
 ]);
 
 export function allowsThreadRouteControl(
@@ -92,14 +92,55 @@ export function resolveThreadRouteControls(input: {
     : undefined;
 }
 
+/**
+ * Whether the mic stays on the device: where environment dictation is denied, and on a home
+ * thread until its environment's config says whether Squires are on there.
+ */
+export function dictationStaysOnDevice(input: {
+  readonly controls: ThreadRouteControls | undefined;
+  readonly squire: EnvironmentThreadShell["squire"];
+  readonly configKnown: boolean;
+}): boolean {
+  return (
+    !allowsThreadRouteControl(input.controls, "environment-dictation") ||
+    (input.squire?.role === "home" && !input.configKnown)
+  );
+}
+
 export type ThreadRouteHeaderAction =
   | { readonly kind: "decisions"; readonly label: string }
   | { readonly kind: "fork"; readonly label: string }
+  | { readonly kind: "squire-details"; readonly label: string; readonly squireId: string }
   | {
       readonly kind: "track" | "untrack";
       readonly label: string;
       readonly squireId: string;
     };
+
+/**
+ * The thread the route shows: draft model and access over the shell. The mode stays the
+ * server's, so a thread left in plan mode still says so; every send uses the default mode.
+ */
+export function threadWithDraftSettings(
+  thread: EnvironmentThreadShell,
+  draft: {
+    readonly modelSelection: EnvironmentThreadShell["modelSelection"] | null | undefined;
+    readonly runtimeMode: EnvironmentThreadShell["runtimeMode"] | null | undefined;
+  },
+): EnvironmentThreadShell {
+  return {
+    ...thread,
+    modelSelection: draft.modelSelection ?? thread.modelSelection,
+    runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+  };
+}
+
+/** "Plan mode" for a thread the server still has in plan mode; nothing for any other. */
+export function threadModeLabels(
+  thread: Pick<EnvironmentThreadShell, "interactionMode">,
+): ReadonlyArray<string> {
+  return thread.interactionMode === "plan" ? ["Plan mode"] : [];
+}
 
 /** The thread actions both platforms offer, in menu order, less what `controls` leaves out. */
 /**
@@ -123,15 +164,22 @@ export function threadRouteHeaderActions(input: {
   readonly controls: ThreadRouteControls | undefined;
   readonly decisionsSupported: boolean;
   readonly forkSupported: boolean;
+  /** The Squire whose chat this is; null on any other thread. */
+  readonly homeSquireId: string | null;
   readonly tracking: ReadonlyArray<{
     readonly kind: "track" | "untrack";
     readonly label: string;
     readonly squireId: string;
   }>;
 }): ReadonlyArray<ThreadRouteHeaderAction> {
-  if (!allowsThreadRouteControl(input.controls, "thread-actions")) return [];
   const allows = (control: ThreadRouteControl) => allowsThreadRouteControl(input.controls, control);
+  const details: ReadonlyArray<ThreadRouteHeaderAction> =
+    input.homeSquireId !== null && allows("squire-details")
+      ? [{ kind: "squire-details", label: "Squire details", squireId: input.homeSquireId }]
+      : [];
+  if (!allows("thread-actions")) return details;
   return [
+    ...details,
     ...(input.decisionsSupported && allows("decisions")
       ? [{ kind: "decisions" as const, label: "Decisions" }]
       : []),

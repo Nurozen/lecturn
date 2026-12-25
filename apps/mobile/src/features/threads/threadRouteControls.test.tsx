@@ -12,11 +12,15 @@ import { beforeAll, describe, expect, it } from "vite-plus/test";
 import * as Cn from "../../lib/cn";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import * as WideMarkdownBlocks from "../../lib/wideMarkdownBlocks";
+import { makeThreadShellFixture } from "../../test-fixtures";
 import {
   allowsThreadRouteControl,
+  dictationStaysOnDevice,
   resolveThreadRouteControls,
   SQUIRE_THREAD_CONTROLS,
+  threadModeLabels,
   threadRouteHeaderActions,
+  threadWithDraftSettings,
   type ThreadRouteControl,
 } from "./threadRouteControls";
 import * as UserMessageIntentBadge from "./userMessageIntentBadge";
@@ -31,6 +35,8 @@ const EVERY_CONTROL: Record<ThreadRouteControl, true> = {
   "composer-text": true,
   send: true,
   stop: true,
+  "squire-details": true,
+  "environment-dictation": true,
   "thread-actions": true,
   decisions: true,
   "squire-tracking": true,
@@ -44,7 +50,6 @@ const EVERY_CONTROL: Record<ThreadRouteControl, true> = {
   "project-scripts": true,
   "model-picker": true,
   "runtime-mode": true,
-  "interaction-mode": true,
   attachments: true,
   compact: true,
   "usage-limits": true,
@@ -63,6 +68,27 @@ const homeControls = resolveThreadRouteControls({ squire: home, squireSupported:
 const ordinaryControls = resolveThreadRouteControls({ squire: undefined, squireSupported: true });
 
 describe("thread route controls resolver", () => {
+  it("keeps a home thread's mic on the device", () => {
+    expect(allowsThreadRouteControl(homeControls, "composer-text")).toBe(true);
+    expect(allowsThreadRouteControl(homeControls, "environment-dictation")).toBe(false);
+    expect(allowsThreadRouteControl(ordinaryControls, "environment-dictation")).toBe(true);
+    const onDevice = (squire: typeof home | undefined, configKnown: boolean) =>
+      dictationStaysOnDevice({
+        controls: resolveThreadRouteControls({ squire, squireSupported: configKnown }),
+        squire,
+        configKnown,
+      });
+    // Before its config loads, a home thread's environment may still turn out to run Squires.
+    expect(onDevice(home, false)).toBe(true);
+    expect(onDevice(home, true)).toBe(true);
+    expect(onDevice(undefined, false)).toBe(false);
+    expect(onDevice(undefined, true)).toBe(false);
+    // With the Squire switch off it lists as an ordinary thread.
+    expect(dictationStaysOnDevice({ controls: undefined, squire: home, configKnown: true })).toBe(
+      false,
+    );
+  });
+
   it("denies every control outside the Squire set on a home thread", () => {
     expect(controls.filter((control) => allowsThreadRouteControl(homeControls, control))).toEqual([
       ...SQUIRE_THREAD_CONTROLS,
@@ -84,13 +110,16 @@ describe("thread route controls resolver", () => {
     }
   });
 
-  it("offers no thread action on a home thread, and Fork thread on an ordinary one", () => {
+  it("offers only Squire details on a home thread, and Fork thread on an ordinary one", () => {
     const input = {
       decisionsSupported: true,
       forkSupported: true,
+      homeSquireId: null,
       tracking: [{ kind: "track" as const, squireId: "docs", label: "Track with docs" }],
     };
-    expect(threadRouteHeaderActions({ ...input, controls: homeControls })).toEqual([]);
+    expect(
+      threadRouteHeaderActions({ ...input, controls: homeControls, homeSquireId: "release" }),
+    ).toEqual([{ kind: "squire-details", label: "Squire details", squireId: "release" }]);
     expect(
       threadRouteHeaderActions({ ...input, controls: ordinaryControls }).map(
         (action) => action.label,
@@ -119,6 +148,12 @@ function Pressable(props: {
 }
 function CopyTextButton(props: { readonly accessibilityLabel: string }) {
   pressed.push(props.accessibilityLabel);
+  return null;
+}
+/** The `planSaveEnabled` each rendered work log received. */
+let planSaves: Array<boolean | undefined> = [];
+function ThreadWorkLog(props: { readonly planSaveEnabled?: boolean }) {
+  planSaves.push(props.planSaveEnabled);
   return null;
 }
 
@@ -160,6 +195,14 @@ const stubs: Record<string, unknown> = {
   "../../lib/wideMarkdownBlocks": WideMarkdownBlocks,
   "./userMessageIntentBadge": UserMessageIntentBadge,
   "./CopyTextButton": { CopyTextButton },
+  "./thread-work-log": { ThreadWorkLog },
+  "./pending-thread-feed": { isCompactionCommandFeedEntry: () => false },
+  "../../lib/threadActivity": {
+    isContextCompactionActivityGroup: () => false,
+    isContextHandoffActivityGroup: () => false,
+    isSecretRequestActivityGroup: () => false,
+    isLinkRequestActivityGroup: () => false,
+  },
   "./ThreadMarkdownImage": { MarkdownImageAvailableWidthContext: Nothing },
   "../../components/ui/Menu": { Menu: Passthrough },
   "../../components/ui/AppText": { AppText: Nothing },
@@ -237,6 +280,8 @@ function interactiveLabels(resolved: typeof homeControls): ReadonlyArray<string>
     failedRunIds: new Set(),
     runlessForkPoints: new Map(),
     unsettledTurnId: null,
+    userMessageGrouping: { continuesSteer: false, groupedWithNext: false },
+    replyActionSize: { button: 32, icon: 13 },
     workflowOpening: null,
     markdownStyles: { user: {}, assistant: {} },
     duoColumns: false,
@@ -259,6 +304,21 @@ const LABEL_CONTROL: Record<string, ThreadRouteControl> = {
   "Fork from this response": "fork-from-response",
 };
 
+describe("thread mode label", () => {
+  it("says Plan mode only for a thread the server still has in plan mode", () => {
+    const draft = { modelSelection: null, runtimeMode: "approval-required" as const };
+    const plan = threadWithDraftSettings(
+      makeThreadShellFixture({ interactionMode: "plan" }),
+      draft,
+    );
+    const normal = threadWithDraftSettings(makeThreadShellFixture(), draft);
+    expect(plan).toMatchObject({ interactionMode: "plan", runtimeMode: "approval-required" });
+    expect(threadModeLabels(plan)).toEqual(["Plan mode"]);
+    expect(threadModeLabels(normal)).toEqual([]);
+    expect([...threadModeLabels(plan), ...threadModeLabels(normal)]).not.toContain("Chat mode");
+  });
+});
+
 describe("thread feed controls", () => {
   it("compiles ThreadFeed as Metro ships it", () => {
     expect(renderFeedEntry).toBeTypeOf("function");
@@ -277,5 +337,40 @@ describe("thread feed controls", () => {
       "Copy message",
       "Fork from this response",
     ]);
+  });
+});
+
+describe("proposed plan controls", () => {
+  const planEntry = {
+    type: "activity-group",
+    id: "plan",
+    activities: [{ projectedItem: { item: { type: "proposed_plan", markdown: "# Plan" } } }],
+  };
+
+  /** The work log's plan save switch as ThreadDetailScreen wires it from the resolved controls. */
+  function planSaveEnabled(resolved: typeof homeControls) {
+    planSaves = [];
+    renderToStaticMarkup(
+      <>
+        {renderFeedEntry(
+          { item: planEntry, index: 0 },
+          {
+            environmentId: "environment-1",
+            threadId: "thread-1",
+            planSaveEnabled: allowsThreadRouteControl(resolved, "files"),
+            workRowSizing: { textSizeKey: "default" },
+          },
+        )}
+      </>,
+    );
+    return planSaves;
+  }
+
+  it("hides Save to workspace on a home thread", () => {
+    expect(planSaveEnabled(homeControls)).toEqual([false]);
+  });
+
+  it("keeps Save to workspace on an ordinary thread", () => {
+    expect(planSaveEnabled(ordinaryControls)).toEqual([true]);
   });
 });

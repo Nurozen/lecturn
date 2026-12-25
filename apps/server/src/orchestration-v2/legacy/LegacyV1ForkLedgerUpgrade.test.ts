@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off - seeds raw V1 projection rows
+// @effect-diagnostics globalJsonInEffect:off - seeds raw V1 projection rows
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { MessageId, ThreadId } from "@lecturn/contracts";
@@ -276,6 +276,23 @@ describe("Lecturn fork ledger upgrade to orchestration V2", () => {
           [80, "ProjectionProjectsAppBinding"],
           [81, "CanonicalizeThreadPullRequestLinks"],
           [82, "Squire"],
+          [83, "CodexUsageNativeTurnIndex"],
+          [84, "RepairClientSettlementTimestamps"],
+          [85, "WebhookDedupe"],
+          [86, "ShellStopRequestIndex"],
+          [87, "ThreadMessageSearch"],
+          [88, "PeerLinks"],
+          [89, "PeerLinkFence"],
+          [90, "WaitingLinkRequestIndex"],
+          [91, "SquireChatFirst"],
+          [92, "ActiveTurnItemIndexes"],
+          [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+          [94, "SubagentDeliveryState"],
+          [95, "ProjectionProjectsPinArchive"],
+          [96, "RepairBooleanSettledOverride"],
+          [97, "DropOrchestrationEventCorrelationIndex"],
+          [98, "DelegatedRecoveryIndexes"],
+          [99, "ScheduledTaskThreadMode"],
         ]);
         for (const table of [
           "orchestration_v2_events",

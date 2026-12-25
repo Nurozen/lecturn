@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -31,7 +32,7 @@ const INSTANCE = ProviderInstanceId.make("githubCopilot");
 
 const TestLayer = ServerConfig.ServerConfig.layerTest(process.cwd(), {
   prefix: "lecturn-copilot-text-generation-test-",
-}).pipe(Layer.provideMerge(NodeServices.layer));
+}).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 interface LoggedMessage {
   readonly method?: string;

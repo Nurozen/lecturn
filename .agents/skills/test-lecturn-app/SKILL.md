@@ -20,10 +20,30 @@ Treat a base directory as disposable only when it was created or deliberately se
 
 The worktree-local default deliberately outranks an ambient `LECTURN_HOME`; do not pass the shared home through to a worktree dev server.
 
+## Drive agent turns for free
+
+Do not spend a paid model to see a turn render. `vp run dev` registers the
+`Replay (dev)` provider, which replays recorded turns with simulated streaming
+through the real adapter and orchestration. Its models are scenarios:
+`showcase` covers thinking, a plan, tool calls, an approval, and markdown.
+Press `Ctrl+Alt+Shift+R` for a picker (GNOME takes that key for screen
+recording), call `window.lecturnDev.replay("showcase")` with `preview_evaluate`, or run
+`node apps/server/src/bin.ts thread start --base-dir .lecturn --provider devReplay --model showcase <project> "go"`.
+When the test needs real provider behavior, use that provider's cheapest
+model, such as Haiku for Claude or Luna for Codex.
+
 ## Use the Browser panel
 
-Prefer Lecturn's built-in Browser panel when its tools are available. Call
-`preview_status`, then `preview_open` if the Browser panel is closed. Navigate to the complete startup pairing URL once with
+Prefer Lecturn's built-in Browser panel when its tools are available. Follow
+the recovery steps below before declaring it unavailable.
+
+Call `preview_status`. If no tab can be automated, call `preview_open`, including
+when status reports `available: false` or `tabId: null`. Status can report
+unavailable simply because no tab exists yet; opening a tab needs no user action.
+Stop verification and explain the blocker only if the tools are absent or
+`preview_open` reports unavailable or fails.
+
+Navigate to the complete startup pairing URL once with
 `preview_navigate`, then use `preview_snapshot` and Lecturn's interaction tools.
 If the token was consumed or expired, run `node apps/server/src/bin.ts pair`
 for a fresh one. Keep using the same tab.

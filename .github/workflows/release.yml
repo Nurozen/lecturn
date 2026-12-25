@@ -89,6 +89,8 @@ jobs:
         env:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
         with:
+          # Every call here is a read; retry GitHub's transient 5xx and dropped connections.
+          retries: 3
           script: |
             const {
               assertCommitOnDefaultBranch,
@@ -150,12 +152,10 @@ jobs:
             !/.repos/
           sparse-checkout-cone-mode: false
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
         with:
-          node-version-file: package.json
-          cache: true
-          run-install: true
+          task-cache-read-token: ${{ secrets.LECTURN_TASK_CACHE_READ_TOKEN }}
         env:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
 
@@ -267,12 +267,10 @@ jobs:
             !/.repos/
           sparse-checkout-cone-mode: false
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
         with:
-          node-version-file: package.json
-          cache: true
-          run-install: true
+          task-cache-read-token: ${{ secrets.LECTURN_TASK_CACHE_READ_TOKEN }}
 
       - name: Check
         run: vp check
@@ -280,6 +278,8 @@ jobs:
       - name: Typecheck
         run: vp run typecheck
 
+  # Keep tests on their own runners, using the same package split and server
+  # shards as CI (test, test_web, test_server in ci.yml). Keep the two in sync.
   test_packages:
     name: Release package tests
     needs: [preflight]
@@ -296,12 +296,10 @@ jobs:
             !/.repos/
           sparse-checkout-cone-mode: false
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
         with:
-          node-version-file: package.json
-          cache: true
-          run-install: true
+          task-cache-read-token: ${{ secrets.LECTURN_TASK_CACHE_READ_TOKEN }}
 
       - name: Ensure Electron runtime is installed
         run: vp run --filter @lecturn/desktop ensure:electron
@@ -317,6 +315,8 @@ jobs:
       - name: Test
         run: vp run --parallel --concurrency-limit 4 --filter '!lecturn' --filter '!@lecturn/monorepo' --filter '!@lecturn/web' test
 
+  # Web browser tests time out when they share a runner with the other package
+  # suites: Chromium gets too little CPU and diff workers miss their 10s start budget.
   test_web:
     name: Release web tests
     needs: [preflight]
@@ -368,6 +368,12 @@ jobs:
       - name: Test
         run: vp run --filter @lecturn/web test
 
+      # Browser tests run source modules; this boots the production chunk graph.
+      - name: Boot the built web client
+        run: |
+          vp run --filter @lecturn/web build
+          node apps/web/scripts/verify-built-boot.ts
+
   test_server:
     name: Release server tests ${{ matrix.shard }}
     needs: [preflight]
@@ -388,12 +394,10 @@ jobs:
             !/.repos/
           sparse-checkout-cone-mode: false
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
         with:
-          node-version-file: package.json
-          cache: true
-          run-install: true
+          task-cache-read-token: ${{ secrets.LECTURN_TASK_CACHE_READ_TOKEN }}
 
       - uses: ./.github/actions/setup-apt-mirrors
 
@@ -502,15 +506,21 @@ jobs:
             --version "${{ needs.preflight.outputs.stave_tag }}" \
             --out "$GITHUB_WORKSPACE/stave-bin"
 
-      # Keep VP_NODE_VERSION in step with SEA_NODE_VERSION in
-      # apps/server/vite.config.ts; only exact versions have a nodejs.org dist.
+      # Setup Vite+ selects the exact engines.node version from package.json,
+      # and a native build embeds that executable.
       - name: Build CLI single-executable
         env:
-          VP_NODE_VERSION: "26.8.2"
           # The executable bundles the server again, so it needs the same stamp
           # as the server bundle above.
           LECTURN_TELEMETRY_CHANNEL: ${{ github.repository == 'Nurozen/lecturn' && needs.preflight.outputs.release_channel || 'dev' }}
         run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - uses: ./.github/actions/setup-apt-mirrors
+
+      # The Linux archive ships libatomic.so.1 and points lecturn's RUNPATH at it.
+      - name: Install patchelf
+        shell: bash
+        run: command -v patchelf || { sudo apt-get update && sudo apt-get install -y patchelf; }
 
       - name: Build CLI archive
         run: |
@@ -531,6 +541,8 @@ jobs:
           name: cli-linux-x64
           path: release-cli/*
           if-no-files-found: error
+          # The archive is already gzip or zip; deflating it again saves under 2%.
+          compression-level: 0
 
   build:
     name: Build ${{ matrix.label }}
@@ -671,6 +683,20 @@ jobs:
             native/hyprland-snap-shot/target/${{ matrix.rust_target }}/release/lecturn-hyprland-snap-shot
           key: linux-capture-helpers-${{ matrix.rust_target }}-${{ hashFiles('native/kde-snap-shot/Cargo.lock', 'native/kde-snap-shot/Cargo.toml', 'native/kde-snap-shot/src/**', 'native/hyprland-snap-shot/Cargo.lock', 'native/hyprland-snap-shot/Cargo.toml', 'native/hyprland-snap-shot/src/**', 'native/hyprland-snap-shot/protocols/**') }}
 
+      # Every Linux build makes electron-builder fetch the AppImage runtime, FPM
+      # for the deb, and the 7-Zip that unpacks FPM from GitHub releases. It
+      # checks an archive found here against the SHA-256 pinned in those toolset
+      # files and downloads again on a mismatch, so only raw archives are cached.
+      - name: Cache Linux packaging tool archives
+        if: matrix.platform == 'linux'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron-builder/appimage@*/appimage-tools-runtime-*.tar.gz
+            ~/.cache/electron-builder/fpm@*/fpm-*.7z
+            ~/.cache/electron-builder/7zip@*/7zip-linux-*.tar.gz
+          key: electron-builder-linux-tools-${{ matrix.arch }}-${{ hashFiles('node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/linux.js', 'node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/7zip.js') }}
+
       - name: Setup Rust
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || (matrix.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
         uses: dtolnay/rust-toolchain@stable
@@ -722,7 +748,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev pkg-config
+          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1
           if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
               sudo apt-get install -y imagemagick
           fi
@@ -944,14 +970,12 @@ jobs:
           fi
           vp run dist:desktop:artifact "${args[@]}"
 
-      # The single-executable is built with a Node that supports --build-sea
-      # (25.7+); the repo itself stays on the engines.node version. Keep
-      # VP_NODE_VERSION in step with SEA_NODE_VERSION in apps/server/vite.config.ts.
+      # Setup Vite+ selects the exact engines.node version from package.json,
+      # and a native build embeds that executable.
       - name: Build CLI single-executable
         if: matrix.cli_archive
         shell: bash
         env:
-          VP_NODE_VERSION: "26.8.2"
           # The executable bundles the server again, so it needs the same stamp
           # as the desktop artifact's server bundle.
           LECTURN_TELEMETRY_CHANNEL: ${{ github.repository == 'Nurozen/lecturn' && needs.preflight.outputs.release_channel || 'dev' }}
@@ -1071,6 +1095,8 @@ jobs:
           name: cli-${{ matrix.platform }}-${{ matrix.arch }}
           path: release-cli/*
           if-no-files-found: error
+          # The archive is already gzip or zip; deflating it again saves under 2%.
+          compression-level: 0
 
       - name: Collect release assets
         shell: bash
@@ -1130,6 +1156,8 @@ jobs:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
           path: release-publish/*
           if-no-files-found: error
+          # Installers, zips and blockmaps are already compressed; deflating them again saves under 0.3%.
+          compression-level: 0
 
       - name: Upload resource monitor
         uses: actions/upload-artifact@v7
@@ -1398,7 +1426,7 @@ jobs:
 
       - name: Format package.json files
         if: steps.update_versions.outputs.changed == 'true'
-        run: vp fmt apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json
+        run: vp fmt apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json packages/embed/package.json
 
       - name: Refresh lockfile
         if: steps.update_versions.outputs.changed == 'true'
@@ -1412,7 +1440,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          files=(apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json pnpm-lock.yaml)
+          files=(apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json packages/embed/package.json pnpm-lock.yaml)
           if git diff --quiet -- "${files[@]}"; then
             echo "No version changes to commit."
             exit 0
@@ -1431,13 +1459,14 @@ jobs:
             # exactly these generated files and their expected contents.
             unexpected=$(git diff --name-only HEAD...FETCH_HEAD -- . \
               ':!apps/server/package.json' ':!apps/desktop/package.json' \
-              ':!apps/web/package.json' ':!packages/contracts/package.json' ':!pnpm-lock.yaml')
+              ':!apps/web/package.json' ':!packages/contracts/package.json' \
+              ':!packages/embed/package.json' ':!pnpm-lock.yaml')
             if [[ -n "$unexpected" ]] || ! git diff --cached --quiet FETCH_HEAD -- "${files[@]}"; then
               echo "Existing $branch differs from this version bump; inspect its pull request before retrying." >&2
               exit 1
             fi
           else
-            git commit -m "chore(release): prepare $RELEASE_TAG"
+            git commit --no-verify -m "chore(release): prepare $RELEASE_TAG"
             git push origin "HEAD:refs/heads/$branch"
           fi
 

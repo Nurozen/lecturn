@@ -11,6 +11,7 @@ import * as Stream from "effect/Stream";
 
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as SquireSwitch from "./SquireSwitch.ts";
 
 /**
  * A project's Stave containers. `unknown` means the project could not be read,
@@ -61,20 +62,24 @@ export const layerFixtureStave = Layer.effect(
     const memberships = yield* Ref.make(new Map<ProjectId, SquireStaveMembership>());
     const names = yield* Ref.make(new Map<string, string>());
     return SquireFixtureStave.of({
-      setName: (containerId, name) =>
-        Ref.update(names, (current) => new Map(current).set(containerId, name)),
-      nameOf: (containerId) =>
-        Ref.get(names).pipe(
+      setName: Effect.fn("SquireFixtureStave.setName")(function (containerId, name) {
+        return Ref.update(names, (current) => new Map(current).set(containerId, name));
+      }),
+      nameOf: Effect.fn("SquireFixtureStave.nameOf")(function (containerId) {
+        return Ref.get(names).pipe(
           Effect.map((current) => Option.fromUndefinedOr(current.get(containerId))),
-        ),
-      set: (projectId, membership) =>
-        Ref.update(memberships, (current) =>
+        );
+      }),
+      set: Effect.fn("SquireFixtureStave.set")(function (projectId, membership) {
+        return Ref.update(memberships, (current) =>
           new Map(current).set(projectId, { status: "known", ...membership }),
-        ),
-      ofProject: (projectId) =>
-        Ref.get(memberships).pipe(
+        );
+      }),
+      ofProject: Effect.fn("SquireFixtureStave.ofProject")(function (projectId) {
+        return Ref.get(memberships).pipe(
           Effect.map((current) => Option.fromUndefinedOr(current.get(projectId))),
-        ),
+        );
+      }),
     });
   }),
 );
@@ -115,6 +120,7 @@ const MEMBERSHIP_TTL = Duration.seconds(15);
 const makeLive = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+  const squireSwitch = yield* SquireSwitch.SquireSwitch;
   const fixtureStave = yield* Effect.serviceOption(SquireFixtureStave);
   const cache = yield* Cache.makeWith(
     (projectId: ProjectId) => projects.getShell(projectId).pipe(Effect.map(fromShell)),
@@ -127,37 +133,42 @@ const makeLive = Effect.gen(function* () {
     },
   );
 
-  // Project writes and Stave refreshes are project application events.
-  const highWater = yield* events.latestApplicationSequence.pipe(Effect.option);
-  if (Option.isSome(highWater)) {
-    yield* Effect.forkScoped(
-      Stream.runForEach(
-        events.streamApplicationEvents({ afterSequence: highWater.value }),
-        (event) =>
-          "aggregateKind" in event && event.aggregateKind === "project"
-            ? Cache.invalidate(cache, event.aggregateId)
-            : Effect.void,
-      ).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Squire container invalidation stopped; entries expire by TTL.", {
-            cause,
-          }),
-        ),
-      ),
-    );
-  }
-
-  return SquireContainers.of({
-    ofProject: (projectId) =>
+  // Project writes and Stave refreshes are project application events. They
+  // are followed only while Squires are on; each on period first drops what
+  // the off period may have left stale.
+  yield* Effect.forkScoped(
+    squireSwitch.whileOn(
       Effect.gen(function* () {
-        if (Option.isSome(fixtureStave)) {
-          const synthetic = yield* fixtureStave.value.ofProject(projectId);
-          if (Option.isSome(synthetic)) return synthetic.value;
-        }
-        return yield* Cache.get(cache, projectId).pipe(
-          Effect.orElseSucceed((): SquireStaveMembership => ({ status: "unknown" })),
+        const highWater = yield* events.latestApplicationSequence.pipe(Effect.option);
+        yield* Cache.invalidateAll(cache);
+        if (Option.isNone(highWater)) return;
+        yield* Stream.runForEach(
+          events.streamApplicationEvents({ afterSequence: highWater.value }),
+          (event) =>
+            "aggregateKind" in event && event.aggregateKind === "project"
+              ? Cache.invalidate(cache, event.aggregateId)
+              : Effect.void,
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Squire container invalidation stopped; entries expire by TTL.", {
+              cause,
+            }),
+          ),
         );
       }),
+    ),
+  );
+
+  return SquireContainers.of({
+    ofProject: Effect.fn("SquireContainers.ofProject")(function* (projectId) {
+      if (Option.isSome(fixtureStave)) {
+        const synthetic = yield* fixtureStave.value.ofProject(projectId);
+        if (Option.isSome(synthetic)) return synthetic.value;
+      }
+      return yield* Cache.get(cache, projectId).pipe(
+        Effect.orElseSucceed((): SquireStaveMembership => ({ status: "unknown" })),
+      );
+    }),
   });
 });
 
@@ -178,16 +189,18 @@ export const layerTest = (input: {
   Layer.succeed(
     SquireContainers,
     SquireContainers.of({
-      ofProject: (projectId) => {
-        if (input.unknownProjectIds?.includes(projectId)) {
-          return Effect.succeed({ status: "unknown" });
-        }
-        const space = input.spaces?.find((candidate) => candidate.projectIds.includes(projectId));
-        return Effect.succeed(
-          space === undefined
-            ? noStave
-            : { status: "known", spaceId: space.spaceId, sagaId: space.sagaId ?? null },
-        );
-      },
+      ofProject: Effect.fn("SquireContainers.ofProject")(
+        function (projectId): Effect.Effect<SquireStaveMembership> {
+          if (input.unknownProjectIds?.includes(projectId)) {
+            return Effect.succeed({ status: "unknown" });
+          }
+          const space = input.spaces?.find((candidate) => candidate.projectIds.includes(projectId));
+          return Effect.succeed(
+            space === undefined
+              ? noStave
+              : { status: "known", spaceId: space.spaceId, sagaId: space.sagaId ?? null },
+          );
+        },
+      ),
     }),
   );

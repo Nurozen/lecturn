@@ -1,10 +1,26 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
+import UpstreamWebhookDedupe from "./Migrations/067_WebhookDedupe.ts";
+import UpstreamShellStopRequestIndex from "./Migrations/068_ShellStopRequestIndex.ts";
+import UpstreamThreadMessageSearch from "./Migrations/069_ThreadMessageSearch.ts";
+import UpstreamPeerLinks from "./Migrations/070_PeerLinks.ts";
+import UpstreamPeerLinkFence from "./Migrations/071_PeerLinkFence.ts";
+import UpstreamWaitingLinkRequestIndex from "./Migrations/072_WaitingLinkRequestIndex.ts";
+import UpstreamExcludeAttachmentPlaceholdersFromSearch from "./Migrations/074_ExcludeAttachmentPlaceholdersFromSearch.ts";
+import UpstreamSubagentDeliveryState from "./Migrations/075_SubagentDeliveryState.ts";
+import UpstreamProjectionProjectsPinArchive from "./Migrations/076_ProjectionProjectsPinArchive.ts";
+import UpstreamRepairBooleanSettledOverride from "./Migrations/077_RepairBooleanSettledOverride.ts";
+import UpstreamDropOrchestrationEventCorrelationIndex from "./Migrations/078_DropOrchestrationEventCorrelationIndex.ts";
+import UpstreamDelegatedRecoveryIndexes from "./Migrations/079_DelegatedRecoveryIndexes.ts";
+import UpstreamScheduledTaskThreadMode from "./Migrations/080_ScheduledTaskThreadMode.ts";
 import Squire from "./Migrations/082_Squire.ts";
 
 // Lecturn's ledger runs upstream's V2 migrations (published from 55) from 70.
@@ -37,15 +53,46 @@ const v2TableCount = Effect.gen(function* () {
   return rows.length;
 });
 
-describe("runMigrations", () => {
-  it.effect("migrates a fresh database through the whole manifest", () =>
-    Effect.gen(function* () {
-      yield* runMigrations();
-      assert.deepStrictEqual(yield* history, migrationManifest);
-      assert.isAbove(yield* v2TableCount, 0);
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
-  );
+const insertSearchMessage = (messageId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_messages (
+        message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+      )
+      VALUES (
+        ${messageId}, 'thread-1', NULL, NULL, 'user', 0,
+        '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z',
+        ${JSON.stringify({ text: "needle", createdBy: "user" })}
+      )
+    `;
+  });
 
+const insertScheduledTask = (taskId: string, threadId: string | null) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json,
+      project_id, thread_id, workspace_strategy_json, model_selection_json, runtime_mode,
+      interaction_mode, created_by, creation_source, created_at, updated_at, last_run_status,
+      run_count)
+      VALUES (${taskId}, 'Task', 'Prompt', 1, '{}', 'project-1', ${threadId}, '{}', '{}',
+      'full-access', 'default', 'user', 'user', 'now', 'now', 'idle', 0)`;
+  });
+
+const searchedMessageIds = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly messageId: string }>`
+    SELECT messages.message_id AS "messageId"
+    FROM orchestration_v2_message_search AS search
+    INNER JOIN orchestration_v2_projection_messages AS messages
+      ON messages.rowid = search.rowid
+    WHERE orchestration_v2_message_search MATCH '"needle"'
+    ORDER BY messages.message_id
+  `;
+  return rows.map((row) => row.messageId);
+});
+
+describe("runMigrations", () => {
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -96,6 +143,44 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* runMigrations(), v2Migrations);
       assert.deepStrictEqual(yield* history, migrationManifest);
       assert.isAbove(yield* v2TableCount, 0);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("drops the unused correlation index and keeps correlation values", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: LAST_PRE_V2_ID });
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+          command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json
+        )
+        VALUES (
+          'event-1', 'thread', 'thread-1', 0, 'thread.created', '2026-01-01T00:00:00.000Z',
+          'command-1', NULL, 'correlation-1', 'client', '{}', '{}'
+        )
+      `;
+
+      yield* runMigrations();
+
+      const indexes = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'index' AND tbl_name = 'orchestration_events' AND sql IS NOT NULL
+      `;
+      const indexNames = indexes.map((row) => row.name);
+      assert.notInclude(indexNames, "idx_orch_events_correlation_id");
+      for (const kept of [
+        "idx_orch_events_stream_version",
+        "idx_orch_events_stream_sequence",
+        "idx_orch_events_command_id",
+        "idx_orchestration_events_agent_stream_sequence",
+      ]) {
+        assert.include(indexNames, kept);
+      }
+      const events = yield* sql<{ readonly correlation_id: string | null }>`
+        SELECT correlation_id FROM orchestration_events WHERE event_id = 'event-1'
+      `;
+      assert.deepStrictEqual(events, [{ correlation_id: "correlation-1" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
@@ -167,6 +252,298 @@ describe("runMigrations", () => {
         [80, "ProjectionProjectsAppBinding"],
         [81, "CanonicalizeThreadPullRequestLinks"],
         [82, "Squire"],
+        [83, "CodexUsageNativeTurnIndex"],
+        [84, "RepairClientSettlementTimestamps"],
+        [85, "WebhookDedupe"],
+        [86, "ShellStopRequestIndex"],
+        [87, "ThreadMessageSearch"],
+        [88, "PeerLinks"],
+        [89, "PeerLinkFence"],
+        [90, "WaitingLinkRequestIndex"],
+        [91, "SquireChatFirst"],
+        [92, "ActiveTurnItemIndexes"],
+        [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+        [94, "SubagentDeliveryState"],
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the webhook dedupe schema a database created under upstream's id", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 84 });
+      // Upstream published this schema as migration 67.
+      yield* UpstreamWebhookDedupe;
+      yield* sql`INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json,
+        project_id, workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+        created_by, creation_source, created_at, updated_at, last_run_status, run_count)
+        VALUES ('task-1', 'Task', 'Prompt', 1, '{}', 'project-1', '{}', '{}', 'full-access',
+        'default', 'user', 'user', 'now', 'now', 'idle', 0)`;
+      yield* sql`INSERT INTO scheduled_task_webhook_pending
+        (delivery_id, task_id, coalesce_key, due_at, task_json, request_json, delivery_ids_json)
+        VALUES ('delivery-1', 'task-1', 'key', 1, '{}', '{}', '[]')`;
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [85, "WebhookDedupe"],
+        [86, "ShellStopRequestIndex"],
+        [87, "ThreadMessageSearch"],
+        [88, "PeerLinks"],
+        [89, "PeerLinkFence"],
+        [90, "WaitingLinkRequestIndex"],
+        [91, "SquireChatFirst"],
+        [92, "ActiveTurnItemIndexes"],
+        [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+        [94, "SubagentDeliveryState"],
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT delivery_id FROM scheduled_task_webhook_pending`, [
+        { delivery_id: "delivery-1" },
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("builds message search from the history of a released database at 85", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 85 });
+      yield* insertSearchMessage("before-upgrade");
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [86, "ShellStopRequestIndex"],
+        [87, "ThreadMessageSearch"],
+        [88, "PeerLinks"],
+        [89, "PeerLinkFence"],
+        [90, "WaitingLinkRequestIndex"],
+        [91, "SquireChatFirst"],
+        [92, "ActiveTurnItemIndexes"],
+        [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+        [94, "SubagentDeliveryState"],
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      yield* insertSearchMessage("after-upgrade");
+
+      assert.deepStrictEqual(yield* searchedMessageIds, ["after-upgrade", "before-upgrade"]);
+      assert.deepStrictEqual(
+        yield* sql`
+          SELECT name FROM sqlite_master
+          WHERE name = 'orchestration_v2_projection_turn_items_stop_request_idx'
+        `,
+        [{ name: "orchestration_v2_projection_turn_items_stop_request_idx" }],
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the stop index and message search a database built under upstream's ids", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 85 });
+      // Upstream published these as migrations 68 and 69.
+      yield* UpstreamShellStopRequestIndex;
+      yield* UpstreamThreadMessageSearch;
+      yield* insertSearchMessage("under-upstream-id");
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [86, "ShellStopRequestIndex"],
+        [87, "ThreadMessageSearch"],
+        [88, "PeerLinks"],
+        [89, "PeerLinkFence"],
+        [90, "WaitingLinkRequestIndex"],
+        [91, "SquireChatFirst"],
+        [92, "ActiveTurnItemIndexes"],
+        [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+        [94, "SubagentDeliveryState"],
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+
+      assert.deepStrictEqual(yield* searchedMessageIds, ["under-upstream-id"]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the peer link schema a database built under upstream's ids", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 87 });
+      // Upstream published these as migrations 70 to 72.
+      yield* UpstreamPeerLinks;
+      yield* UpstreamPeerLinkFence;
+      yield* UpstreamWaitingLinkRequestIndex;
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [88, "PeerLinks"],
+        [89, "PeerLinkFence"],
+        [90, "WaitingLinkRequestIndex"],
+        [91, "SquireChatFirst"],
+        [92, "ActiveTurnItemIndexes"],
+        [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+        [94, "SubagentDeliveryState"],
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the subagent delivery schema a database built under upstream's ids", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 92 });
+      // Upstream published these as migrations 74 and 75.
+      yield* UpstreamExcludeAttachmentPlaceholdersFromSearch;
+      yield* UpstreamSubagentDeliveryState;
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+        [94, "SubagentDeliveryState"],
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the project pin and archive columns a database built under upstream's id", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 94 });
+      // Upstream published this as migration 76.
+      yield* UpstreamProjectionProjectsPinArchive;
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
+      assert.deepStrictEqual(
+        columns.map((column) => column.name).filter((name) => /^(pinned|archived)_at$/.test(name)),
+        ["pinned_at", "archived_at"],
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("runs the settled override repair again on a database built under upstream's id", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 95 });
+      // Upstream published this as migration 77.
+      yield* UpstreamRepairBooleanSettledOverride;
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("runs upstream 78 and 79 on a released database at 96", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 96 });
+      const indexNames = sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+          'idx_orch_events_correlation_id',
+          'orchestration_v2_projection_threads_subagent_result_idx',
+          'orchestration_v2_projection_runs_delegated_delivery_idx'
+        ) ORDER BY name
+      `;
+      assert.deepStrictEqual(
+        (yield* indexNames).map((row) => row.name),
+        ["idx_orch_events_correlation_id"],
+      );
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      assert.deepStrictEqual(
+        (yield* indexNames).map((row) => row.name),
+        [
+          "orchestration_v2_projection_runs_delegated_delivery_idx",
+          "orchestration_v2_projection_threads_subagent_result_idx",
+        ],
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the delegated recovery indexes a database built under upstream's ids", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 96 });
+      // Upstream published these as migrations 78 and 79.
+      yield* UpstreamDropOrchestrationEventCorrelationIndex;
+      yield* UpstreamDelegatedRecoveryIndexes;
+
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("runs upstream 80 on a released database at 98 and backfills thread mode", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 98 });
+      yield* insertScheduledTask("task-new", null);
+      yield* insertScheduledTask("task-continue", "thread-1");
+
+      assert.deepStrictEqual(yield* runMigrations(), [[99, "ScheduledTaskThreadMode"]]);
+      assert.deepStrictEqual(
+        yield* sql`SELECT task_id, thread_mode FROM scheduled_tasks ORDER BY task_id`,
+        [
+          { task_id: "task-continue", thread_mode: "continue" },
+          { task_id: "task-new", thread_mode: "new_thread" },
+        ],
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the thread mode column a database built under upstream's id", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 98 });
+      // Upstream published this as migration 80.
+      yield* UpstreamScheduledTaskThreadMode;
+      yield* insertScheduledTask("task-1", "thread-1");
+      yield* sql`UPDATE scheduled_tasks SET thread_mode = 'fresh_session'`;
+
+      assert.deepStrictEqual(yield* runMigrations(), [[99, "ScheduledTaskThreadMode"]]);
+      assert.deepStrictEqual(yield* sql`SELECT thread_mode FROM scheduled_tasks`, [
+        { thread_mode: "fresh_session" },
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -197,7 +574,26 @@ describe("runMigrations", () => {
       yield* runMigrations({ toMigrationInclusive: 81 });
       yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (82, 'UpstreamNext')`;
 
-      assert.deepStrictEqual(yield* runMigrations(), [[82, "Squire"]]);
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [83, "CodexUsageNativeTurnIndex"],
+        [84, "RepairClientSettlementTimestamps"],
+        [85, "WebhookDedupe"],
+        [86, "ShellStopRequestIndex"],
+        [87, "ThreadMessageSearch"],
+        [88, "PeerLinks"],
+        [89, "PeerLinkFence"],
+        [90, "WaitingLinkRequestIndex"],
+        [91, "SquireChatFirst"],
+        [92, "ActiveTurnItemIndexes"],
+        [93, "ExcludeAttachmentPlaceholdersFromSearch"],
+        [94, "SubagentDeliveryState"],
+        [95, "ProjectionProjectsPinArchive"],
+        [96, "RepairBooleanSettledOverride"],
+        [97, "DropOrchestrationEventCorrelationIndex"],
+        [98, "DelegatedRecoveryIndexes"],
+        [99, "ScheduledTaskThreadMode"],
+        [82, "Squire"],
+      ]);
       assert.equal(yield* squireTableCount, 13);
       assert.deepStrictEqual(
         yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id = 82`,
@@ -209,3 +605,36 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });
+
+// The npm launcher reads the highest migration id from these file names.
+it.effect("registers every migration file", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = path.join(import.meta.dirname, "Migrations");
+    const files = (yield* fs.readDirectory(dir)).flatMap((name) => {
+      const match = /^(\d+)_(\w+)\.ts$/.exec(name);
+      return match ? [match[2]!] : [];
+    });
+    // Lecturn remaps upstream ids, so files register by name. Upstream's 48 to 54 run
+    // inside the compatibility migrations 64 to 69 and the V2 preview reconcile.
+    const reachedThroughCompatibility = new Set([
+      "ProjectionThreadBranchPullRequest",
+      "ProjectionThreadsActiveOrderKey",
+      "ProjectionThreadPullRequests",
+      "ProjectionThreadMessageContext",
+      "ProjectionThreadTitleState",
+      "PullRequestFilesViewed",
+      "ProjectionThreadsAutoSettleDisabledAt",
+    ]);
+    const registered = new Set<string>(migrationManifest.map(([, name]) => name));
+    assert.deepStrictEqual(
+      files.filter((name) => !registered.has(name) && !reachedThroughCompatibility.has(name)),
+      [],
+    );
+    assert.deepStrictEqual(
+      [...registered].filter((name) => !files.includes(name)),
+      [],
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

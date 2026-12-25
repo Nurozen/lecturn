@@ -1,5 +1,4 @@
 import { threadDecisionEnvironment } from "../../state/thread-decisions";
-import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import {
   DecisionEvidenceId,
   type EnvironmentId,
@@ -15,6 +14,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomHex } from "../../lib/uuid";
 import { ContextualButton as Button } from "./ContextualControls";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 
 export function DecisionGroupPanel({
   environmentId,
@@ -27,12 +27,7 @@ export function DecisionGroupPanel({
   canOperate: boolean;
   onChanged: () => void;
 }) {
-  const navigation = useNavigation<
-    NavigationProp<{
-      Thread: { environmentId: string; threadId: string };
-      Decisions: { environmentId: string; projectId: string; threadId?: string };
-    }>
-  >();
+  const openThread = useOpenThreadOverPage();
   const [source, setSource] = useState<{ decisionId: DecisionId; evidenceId: string } | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [cursor, setCursor] = useState<string | undefined>();
@@ -61,20 +56,20 @@ export function DecisionGroupPanel({
         onPress={() => setExpanded(!expanded)}
       />
       {error || group.error ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           {error ?? group.error}
         </Text>
       ) : null}
       {expanded ? (
         <>
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             Each occurrence retains its own author attribution, review state, edits and source
             evidence.
           </Text>
           {group.data?.occurrences.map((occurrence) => (
             <View key={occurrence.decisionId} className="gap-2 rounded-lg border border-border p-3">
               <Text className="font-lecturn-bold text-foreground">{occurrence.title}</Text>
-              <Text className="text-muted-foreground">
+              <Text className="text-foreground-muted">
                 {occurrence.attribution.replaceAll("-", " ")} · {occurrence.reviewState} ·{" "}
                 {occurrence.lifecycle}
                 {occurrence.userEdited ? " · edited" : ""}
@@ -83,7 +78,7 @@ export function DecisionGroupPanel({
                 {occurrence.body}
               </Text>
               {occurrence.rationale ? (
-                <Text selectable className="text-muted-foreground">
+                <Text selectable className="text-foreground-muted">
                   {occurrence.rationale}
                 </Text>
               ) : null}
@@ -94,9 +89,7 @@ export function DecisionGroupPanel({
               ) : null}
               <Button
                 label="Open occurrence conversation"
-                onPress={() =>
-                  navigation.navigate("Thread", { environmentId, threadId: occurrence.threadId })
-                }
+                onPress={() => openThread({ environmentId, threadId: occurrence.threadId })}
               />
               {occurrence.evidenceIds.map((evidenceId, index) => (
                 <Button
@@ -177,7 +170,7 @@ export function OccurrenceEvidence({
   return (
     <View className="gap-2 rounded-lg border border-border p-3">
       <Button label="Close supporting exchange" onPress={onClose} />
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         {result?.outcome === "exact"
           ? "Exact supporting passage"
           : result?.outcome === "message-only"
@@ -186,10 +179,10 @@ export function OccurrenceEvidence({
               ? "Source unavailable"
               : "Loading source…"}
       </Text>
-      {source.error ? <Text className="text-destructive">{source.error}</Text> : null}
+      {source.error ? <Text className="text-danger-foreground">{source.error}</Text> : null}
       {result?.messages.map((message) => (
         <View key={message.id} className="gap-1">
-          <Text className="text-muted-foreground">{message.role}</Text>
+          <Text className="text-foreground-muted">{message.role}</Text>
           <Text selectable className="text-foreground">
             {result.outcome === "exact" &&
             message.id === result.messageId &&

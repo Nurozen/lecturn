@@ -1,15 +1,7 @@
 /**
- * StaveProjectShells - V2 project shells with their Stave `stave` / `notice`
- * fields attached.
- *
- * V1 attached these in ProjectionSnapshotQuery. On V2 the durable project read
- * model is `ProjectStoreV2` (`projection_projects`), which knows nothing about
- * Stave, so every Stave reader decorates rows here: the manifest at the root
- * (through the cached `StaveWorkspaceReader`, enriched with saga membership
- * when available) and the lifecycle notice from `stave_project_lifecycle`.
- * The decoration never runs inside a SQL transaction.
- *
- * @module StaveProjectShells
+ * `ProjectStoreV2` knows nothing about Stave, so every Stave reader decorates project shells here
+ * with the root's manifest and the `stave_project_lifecycle` notice. The decoration never runs
+ * inside a SQL transaction.
  */
 import type { OrchestrationProjectShell, ProjectId } from "@lecturn/contracts";
 import * as Context from "effect/Context";
@@ -103,8 +95,8 @@ const make = Effect.gen(function* () {
     return yield* displayMembership.value.enrich(workspaceRoot, info);
   });
 
-  const decorate: StaveProjectShellsShape["decorate"] = (shells) =>
-    Effect.gen(function* () {
+  const decorate: StaveProjectShellsShape["decorate"] = Effect.fn("StaveProjectShells.decorate")(
+    function* (shells) {
       const roots = [...new Set(shells.map((shell) => shell.workspaceRoot))];
       const staveByRoot = new Map(
         yield* Effect.forEach(
@@ -127,7 +119,8 @@ const make = Effect.gen(function* () {
           })),
         ),
       );
-    });
+    },
+  );
 
   const fail = (operation: string) => (cause: unknown) =>
     new StaveProjectShellsError({ operation, cause });
@@ -144,24 +137,28 @@ const make = Effect.gen(function* () {
   return StaveProjectShells.of({
     decorate,
     list,
-    getById: (projectId) =>
-      projects
+    getById: Effect.fn("StaveProjectShells.getById")(function (projectId) {
+      return projects
         .getShell(projectId)
-        .pipe(Effect.mapError(fail("getById")), Effect.flatMap(decorateOne)),
-    getActiveByWorkspaceRoot: (workspaceRoot) =>
-      projects.findActiveByWorkspaceRoot(workspaceRoot).pipe(
-        Effect.mapError(fail("getActiveByWorkspaceRoot")),
-        Effect.flatMap((row) =>
-          Option.isNone(row)
-            ? Effect.succeed(Option.none<OrchestrationProjectShell>())
-            : projects
-                .getShell(row.value.projectId)
-                .pipe(
-                  Effect.mapError(fail("getActiveByWorkspaceRoot")),
-                  Effect.flatMap(decorateOne),
-                ),
-        ),
-      ),
+        .pipe(Effect.mapError(fail("getById")), Effect.flatMap(decorateOne));
+    }),
+    getActiveByWorkspaceRoot: Effect.fn("StaveProjectShells.getActiveByWorkspaceRoot")(
+      function (workspaceRoot) {
+        return projects.findActiveByWorkspaceRoot(workspaceRoot).pipe(
+          Effect.mapError(fail("getActiveByWorkspaceRoot")),
+          Effect.flatMap((row) =>
+            Option.isNone(row)
+              ? Effect.succeed(Option.none<OrchestrationProjectShell>())
+              : projects
+                  .getShell(row.value.projectId)
+                  .pipe(
+                    Effect.mapError(fail("getActiveByWorkspaceRoot")),
+                    Effect.flatMap(decorateOne),
+                  ),
+          ),
+        );
+      },
+    ),
   });
 });
 

@@ -34,9 +34,11 @@ const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
 const ANDROID_PACKAGE = "com.cloudgatherer.lecturn";
 const APP_SCHEME = "lecturn";
-// expo-dev-launcher reads these off the manifest URL and updates the dev menu
-// preferences before the app loads, keeping captures free of dev chrome.
-const DEV_CLIENT_LAUNCH_FLAGS = "disableOnboarding=1&disableFab=1&disableAutoLaunch=1";
+// expo-dev-launcher strips these off the launch URL and applies them to the dev
+// menu before the app loads, keeping captures free of dev chrome. An iOS
+// --initialUrl launch honors only the reserved __expo_ names.
+const DEV_CLIENT_LAUNCH_FLAGS =
+  "__expo_disable_onboarding=1&__expo_disable_fab=1&__expo_disable_auto_launch=1";
 const IOS_READY_FILENAME = "LecturnShowcaseReadyScene";
 const SERVER_HOST = "0.0.0.0";
 const IOS_SIMULATOR_ARCH = NodeProcess.arch === "arm64" ? "arm64" : "x86_64";
@@ -65,8 +67,11 @@ const MOBILE_BUILD_ENV = {
   ANDROID_HOME: ANDROID_SDK_ROOT,
   APP_VARIANT: "production",
   EXPO_NO_GIT_STATUS: "1",
-  // Lets the capture build require full screen on iPad so the app can rotate
-  // itself to landscape (see app.config.ts).
+  // Metro resolves the runtime version for every launch manifest. Fingerprinting
+  // the native project overruns the dev launcher's 10s manifest timeout on a
+  // loaded CI host, which leaves the app on the launcher's home screen.
+  MOBILE_VERSION_POLICY: "appVersion",
+  // iPad self-rotation needs the capture build's fullscreen mode (app.config.ts).
   LECTURN_SHOWCASE_CAPTURE_BUILD: "1",
   JAVA_HOME:
     NodeProcess.env.JAVA_HOME ??
@@ -208,6 +213,11 @@ export function validateStoreAsset(
       throw new Error(`${label} must use Google Play's recommended portrait 9:16 aspect ratio.`);
     }
   }
+  try {
+    PNG.sync.read(Buffer.from(bytes));
+  } catch (cause) {
+    throw new Error(`${label} is not a valid PNG.`, { cause });
+  }
   return metadata;
 }
 
@@ -338,8 +348,7 @@ export function parseShowcaseCliArgs(args: ReadonlyArray<string>): CliOptions {
       } else if (SHOWCASE_THEMES.some((theme) => theme === value)) {
         themes.add(value as ShowcaseTheme);
       } else {
-        // The app silently falls back to its default palette for an unknown id,
-        // so reject it here rather than shipping a mislabeled screenshot.
+        // Unknown themes silently use the default palette; reject mislabeled captures.
         throw new Error(`Unsupported theme '${value}'. Use ${SHOWCASE_THEMES.join(", ")}, or all.`);
       }
       index += 1;
@@ -502,7 +511,7 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function stopProcess(child: NodeChildProcess.ChildProcess): Promise<void> {
+export async function stopProcess(child: NodeChildProcess.ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
 
   const exited = new Promise<void>((resolve) => {
@@ -516,7 +525,11 @@ async function stopProcess(child: NodeChildProcess.ChildProcess): Promise<void> 
   await Promise.race([exited, delay(1_000)]);
 }
 
-async function waitForPort(port: number, label = "Process", timeoutMs = 60_000): Promise<void> {
+export async function waitForPort(
+  port: number,
+  label = "Process",
+  timeoutMs = 60_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const open = await new Promise<boolean>((resolve) => {
@@ -554,7 +567,7 @@ async function waitForFileContent(
   throw new Error(`${label} was not written to ${filePath} within ${timeoutMs}ms.`);
 }
 
-async function reserveAvailablePort(): Promise<number> {
+export async function reserveAvailablePort(): Promise<number> {
   return await new Promise<number>((resolve, reject) => {
     const server = NodeNet.createServer();
     server.once("error", reject);
@@ -640,6 +653,60 @@ function startShowcaseServer(
   );
 }
 
+export interface ShowcaseEnvironment {
+  readonly baseDir: string;
+  readonly environmentId: string;
+  readonly label: string;
+  readonly port: number;
+  /** Restarts the seeded server on the same port and base dir. */
+  readonly start: () => NodeChildProcess.ChildProcess;
+}
+
+/** Boot one seeded fixture server per showcase environment; `track` receives every spawned server. */
+export async function startShowcaseEnvironments(
+  rootDir: string,
+  track: (server: NodeChildProcess.ChildProcess) => void,
+  environments: ReadonlyArray<(typeof SHOWCASE_ENVIRONMENTS)[number]> = SHOWCASE_ENVIRONMENTS,
+): Promise<ShowcaseEnvironment[]> {
+  const started: ShowcaseEnvironment[] = [];
+  for (const environment of environments) {
+    const projectId = environment.projectIds[0];
+    const project = SHOWCASE_PROJECTS.find((candidate) => candidate.id === projectId);
+    if (!project) throw new Error(`Showcase environment '${environment.id}' has no project.`);
+
+    const baseDir = NodePath.join(rootDir, "environments", environment.id);
+    const workspaceRoot = NodePath.join(baseDir, "workspace", project.directory);
+    const port = await reserveAvailablePort();
+    await NodeFSP.mkdir(workspaceRoot, { recursive: true });
+    const shellPath = await createShowcaseShell(baseDir);
+    const labelProbeDirectory = await createShowcaseLabelProbe(baseDir, environment.label);
+    const server = startShowcaseServer(
+      baseDir,
+      workspaceRoot,
+      port,
+      shellPath,
+      labelProbeDirectory,
+    );
+    track(server);
+    await waitForPort(port, `${environment.label} server`);
+    await seedShowcaseEnvironment({ baseDir, projectIds: environment.projectIds });
+    // Legacy fixture threads are imported into V2 during server startup.
+    await stopProcess(server);
+    const start = () =>
+      startShowcaseServer(baseDir, workspaceRoot, port, shellPath, labelProbeDirectory);
+    track(start());
+    await waitForPort(port, `${environment.label} seeded server`);
+    // The server begins listening before the ServerEnvironment layer
+    // persists the environment id, so poll rather than read once.
+    const environmentId = await waitForFileContent(
+      NodePath.join(baseDir, "userdata", "environment-id"),
+      `${environment.label} environment id`,
+    );
+    started.push({ baseDir, environmentId, label: environment.label, port, start });
+  }
+  return started;
+}
+
 export function parsePairingCredentialOutput(output: string): string {
   const jsonStart = output.indexOf("{");
   const jsonEnd = output.lastIndexOf("}");
@@ -655,16 +722,28 @@ export function parsePairingCredentialOutput(output: string): string {
   return parsed.credential;
 }
 
-async function issuePairingCredential(baseDir: string): Promise<string> {
+export async function issuePairingCredential(baseDir: string): Promise<string> {
   const output = await commandOutput(
     "node",
-    ["apps/server/src/bin.ts", "auth", "pairing", "create", "--base-dir", baseDir, "--json"],
+    // Outlives a slow first launch; the default five minutes can lapse before the
+    // app first runs JS, and it then retries a rejected credential forever.
+    [
+      "apps/server/src/bin.ts",
+      "auth",
+      "pairing",
+      "create",
+      "--base-dir",
+      baseDir,
+      "--ttl",
+      "1h",
+      "--json",
+    ],
     { env: { ...NodeProcess.env, NO_COLOR: "1" } },
   );
   return parsePairingCredentialOutput(output);
 }
 
-function buildShowcasePairingUrl(host: string, port: number, credential: string): string {
+export function buildShowcasePairingUrl(host: string, port: number, credential: string): string {
   const url = new URL(`http://${host}:${port}/`);
   url.hash = new URLSearchParams([["token", credential]]).toString();
   return url.toString();
@@ -682,19 +761,71 @@ function startMetro(config: ShowcaseConfig): NodeChildProcess.ChildProcess {
       cwd: MOBILE_ROOT,
       env: {
         ...MOBILE_BUILD_ENV,
+        // Each lazy chunk is its own Metro graph, built on demand while the app
+        // starts, which starves the showcase servers on a small CI host.
+        EXPO_NO_METRO_LAZY: "1",
         EXPO_PUBLIC_SHOWCASE: "1",
       },
     },
   );
 }
 
+async function fetchMetroManifest(
+  platform: ShowcaseDevice["platform"],
+  host: string,
+  config: ShowcaseConfig,
+  timeoutMs: number,
+): Promise<unknown> {
+  const manifest = await commandOutput("curl", [
+    "--fail",
+    "--silent",
+    "--show-error",
+    "--max-time",
+    String(timeoutMs / 1_000),
+    "--header",
+    "accept: application/expo+json,application/json",
+    "--header",
+    `expo-platform: ${platform}`,
+    `http://${host}:${config.metroPort}/`,
+  ]);
+  return JSON.parse(manifest);
+}
+
+export function manifestBundleUrl(manifest: unknown): string {
+  const url = (manifest as { readonly launchAsset?: { readonly url?: unknown } } | null)
+    ?.launchAsset?.url;
+  if (typeof url !== "string" || url.length === 0) {
+    throw new Error("Metro manifest has no launch asset URL.");
+  }
+  return url;
+}
+
+// Warms the bundle URL the dev client actually loads. Metro builds a separate
+// graph for any other query, which the device would then wait on.
 async function warmMetroBundle(
   platform: ShowcaseDevice["platform"],
   host: string,
   config: ShowcaseConfig,
 ): Promise<void> {
-  const url = `http://${host}:${config.metroPort}/apps/mobile/index.bundle?platform=${platform}&dev=true&minify=false`;
+  const url = manifestBundleUrl(await fetchMetroManifest(platform, host, config, 120_000));
   await runCommand("curl", ["--fail", "--silent", "--show-error", "--output", "/dev/null", url]);
+}
+
+// The dev launcher gives up after two 10s manifest requests. A freshly booted
+// simulator can starve Metro for minutes, so launch once Metro answers quickly.
+async function waitForResponsiveMetro(host: string, config: ShowcaseConfig): Promise<void> {
+  const deadline = Date.now() + 600_000;
+  while (
+    !(await fetchMetroManifest("ios", host, config, 5_000).then(
+      () => true,
+      () => false,
+    ))
+  ) {
+    if (Date.now() > deadline) {
+      throw new Error("Metro did not answer a manifest request within 5s for 10 minutes.");
+    }
+    await delay(5_000);
+  }
 }
 
 async function buildIos(): Promise<string> {
@@ -811,11 +942,7 @@ async function iosSimulatorDataPath(udid: string): Promise<string> {
   return dataPath;
 }
 
-// generativeexperiencesd posts a "Ready for Apple Intelligence" follow-up
-// banner on an eligible device's first boot, and CoreFollowUp re-surfaces it on
-// every boot until the user dismisses it. Stamping the readiness marker before
-// boot makes the daemon skip the post, and dropping the CoreFollowUp store
-// clears a banner that a previous boot already queued.
+// Apple Intelligence posts persistent first-boot banners; mark readiness and clear queued CoreFollowUp notices.
 async function suppressIosSystemFollowUps(udid: string): Promise<void> {
   const dataPath = await iosSimulatorDataPath(udid);
   const preferences = NodePath.join(dataPath, "Library/Preferences");
@@ -840,9 +967,7 @@ async function suppressIosSystemFollowUps(udid: string): Promise<void> {
 
 async function normalizeIosSimulator(appearance: ShowcaseAppearance, udid: string): Promise<void> {
   await runCommand("xcrun", ["simctl", "ui", udid, "appearance", appearance]);
-  // Always-on displays (Pro Max) dim a locked screen instead of turning it
-  // off, which the lock-screen wake cannot tell from a lit one. Without it the
-  // locked display goes dark and the wake lights it fully.
+  // Disable always-on dimming so lock-screen wake can distinguish off from fully lit.
   await runCommand("xcrun", [
     "simctl",
     "spawn",
@@ -872,9 +997,7 @@ async function normalizeIosSimulator(appearance: ShowcaseAppearance, udid: strin
   ]);
 }
 
-// iPadOS 26 windowing ("Chamois") runs UIRequiresFullScreen apps in a fixed
-// portrait compatibility window, which defeats the in-app landscape rotation
-// the capture build relies on.
+// iPadOS 26 windowing forces fullscreen apps into portrait, defeating capture-build rotation.
 async function ensureIosFullScreenAppsMode(udid: string): Promise<void> {
   const current = await commandOutput("xcrun", [
     "simctl",
@@ -886,8 +1009,7 @@ async function ensureIosFullScreenAppsMode(udid: string): Promise<void> {
     "SBChamoisWindowingEnabled",
   ]).catch(() => "");
   if (current.trim() === "0") return;
-  // The Settings toggle writes all three keys; SBChamoisWindowingEnabled
-  // alone is not honored on a freshly created device.
+  // Fresh devices honor the Settings toggle only when all three keys are written.
   for (const key of [
     "SBChamoisWindowingEnabled",
     "SBMedusaMultitaskingEnabled",
@@ -905,9 +1027,7 @@ async function ensureIosFullScreenAppsMode(udid: string): Promise<void> {
       "false",
     ]);
   }
-  // A SpringBoard restart is not enough on a freshly created simulator (the
-  // first CI run captured with windowing still active), so reboot the device
-  // and verify the mode actually stuck.
+  // New simulators require a reboot, not just SpringBoard restart, before windowing settings take effect.
   await runCommand("xcrun", ["simctl", "shutdown", udid]);
   await runCommand("xcrun", ["simctl", "boot", udid]);
   await runCommand("xcrun", ["simctl", "bootstatus", udid, "-b"]);
@@ -934,7 +1054,7 @@ async function iosAppContainer(udid: string): Promise<string> {
 async function waitForIosShowcaseScene(
   udid: string,
   scene: ShowcaseScene,
-  timeoutMs = 90_000,
+  timeoutMs = 300_000,
 ): Promise<void> {
   const readyPath = NodePath.join(
     await iosAppContainer(udid),
@@ -952,6 +1072,92 @@ async function waitForIosShowcaseScene(
 
 function iosAxe(): string {
   return NodeProcess.env.AXE_PATH ?? "axe";
+}
+
+async function iosDevLauncherVisible(udid: string): Promise<boolean> {
+  const ui = await commandOutput(iosAxe(), ["describe-ui", "--udid", udid]).catch(() => "");
+  return ui.includes("Enter URL manually");
+}
+
+/**
+ * A bounded failure receipt for hosted runs, where the simulator is gone once
+ * the job ends: what the screen showed, its accessibility tree, the app log,
+ * and what the host was busy with.
+ */
+async function collectIosDiagnostics(udid: string, label: string): Promise<void> {
+  const directory = NodeProcess.env.LECTURN_SHOWCASE_DIAGNOSTICS_DIR;
+  if (!directory) return;
+  await NodeFSP.mkdir(directory, { recursive: true });
+  const record = async (file: string, output: Promise<string>) => {
+    const text = await output.catch((error: unknown) => `failed: ${String(error)}`);
+    await NodeFSP.writeFile(NodePath.join(directory, `${label}-${file}`), text.slice(-1_000_000));
+  };
+  await runCommand("xcrun", [
+    "simctl",
+    "io",
+    udid,
+    "screenshot",
+    NodePath.join(directory, `${label}-screen.png`),
+  ]).catch(() => undefined);
+  await record("ui.json", commandOutput(iosAxe(), ["describe-ui", "--udid", udid]));
+  await record(
+    "app.log",
+    commandOutput(
+      "xcrun",
+      [
+        "simctl",
+        "spawn",
+        udid,
+        "log",
+        "show",
+        "--last",
+        "10m",
+        "--style",
+        "compact",
+        "--predicate",
+        'process == "Lecturn"',
+      ],
+      { maxBuffer: 256 * 1024 * 1024 },
+    ),
+  );
+  await record("host.txt", commandOutput("ps", ["-axo", "pid,pcpu,rss,command", "-r"]));
+}
+
+// Error states a scene can settle on when a request timed out on a starved host.
+const SHOWCASE_STALL_TEXTS = [
+  "Reconnecting",
+  "Could not check terminal access",
+  "Review unavailable",
+  "timed out after",
+] as const;
+
+export function showcaseStallText(accessibilityTree: string): string | null {
+  return SHOWCASE_STALL_TEXTS.find((text) => accessibilityTree.includes(text)) ?? null;
+}
+
+async function iosStallText(udid: string, scene: ShowcaseScene): Promise<string | null> {
+  // The lock screen is not the app, and an accessibility query there can
+  // disturb the lit, locked state the capture needs.
+  if (scene === "agent-activity") return null;
+  const ui = await commandOutput(iosAxe(), ["describe-ui", "--udid", udid]).catch(() => "");
+  return showcaseStallText(ui);
+}
+
+export function screenshotsMatch(first: Uint8Array, second: Uint8Array): boolean {
+  const a = PNG.sync.read(Buffer.from(first));
+  const b = PNG.sync.read(Buffer.from(second));
+  if (a.width !== b.width || a.height !== b.height) return false;
+  let differing = 0;
+  let sampled = 0;
+  for (let offset = 0; offset < a.data.length; offset += 4 * 97) {
+    sampled += 1;
+    const delta =
+      Math.abs((a.data[offset] ?? 0) - (b.data[offset] ?? 0)) +
+      Math.abs((a.data[offset + 1] ?? 0) - (b.data[offset + 1] ?? 0)) +
+      Math.abs((a.data[offset + 2] ?? 0) - (b.data[offset + 2] ?? 0));
+    if (delta > 48) differing += 1;
+  }
+  return differing / sampled < 0.005;
 }
 
 async function runAxe(udid: string, args: ReadonlyArray<string>): Promise<void> {
@@ -980,10 +1186,7 @@ async function iosSimulatorLocked(udid: string): Promise<boolean> {
   return state.trim().endsWith(" 1");
 }
 
-/**
- * The staging app asks for notification permission; simctl has no privacy
- * service for it, so answer the prompt until the scene reports ready.
- */
+// simctl has no notification privacy service; answer the staging app's prompt until ready.
 async function allowIosNotificationsUntilReady(udid: string, ready: Promise<void>): Promise<void> {
   const state = { settled: false };
   const tapping = (async () => {
@@ -1001,44 +1204,55 @@ async function allowIosNotificationsUntilReady(udid: string, ready: Promise<void
 }
 
 async function presentIosLockScreen(udid: string): Promise<void> {
-  await runAxe(udid, ["button", "lock"]);
-  const deadline = Date.now() + 15_000;
-  while (!(await iosSimulatorLocked(udid))) {
-    if (Date.now() > deadline) throw new Error(`Simulator ${udid} did not lock.`);
-    await delay(500);
+  // A wake press that lands after the display already lit unlocks the device
+  // instead (hosted run 42429542509 captured the thread list), so verify the
+  // device is still locked and present the lock screen again once if not.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await runAxe(udid, ["button", "lock"]);
+    const deadline = Date.now() + 15_000;
+    while (!(await iosSimulatorLocked(udid))) {
+      if (Date.now() > deadline) throw new Error(`Simulator ${udid} did not lock.`);
+      await delay(500);
+    }
+    const alert = showcaseAgentAlert();
+    await new Promise<void>((resolve, reject) => {
+      const child = NodeChildProcess.execFile(
+        "xcrun",
+        ["simctl", "push", udid, ANDROID_PACKAGE, "-"],
+        { cwd: REPO_ROOT },
+        (error) => (error ? reject(error) : resolve()),
+      );
+      child.stdin?.end(
+        JSON.stringify({
+          aps: { alert: { title: alert.title, body: alert.body }, sound: "default" },
+        }),
+      );
+    });
+    await wakeIosLockScreen(udid);
+    // The first Live Activity on the lock screen asks to keep allowing them.
+    await delay(2_000);
+    await runAxe(udid, ["tap", "--label", "Allow"]).catch(() => undefined);
+    if (await iosSimulatorLocked(udid)) return;
   }
-  const alert = showcaseAgentAlert();
-  await new Promise<void>((resolve, reject) => {
-    const child = NodeChildProcess.execFile(
-      "xcrun",
-      ["simctl", "push", udid, ANDROID_PACKAGE, "-"],
-      { cwd: REPO_ROOT },
-      (error) => (error ? reject(error) : resolve()),
-    );
-    child.stdin?.end(
-      JSON.stringify({
-        aps: { alert: { title: alert.title, body: alert.body }, sound: "default" },
-      }),
-    );
-  });
-  await wakeIosLockScreen(udid);
-  // The first Live Activity on the lock screen asks to keep allowing them.
-  await delay(2_000);
-  await runAxe(udid, ["tap", "--label", "Allow"]).catch(() => undefined);
+  throw new Error(`Simulator ${udid} unlocked while presenting the lock screen.`);
 }
 
 /**
- * The alert usually wakes the display, but not always. A home press on a dark
- * display only wakes it, so press only after a screenshot proves it is dark;
- * pressing on a lit lock screen would unlock the device instead.
+ * Press home only if screenshots prove the lock screen stayed dark; a lit
+ * display would unlock instead. On a loaded host it can take seconds to light.
  */
 async function wakeIosLockScreen(udid: string): Promise<void> {
   const probe = NodePath.join(NodeOS.tmpdir(), `lecturn-showcase-wake-${udid}.png`);
+  const lit = async () => {
+    await runCommand("xcrun", ["simctl", "io", udid, "screenshot", probe]);
+    return !pngIsBlack(await NodeFSP.readFile(probe));
+  };
   try {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      await delay(2_000);
-      await runCommand("xcrun", ["simctl", "io", udid, "screenshot", probe]);
-      if (!pngIsBlack(await NodeFSP.readFile(probe))) return;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      for (let check = 0; check < 4; check += 1) {
+        await delay(2_000);
+        if (await lit()) return;
+      }
       await runAxe(udid, ["button", "home"]);
     }
     throw new Error(`Simulator ${udid} lock screen stayed dark.`);
@@ -1076,7 +1290,7 @@ async function captureIos(
   outputDirectory: string,
   config: ShowcaseConfig,
   metroHost: string,
-  pairingUrls: ReadonlyArray<string>,
+  issuePairingUrls: () => Promise<ReadonlyArray<string>>,
   registerCleanup: (cleanup: IosCaptureCleanup) => void,
 ): Promise<void> {
   const { simulator, createdByRunner } = await ensureIosSimulator(capture.device);
@@ -1090,6 +1304,23 @@ async function captureIos(
   await runCommand("xcrun", ["simctl", "bootstatus", simulator.udid, "-b"]);
   if (capture.device.orientation === "landscape") {
     await ensureIosFullScreenAppsMode(simulator.udid);
+  }
+  if (capture.device.fold) {
+    const command = NodeProcess.env.AGENT_DEVICE_PATH ?? "agent-device";
+    const target = [
+      "--platform",
+      "ios",
+      "--udid",
+      simulator.udid,
+      "--session",
+      `showcase-${simulator.udid}`,
+    ];
+    await runCommand(command, ["open", ...target]);
+    try {
+      await runCommand(command, ["fold", capture.device.fold, ...target]);
+    } finally {
+      await runCommand(command, ["close", ...target]);
+    }
   }
   await normalizeIosSimulator(capture.appearance, simulator.udid);
   if (appPath) {
@@ -1111,6 +1342,8 @@ async function captureIos(
   );
   const firstScene = capture.scenes[0] ?? "threads";
   const launchShowcaseApp = async (terminateRunningProcess: boolean) => {
+    const pairingUrls = await issuePairingUrls();
+    await waitForResponsiveMetro(metroHost, config);
     await runCommand("xcrun", [
       "simctl",
       "launch",
@@ -1125,8 +1358,7 @@ async function captureIos(
       firstScene,
       "--showcaseTheme",
       capture.theme,
-      // The app rotates itself; Simulator menu UI scripting needs macOS
-      // Accessibility permission that CI runners do not grant to osascript.
+      // Simulator rotation UI scripting needs Accessibility permission unavailable on CI.
       "--showcaseOrientation",
       capture.device.orientation ?? "portrait",
     ]);
@@ -1144,36 +1376,109 @@ async function captureIos(
         : ready;
     };
     if (sceneIndex === 0) {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const isLastAttempt = attempt === 1;
-        try {
-          // A freshly installed Expo development build can spend well over 30s
-          // applying an already-bundled update after it reaches 100%. Killing it
-          // at that point sends the next capture back to the dev launcher.
-          await waitForScene(120_000);
-          break;
-        } catch (error) {
-          if (isLastAttempt) throw error;
+      // A first launch can strand itself (the dev launcher gives up on a slow manifest, or a slow
+      // server spends the one-time pairing credential after the app's 10s timeout), and only a
+      // relaunch with fresh credentials recovers. Killing a still-loading launch sends it back to
+      // the launcher, so relaunch only once it has given up.
+      const deadline = Date.now() + 900_000;
+      let launchedAt = Date.now();
+      let relaunches = 0;
+      while (
+        !(await waitForScene(15_000).then(
+          () => true,
+          () => false,
+        ))
+      ) {
+        if (Date.now() > deadline) {
+          throw new Error(`iOS showcase scene '${scene}' did not render within 900000ms.`);
+        }
+        const launcherGaveUp = await iosDevLauncherVisible(simulator.udid);
+        if (relaunches < 4 && (launcherGaveUp || Date.now() - launchedAt > 300_000)) {
+          relaunches += 1;
+          NodeProcess.stdout.write(
+            `Relaunching ${capture.device.id} (${launcherGaveUp ? "dev launcher gave up" : "no scene after 5 minutes"}).\n`,
+          );
           await launchShowcaseApp(true);
+          launchedAt = Date.now();
         }
       }
     } else {
-      await waitForScene();
+      // A starved host can leave a scene undrawn or on a stall screen; re-entering
+      // remounts it and retries. agent-activity stages a Live Activity, so it only waits.
+      let reentries = 0;
+      while (true) {
+        const ready = await waitForScene(scene === "agent-activity" ? 300_000 : 120_000).then(
+          () => true,
+          () => false,
+        );
+        const stall = ready ? await iosStallText(simulator.udid, scene) : null;
+        if (ready && stall === null) break;
+        if (reentries === 2 || scene === "agent-activity") {
+          throw new Error(
+            stall === null
+              ? `iOS showcase scene '${scene}' did not render after ${reentries} re-entries.`
+              : `iOS showcase scene '${scene}' shows a stall screen ("${stall}").`,
+          );
+        }
+        reentries += 1;
+        NodeProcess.stdout.write(
+          `Re-entering ${capture.device.id} ${scene} (${stall === null ? "not drawn after 120s" : `shows "${stall}"`}).\n`,
+        );
+        const away = scene === "threads" ? "environments" : "threads";
+        await NodeFSP.rm(readyPath, { force: true });
+        await NodeFSP.writeFile(scenePath, away);
+        await waitForIosShowcaseScene(simulator.udid, away, 120_000);
+        await NodeFSP.rm(readyPath, { force: true });
+        await NodeFSP.writeFile(scenePath, scene);
+      }
     }
     if (scene === "agent-activity") await presentIosLockScreen(simulator.udid);
     await delay(scene === "review" ? Math.max(config.settleDelayMs, 8_000) : config.settleDelayMs);
+    const stall = await iosStallText(simulator.udid, scene);
+    if (stall !== null) {
+      throw new Error(`iOS showcase scene '${scene}' shows a stall screen ("${stall}").`);
+    }
     const destination = NodePath.join(
       showcaseCaptureDirectory(outputDirectory, capture),
       `${scene}.png`,
     );
-    await runCommand("xcrun", ["simctl", "io", simulator.udid, "screenshot", destination]);
-    if (capture.device.orientation === "landscape") {
-      // A headless simulator keeps its display portrait while the rotated app
-      // renders sideways inside it; with Simulator.app attached the display
-      // itself rotates. Only post-rotate the former.
-      const { width, height } = readPngDimensions(await NodeFSP.readFile(destination));
-      if (height > width) {
-        await runCommand("sips", ["--rotate", "270", destination]);
+    const takeScreenshot = async () => {
+      await runCommand("xcrun", [
+        "simctl",
+        "io",
+        simulator.udid,
+        "screenshot",
+        ...(capture.device.fold ? ["--display", capture.device.fold === "closed" ? "1" : "3"] : []),
+        destination,
+      ]);
+      if (capture.device.orientation === "landscape") {
+        // A headless simulator keeps its display portrait while the rotated app
+        // renders sideways inside it; with Simulator.app attached the display
+        // itself rotates. Only post-rotate the former.
+        const { width, height } = readPngDimensions(await NodeFSP.readFile(destination));
+        if (height > width) {
+          await runCommand("sips", ["--rotate", capture.device.fold ? "90" : "270", destination]);
+        }
+      }
+    };
+    await takeScreenshot();
+    // The app reports a scene ready once its route is current, but on a loaded
+    // host the native push can still be drawing the previous screen.
+    const previousScene = capture.scenes[sceneIndex - 1];
+    if (previousScene !== undefined && previousScene !== "agent-activity") {
+      const previous = await NodeFSP.readFile(
+        NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), `${previousScene}.png`),
+      );
+      for (
+        let retake = 0;
+        screenshotsMatch(previous, await NodeFSP.readFile(destination));
+        retake += 1
+      ) {
+        if (retake === 5) {
+          throw new Error(`iOS showcase scene '${scene}' still shows '${previousScene}'.`);
+        }
+        await delay(3_000);
+        await takeScreenshot();
       }
     }
     if (scene === "agent-activity") await unlockIosSimulator(simulator.udid);
@@ -1193,11 +1498,7 @@ async function runAdb(serial: string, args: ReadonlyArray<string>): Promise<void
   await runCommand(androidSdkTool("platform-tools/adb"), ["-s", serial, ...args]);
 }
 
-/**
- * Emulator images post their own ongoing notices (keyboard configured, serial
- * console enabled) that would share the shade with the app's. Snoozing hides
- * them for the capture; they come back on their own an hour later.
- */
+/** Snooze emulator system notices for an hour so only app notifications appear in captures. */
 async function snoozeAndroidSystemNotifications(serial: string): Promise<void> {
   const keys = (await adbOutput(serial, ["shell", "cmd", "notification", "list"]))
     .split("\n")
@@ -1331,9 +1632,7 @@ async function writeAndroidShowcaseScene(serial: string, scene: ShowcaseScene): 
   ]);
 }
 
-// Gesture and key-command toggles have no launch-URL flag, so they still go
-// through the preferences file; onboarding, auto-launch and the floating button
-// come from DEV_CLIENT_LAUNCH_FLAGS on the launch URL.
+// Gesture/key-command toggles have no URL flags; set preferences separately from DEV_CLIENT_LAUNCH_FLAGS.
 async function prepareAndroidShowcaseApp(serial: string): Promise<void> {
   const preferences = `<?xml version="1.0" encoding="utf-8" standalone="yes" ?>
 <map>
@@ -1503,56 +1802,14 @@ async function main(): Promise<void> {
     NodePath.join(NodeOS.tmpdir(), "lecturn-mobile-showcase-"),
   );
   const showcaseServers: NodeChildProcess.ChildProcess[] = [];
-  const showcaseEnvironments: Array<{
-    readonly baseDir: string;
-    readonly environmentId: string;
-    readonly label: string;
-    readonly port: number;
-  }> = [];
+  const showcaseEnvironments: ShowcaseEnvironment[] = [];
   let metro: NodeChildProcess.ChildProcess | null = null;
   const iosCleanups: IosCaptureCleanup[] = [];
   const androidCleanups: AndroidCaptureCleanup[] = [];
 
   try {
-    for (const environment of SHOWCASE_ENVIRONMENTS) {
-      const projectId = environment.projectIds[0];
-      const project = SHOWCASE_PROJECTS.find((candidate) => candidate.id === projectId);
-      if (!project) throw new Error(`Showcase environment '${environment.id}' has no project.`);
-
-      const baseDir = NodePath.join(showcaseRootDir, "environments", environment.id);
-      const workspaceRoot = NodePath.join(baseDir, "workspace", project.directory);
-      const port = await reserveAvailablePort();
-      await NodeFSP.mkdir(workspaceRoot, { recursive: true });
-      const shellPath = await createShowcaseShell(baseDir);
-      const labelProbeDirectory = await createShowcaseLabelProbe(baseDir, environment.label);
-      const server = startShowcaseServer(
-        baseDir,
-        workspaceRoot,
-        port,
-        shellPath,
-        labelProbeDirectory,
-      );
-      showcaseServers.push(server);
-      await waitForPort(port, `${environment.label} server`);
-      await seedShowcaseEnvironment({ baseDir, projectIds: environment.projectIds });
-      // The server begins listening before the ServerEnvironment layer
-      // persists the environment id, so poll rather than read once.
-      const environmentId = await waitForFileContent(
-        NodePath.join(baseDir, "userdata", "environment-id"),
-        `${environment.label} environment id`,
-      );
-      showcaseEnvironments.push({ baseDir, environmentId, label: environment.label, port });
-    }
-
-    if (!options.skipMetro) {
-      metro = startMetro(showcaseConfig);
-      await waitForPort(showcaseConfig.metroPort, "Metro");
-      await Promise.all([
-        hasIos ? warmMetroBundle("ios", metroHost, showcaseConfig) : Promise.resolve(),
-        hasAndroid ? warmMetroBundle("android", "127.0.0.1", showcaseConfig) : Promise.resolve(),
-      ]);
-    }
-
+    // Build before the servers and Metro start so they do not hold memory
+    // through the native build on a small CI host.
     const iosAppPath = hasIos
       ? options.skipBuild
         ? await existingArtifact(IOS_APP_PATH)
@@ -1567,14 +1824,40 @@ async function main(): Promise<void> {
         : await buildAndroid([...new Set(androidAbis)])
       : null;
 
-    for (const capture of captures) {
+    showcaseEnvironments.push(
+      ...(await startShowcaseEnvironments(showcaseRootDir, (server) =>
+        showcaseServers.push(server),
+      )),
+    );
+
+    if (!options.skipMetro) {
+      metro = startMetro(showcaseConfig);
+      await waitForPort(showcaseConfig.metroPort, "Metro");
+      await Promise.all([
+        hasIos ? warmMetroBundle("ios", metroHost, showcaseConfig) : Promise.resolve(),
+        hasAndroid ? warmMetroBundle("android", "127.0.0.1", showcaseConfig) : Promise.resolve(),
+      ]);
+    }
+
+    for (const [captureIndex, capture] of captures.entries()) {
+      // A showcase server that served earlier devices can stop answering late in
+      // a long hosted run (iPad /api/auth/session timeouts in runs 42420789069
+      // and 42425290074). Each device starts against freshly started servers.
+      if (captureIndex > 0) {
+        await Promise.all(showcaseServers.splice(0).map((server) => stopProcess(server)));
+        for (const environment of showcaseEnvironments) {
+          showcaseServers.push(environment.start());
+          await waitForPort(environment.port, `${environment.label} server`);
+        }
+      }
       const pairingHost = capture.device.platform === "ios" ? "127.0.0.1" : "10.0.2.2";
-      const pairingUrls = await Promise.all(
-        showcaseEnvironments.map(async (environment) => {
-          const credential = await issuePairingCredential(environment.baseDir);
-          return buildShowcasePairingUrl(pairingHost, environment.port, credential);
-        }),
-      );
+      const issuePairingUrls = () =>
+        Promise.all(
+          showcaseEnvironments.map(async (environment) => {
+            const credential = await issuePairingCredential(environment.baseDir);
+            return buildShowcasePairingUrl(pairingHost, environment.port, credential);
+          }),
+        );
       if (capture.device.platform === "ios") {
         await captureIos(
           capture as ShowcaseCapture & { readonly device: ShowcaseIosDevice },
@@ -1582,16 +1865,20 @@ async function main(): Promise<void> {
           outputDirectory,
           showcaseConfig,
           metroHost,
-          pairingUrls,
+          issuePairingUrls,
           (cleanup) => iosCleanups.push(cleanup),
-        );
+        ).catch(async (error: unknown) => {
+          const simulator = iosCleanups.at(-1);
+          if (simulator) await collectIosDiagnostics(simulator.udid, capture.device.id);
+          throw error;
+        });
       } else {
         await captureAndroid(
           capture as ShowcaseCapture & { readonly device: ShowcaseAndroidDevice },
           androidApkPath,
           outputDirectory,
           showcaseConfig,
-          pairingUrls,
+          await issuePairingUrls(),
           (cleanup) => androidCleanups.push(cleanup),
         );
       }
@@ -1600,6 +1887,11 @@ async function main(): Promise<void> {
         outputDirectory,
         capture.scenes.length === capture.device.scenes.length,
       );
+      // A hosted macOS runner cannot hold several booted simulators in memory.
+      const simulator = capture.device.platform === "ios" ? iosCleanups.at(-1) : undefined;
+      if (simulator && !options.keepRunning) {
+        await runCommand("xcrun", ["simctl", "shutdown", simulator.udid]).catch(() => undefined);
+      }
     }
 
     NodeProcess.stdout.write(

@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
 
 import { unpublishBeforeSignOut } from "../../cloud/linkEnvironmentAtoms";
-import { usePrimaryCloudLinkState } from "../../cloud/primaryCloudLinkState";
+import { usePrimaryCloudLinkState } from "../../cloud/cloudLinkState";
 import { readToken } from "../../cloud/accountTokens";
 import { connectAccountProfilesAtom } from "../../cloud/connectAccounts";
 import { knownConnectAccountsAtom, removeSignedOutKnownAccount } from "../../cloud/knownAccounts";

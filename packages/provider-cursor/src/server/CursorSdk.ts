@@ -4,8 +4,10 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
-export type CursorSdkModule = typeof import("@cursor/sdk") & typeof import("@cursor/sdk/sqlite");
+export type CursorSdkModule = typeof import("@cursor/sdk");
+export type CursorSqliteModule = typeof import("@cursor/sdk/sqlite");
 
 export const CURSOR_SDK_NOT_INSTALLED_MESSAGE =
   "Cursor SDK (`@cursor/sdk`) is not installed with this Lecturn server.";
@@ -32,17 +34,21 @@ function isCursorSdkMissing(cause: unknown): boolean {
   );
 }
 
-function makeLoad(
+/** Loads `id` once; only text generation needs the SQLite store, so it loads separately. */
+function makeLoad<A>(
   require: (id: string) => unknown,
-): Effect.Effect<CursorSdkModule, CursorSdkNotInstalledError> {
-  let sdk: CursorSdkModule | undefined;
-  return Effect.suspend(() => {
+  id: "@cursor/sdk" | "@cursor/sdk/sqlite",
+  measure: string,
+): Effect.Effect<A, CursorSdkNotInstalledError> {
+  let loaded: A | undefined;
+  return Effect.flatMap(HostProcess.Environment, (env) => {
     try {
-      sdk ??= {
-        ...(require("@cursor/sdk") as typeof import("@cursor/sdk")),
-        ...(require("@cursor/sdk/sqlite") as typeof import("@cursor/sdk/sqlite")),
-      };
-      return Effect.succeed(sdk);
+      if (loaded === undefined) {
+        const start = performance.now();
+        loaded = require(id) as A;
+        if (env.LECTURN_STARTUP_PROFILE_DIR) performance.measure(measure, { start });
+      }
+      return Effect.succeed(loaded);
     } catch (cause) {
       return isCursorSdkMissing(cause)
         ? Effect.fail(new CursorSdkNotInstalledError({ cause }))
@@ -51,17 +57,14 @@ function makeLoad(
   });
 }
 
-/**
- * The SDK listens for that error, then rejects an internal promise nothing awaits.
- * Node exits on that unhandled rejection and takes the server with it.
- */
+// The SDK leaves a shell-error promise unhandled, which would exit the server.
 const CURSOR_SHELL_SPAWN_MARKERS = [
   "dump_zsh_state",
   "dump_bash_state",
   "__CURSOR_SANDBOX_ENV_RESTORE",
 ] as const;
 
-export function isCursorShellSpawnFailure(reason: unknown): boolean {
+function isCursorShellSpawnFailure(reason: unknown): boolean {
   if (typeof reason !== "object" || reason === null) {
     return false;
   }
@@ -80,9 +83,33 @@ export function isCursorShellSpawnFailure(reason: unknown): boolean {
   );
 }
 
+/**
+ * The SDK writes final frames from promises nothing awaits. A closed stream rejects them
+ * with WriteIterableClosedError; an ended request body rejects them with the Aborted
+ * ConnectError its connect-node pump wraps around ERR_STREAM_WRITE_AFTER_END. The classes
+ * are minified, so only `name` identifies them.
+ */
+function isCursorClosedStreamWrite(reason: unknown): boolean {
+  if (!(reason instanceof Error)) {
+    return false;
+  }
+  if (reason.name === "WriteIterableClosedError") {
+    return true;
+  }
+  return (
+    reason.name === "ConnectError" &&
+    reason.cause instanceof Error &&
+    Reflect.get(reason.cause, "code") === "ERR_STREAM_WRITE_AFTER_END"
+  );
+}
+
 function onUnhandledRejection(reason: unknown): void {
   if (isCursorShellSpawnFailure(reason)) {
     console.error("Cursor shell spawn failed. The server will keep running.", reason);
+    return;
+  }
+  if (isCursorClosedStreamWrite(reason)) {
+    console.error("Cursor SDK wrote to a closed stream. The server will keep running.");
     return;
   }
   if (process.listenerCount("unhandledRejection") > 1) {
@@ -93,14 +120,14 @@ function onUnhandledRejection(reason: unknown): void {
 }
 
 /**
- * The SDK is proprietary, so apps that bundle this server may leave it out. It
- * loads on first use, and reaching it through this service keeps the shell
- * spawn guard armed while agents run.
+ * The proprietary SDK may be left out of apps that bundle this server, so it loads on first use.
+ * Keeps the shell spawn guard armed while in-process agents run.
  */
 export class CursorSdk extends Context.Service<
   CursorSdk,
   {
     readonly load: Effect.Effect<CursorSdkModule, CursorSdkNotInstalledError>;
+    readonly loadSqlite: Effect.Effect<CursorSqliteModule, CursorSdkNotInstalledError>;
   }
 >()("@lecturn/provider-cursor/server/CursorSdk") {}
 
@@ -116,9 +143,15 @@ export const layerFromRequire = (require: (id: string) => unknown) =>
         Effect.sync(() => {
           process.off("unhandledRejection", onUnhandledRejection);
         }),
-    ).pipe(Effect.as(CursorSdk.of({ load: makeLoad(require) }))),
+    ).pipe(
+      Effect.as(
+        CursorSdk.of({
+          load: makeLoad(require, "@cursor/sdk", "provider.cursor.importSdk"),
+          loadSqlite: makeLoad(require, "@cursor/sdk/sqlite", "provider.cursor.importSqliteStore"),
+        }),
+      ),
+    ),
   );
 
-// Cursor's Webpack chunks and local helpers must stay beside the SDK entry.
-// createRequire also loads that disk-backed package from a Node SEA executable.
+// createRequire loads the disk-backed SDK and adjacent chunks even from a Node SEA executable.
 export const layer = layerFromRequire(NodeModule.createRequire(import.meta.url));

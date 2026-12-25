@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- the parent pipe test spawns a real peer process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AppRegistration, type AppSidecarBootstrap } from "@lecturn/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -19,6 +20,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import {
   type AppSidecarParentProbe,
   awaitAppSidecarParentExit,
@@ -46,6 +48,7 @@ const appSidecar: AppSidecarBootstrap = {
 const layerAuth = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =>
   EnvironmentAuth.layer.pipe(
     Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provide(ManagedPolicy.layerTest()),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(ServerEnvironment.layerIdentity),
     Layer.provide(
@@ -72,7 +75,7 @@ it("routes an app-sidecar envelope away from the desktop fields", () => {
   });
 });
 
-it.layer(NodeServices.layer)("sidecar seed grant", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("sidecar seed grant", (it) => {
   it.effect("exchanges the seed for an app session that holds only apps:host", () =>
     Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -213,6 +216,7 @@ describe("sidecar parent watch", () => {
           { probe: { parentPid, isAlive, openPipe: () => pipe } },
         ).pipe(Effect.timeout(Duration.seconds(10))),
       );
+      // oxlint-disable-next-line lecturn/no-real-time-wait-in-tests -- nothing marks "still watching" while a real peer process lives; the negative needs a real pause.
       yield* Effect.sleep(Duration.millis(300));
       assert.isUndefined(watch.pollUnsafe());
 

@@ -1,13 +1,7 @@
 /**
- * Pending connected-app tool approvals, keyed by runtime request id.
- *
- * State only. A gated MCP tool call registers its request and waits here
- * (`McpHttpServer` branch); the user's answer arrives as
- * `runtime-request.respond` and the effect worker's `RuntimeRequestService`
- * resolves it instead of calling a provider adapter (orchestration branch).
- * Those two branches share no service, so RuntimeLayer provides this once and
- * both sides, plus AppsLayer, resolve the same instance. The approval logic
- * (`AppToolApprovalService`) depends on this, never the reverse, so
+ * Pending connected-app tool approvals, keyed by runtime request id. The gated MCP call
+ * (`McpHttpServer`) and `RuntimeRequestService` share no service, so RuntimeLayer provides this
+ * once for both and AppsLayer. `AppToolApprovalService` depends on this, never the reverse, so
  * orchestration never depends on the toolkit.
  */
 import type { ProviderApprovalDecision, RuntimeRequestId } from "@lecturn/contracts";
@@ -107,21 +101,20 @@ const make = Effect.gen(function* () {
 
   return AppToolApprovalRegistry.of({
     register,
-    resolve: (requestId, outcome) =>
-      lookup(requestId).pipe(
-        Effect.flatMap((deferred) =>
-          deferred === undefined ? Effect.succeed(false) : Deferred.succeed(deferred, outcome),
-        ),
-      ),
-    claims: (requestId) => lookup(requestId).pipe(Effect.map((deferred) => deferred !== undefined)),
-    awaitDecision: (requestId) =>
-      lookup(requestId).pipe(
-        Effect.flatMap((deferred) =>
-          deferred === undefined
-            ? Effect.die(new Error(`App tool approval ${requestId} was never registered.`))
-            : Deferred.await(deferred),
-        ),
-      ),
+    resolve: Effect.fn("AppToolApprovalRegistry.resolve")(function* (requestId, outcome) {
+      const deferred = yield* lookup(requestId);
+      return deferred === undefined ? false : yield* Deferred.succeed(deferred, outcome);
+    }),
+    claims: Effect.fn("AppToolApprovalRegistry.claims")(function* (requestId) {
+      return (yield* lookup(requestId)) !== undefined;
+    }),
+    awaitDecision: Effect.fn("AppToolApprovalRegistry.awaitDecision")(function* (requestId) {
+      const deferred = yield* lookup(requestId);
+      if (deferred === undefined) {
+        return yield* Effect.die(new Error(`App tool approval ${requestId} was never registered.`));
+      }
+      return yield* Deferred.await(deferred);
+    }),
   });
 });
 

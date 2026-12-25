@@ -1,3 +1,5 @@
+import * as Schema from "effect/Schema";
+
 export type EmbedViewErrorReason =
   | "debugger-unavailable"
   | "guest-gone"
@@ -9,16 +11,20 @@ export type EmbedViewErrorReason =
   | "bridge-message-rejected"
   | "token-refresh-failed";
 
-export class EmbedViewError extends Error {
-  override readonly name = "EmbedViewError";
-  readonly reason: EmbedViewErrorReason;
+export class EmbedViewError extends Schema.TaggedError<EmbedViewError>()("EmbedViewError", {
+  reason: Schema.Literals([
+    "debugger-unavailable",
+    "guest-gone",
+    "renderer-gone",
+    "stale-capture",
+    "capture-failed",
+    "load-failed",
+    "message-too-large",
+    "bridge-message-rejected",
+    "token-refresh-failed",
+  ]),
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
 
-  constructor(
-    reason: EmbedViewErrorReason,
-    message: string,
-    options?: { readonly cause?: unknown },
-  ) {
-    super(message, options);
-    this.reason = reason;
-  }
-}
+export const isEmbedViewError = Schema.is(EmbedViewError);

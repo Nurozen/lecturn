@@ -1,12 +1,8 @@
 /**
- * Lecturn: a Squire home or probe on OpenCode 1.x.
- *
- * Each session owns its `opencode serve` process, so a Squire session's server
- * is launched without the user's config, project config, instruction files,
- * skills, or plugins, and every native session it creates, resumes, or forks
- * carries a ruleset that removes every tool but Lecturn's (OpenCode drops a
- * tool whose last matching rule is a `*`-pattern deny). These tests assert
- * what the server and its sessions are actually handed.
+ * Lecturn: a Squire home or probe on OpenCode 1.x. A Squire session's own `opencode serve` runs
+ * without user or project config, instruction files, skills, or plugins, and every native session
+ * it touches carries a ruleset removing every tool but Lecturn's (OpenCode drops a tool whose last
+ * matching rule is a `*`-pattern deny).
  */
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -83,8 +79,8 @@ const NATIVE_TOOLS = [
 const USER_MCP_TOOL = "sentinel-user_sentinel_user_probe";
 const SQUIRE_TOOL = "lecturn_squire_notify";
 
-const SETTINGS = Schema.decodeUnknownSync(OpenCodeSettings)({});
-const EXTERNAL_SETTINGS = Schema.decodeUnknownSync(OpenCodeSettings)({
+const SETTINGS = Schema.decodeSync(OpenCodeSettings)({});
+const EXTERNAL_SETTINGS = Schema.decodeSync(OpenCodeSettings)({
   serverUrl: "http://192.168.1.20:4096",
 });
 const USER_ENVIRONMENT = {
@@ -194,9 +190,7 @@ const makeHarness = Effect.fn("makeSquireHarness")(function* (input: {
     runOpenCodeCommand: unused("runOpenCodeCommand"),
     createOpenCodeSdkClient: () => client,
     loadOpenCodeInventory: unused("loadOpenCodeInventory"),
-    loadInventoryFromCli: unused("loadInventoryFromCli"),
     loadOpenCodeSkills: unused("loadOpenCodeSkills"),
-    loadSkillsFromCli: unused("loadSkillsFromCli"),
   };
   // The Squire credential's capabilities mark it; a probe has one too when
   // the thread is issued a session, and must still get no server.
@@ -385,6 +379,26 @@ describe("OpenCode Squire isolation", () => {
       // A user's own agent would carry its own prompt and rules.
       assert.notProperty(prompt, "agent");
       assert.notProperty(prompt, "tools");
+
+      // A steer repeats the same instructions once, still without an agent.
+      const snapshot = yield* session.readThreadSnapshot({ providerThread: thread });
+      yield* session.steerTurn({
+        threadId: harness.threadId,
+        runId: RunId.make("run-squire"),
+        providerThread: thread,
+        providerTurnId: snapshot.providerTurns.at(-1)!.id,
+        message: {
+          messageId: MessageId.make("message-squire-steer"),
+          text: "One more event.",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const steer = harness.prompts[1] ?? {};
+      assert.equal(steer.system, prompt.system);
+      assert.equal(String(steer.system).split("You are a Squire.").length, 2);
+      assert.notProperty(steer, "agent");
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 

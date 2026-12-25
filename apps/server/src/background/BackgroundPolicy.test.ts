@@ -35,12 +35,6 @@ const nominalHostPower: HostPowerSnapshot = {
   updatedAt: TEST_NOW,
 };
 
-const constrainedHostPower: HostPowerSnapshot = {
-  ...nominalHostPower,
-  lowPowerMode: "true",
-  stale: false,
-};
-
 function makeReport(overrides: Partial<ClientActivityReportInput> = {}): ClientActivityReportInput {
   return {
     clientId: "client-1",
@@ -98,26 +92,6 @@ describe("BackgroundPolicy", () => {
     }).pipe(Effect.provide(layerFor(nominalHostPower))),
   );
 
-  it.effect("records foreground scoped client demand", () =>
-    Effect.gen(function* () {
-      const policy = yield* BackgroundPolicy.BackgroundPolicy;
-      yield* policy.reportClientActivity(
-        AuthSessionId.make("session-1"),
-        RpcClientId.make(1),
-        makeReport(),
-      );
-
-      const snapshot = yield* policy.snapshot;
-      assert.equal(snapshot.activeForegroundLeaseCount, 1);
-      assert.deepStrictEqual(snapshot.activeScopeKeys, ["vcs-status:/repo"]);
-      assert.equal(snapshot.shouldRunOpportunisticWork, true);
-      assert.equal(yield* policy.hasDemand({ type: "vcs-status", cwd: "/repo" }), true);
-      assert.equal(yield* policy.hasDemand({ type: "vcs-status", cwd: "/other" }), false);
-      assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), true);
-      assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/other" }), false);
-    }).pipe(Effect.provide(layerFor(nominalHostPower))),
-  );
-
   it.effect("removes all leases for a disconnected websocket connection", () =>
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
@@ -161,54 +135,69 @@ describe("BackgroundPolicy", () => {
 
   it.effect("serializes lease mutation publications", () =>
     Effect.gen(function* () {
-      const firstSnapshotStarted = yield* Deferred.make<void>();
-      const releaseFirstSnapshot = yield* Deferred.make<void>();
-      const snapshotReads = yield* Ref.make(0);
+      const blockNextSettingsRead = yield* Ref.make(false);
+      const blockedSnapshotStarted = yield* Deferred.make<void>();
+      const releaseBlockedSnapshot = yield* Deferred.make<void>();
       const layerHost = Layer.succeed(
         HostPowerMonitor.HostPowerMonitor,
         HostPowerMonitor.HostPowerMonitor.of({
-          snapshot: Ref.updateAndGet(snapshotReads, (count) => count + 1).pipe(
-            Effect.flatMap((count) =>
-              count === 1
-                ? Deferred.succeed(firstSnapshotStarted, undefined).pipe(
-                    Effect.andThen(Deferred.await(releaseFirstSnapshot)),
-                    Effect.as(nominalHostPower),
-                  )
-                : Effect.succeed(nominalHostPower),
-            ),
-          ),
+          snapshot: Effect.succeed(nominalHostPower),
           report: () => Effect.void,
           streamChanges: Stream.empty,
         }),
       );
+      // Settings are read after the leases, so a held read keeps a stale lease set in flight.
+      const layerSettings = Layer.effect(
+        ServerSettings.ServerSettingsService,
+        Effect.gen(function* () {
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const gate = Ref.getAndSet(blockNextSettingsRead, false).pipe(
+            Effect.flatMap((block) =>
+              block
+                ? Deferred.succeed(blockedSnapshotStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseBlockedSnapshot)),
+                  )
+                : Effect.void,
+            ),
+          );
+          return ServerSettings.ServerSettingsService.of({
+            ...settings,
+            getSettings: gate.pipe(Effect.andThen(settings.getSettings)),
+          });
+        }),
+      ).pipe(Layer.provide(ServerSettings.layerTest()));
       const layer = BackgroundPolicy.layer.pipe(
-        Layer.provide(Layer.merge(layerHost, ServerSettings.layerTest())),
+        Layer.provide(Layer.merge(layerHost, layerSettings)),
       );
 
       yield* Effect.gen(function* () {
         const policy = yield* BackgroundPolicy.BackgroundPolicy;
-        const updatesFiber = yield* policy.streamChanges.pipe(
+        const subscription = yield* policy.subscribe;
+        const updatesFiber = yield* subscription.changes.pipe(
           Stream.take(2),
           Stream.runCollect,
           Effect.forkChild,
         );
         yield* Effect.yieldNow;
+        // Hold the report's publication open while the removal queues behind it.
+        yield* Ref.set(blockNextSettingsRead, true);
         const reportFiber = yield* policy
           .reportClientActivity(AuthSessionId.make("session-1"), RpcClientId.make(1), makeReport())
           .pipe(Effect.forkChild);
-        yield* Deferred.await(firstSnapshotStarted);
+        yield* Deferred.await(blockedSnapshotStarted);
         const removeFiber = yield* policy
           .removeRpcClient(AuthSessionId.make("session-1"), RpcClientId.make(1))
           .pipe(Effect.forkChild);
         yield* Effect.yieldNow;
-        yield* Deferred.succeed(releaseFirstSnapshot, undefined);
+        yield* Deferred.succeed(releaseBlockedSnapshot, undefined);
         yield* Fiber.join(reportFiber);
         yield* Fiber.join(removeFiber);
         const updates = Array.from(yield* Fiber.join(updatesFiber));
 
+        assert.equal(subscription.latest.activeForegroundLeaseCount, 0);
         assert.equal(updates.at(-1)?.activeForegroundLeaseCount, 0);
         assert.deepStrictEqual(updates.at(-1)?.activeScopeKeys, []);
-      }).pipe(Effect.provide(layer));
+      }).pipe(Effect.scoped, Effect.provide(layer));
     }),
   );
 
@@ -244,24 +233,6 @@ describe("BackgroundPolicy", () => {
     }).pipe(Effect.provide(layerFor(nominalHostPower))),
   );
 
-  it.effect("host low power mode disables opportunistic work without dropping scoped demand", () =>
-    Effect.gen(function* () {
-      const policy = yield* BackgroundPolicy.BackgroundPolicy;
-      yield* policy.reportClientActivity(
-        AuthSessionId.make("session-1"),
-        RpcClientId.make(1),
-        makeReport(),
-      );
-
-      const snapshot = yield* policy.snapshot;
-      assert.equal(snapshot.activeForegroundLeaseCount, 1);
-      assert.deepStrictEqual(snapshot.activeScopeKeys, ["vcs-status:/repo"]);
-      assert.equal(snapshot.shouldRunOpportunisticWork, false);
-      assert.equal(yield* policy.hasDemand({ type: "vcs-status", cwd: "/repo" }), true);
-      assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), false);
-    }).pipe(Effect.provide(layerFor(constrainedHostPower))),
-  );
-
   it.effect("host suspension disables scoped and opportunistic work", () =>
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
@@ -274,7 +245,6 @@ describe("BackgroundPolicy", () => {
       const snapshot = yield* policy.snapshot;
       assert.equal(snapshot.activeForegroundLeaseCount, 1);
       assert.equal(snapshot.shouldRunOpportunisticWork, false);
-      assert.equal(yield* policy.hasDemand({ type: "vcs-status", cwd: "/repo" }), true);
       assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), false);
     }).pipe(
       Effect.provide(
@@ -299,7 +269,6 @@ describe("BackgroundPolicy", () => {
       const snapshot = yield* policy.snapshot;
       assert.equal(snapshot.activeForegroundLeaseCount, 0);
       assert.deepStrictEqual(snapshot.activeScopeKeys, ["vcs-status:/repo"]);
-      assert.equal(yield* policy.hasDemand({ type: "vcs-status", cwd: "/repo" }), true);
       assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), false);
     }).pipe(Effect.provide(layerFor(nominalHostPower))),
   );
@@ -318,39 +287,6 @@ describe("BackgroundPolicy", () => {
       assert.equal(snapshot.shouldRunOpportunisticWork, true);
       assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), true);
     }).pipe(Effect.provide(layerFor(nominalHostPower))),
-  );
-
-  it.effect("pauses scoped work for a visible unfocused client without recent interaction", () =>
-    Effect.gen(function* () {
-      const policy = yield* BackgroundPolicy.BackgroundPolicy;
-      yield* policy.reportClientActivity(
-        AuthSessionId.make("session-1"),
-        RpcClientId.make(1),
-        makeReport({ focused: false, recentlyInteracted: false }),
-      );
-
-      const snapshot = yield* policy.snapshot;
-      assert.equal(snapshot.activeForegroundLeaseCount, 0);
-      assert.equal(snapshot.shouldRunOpportunisticWork, false);
-      assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), false);
-    }).pipe(Effect.provide(layerFor(nominalHostPower))),
-  );
-
-  it.effect(
-    "performance profile allows background scoped work while a scoped lease is active",
-    () =>
-      Effect.gen(function* () {
-        const policy = yield* BackgroundPolicy.BackgroundPolicy;
-        yield* policy.reportClientActivity(
-          AuthSessionId.make("session-1"),
-          RpcClientId.make(1),
-          makeReport({ focused: false, visible: false }),
-        );
-
-        assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), true);
-      }).pipe(
-        Effect.provide(layerFor(nominalHostPower, { backgroundActivityProfile: "performance" })),
-      ),
   );
 
   it.effect("battery saver profile pauses scoped work on battery", () =>

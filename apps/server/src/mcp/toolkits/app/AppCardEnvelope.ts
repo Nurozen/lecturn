@@ -1,18 +1,14 @@
 /**
- * Wraps an app tool result for MCP Apps cards: the last step of
- * AppToolkit.call, after Lecturn's own `_meta` handling.
- *
- * A tool that declares `_meta.ui.resourceUri` gets its card document captured
- * into an attachment now, while the app can still serve it, and the result
- * carries `structuredContent: { lecturnMcpApp, result }`. That is the envelope
- * every client already reads from tool output, so the card shows on every
- * provider and survives the app closing, the thread stopping and a copy.
+ * Wraps an app tool result for MCP Apps cards, as AppToolkit.call's last step. A tool declaring
+ * `_meta.ui.resourceUri` has its card document captured into an attachment now, while the app can
+ * serve it, and the result carries `structuredContent: { lecturnMcpApp, result }`, the envelope
+ * every client reads, so the card shows on every provider and survives the app closing.
  */
 import type { AppId } from "@lecturn/contracts";
 import {
   MCP_APP_CANCELLED_KEY,
   MCP_APP_OUTPUT_KEY,
-  readMcpAppResourceUri,
+  mcpAppToolResourceUri,
 } from "@lecturn/shared/mcpApp";
 import { LECTURN_MCP_APP_SERVER, omitToolOutputImageData } from "@lecturn/shared/toolOutput";
 import * as Cause from "effect/Cause";
@@ -68,8 +64,8 @@ export const make = Effect.gen(function* () {
   const { attachmentsDir } = yield* ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
 
-  const capture = (input: AppCardEnvelopeInput, resourceUri: string) =>
-    Effect.gen(function* () {
+  const capture = Effect.fn("AppCardEnvelope.capture")(
+    function* (input: AppCardEnvelopeInput, resourceUri: string) {
       const record = yield* registry.get(input.appId);
       if (Option.isNone(record)) return undefined;
       const { registration } = record.value;
@@ -83,52 +79,53 @@ export const make = Effect.gen(function* () {
         resourceUri,
         contents: encodeRead(read.value).contents,
       });
-    }).pipe(
-      Effect.timeout(CAPTURE_TIMEOUT),
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      // A card that cannot be captured leaves a plain tool row, never a failed call.
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterruptsOnly(cause),
-        (cause) =>
-          Effect.logWarning("Could not capture a connected-app card; showing a plain tool row.", {
-            appId: input.appId,
-            tool: input.tool.name,
-            resourceUri,
-            cause,
-          }).pipe(Effect.as(undefined)),
+    },
+    (effect, input, resourceUri) =>
+      effect.pipe(
+        Effect.timeout(CAPTURE_TIMEOUT),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("Could not capture a connected-app card; showing a plain tool row.", {
+              appId: input.appId,
+              tool: input.tool.name,
+              resourceUri,
+              cause,
+            }).pipe(Effect.as(undefined)),
+        ),
+        Effect.orDie,
       ),
-      Effect.orDie,
-    );
+  );
 
-  const wrap: WrapAppToolResult = (input) =>
-    Effect.gen(function* () {
-      const resourceUri = readMcpAppResourceUri(input.tool._meta);
-      // A failed call has no output for its card to show; a refused one is
-      // still shown, as cancelled.
-      if (
-        resourceUri === undefined ||
-        (input.result.isError === true && input.refusal === undefined)
-      ) {
-        return input.result;
-      }
-      const reference = yield* capture(input, resourceUri);
-      if (reference === undefined) return input.result;
-      const { _meta: _ignored, ...result } = encodeResult(input.result);
-      return new McpSchema.CallToolResult({
-        content: input.result.content,
-        ...(input.result.isError === undefined ? {} : { isError: input.result.isError }),
-        ...(input.result._meta === undefined ? {} : { _meta: input.result._meta }),
-        structuredContent: {
-          [MCP_APP_OUTPUT_KEY]: reference,
-          // No reader gets this copy's image bytes (storage keeps only the
-          // top-level ones), and carried twice an image can push the result
-          // past Codex's 1 MiB limit, where Codex keeps only its head and tail.
-          ...(input.refusal === undefined
-            ? { result: omitToolOutputImageData(result) }
-            : { [MCP_APP_CANCELLED_KEY]: { reason: input.refusal } }),
-        },
-      });
+  const wrap: WrapAppToolResult = Effect.fn("AppCardEnvelope.wrap")(function* (input) {
+    const resourceUri = mcpAppToolResourceUri(input.tool._meta);
+    // A failed call has no output for its card to show; a refused one is
+    // still shown, as cancelled.
+    if (
+      resourceUri === undefined ||
+      (input.result.isError === true && input.refusal === undefined)
+    ) {
+      return input.result;
+    }
+    const reference = yield* capture(input, resourceUri);
+    if (reference === undefined) return input.result;
+    const { _meta: _ignored, ...result } = encodeResult(input.result);
+    return new McpSchema.CallToolResult({
+      content: input.result.content,
+      ...(input.result.isError === undefined ? {} : { isError: input.result.isError }),
+      ...(input.result._meta === undefined ? {} : { _meta: input.result._meta }),
+      structuredContent: {
+        [MCP_APP_OUTPUT_KEY]: reference,
+        // No reader gets this copy's image bytes (storage keeps only the
+        // top-level ones), and carried twice an image can push the result
+        // past Codex's 1 MiB limit, where Codex keeps only its head and tail.
+        ...(input.refusal === undefined
+          ? { result: omitToolOutputImageData(result) }
+          : { [MCP_APP_CANCELLED_KEY]: { reason: input.refusal } }),
+      },
     });
+  });
 
   return wrap;
 });

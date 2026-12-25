@@ -31,7 +31,7 @@ const identity = (repository: string, host = "github.com"): RepositoryIdentity =
     remoteName: "origin",
     remoteUrl: `https://${host}/${repository}.git`,
   },
-  provider: "github",
+  provider: SourceControlProviderKind.make("github"),
   displayName: repository,
 });
 const repo = (name: string, mode: "edit" | "reference" = "edit"): StaveRepoEntry => ({
@@ -245,7 +245,10 @@ it.effect("refines an unknown provider from its public remote URL", () =>
     const service = yield* make({
       project: {
         ...project(),
-        repositoryIdentity: { ...identity("acme/api"), provider: "unknown" },
+        repositoryIdentity: {
+          ...identity("acme/api"),
+          provider: SourceControlProviderKind.make("unknown"),
+        },
       },
     });
     assert.strictEqual((yield* service.observe(reference)).observation.provider, "github");
@@ -256,8 +259,7 @@ it.effect("refuses changed editable checkout paths until the projection catches 
   Effect.gen(function* () {
     const service = yield* make({
       project: project(manifest([repo("api")])),
-      load: () =>
-        Effect.succeed(Option.some(manifest([{ ...repo("api"), path: "replacement/api" }]))),
+      load: () => Effect.succeedSome(manifest([{ ...repo("api"), path: "replacement/api" }])),
       provider: provider({
         getChangeRequest: () => Effect.die("Must refuse a changed routing target"),
       }),
@@ -421,6 +423,7 @@ it.effect(
         runAction: (input) =>
           Effect.sync(() => {
             writes.push(input);
+            return undefined;
           }),
       });
       const input = {
@@ -443,6 +446,7 @@ it.effect("refuses a stale binding or target branch before delegating an authori
       runAction: () =>
         Effect.sync(() => {
           writes += 1;
+          return undefined;
         }),
     });
     const fresh = yield* service.observe(reference);

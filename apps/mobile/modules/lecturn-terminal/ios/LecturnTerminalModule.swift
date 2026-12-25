@@ -7,10 +7,19 @@ public class LecturnTerminalModule: Module {
     // Bumped when native hardware-keyboard handling changes; surfaced in the JS debug
     // logs so a stale native binary is distinguishable from a broken key pipeline.
     Constants([
-      "hardwareKeyRevision": 3,
+      "hardwareKeyRevision": 4,
+      "outputRevision": 1,
     ])
 
     View(LecturnTerminalView.self) {
+      AsyncFunction("writeOutput") { (view: LecturnTerminalView, data: String, reset: Bool) in
+        view.writeOutput(data, reset: reset)
+      }
+
+      AsyncFunction("resetInput") { (view: LecturnTerminalView) in
+        view.resetInputField()
+      }
+
       Prop("terminalKey") { (view: LecturnTerminalView, terminalKey: String) in
         view.terminalKey = terminalKey
       }
@@ -58,7 +67,15 @@ public class LecturnTerminalModule: Module {
       Prop("captureRequest") { (view: LecturnTerminalView, request: Double) in
         view.captureRequest = request
       }
-      Events("onInput", "onResize", "onCapture")
+
+      Prop("sharedGrid") { (view: LecturnTerminalView, sharedGrid: [Int]) in
+        view.sharedGrid = sharedGrid
+      }
+      Events("onInput", "onResize", "onCapture", "onPaste")
+
+      OnViewDidUpdateProps { (view: LecturnTerminalView) in
+        view.applyPendingBuffer()
+      }
     }
   }
 }

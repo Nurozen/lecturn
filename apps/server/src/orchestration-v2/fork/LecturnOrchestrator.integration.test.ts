@@ -4,6 +4,7 @@
  * thread holding its queue, the fork hook call sites, the checkpoint revert
  * preview and the worktree removal guard.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -32,7 +33,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -60,6 +60,7 @@ import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProjectStore from "../ProjectStore.ts";
 import { OrchestrationEffectRequestV2 } from "../EffectOutbox.ts";
 import * as ResourceCleanupService from "../ResourceCleanupService.ts";
+import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { threadHasQueuedTurnStart } from "../ThreadSettlementService.ts";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import * as RuntimeLayer from "../runtimeLayer.ts";
@@ -152,12 +153,10 @@ const TestLayer = Layer.mergeAll(
       createWorktree: () => Effect.succeed({} as never),
     }),
   ),
-  Layer.provide(
-    Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeed(Option.none()) }),
-  ),
+  Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
   Layer.provideMerge(
     Layer.merge(
-      NodeServices.layer,
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
       Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
         resolveLink: () => Effect.die("unused"),
       }),
@@ -936,6 +935,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
           ),
           Layer.provide(Layer.mock(TerminalManager.TerminalManager)({})),
           Layer.provide(Layer.mock(PreviewManager.PreviewManager)({})),
+          Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
         ),
       ),
     ),
@@ -1052,6 +1052,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
           ),
           Layer.provide(Layer.mock(TerminalManager.TerminalManager)({})),
           Layer.provide(Layer.mock(PreviewManager.PreviewManager)({})),
+          Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
         ),
       ),
     ),

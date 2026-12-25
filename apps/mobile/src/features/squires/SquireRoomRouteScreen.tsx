@@ -11,13 +11,14 @@ import {
   type SquireRoomPostId,
   type SquireRoomRow,
 } from "@lecturn/contracts";
-import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
+import { useContext, useEffect, useRef, useState } from "react";
 import { AppState, ScrollView, View, type ScrollViewInstance } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { uuidv4 } from "../../lib/uuid";
 import { useEnvironmentQuery } from "../../state/query";
 import { squireEnvironment, useSquireSupported } from "../../state/squire";
@@ -32,6 +33,7 @@ import {
   squireRoomPinned,
   squireRoomScreenState,
   withSquireRoomSeen,
+  type SquireRoomScreenState,
 } from "./squireRooms.logic";
 import { squireRoomSeenAtom } from "./squireRoomSeen";
 
@@ -55,6 +57,14 @@ function SquireRoomScreen(props: {
   const supported = useSquireSupported(props.environmentId);
   const state = useAtomValue(squireEnvironment.state(props.environmentId));
   const screen = squireRoomScreenState(supported, state, props.roomId);
+  return (
+    <NativeHeaderPage title={screen.status === "ready" ? screen.row.topic : "Room"}>
+      {squireRoomScreenContent(screen, props.environmentId)}
+    </NativeHeaderPage>
+  );
+}
+
+function squireRoomScreenContent(screen: SquireRoomScreenState, environmentId: EnvironmentId) {
   switch (screen.status) {
     case "unsupported":
       return <Message title="No Squires here" detail="This environment doesn't run Squires." />;
@@ -71,7 +81,7 @@ function SquireRoomScreen(props: {
       return (
         <SquireMotionClock>
           <SquireRoomView
-            environmentId={props.environmentId}
+            environmentId={environmentId}
             row={screen.row}
             squires={screen.squires}
             lead={screen.lead}
@@ -93,6 +103,7 @@ function Message(props: { readonly title: string; readonly detail: string }) {
 function useScreenShowing() {
   const focused = useIsFocused();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- subscribes to AppState so a post only counts as seen in the foreground
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) =>
       setForeground(next === "active"),
@@ -109,7 +120,6 @@ function SquireRoomView(props: {
   readonly lead: SquireSnapshotEntry | null;
 }) {
   const { environmentId, row, squires, lead } = props;
-  const navigation = useNavigation();
   const registry = useContext(RegistryContext);
   const showing = useScreenShowing();
   const newest = useEnvironmentQuery(
@@ -125,15 +135,12 @@ function SquireRoomView(props: {
   const markedRef = useRef<SquireRoomPostId | null>(null);
   const [earlierPages, setEarlierPages] = useState(0);
 
-  useLayoutEffect(() => {
-    navigation.setOptions({ title: row.topic });
-  }, [navigation, row.topic]);
-
   const room = newest.data?.room ?? null;
   const newestPostId = newest.data?.posts[0]?.id ?? null;
   const lastPostAt = room?.lastPostAt ?? null;
   const showingNewest = showing && pinned && room !== null;
 
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- records the room as seen and marks it read on the server while the newest post is showing
   useEffect(() => {
     if (!showingNewest) return;
     registry.update(squireRoomSeenAtom, (seen) =>

@@ -328,78 +328,81 @@ export const make = Effect.gen(function* () {
       evidenceState: current._tag === "Failure" ? ("stale" as const) : ("unverified" as const),
     };
   });
-  const getSnapshot: SagaWorkbenchService["Service"]["getSnapshot"] = (input) =>
-    Effect.gen(function* () {
-      const identity = yield* identityFor(input.projectId, true);
-      const { info } = yield* validate(identity, true);
-      const workflow =
-        info.state === "archived"
-          ? yield* archivedWorkflow(identity)
-          : yield* workflowForDisplay(identity);
-      if (!workflow)
-        return yield* fail("Archived workflow history is unavailable or ambiguous.", "unavailable");
-      if (!info.isSaga || info.state === "archived") return { identity, workflow, members: [] };
-      const status = yield* runtime.sagaStatus(identity.workspaceRoot);
-      const shell = yield* projections.getShellSnapshot();
-      const members = yield* Effect.forEach(
-        status.members,
-        (member) =>
-          Effect.gen(function* () {
-            if (
-              !member.workspaceRoot ||
-              !member.createdAt ||
-              (member.state !== "live" && member.state !== "archived")
-            )
-              return { ...member, identity: null, workflow: null };
-            const projects = shell.projects.filter(
-              (project) =>
-                project.workspaceRoot === member.workspaceRoot &&
-                project.stave?.spaceId === member.id &&
-                project.stave?.createdAt === member.createdAt,
-            );
-            if (projects.length !== 1) return { ...member, identity: null, workflow: null };
-            const memberIdentity = {
-              projectId: projects[0]!.id,
-              workspaceRoot: member.workspaceRoot,
-              spaceId: member.id,
-              createdAt: member.createdAt,
-            };
-            const verified = yield* validate(memberIdentity, member.state === "archived").pipe(
-              Effect.option,
-            );
-            if (Option.isNone(verified) || verified.value.info.state !== member.state)
-              return { ...member, identity: null, workflow: null };
-            return {
-              id: member.id,
-              after: member.after,
-              state: member.state,
-              identity: memberIdentity,
-              workflow:
-                member.state === "archived"
-                  ? yield* archivedWorkflow(memberIdentity)
-                  : yield* workflowForDisplay(memberIdentity),
-            };
-          }),
-        { concurrency: 4 },
-      );
-      return { identity, workflow, members };
-    }).pipe(Effect.mapError(boundary));
-  const getEvidence: SagaWorkbenchService["Service"]["getEvidence"] = (input) =>
-    Effect.gen(function* () {
-      yield* validate(input.identity);
-      const workflow = yield* repo.get(input.identity);
-      return yield* evidenceReader.read({
-        ...input,
-        ...(workflow.accepted ? { acceptedRequirements: workflow.accepted.requirements } : {}),
-      });
-    }).pipe(Effect.mapError(boundary));
-  const getActivity: SagaWorkbenchService["Service"]["getActivity"] = (input) =>
-    Effect.gen(function* () {
-      const { info } = yield* validate(input.identity, true);
-      if (info.state !== "archived") return yield* repo.activity(input.identity);
-      const workflow = yield* archivedWorkflow(input.identity);
-      return workflow ? yield* repo.activity(workflow.identity) : [];
+  const getSnapshot: SagaWorkbenchService["Service"]["getSnapshot"] = Effect.fn(
+    "SagaWorkbenchService.getSnapshot",
+  )(function* (input) {
+    const identity = yield* identityFor(input.projectId, true);
+    const { info } = yield* validate(identity, true);
+    const workflow =
+      info.state === "archived"
+        ? yield* archivedWorkflow(identity)
+        : yield* workflowForDisplay(identity);
+    if (!workflow)
+      return yield* fail("Archived workflow history is unavailable or ambiguous.", "unavailable");
+    if (!info.isSaga || info.state === "archived") return { identity, workflow, members: [] };
+    const status = yield* runtime.sagaStatus(identity.workspaceRoot);
+    const shell = yield* projections.getShellSnapshot();
+    const members = yield* Effect.forEach(
+      status.members,
+      (member) =>
+        Effect.gen(function* () {
+          if (
+            !member.workspaceRoot ||
+            !member.createdAt ||
+            (member.state !== "live" && member.state !== "archived")
+          )
+            return { ...member, identity: null, workflow: null };
+          const projects = shell.projects.filter(
+            (project) =>
+              project.workspaceRoot === member.workspaceRoot &&
+              project.stave?.spaceId === member.id &&
+              project.stave?.createdAt === member.createdAt,
+          );
+          if (projects.length !== 1) return { ...member, identity: null, workflow: null };
+          const memberIdentity = {
+            projectId: projects[0]!.id,
+            workspaceRoot: member.workspaceRoot,
+            spaceId: member.id,
+            createdAt: member.createdAt,
+          };
+          const verified = yield* validate(memberIdentity, member.state === "archived").pipe(
+            Effect.option,
+          );
+          if (Option.isNone(verified) || verified.value.info.state !== member.state)
+            return { ...member, identity: null, workflow: null };
+          return {
+            id: member.id,
+            after: member.after,
+            state: member.state,
+            identity: memberIdentity,
+            workflow:
+              member.state === "archived"
+                ? yield* archivedWorkflow(memberIdentity)
+                : yield* workflowForDisplay(memberIdentity),
+          };
+        }),
+      { concurrency: 4 },
+    );
+    return { identity, workflow, members };
+  }, Effect.mapError(boundary));
+  const getEvidence: SagaWorkbenchService["Service"]["getEvidence"] = Effect.fn(
+    "SagaWorkbenchService.getEvidence",
+  )(function* (input) {
+    yield* validate(input.identity);
+    const workflow = yield* repo.get(input.identity);
+    return yield* evidenceReader.read({
+      ...input,
+      ...(workflow.accepted ? { acceptedRequirements: workflow.accepted.requirements } : {}),
     });
+  }, Effect.mapError(boundary));
+  const getActivity: SagaWorkbenchService["Service"]["getActivity"] = Effect.fn(
+    "SagaWorkbenchService.getActivity",
+  )(function* (input) {
+    const { info } = yield* validate(input.identity, true);
+    if (info.state !== "archived") return yield* repo.activity(input.identity);
+    const workflow = yield* archivedWorkflow(input.identity);
+    return workflow ? yield* repo.activity(workflow.identity) : [];
+  });
   // A board member must still appear in a live, verified saga roster. Stave
   // projects outside a saga do not acquire automatic background model calls.
   const verifyBoardIdentity = Effect.fn("SagaWorkbench.verifyBoardIdentity")(function* (
@@ -788,12 +791,7 @@ export const make = Effect.gen(function* () {
           inferenceActor,
           submitted,
         ).pipe(
-          Effect.catch((error) =>
-            recordInferenceFailure(submitted, error).pipe(
-              Effect.ignore,
-              Effect.andThen(Effect.fail(error)),
-            ),
-          ),
+          Effect.tapError((error) => recordInferenceFailure(submitted, error).pipe(Effect.ignore)),
         );
       }),
     );
@@ -803,12 +801,24 @@ export const make = Effect.gen(function* () {
     getActivity,
     preparePromptInference,
     inferFromPrompt,
-    configure: (input, actor) => mutate("configure", input, actor),
-    setStage: (input, actor) => mutate("stage", input, actor),
-    approve: (input, actor) => mutate("approve", input, actor),
-    complete: (input, actor) => mutate("complete", input, actor),
-    reopen: (input, actor) => mutate("reopen", input, actor),
-    summarize: (input, actor) => summaryLock.withPermits(1)(infer(input, actor)),
+    configure: Effect.fn("SagaWorkbenchService.configure")(function (input, actor) {
+      return mutate("configure", input, actor);
+    }),
+    setStage: Effect.fn("SagaWorkbenchService.setStage")(function (input, actor) {
+      return mutate("stage", input, actor);
+    }),
+    approve: Effect.fn("SagaWorkbenchService.approve")(function (input, actor) {
+      return mutate("approve", input, actor);
+    }),
+    complete: Effect.fn("SagaWorkbenchService.complete")(function (input, actor) {
+      return mutate("complete", input, actor);
+    }),
+    reopen: Effect.fn("SagaWorkbenchService.reopen")(function (input, actor) {
+      return mutate("reopen", input, actor);
+    }),
+    summarize: Effect.fn("SagaWorkbenchService.summarize")(function (input, actor) {
+      return summaryLock.withPermits(1)(infer(input, actor));
+    }),
   });
 });
 export const layer = Layer.effect(SagaWorkbenchService, make);

@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@lecturn/contracts";
 import { Cause } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -68,12 +69,15 @@ vi.mock("react", () => ({
     effect();
   },
 }));
-vi.mock("@lecturn/client-runtime/relay", () => ({
+vi.mock("@lecturn/client-runtime/relay", async (importOriginal) => ({
+  ManagedRelay: (await importOriginal<typeof import("@lecturn/client-runtime/relay")>())
+    .ManagedRelay,
   createBillingClient: () => ({ getStatus: mocks.billingStatus }),
   selectedTeam: () => mocks.selectedTeam,
   createTeamsClient: () => ({ list: mocks.teamList }),
 }));
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
+vi.mock("./managedRelayState", () => ({ refreshManagedTunnelUsage: vi.fn() }));
 vi.mock("../state/relay", () => ({
   relayEnvironmentDiscovery: { refresh: "refresh", stateValueAtom: "relay-discovery" },
 }));
@@ -81,14 +85,14 @@ vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: (key: "link" | "unlink" | "preferences" | "refresh" | "funding") => mocks[key],
 }));
 vi.mock("./linkEnvironmentAtoms", () => ({
-  linkPrimaryEnvironment: "link",
-  unlinkPrimaryEnvironment: "unlink",
-  updatePrimaryEnvironmentPreferences: "preferences",
+  linkEnvironment: "link",
+  unlinkEnvironment: "unlink",
+  updateEnvironmentPreferences: "preferences",
 }));
 vi.mock("../state/session", () => ({ readEnvironmentScope: () => true }));
-vi.mock("./primaryCloudLinkState", () => ({
-  readCachedPrimaryCloudLinkState: () => mocks.state,
-  usePrimaryCloudLinkState: () => ({
+vi.mock("./cloudLinkState", () => ({
+  readCachedCloudLinkState: () => mocks.state,
+  useCloudLinkState: () => ({
     data: mocks.state,
     target: { environmentId: "desktop" },
     refresh: vi.fn(),
@@ -101,6 +105,8 @@ vi.mock("./publicConfig", () => ({
 }));
 
 import { useCloudLinkController } from "./useCloudLinkController";
+
+const DESKTOP = EnvironmentId.make("desktop");
 
 describe("Connect account ownership during reconciliation", () => {
   beforeEach(() => {
@@ -127,7 +133,7 @@ describe("Connect account ownership during reconciliation", () => {
     mocks.state.linked = false;
     mocks.selectedTeam = "org_test";
     expect(
-      await useCloudLinkController().reconcileCloudState({
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
         managedTunnel: false,
         publish: false,
         decisions: true,
@@ -148,7 +154,7 @@ describe("Connect account ownership during reconciliation", () => {
     for (const state of ["active", "pending"]) {
       mocks.queryFunding.mockResolvedValue({ _tag: "Success", value: { state } });
       expect(
-        await useCloudLinkController().reconcileCloudState({
+        await useCloudLinkController(DESKTOP).reconcileCloudState({
           managedTunnel: false,
           publish: false,
         }),
@@ -164,7 +170,10 @@ describe("Connect account ownership during reconciliation", () => {
     mocks.supportsDecisions = true;
     mocks.queryFunding.mockResolvedValue({ _tag: "Success", value: { state: "unavailable" } });
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: false, publish: false }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: false,
+        publish: false,
+      }),
     ).toBe(false);
     expect(mocks.unlink).not.toHaveBeenCalled();
   });
@@ -176,7 +185,7 @@ describe("Connect account ownership during reconciliation", () => {
       value: { state: "unavailable", generation: 4 },
     });
     expect(
-      await useCloudLinkController().reconcileCloudState({
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
         managedTunnel: false,
         publish: false,
         unlink: true,
@@ -200,7 +209,7 @@ describe("Connect account ownership during reconciliation", () => {
     });
     mocks.funding.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("offline")) });
     expect(
-      await useCloudLinkController().reconcileCloudState({
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
         managedTunnel: false,
         publish: false,
         unlink: true,
@@ -213,7 +222,10 @@ describe("Connect account ownership during reconciliation", () => {
     mocks.supportsDecisions = true;
     mocks.queryFunding.mockResolvedValue({ _tag: "Success", value: { state: "revoked" } });
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: false, publish: false }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: false,
+        publish: false,
+      }),
     ).toBe(true);
     expect(mocks.unlink).toHaveBeenCalledOnce();
   });
@@ -222,7 +234,10 @@ describe("Connect account ownership during reconciliation", () => {
     mocks.userId = "account-a";
     mocks.state.deviceRelayConflict = "Relay in use by another installation";
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: true,
+      }),
     ).toBe(true);
     expect(mocks.link).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ mode: "managed", publishAgentActivity: true }),
@@ -237,7 +252,10 @@ describe("Connect account ownership during reconciliation", () => {
     mocks.state.managedTunnelActive = false;
     mocks.state.deviceRelayConflict = "Relay in use by another installation";
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: false, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: false,
+        publish: true,
+      }),
     ).toBe(true);
     expect(mocks.link).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ mode: "publish_only", publishAgentActivity: true }),
@@ -247,7 +265,10 @@ describe("Connect account ownership during reconciliation", () => {
   it("does not restart a healthy relay for a preference-only update", async () => {
     mocks.userId = "account-a";
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: false }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: false,
+      }),
     ).toBe(true);
     expect(mocks.link).not.toHaveBeenCalled();
     expect(mocks.preferences).toHaveBeenCalledExactlyOnceWith(
@@ -258,14 +279,17 @@ describe("Connect account ownership during reconciliation", () => {
   it("cannot use retry to take another account's conflicted relay", async () => {
     mocks.state.deviceRelayConflict = "Relay in use by another installation";
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: true,
+      }),
     ).toBe(false);
     expect(mocks.link).not.toHaveBeenCalled();
     expect(mocks.preferences).not.toHaveBeenCalled();
   });
 
   it("does not claim publishing succeeded or mutate the old owner's settings after account switching", async () => {
-    const controller = useCloudLinkController();
+    const controller = useCloudLinkController(DESKTOP);
     expect(await controller.reconcileCloudState({ managedTunnel: true, publish: true })).toBe(
       false,
     );
@@ -279,7 +303,7 @@ describe("Connect account ownership during reconciliation", () => {
     mocks.known = { accountIds: ["account-a", "account-b"], needsSignIn: [], synced: true };
     const onSelectAccount = vi.fn();
 
-    const controller = useCloudLinkController({ accountId: "account-b", onSelectAccount });
+    const controller = useCloudLinkController(DESKTOP, { accountId: "account-b", onSelectAccount });
     expect(controller.accountMismatchMessage).toBe(
       "a@example.com published this computer. Choose it to change publishing, or unlink this computer.",
     );
@@ -290,20 +314,20 @@ describe("Connect account ownership during reconciliation", () => {
     expect(mocks.setActive).not.toHaveBeenCalled();
 
     mocks.known = { ...mocks.known, needsSignIn: ["account-a"] };
-    const expired = useCloudLinkController({ accountId: "account-b", onSelectAccount });
+    const expired = useCloudLinkController(DESKTOP, { accountId: "account-b", onSelectAccount });
     expect(expired.accountMismatchMessage).toContain("Sign in to it again");
     expect(expired.accountMismatchAction).toBeNull();
 
     // A publisher this client never held is still a stranger.
     mocks.known = { accountIds: ["account-b"], needsSignIn: [], synced: true };
-    expect(useCloudLinkController().accountMismatchMessage).toContain("Sign out");
+    expect(useCloudLinkController(DESKTOP).accountMismatchMessage).toContain("Sign out");
   });
 
   it("acts as the chosen account, not Clerk's active one, with that account's token", async () => {
     mocks.known = { accountIds: ["account-a", "account-b"], needsSignIn: [], synced: true };
     mocks.state.linked = false;
     mocks.getToken.mockImplementation(async (accountId?: string) => `token-of-${accountId}`);
-    const controller = useCloudLinkController({ accountId: "account-a" });
+    const controller = useCloudLinkController(DESKTOP, { accountId: "account-a" });
     expect(controller.isSignedIn).toBe(true);
     expect(await controller.reconcileCloudState({ managedTunnel: true, publish: true })).toBe(true);
     expect(mocks.getToken.mock.calls.every(([accountId]) => accountId === "account-a")).toBe(true);
@@ -320,13 +344,13 @@ describe("Connect account ownership during reconciliation", () => {
       needsSignIn: ["account-a"],
       synced: true,
     };
-    expect(useCloudLinkController({ accountId: "account-a" }).isSignedIn).toBe(false);
+    expect(useCloudLinkController(DESKTOP, { accountId: "account-a" }).isSignedIn).toBe(false);
   });
 
   it("unlinks a known publisher's link with the publisher's token, and refuses to relink over it", async () => {
     mocks.known = { accountIds: ["account-a", "account-b"], needsSignIn: [], synced: true };
     mocks.getToken.mockImplementation(async (accountId?: string) => `token-of-${accountId}`);
-    const controller = useCloudLinkController({ accountId: "account-b" });
+    const controller = useCloudLinkController(DESKTOP, { accountId: "account-b" });
     expect(await controller.reconcileCloudState({ managedTunnel: true, publish: true })).toBe(
       false,
     );
@@ -343,7 +367,7 @@ describe("Connect account ownership during reconciliation", () => {
     mocks.known = { ...mocks.known, needsSignIn: ["account-a"] };
     mocks.unlink.mockClear();
     expect(
-      await useCloudLinkController({ accountId: "account-b" }).reconcileCloudState({
+      await useCloudLinkController(DESKTOP, { accountId: "account-b" }).reconcileCloudState({
         managedTunnel: false,
         publish: false,
       }),
@@ -356,7 +380,10 @@ describe("Connect account ownership during reconciliation", () => {
 
   it("does not silently remove another account's publication", async () => {
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: false, publish: false }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: false,
+        publish: false,
+      }),
     ).toBe(false);
     expect(mocks.unlink).not.toHaveBeenCalled();
   });
@@ -364,7 +391,10 @@ describe("Connect account ownership during reconciliation", () => {
   it("lets the owning account explicitly stop both publication capabilities", async () => {
     mocks.userId = "account-a";
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: false, publish: false }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: false,
+        publish: false,
+      }),
     ).toBe(true);
     expect(mocks.unlink).toHaveBeenCalledOnce();
     expect(mocks.preferences).not.toHaveBeenCalled();
@@ -373,7 +403,10 @@ describe("Connect account ownership during reconciliation", () => {
   it("still updates the same account without unnecessarily relinking", async () => {
     mocks.userId = "account-a";
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: false }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: false,
+      }),
     ).toBe(true);
     expect(mocks.link).not.toHaveBeenCalled();
     expect(mocks.preferences).toHaveBeenCalledOnce();
@@ -383,7 +416,10 @@ describe("Connect account ownership during reconciliation", () => {
     mocks.isSignedIn = false;
     mocks.getToken.mockRejectedValueOnce(new Error("Offline"));
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: false, publish: false }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: false,
+        publish: false,
+      }),
     ).toBe(true);
     expect(mocks.unlink).toHaveBeenCalledWith({
       target: { environmentId: "desktop" },
@@ -394,7 +430,10 @@ describe("Connect account ownership during reconciliation", () => {
   it("links an unpublished environment to the new account", async () => {
     mocks.state.linked = false;
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: true,
+      }),
     ).toBe(true);
     expect(mocks.link).toHaveBeenCalledOnce();
   });
@@ -417,7 +456,10 @@ describe("Connect subscription preflight", () => {
   it("does not install or link an environment before subscription access exists", async () => {
     mocks.billingStatus.mockResolvedValue({ state: "free", hasAccess: false });
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: true,
+      }),
     ).toBe(false);
     expect(mocks.link).not.toHaveBeenCalled();
     expect(mocks.preferences).not.toHaveBeenCalled();
@@ -426,7 +468,7 @@ describe("Connect subscription preflight", () => {
     mocks.billingStatus
       .mockResolvedValueOnce({ state: "free", hasAccess: false })
       .mockResolvedValueOnce({ state: "trialing", hasAccess: true });
-    const controller = useCloudLinkController();
+    const controller = useCloudLinkController(DESKTOP);
     const desired = { managedTunnel: false, publish: true };
     expect(await controller.reconcileCloudState(desired)).toBe(false);
     expect(await controller.reconcileCloudState(desired)).toBe(true);
@@ -438,7 +480,10 @@ describe("Connect subscription preflight", () => {
   it("does not mutate when subscription status is unavailable", async () => {
     mocks.billingStatus.mockResolvedValue({ state: "unavailable", hasAccess: false });
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: true,
+      }),
     ).toBe(false);
     expect(mocks.link).not.toHaveBeenCalled();
   });
@@ -463,7 +508,10 @@ describe("company funding", () => {
   });
   it("publishes with the explicitly selected company without consulting personal billing", async () => {
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: true,
+      }),
     ).toBe(true);
     expect(mocks.billingStatus).not.toHaveBeenCalled();
     expect(mocks.link).toHaveBeenCalledWith(
@@ -477,7 +525,10 @@ describe("company funding", () => {
       ],
     });
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: true,
+      }),
     ).toBe(false);
     expect(mocks.link).not.toHaveBeenCalled();
   });
@@ -493,7 +544,10 @@ describe("company funding", () => {
       };
     });
     expect(
-      await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+      await useCloudLinkController(DESKTOP).reconcileCloudState({
+        managedTunnel: true,
+        publish: true,
+      }),
     ).toBe(false);
     expect(mocks.link).not.toHaveBeenCalled();
   });
@@ -511,7 +565,10 @@ it("links a company tunnel without requesting notification capabilities forbidde
     ],
   });
   expect(
-    await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+    await useCloudLinkController(DESKTOP).reconcileCloudState({
+      managedTunnel: true,
+      publish: true,
+    }),
   ).toBe(true);
   expect(mocks.link).toHaveBeenCalledWith(
     expect.objectContaining({ organizationId: "org_test", publishAgentActivity: false }),
@@ -536,7 +593,10 @@ it("preserves company funding on an existing link when Personal is selected", as
     ],
   });
   expect(
-    await useCloudLinkController().reconcileCloudState({ managedTunnel: true, publish: true }),
+    await useCloudLinkController(DESKTOP).reconcileCloudState({
+      managedTunnel: true,
+      publish: true,
+    }),
   ).toBe(true);
   expect(mocks.billingStatus).not.toHaveBeenCalled();
   expect(mocks.link).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org_test" }));

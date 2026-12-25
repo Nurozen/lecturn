@@ -15,7 +15,7 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { Button } from "../../ui/button";
 import { Textarea } from "../../ui/textarea";
 import { toastManager } from "../../ui/toast";
-import { commandFailureMessage } from "../queue/SquireEvidenceCard";
+import { commandFailureMessage } from "../squireCommandFailure";
 import { SquireIndicator } from "../SquireIndicator";
 import { SQUIRE_MEMBER_FULL_COLOR } from "./SquireRoomPortraits";
 
@@ -70,6 +70,7 @@ export function SquireRoomComposer(props: {
     pendingCaret.current = next.cursor;
   };
 
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- focuses the textarea DOM element and places the caret after a completion rewrites the text
   useLayoutEffect(() => {
     const caret = pendingCaret.current;
     const element = textareaRef.current;

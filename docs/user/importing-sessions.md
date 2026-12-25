@@ -37,9 +37,9 @@ session that ran in one of the project's worktrees imports when a thread in that
 uses that worktree, and the imported thread works there too. Sessions from any other folder are
 listed with their folder but cannot be imported until you add that folder as a project.
 
-An imported thread starts in the same [permission mode](./permission-modes.md) and **Plan** or
-**Build** mode a new thread would. On web and desktop those come from the thread you have open; on
-mobile they come from the new task's controls. Either way, importing while you work in a restricted
+An imported thread starts in the same [permission mode](./permission-modes.md) a new thread
+would. On web and desktop it comes from the thread you have open; on mobile it comes from the new
+task's controls. Either way, importing while you work in a restricted
 mode never gives you a **Full access** thread.
 
 Importing works over remote connections too. Sessions are read on the machine running Lecturn, so

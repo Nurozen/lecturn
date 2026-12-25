@@ -27,10 +27,14 @@ import { resolveCatalogDependencies } from "../../../scripts/lib/resolve-catalog
 import { normalizeSecureRelayUrl } from "@lecturn/shared/relayUrl";
 import { fromJsonStringPretty } from "@lecturn/shared/schemaJson";
 import { fromYaml } from "@lecturn/shared/schemaYaml";
+import { injectLinuxArm64Sea } from "../../../scripts/lib/linux-arm64-sea.ts";
+import rootPackageJson from "../../../package.json" with { type: "json" };
+import * as HostProcess from "@lecturn/shared/HostProcess";
 import { resolveSpawnCommand } from "@lecturn/shared/shell";
 import { STAVE_PLATFORM_KEYS } from "@lecturn/shared/stave";
 import serverPackageJson from "../package.json" with { type: "json" };
 import {
+  ServerCliBootstrapTooLargeError,
   ServerCliBuildAssetMissingError,
   ServerCliCommandExitError,
   ServerCliDevelopmentIconSourceMissingError,
@@ -57,6 +61,7 @@ interface PackageJson {
   files: string[];
   dependencies: Record<string, string>;
   overrides: Record<string, string>;
+  lecturn?: { databaseMigration: number };
 }
 
 const PackageJsonPrettyJson = fromJsonStringPretty(Schema.Unknown);
@@ -91,7 +96,7 @@ const runCommand = Effect.fn("runCommand")(function* (command: ChildProcess.Stan
   if (exitCode !== 0) {
     return yield* new ServerCliCommandExitError({
       command: command.command,
-      args: command.args,
+      args: command.args.map(String),
       cwd: command.options.cwd,
       exitCode,
     });
@@ -188,7 +193,7 @@ const buildCmd = Command.make(
         yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
         yield* Effect.log("[cli] Bundled web app into dist/client");
       } else {
-        yield* Effect.logWarning("[cli] Web dist not found — skipping client bundle.");
+        yield* Effect.logWarning("[cli] Web dist not found. Skipping client bundle.");
       }
     }),
 ).pipe(Command.withDescription("Build the server package (tsdown + bundle web client)."));
@@ -233,31 +238,59 @@ const buildExeCmd = Command.make(
       const serverDir = path.join(repoRoot, "apps/server");
 
       yield* Effect.log("[cli] Building single-executable...");
+      const target = Option.getOrUndefined(config.target);
+      // TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
+      const linuxArm64 =
+        !target &&
+        (yield* HostProcess.Platform) === "linux" &&
+        (yield* HostProcess.Architecture) === "arm64";
       const spawnCommand = yield* resolveSpawnCommand("vp", ["pack"]);
-      yield* runCommand(
-        ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-          cwd: serverDir,
-          env: {
-            ...process.env,
-            LECTURN_PACK_EXE: "1",
-            ...Option.match(config.target, {
-              onNone: () => ({}),
-              onSome: (target) => ({ LECTURN_PACK_EXE_TARGET: target }),
-            }),
-          },
-          stdout: config.verbose ? "inherit" : "ignore",
-          stderr: "inherit",
-          shell: spawnCommand.shell,
-        }),
-      );
+      const cliAssetDir = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-cli-asset-" });
+      const pack = (packMode: "bundle" | "bootstrap" | "1") =>
+        runCommand(
+          ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+            cwd: serverDir,
+            env: {
+              ...process.env,
+              LECTURN_PACK_EXE: packMode,
+              LECTURN_CLI_ASSET_DIR: cliAssetDir,
+              LECTURN_PACK_EXE_TARGET: target ?? "",
+            },
+            stdout: config.verbose ? "inherit" : "ignore",
+            stderr: "inherit",
+            shell: spawnCommand.shell,
+          }),
+        );
 
-      // The executable can only `import` built-ins. A file-backed import
-      // passes the bundler and `node dist/bin.mjs`, then throws inside the
-      // binary, so read the emitted module graph rather than trusting config.
-      const bundlePath = path.join(serverDir, "dist-exe/bin.mjs");
-      const specifiers = findEsmImportsOfExternalPackages(yield* fs.readFileString(bundlePath));
-      if (specifiers.length > 0) {
-        return yield* new ServerCliExecutableImportError({ bundlePath, specifiers });
+      yield* pack("bundle");
+      const cliMainPath = path.join(cliAssetDir, "binMain.mjs");
+      yield* pack(linuxArm64 ? "bootstrap" : "1");
+
+      // Executables reject non-builtin imports even when bundling succeeds; inspect the emitted graph.
+      const bootstrapPath = path.join(serverDir, "dist-exe/bin.mjs");
+      for (const bundlePath of [bootstrapPath, cliMainPath]) {
+        const specifiers = findEsmImportsOfExternalPackages(yield* fs.readFileString(bundlePath));
+        if (specifiers.length > 0) {
+          return yield* new ServerCliExecutableImportError({ bundlePath, specifiers });
+        }
+      }
+      // The service launcher's memory win depends on the CLI staying out of the bootstrap.
+      const bootstrapBytes = (yield* fs.stat(bootstrapPath)).size;
+      if (bootstrapBytes > 1024 * 1024) {
+        return yield* new ServerCliBootstrapTooLargeError({
+          bootstrapPath,
+          bytes: Number(bootstrapBytes),
+        });
+      }
+      // TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
+      if (linuxArm64) {
+        yield* injectLinuxArm64Sea({
+          bundlePath: bootstrapPath,
+          cliAssetPath: cliMainPath,
+          outputPath: path.join(serverDir, "dist-exe/lecturn"),
+          nodeVersion: rootPackageJson.engines.node,
+          verbose: config.verbose,
+        });
       }
       yield* Effect.log(
         "[cli] Built dist-exe/lecturn (expects client/, resource-monitor/, and the runtime-external node_modules beside it; scripts/build-cli-archive.ts assembles that tree)",
@@ -265,7 +298,7 @@ const buildExeCmd = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Build the server as a Node single-executable (needs a Node 25.7+ host for --build-sea). The binary still resolves native packages from a node_modules tree beside it.",
+    `Build the server as a Node single-executable. Native builds require Node ${rootPackageJson.engines.node}; explicit cross-target builds need a Node 25.7+ host for --build-sea. Linux ARM64 builds only on a Linux ARM64 host. The binary still resolves native packages from a node_modules tree beside it.`,
   ),
 );
 
@@ -320,6 +353,8 @@ export interface PublishManifestInput {
    * manifest declares only what dist/ still imports at runtime.
    */
   readonly runtimeExternalsOnly?: boolean | undefined;
+  /** Highest server migration; the update track switch reads it back from npm. */
+  readonly databaseMigration?: number | undefined;
 }
 
 export const buildPublishManifest = (input: PublishManifestInput): PackageJson => {
@@ -353,6 +388,9 @@ export const buildPublishManifest = (input: PublishManifestInput): PackageJson =
       ? selectCliRuntimeExternalDependencies(dependencies)
       : dependencies,
     overrides: resolveCatalogDependencies(workspaceOverrides, workspaceCatalog, "apps/server"),
+    ...(input.databaseMigration === undefined
+      ? {}
+      : { lecturn: { databaseMigration: input.databaseMigration } }),
   };
 };
 
@@ -507,65 +545,68 @@ interface PublishFlags extends PublishCommandConfig, ManifestFlags {
  * them. `use` runs vp pm from the workspace root so pnpm-only workspace
  * config, including override selectors, is interpreted correctly.
  */
-const withPackageManifest = <A, E, R>(
+const withPackageManifest = Effect.fn("cli.withPackageManifest")(function* <A, E, R>(
   config: ManifestFlags & { readonly runtimeExternalsOnly: boolean },
   use: (manifest: PackageJson) => Effect.Effect<A, E, R>,
-) =>
-  Effect.gen(function* () {
-    const path = yield* Path.Path;
-    const fs = yield* FileSystem.FileSystem;
-    const repoRoot = yield* RepoRoot;
-    const serverDir = path.join(repoRoot, "apps/server");
-    const packageJsonPath = path.join(serverDir, "package.json");
+) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const repoRoot = yield* RepoRoot;
+  const serverDir = path.join(repoRoot, "apps/server");
+  const packageJsonPath = path.join(serverDir, "package.json");
 
-    for (const relPath of ["dist/bin.mjs", "dist/client/index.html"]) {
-      const abs = path.join(serverDir, relPath);
-      if (!(yield* fs.exists(abs))) {
-        return yield* new ServerCliBuildAssetMissingError({ assetPath: abs });
-      }
+  for (const relPath of ["dist/bin.mjs", "dist/client/index.html"]) {
+    const abs = path.join(serverDir, relPath);
+    if (!(yield* fs.exists(abs))) {
+      return yield* new ServerCliBuildAssetMissingError({ assetPath: abs });
     }
+  }
 
-    return yield* Effect.acquireUseRelease(
-      // Acquire: resolve publish metadata and read every original before mutation.
+  return yield* Effect.acquireUseRelease(
+    // Acquire: resolve publish metadata and read every original before mutation.
+    Effect.gen(function* () {
+      const version = Option.getOrElse(config.appVersion, () => serverPackageJson.version);
+      const workspaceConfig = yield* readWorkspaceConfig();
+      const { BUILD_MIGRATION_HEAD } = yield* Effect.promise(
+        () => import("../src/persistence/databaseMigrationHead.ts"),
+      );
+      const pkg = buildPublishManifest({
+        version,
+        workspaceConfig,
+        packageName: Option.getOrUndefined(config.packageName),
+        binName: Option.getOrUndefined(config.binName),
+        githubRepository: (yield* HostProcess.Environment).GITHUB_REPOSITORY,
+        runtimeExternalsOnly: config.runtimeExternalsOnly,
+        databaseMigration: BUILD_MIGRATION_HEAD,
+      });
+
+      return {
+        pkg,
+        packageJsonString: yield* encodePackageJson(pkg),
+        originalPackageJson: yield* fs.readFile(packageJsonPath),
+        icons: yield* preparePublishIcons(repoRoot, serverDir, version),
+      };
+    }),
+    (resource) =>
       Effect.gen(function* () {
-        const version = Option.getOrElse(config.appVersion, () => serverPackageJson.version);
-        const workspaceConfig = yield* readWorkspaceConfig();
-        const pkg = buildPublishManifest({
-          version,
-          workspaceConfig,
-          packageName: Option.getOrUndefined(config.packageName),
-          binName: Option.getOrUndefined(config.binName),
-          githubRepository: process.env.GITHUB_REPOSITORY,
-          runtimeExternalsOnly: config.runtimeExternalsOnly,
-        });
-
-        return {
-          pkg,
-          packageJsonString: yield* encodePackageJson(pkg),
-          originalPackageJson: yield* fs.readFile(packageJsonPath),
-          icons: yield* preparePublishIcons(repoRoot, serverDir, version),
-        };
+        yield* fs.writeFileString(packageJsonPath, `${resource.packageJsonString}\n`);
+        for (const icon of resource.icons) {
+          yield* fs.writeFile(icon.targetPath, icon.publish);
+        }
+        yield* Effect.log("[cli] Applied package metadata and publish icon overrides");
+        return yield* use(resource.pkg);
       }),
-      (resource) =>
-        Effect.gen(function* () {
-          yield* fs.writeFileString(packageJsonPath, `${resource.packageJsonString}\n`);
-          for (const icon of resource.icons) {
-            yield* fs.writeFile(icon.targetPath, icon.publish);
-          }
-          yield* Effect.log("[cli] Applied package metadata and publish icon overrides");
-          return yield* use(resource.pkg);
-        }),
-      // Release: restore every file even if applying overrides or `use` fails.
-      (resource) =>
-        Effect.gen(function* () {
-          yield* fs.writeFile(packageJsonPath, resource.originalPackageJson);
-          for (const icon of resource.icons) {
-            yield* fs.writeFile(icon.targetPath, icon.original);
-          }
-          if (config.verbose) yield* Effect.log("[cli] Restored original publish assets");
-        }),
-    );
-  });
+    // Release: restore every file even if applying overrides or `use` fails.
+    (resource) =>
+      Effect.gen(function* () {
+        yield* fs.writeFile(packageJsonPath, resource.originalPackageJson);
+        for (const icon of resource.icons) {
+          yield* fs.writeFile(icon.targetPath, icon.original);
+        }
+        if (config.verbose) yield* Effect.log("[cli] Restored original publish assets");
+      }),
+  );
+});
 
 const runVpPm = Effect.fn("runVpPm")(function* (args: ReadonlyArray<string>, verbose: boolean) {
   const repoRoot = yield* RepoRoot;
@@ -656,24 +697,26 @@ const decodeJsonObject = Schema.decodeEffect(
  * devDependencies, and the workspace ones are bundled into dist, so the packed
  * manifest drops them; the original is restored afterwards.
  */
-const withEmbedPackManifest = <A, E, R>(embedDir: string, use: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const path = yield* Path.Path;
-    const fs = yield* FileSystem.FileSystem;
-    const packageJsonPath = path.join(embedDir, "package.json");
-    return yield* Effect.acquireUseRelease(
-      fs.readFile(packageJsonPath),
-      (original) =>
-        Effect.gen(function* () {
-          const { devDependencies: _devDependencies, ...packed } = yield* decodeJsonObject(
-            new TextDecoder().decode(original),
-          );
-          yield* fs.writeFileString(packageJsonPath, `${yield* encodePackageJson(packed)}\n`);
-          return yield* use;
-        }),
-      (original) => fs.writeFile(packageJsonPath, original),
-    );
-  });
+const withEmbedPackManifest = Effect.fn("cli.withEmbedPackManifest")(function* <A, E, R>(
+  embedDir: string,
+  use: Effect.Effect<A, E, R>,
+) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const packageJsonPath = path.join(embedDir, "package.json");
+  return yield* Effect.acquireUseRelease(
+    fs.readFile(packageJsonPath),
+    (original) =>
+      Effect.gen(function* () {
+        const { devDependencies: _devDependencies, ...packed } = yield* decodeJsonObject(
+          new TextDecoder().decode(original),
+        );
+        yield* fs.writeFileString(packageJsonPath, `${yield* encodePackageJson(packed)}\n`);
+        return yield* use;
+      }),
+    (original) => fs.writeFile(packageJsonPath, original),
+  );
+});
 
 const readPackBuildFacts = Effect.fn("readPackBuildFacts")(function* (
   repoRoot: string,

@@ -21,6 +21,7 @@ import {
   OWNS_EVERY_ENVIRONMENT,
   segmentLabelDomId,
   segmentListDomId,
+  type OwnsEnvironment,
 } from "./sidebarSegments.logic";
 import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
 import { SidebarAccountBar } from "./SidebarAccountBar";
@@ -35,6 +36,10 @@ import type {
 export interface SidebarListBodyScope<Node>
   extends SidebarThreadListScope<Node>, SidebarShelfActions {
   readonly orderedPinnedThreads: ReadonlyArray<EnvironmentThreadShell>;
+  /** A segment's older settled threads not read yet; the one list counts them itself. */
+  readonly unloadedSettledCount?: number;
+  /** A segment's environments; the one list owns every environment. */
+  readonly ownsEnvironment?: OwnsEnvironment;
 }
 
 interface SidebarSegmentsProps<Node> {
@@ -99,6 +104,7 @@ function SegmentedLists<Node>(
   // The bars are opaque and mark the viewport's edges themselves, and the
   // viewport's fade would fade them, so it is off while segments render.
   const rootRef = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- turns off the enclosing scroll viewport's fade through its DOM dataset while segments render
   useLayoutEffect(() => {
     const viewport = rootRef.current?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
     if (!viewport) return;

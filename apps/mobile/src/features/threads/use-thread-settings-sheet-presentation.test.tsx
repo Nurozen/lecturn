@@ -17,8 +17,10 @@ const blur = vi.fn();
 const editorRef = { current: { focus, blur } as unknown as ComposerEditorHandle };
 
 function Probe({ focused }: { focused: boolean }) {
-  const state = useThreadSettingsSheetPresentation({ editorRef, isEditorFocused: focused });
+  const state = useThreadSettingsSheetPresentation({ editorRef, onPresent: () => undefined });
   useEffect(() => {
+    // The composer reports focus from its editor handlers; the probe reports it per render.
+    state.onEditorFocusChange(focused);
     presentation = state;
     expanded = focused || state.keepsComposerExpanded;
   }, [focused, state]);
@@ -30,7 +32,7 @@ async function render(focused: boolean) {
 async function nextFrame() {
   const callbacks = frames;
   frames = [];
-  await act(() => callbacks.forEach((callback) => callback(Date.now())));
+  await act(() => callbacks.forEach((callback) => callback(0)));
 }
 
 beforeEach(() => {

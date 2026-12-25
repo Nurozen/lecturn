@@ -29,8 +29,6 @@ function DynamicProjectIconFallback() {
   return <FolderCodeIcon className="size-full text-inherit" />;
 }
 
-// Every surface must pass the project record itself (or a snapshot spread from it)
-// so the saved title, favicon and icon override always travel together.
 export type ProjectFaviconProject = Pick<
   EnvironmentProject,
   "environmentId" | "workspaceRoot" | "title" | "faviconPath" | "projectIcon"
@@ -42,18 +40,6 @@ export function ProjectFavicon(input: {
   fallbackIcon?: ComponentType<{ className?: string }>;
 }) {
   const { project } = input;
-  const src = useAtomValue(
-    projectFaviconUrlAtom({
-      environmentId: project.environmentId,
-      cwd: project.workspaceRoot,
-      faviconPath: project.faviconPath,
-    }),
-  );
-  const appIconUrl = useAppEmbedContext(
-    project.appBinding !== undefined && project.id !== undefined
-      ? { environmentId: project.environmentId, projectId: project.id }
-      : null,
-  )?.iconDataUrl;
   if (project.projectIcon?.kind === "monogram") {
     return (
       <ProjectMonogram
@@ -90,6 +76,23 @@ export function ProjectFavicon(input: {
       </span>
     );
   }
+  return <AutomaticProjectFavicon {...input} />;
+}
+
+function AutomaticProjectFavicon(input: Parameters<typeof ProjectFavicon>[0]) {
+  const { project } = input;
+  const src = useAtomValue(
+    projectFaviconUrlAtom({
+      environmentId: project.environmentId,
+      cwd: project.workspaceRoot,
+      faviconPath: project.faviconPath,
+    }),
+  );
+  const appIconUrl = useAppEmbedContext(
+    project.appBinding !== undefined && project.id !== undefined
+      ? { environmentId: project.environmentId, projectId: project.id }
+      : null,
+  )?.iconDataUrl;
   const FallbackIcon = input.fallbackIcon ?? FolderCodeIcon;
 
   // An app's project is the app's document, so it wears the app's icon over

@@ -43,20 +43,36 @@ const containerCovers = (grant: Grant, target: ContainerTarget): boolean => {
   }
 };
 
+const grantCovers = (grant: Grant, target: ThreadTarget): boolean =>
+  (grant.kind === "thread" && grant.targetId === target.threadId) || containerCovers(grant, target);
+
 /** An exclusion on the thread beats every container grant. */
 const grantsCover = (grants: ReadonlyArray<Grant>, target: ThreadTarget): boolean => {
   if (grants.some((grant) => grant.kind === "exclusion" && grant.targetId === target.threadId)) {
     return false;
   }
-  return grants.some(
-    (grant) =>
-      (grant.kind === "thread" && grant.targetId === target.threadId) ||
-      containerCovers(grant, target),
+  return grants.some((grant) => grantCovers(grant, target));
+};
+
+const OWNERSHIP_RANK: Record<Exclude<SquireGrantKind, "exclusion">, number> = {
+  thread: 0,
+  staveSaga: 1,
+  staveSpace: 2,
+  project: 3,
+};
+
+/** How specifically the grants name the target, lower is closer; null when they do not cover it. */
+const ownershipRank = (grants: ReadonlyArray<Grant>, target: ThreadTarget): number | null => {
+  if (!grantsCover(grants, target)) return null;
+  const ranks = grants.flatMap((grant) =>
+    grant.kind !== "exclusion" && grantCovers(grant, target) ? [OWNERSHIP_RANK[grant.kind]] : [],
   );
+  return Math.min(...ranks);
 };
 
 interface IndexedSquire {
   readonly id: SquireId;
+  readonly active: boolean;
   readonly grants: ReadonlyArray<Grant>;
 }
 
@@ -78,6 +94,15 @@ export class SquireScope extends Context.Service<
       threadId: ThreadId,
     ) => Effect.Effect<boolean, SquireScopeError>;
     /**
+     * Who a thread's events go to: the active tracker with the most specific grant (thread, saga,
+     * space, project), oldest first on a tie. `accepts` narrows the choice, so an event goes to the
+     * closest tracker that wants its kind. Other trackers keep reading and acting when asked.
+     */
+    readonly ownerOf: (
+      threadId: ThreadId,
+      accepts?: (squireId: SquireId) => boolean,
+    ) => Effect.Effect<Option.Option<SquireId>, SquireScopeError>;
+    /**
      * Squires whose project, Stave space, or saga grant holds the project,
      * earliest-created first. Thread grants and exclusions name threads, not
      * the project, so they neither add nor remove cover here.
@@ -87,7 +112,7 @@ export class SquireScope extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<SquireId>, SquireScopeError>;
     /**
      * The thread and the containers rules can name; None for a thread no
-     * Squire may track (missing, deleted, archived, or a Squire thread).
+     * Squire may track (missing, deleted, archived, settled, or a Squire thread).
      */
     readonly targetOf: (
       threadId: ThreadId,
@@ -126,37 +151,49 @@ const make = Effect.gen(function* () {
       .filter((row) => row.role === "squire" && row.lifecycle !== "deleting")
       .toSorted((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
     const squires = yield* Effect.forEach(rows, (row) =>
-      repository
-        .listGrants(row.id)
-        .pipe(Effect.map((grants): IndexedSquire => ({ id: row.id, grants: toGrants(grants) }))),
+      repository.listGrants(row.id).pipe(
+        Effect.map((grants): IndexedSquire => ({
+          id: row.id,
+          active: row.status === "active",
+          grants: toGrants(grants),
+        })),
+      ),
     );
     const index: GrantIndex = { generation, squires };
     yield* Ref.set(cached, Option.some(index));
     return index;
   });
 
-  // Shells are read fresh: a PK read is cheaper than following every thread
-  // event, and archive or delete must untrack before the next decision.
+  // Shells are read fresh: settle, archive, or delete must untrack before the next decision.
+  // Even a thread grant does not reach a settled thread: nothing reads, reports on, or steers it until it is
+  // unsettled, and then its grants apply again.
   const trackableShell = (threadId: ThreadId) =>
     projections
       .getThreadShell(threadId)
       .pipe(
         Effect.map((shell): OrchestrationV2ThreadShell | null =>
-          shell === null || shell.archivedAt !== null || isSquireThread(shell) ? null : shell,
+          shell === null ||
+          shell.archivedAt !== null ||
+          shell.settledAt !== null ||
+          isSquireThread(shell)
+            ? null
+            : shell,
         ),
       );
 
-  const containersOf = (projectId: ProjectId, withStave: boolean) =>
-    Effect.gen(function* () {
-      const stave = withStave
-        ? yield* containers.ofProject(projectId)
-        : { status: "unknown" as const };
-      return {
-        projectId,
-        staveSpaceId: stave.status === "known" ? stave.spaceId : null,
-        staveSagaId: stave.status === "known" ? stave.sagaId : null,
-      } satisfies ContainerTarget;
-    });
+  const containersOf = Effect.fn("SquireScope.containersOf")(function* (
+    projectId: ProjectId,
+    withStave: boolean,
+  ) {
+    const stave = withStave
+      ? yield* containers.ofProject(projectId)
+      : { status: "unknown" as const };
+    return {
+      projectId,
+      staveSpaceId: stave.status === "known" ? stave.spaceId : null,
+      staveSagaId: stave.status === "known" ? stave.sagaId : null,
+    } satisfies ContainerTarget;
+  });
 
   const toTarget = (shell: OrchestrationV2ThreadShell, withStave: boolean) =>
     containersOf(shell.projectId, withStave).pipe(
@@ -183,6 +220,29 @@ const make = Effect.gen(function* () {
       const squire = (yield* loadIndex).squires.find((candidate) => candidate.id === squireId);
       if (squire === undefined) return false;
       return grantsCover(squire.grants, yield* toTarget(shell, usesStave(squire.grants)));
+    },
+  );
+
+  const ownerOf: SquireScope["Service"]["ownerOf"] = Effect.fn("SquireScope.ownerOf")(
+    function* (threadId, accepts) {
+      const shell = yield* trackableShell(threadId);
+      if (shell === null) return Option.none<SquireId>();
+      const { squires } = yield* loadIndex;
+      const target = yield* toTarget(
+        shell,
+        squires.some((squire) => usesStave(squire.grants)),
+      );
+      let owner = Option.none<SquireId>();
+      let closest = Number.POSITIVE_INFINITY;
+      // Creation order, so only a strictly closer grant displaces the oldest.
+      for (const squire of squires) {
+        if (!squire.active || accepts?.(squire.id) === false) continue;
+        const rank = ownershipRank(squire.grants, target);
+        if (rank === null || rank >= closest) continue;
+        closest = rank;
+        owner = Option.some(squire.id);
+      }
+      return owner;
     },
   );
 
@@ -222,6 +282,7 @@ const make = Effect.gen(function* () {
   return SquireScope.of({
     trackersOf,
     isTracked,
+    ownerOf,
     projectCoverersOf,
     targetOf,
     ruleTargetInScope,

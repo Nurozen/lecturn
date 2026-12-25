@@ -16,7 +16,12 @@ import {
 } from "./appToolPresentation.ts";
 import { lecturnMcpToolName } from "./lecturnMcpToolName.ts";
 import { resolveLecturnMcpToolId } from "./lecturnMcpToolPresentation.ts";
-import { MCP_APP_OUTPUT_KEY, readMcpAppReference, type McpAppReference } from "./mcpApp.ts";
+import {
+  claudeMcpToolName,
+  MCP_APP_OUTPUT_KEY,
+  readMcpAppReference,
+  type McpAppReference,
+} from "./mcpApp.ts";
 
 const MAX_PARSED_BYTES = 16_384;
 const MAX_METADATA_BYTES = 8_192;
@@ -51,6 +56,8 @@ interface CompactToolOutput {
   threads?: Array<{ threadId?: string; status?: "rolled_back" }>;
   /** The result's own `_meta` shape, so compacting a compacted output finds it again. */
   _meta?: { [APP_TOOL_SUMMARY_META_KEY]: string };
+  linkedCount?: number;
+  unlinkedCount?: number;
 }
 
 /**
@@ -151,6 +158,10 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
       if (id !== undefined) output[key] = id;
     }
     if (data.status === "rolled_back") output.status = "rolled_back";
+    for (const key of ["linkedCount", "unlinkedCount"] as const) {
+      const count = data[key];
+      if (typeof count === "number" && Number.isSafeInteger(count)) output[key] = count;
+    }
     const nestedThreadId = Predicate.isObject(data.thread)
       ? boundedId(data.thread.threadId)
       : undefined;
@@ -179,8 +190,7 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
       }
       if (complete) output.threads = threads;
       else {
-        // A partial batch or a top-level ID would turn an unknown creation
-        // count into a confidently wrong one in the existing summary parser.
+        // Partial batches or top-level ids make the summary parser report a false creation count.
         delete output.threadId;
         delete output.status;
       }
@@ -226,25 +236,35 @@ export function htmlRenderFromToolItem(item: {
 export const LECTURN_MCP_APP_SERVER = "lecturn";
 
 /**
- * Whether a recorded tool name is the call of `server`'s `tool`. Lecturn's own
- * server is recorded under a different name by each adapter, so its tools are
- * matched through the normalized name rather than Codex's `server.tool` form.
+ * Whether a recorded tool name is the call of `server`'s `tool`: Codex's `server.tool`,
+ * Claude's `mcp__server__tool`, or, for Lecturn's own server (recorded under a
+ * different name by each adapter), the normalized name.
  */
 function recordsMcpAppTool(
   toolName: string | null | undefined,
   app: Pick<McpAppReference, "server" | "tool">,
 ): boolean {
   if (toolName === `${app.server}.${app.tool}`) return true;
+  if (toolName === claudeMcpToolName(app.server, app.tool)) return true;
   return app.server === LECTURN_MCP_APP_SERVER && lecturnMcpToolName(toolName) === app.tool;
 }
 
-/**
- * The MCP App a completed tool call carries, if any. The adapter that captured
- * it put the reference in the output, beside the tool's own result. A tool's
- * result can imitate that shape, so the reference only counts when it names
- * the very server and tool the item records: a server can then only ever
- * point at an app of its own.
- */
+/** The thread-owned file `preview_recording_stop` stored for the agent. */
+export function previewRecordingIdFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): string | undefined {
+  if (resolveLecturnMcpToolId(item.toolName) !== "preview_recording_stop") return undefined;
+  const budget: ResultReadBudget = {
+    remainingBytes: MAX_PARSED_BYTES,
+    remainingNodes: MAX_ENVELOPE_NODES,
+    exceeded: false,
+  };
+  const result = readResult(item.output, budget);
+  return result.failed || budget.exceeded ? undefined : boundedId(result.data?.id);
+}
+
+/** Accept app references only when server and tool match the item, so tools cannot impersonate another app source. */
 export function mcpAppFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
@@ -272,10 +292,7 @@ export interface ToolOutputImage {
   readonly data?: string;
 }
 
-/**
- * Only raster types are recognized, so the server never serves an agent's SVG
- * or HTML inline.
- */
+/** Raster types only, so agent SVG/HTML cannot be served inline. */
 export function readToolOutputImage(block: unknown): ToolOutputImage | null {
   if (!Predicate.isObject(block) || block.type !== "image") return null;
   const source = Predicate.isObject(block.source) ? block.source : undefined;
@@ -310,12 +327,19 @@ export function toolOutputImageBlocks(value: unknown): ReadonlyArray<unknown> {
   return blocks;
 }
 
-/**
- * The order is the `tool-output-image` asset index, so servers and clients
- * agree on it.
- */
+/** Order defines the shared tool-output-image asset index. */
 export function toolOutputImages(value: unknown): ReadonlyArray<ToolOutputImage> {
   return toolOutputImageBlocks(value).flatMap((block) => readToolOutputImage(block) ?? []);
+}
+
+export function mcpToolResultOutput(result: {
+  readonly content?: unknown;
+  readonly structuredContent?: unknown;
+}): unknown {
+  if (result.structuredContent != null && toolOutputImages(result.content).length > 0) {
+    return { content: result.content, structuredContent: result.structuredContent };
+  }
+  return result.structuredContent ?? result.content;
 }
 
 export function omitToolOutputImageData(value: unknown): unknown {

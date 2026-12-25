@@ -1,9 +1,6 @@
 /**
- * Turns a Squire's `pending` event rows into turns on its home thread. One
- * batch at a time per Squire: its rows are marked `batched`
- * before the dispatch and stay so until the run that consumed them ends, so
- * a restart re-dispatches the same command id and receipt replay keeps the
- * home thread at one message.
+ * One batch at a time per Squire: rows are marked `batched` before dispatch and stay so until the consuming run ends,
+ * so a restart re-dispatches the same command id and receipt replay keeps the home thread at one message.
  */
 import {
   CommandId,
@@ -14,9 +11,6 @@ import {
   SquireBudgets,
   type SquireBatchEvent,
   type SquireBatchFailingCheck,
-  SquireCardId,
-  SquireCardPayload,
-  SquireCardTrigger,
   SquireEvent,
   type SquireGrantKind,
   type SquireId,
@@ -49,6 +43,7 @@ import * as SquireContainers from "./SquireContainers.ts";
 import { withSquireDispatchOrigin } from "./SquireDispatchOrigin.ts";
 import { SquireRepository, type SquireEventRow, type SquireRow } from "./SquireRepository.ts";
 import * as SquireRoomStore from "./SquireRoomStore.ts";
+import * as SquireSwitch from "./SquireSwitch.ts";
 import {
   ROOM_CONTEXT_LOG_KEY,
   type RoomContextBlock,
@@ -192,8 +187,6 @@ function chooseBatch(ready: ReadonlyArray<SquireEventRow>): ReadonlyArray<Squire
 const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(SquireEvent));
 const decodePayload = Schema.decodeUnknownOption(SquireEventPayloadJson);
 const decodeBudgets = Schema.decodeUnknownOption(Schema.fromJsonString(SquireBudgets));
-const encodeCardPayload = Schema.encodeSync(Schema.fromJsonString(SquireCardPayload));
-const encodeCardTrigger = Schema.encodeSync(Schema.fromJsonString(SquireCardTrigger));
 
 type KnownEvent = Exclude<SquireEvent, UnknownUnionMember>;
 type OtherEvent = Extract<SquireBatchEvent, { readonly kind: "event" }>["event"];
@@ -232,11 +225,9 @@ export function batchSpeakerVerified(rows: ReadonlyArray<SquireEventRow>): boole
 const ACTING_ORIGINS: ReadonlySet<SquireTurnOrigin> = new Set(["event", "room", "lead"]);
 
 /**
- * Text a Squire wrote never drives Auto or a rule, directly or through the
- * Lead. A Lead message keeps `lead` only when its key is in
- * `userStartedLeadKeys` (a user started the Lead turn that sent it);
- * otherwise it counts as a Squire's. Room context reaches the model as input
- * too, so a Squire-written post in it makes the batch `message`.
+ * Text a Squire wrote never drives Auto or a rule, directly or through the Lead. A Lead message keeps `lead` only
+ * when its key is in `userStartedLeadKeys`; otherwise it counts as a Squire's. A Squire-written post in room context
+ * makes the batch `message`.
  */
 export function batchOrigin(
   rows: ReadonlyArray<SquireEventRow>,
@@ -322,6 +313,7 @@ const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const squireSwitch = yield* SquireSwitch.SquireSwitch;
   const fibers = yield* FiberSet.make();
   const spaceLock = yield* Effect.serviceOption(StaveSpaceLock.StaveSpaceLock);
   const containers = yield* Effect.serviceOption(SquireContainers.SquireContainers);
@@ -668,6 +660,9 @@ const make = Effect.gen(function* () {
     // Absent on a re-dispatch: the window the first attempt stored is shown again.
     shown?: { readonly origin: SquireTurnOrigin; readonly text: string },
   ) {
+    // With the switch off no new Squire turn starts; the batch stays batched
+    // and the next on period's re-dispatch sends it. Running turns finish.
+    if (!(yield* squireSwitch.isOn)) return "off" as const;
     const { origin, text } =
       shown ??
       (yield* Effect.gen(function* () {
@@ -772,261 +767,140 @@ const make = Effect.gen(function* () {
   // Leaves a newer server's kinds alone instead of dropping them.
   const knownKind = (kind: string) => LEAD_KINDS.has(kind) || SQUIRE_KINDS.has(kind);
 
-  /** Callers hold the Squire's lock. Only rows this call moves get FYIs, so a repeat writes none. */
-  const finalizeBatch = (squire: SquireRow, batchId: string, runId: RunId) =>
-    Effect.gen(function* () {
-      const now = yield* nowIso;
-      yield* repository.transaction(
-        Effect.gen(function* () {
-          const delivered = yield* repository.markBatchDelivered(batchId);
-          // The latest summary-bearing event per thread; a newer FYI would replace earlier ones.
-          const latest = new Map<ThreadId, SquireEventRow>();
-          for (const row of delivered) {
-            // A waiting-on-user event raises its own question card.
-            if (!isSummaryBearing(row.kind) || row.kind === "waiting-on-user") continue;
-            if (row.thread_id !== null) latest.set(row.thread_id, row);
-          }
-          for (const [threadId, row] of latest) {
-            const decided = yield* repository.runRaisedDecisionCard({
-              squireId: squire.id,
-              runId,
-              threadId,
-            });
-            if (!decided) yield* writeFyi({ squire, runId, row, now });
-          }
-        }),
-      );
-    });
+  /** Callers hold the Squire's lock. A quiet turn creates nothing here: only the turn's own tools write cards. */
+  const finalizeBatch = Effect.fn("SquireDelivery.finalizeBatch")(function* (batchId: string) {
+    yield* repository.markBatchDelivered(batchId);
+  });
 
   /**
    * Callers hold the Squire's lock. A refused batch is dropped and the next
    * one tried; one Stave turned away for a busy space waits for it instead.
    */
-  const deliverNext = (squireId: SquireId): Effect.Effect<void, SquireDeliveryError> =>
-    Effect.gen(function* () {
-      const found = yield* repository.getSquire(squireId);
-      if (Option.isNone(found)) return;
-      const squire = found.value;
-      const homeThreadId = squire.home_thread_id;
-      if (squire.status !== "active" || squire.lifecycle !== "ready" || homeThreadId === null) {
-        return;
-      }
-      const rows = yield* repository.listEventsByStatus({
-        squireId,
-        statuses: ["pending", "batched"],
-      });
-      if (rows.length === 0) return;
-      const shell = yield* projections.getThreadShell(homeThreadId);
-      // A `waiting` run is still active, so the busy check reads activityRunStatus.
-      if (!shell || shell.archivedAt !== null || shell.activityRunStatus != null) return;
-
-      // One batch in flight. Its run's end normally finalizes it; an idle
-      // thread with the batch unfinished means that report was missed, or
-      // the dispatch never committed.
-      const outstanding = rows.filter((row) => row.status === "batched");
-      const outstandingId = outstanding[0]?.batch_id;
-      if (outstandingId) {
-        const context = yield* storedContext(squire, outstandingId, outstanding);
-        const origin = yield* originOf(outstanding, context);
-        const messageId = deliverMessageId(origin, outstandingId);
-        const { messages } = yield* projections.getThreadRecords(homeThreadId, ["messages"], {
-          messageIds: [messageId],
-        });
-        const runId = messages[0]?.runId ?? null;
-        if (messages.length === 0) {
-          const { text } = yield* renderBatch(squire, outstanding, origin, context);
-          const outcome = yield* dispatchBatch(squire, homeThreadId, outstandingId, outstanding, {
-            origin,
-            text,
-          });
-          if (outcome !== "refused") return;
-        } else {
-          if (runId === null) return;
-          const { runs } = yield* projections.getThreadRecords(homeThreadId, ["runs"], {
-            runIds: [runId],
-          });
-          if (!runs.some((run) => TERMINAL_RUN_STATUSES.has(run.status))) return;
-          yield* finalizeBatch(squire, outstandingId, runId);
-        }
-      }
-
-      const pending = rows.filter((row) => row.status === "pending");
-      const unwanted = pending.filter((row) => knownKind(row.kind) && !receives(squire, row.kind));
-      yield* repository.dropPendingEvents(unwanted.map((row) => row.id));
-      const ready = pending.filter((row) => receives(squire, row.kind));
-      if (ready.length === 0) return;
-
-      const batch = chooseBatch(ready);
-      const batchId = batchIdFor(squire, batch);
-      const now = yield* nowIso;
-      // Context rides a batch that exists anyway; it never wakes a member.
-      const collected = yield* collectRoomContext({ repository, rooms }, { squire, batch });
-      // Rendered first, so only rooms whose posts reached the text advance;
-      // a cut room keeps its cursor and its posts ride the next batch.
-      const leadKeys = yield* userStartedLeadKeys(repository, batch);
-      let origin = batchOrigin(batch, collected, leadKeys);
-      let rendered = yield* renderBatch(squire, batch, origin, collected);
-      let context = collected.filter((block) => rendered.roomsShown.includes(block.roomId));
-      // The origin follows what was shown, so a re-dispatch from the stored
-      // windows names the same message id. A demotion only a cut room caused
-      // is undone; the shorter header still fits every room shown.
-      if (batchOrigin(batch, context, leadKeys) !== origin) {
-        origin = batchOrigin(batch, context, leadKeys);
-        rendered = yield* renderBatch(squire, batch, origin, context);
-        context = context.filter((block) => rendered.roomsShown.includes(block.roomId));
-      }
-      const marked = yield* repository.transaction(
-        Effect.gen(function* () {
-          const count = yield* repository.markEventsBatched({
-            ids: batch.map((row) => row.id),
-            batchId,
-          });
-          if (count === 0) return count;
-          yield* advanceRoomCursors(rooms, {
-            squireId,
-            role: squire.role,
-            blocks: context,
-          });
-          const firstId = Math.min(...batch.map((row) => row.id));
-          for (const row of batch) {
-            yield* repository.insertActionLog({
-              squire_id: squireId,
-              kind: "event.received",
-              room_id: null,
-              post_id: null,
-              trigger_id: null,
-              task_id: null,
-              thread_id: row.thread_id,
-              card_id: null,
-              event_id: row.id,
-              run_id: null,
-              invocation_key: null,
-              execution_key: null,
-              data_json: encodeLogData({
-                batchId,
-                kind: row.kind,
-                ...(row.id === firstId && context.length > 0
-                  ? { [ROOM_CONTEXT_LOG_KEY]: encodeRoomContextWindows(context) }
-                  : {}),
-              }),
-              created_at: now,
-            });
-          }
-          return count;
-        }),
-      );
-      if (marked === 0) return;
-      const outcome = yield* dispatchBatch(squire, homeThreadId, batchId, batch, {
-        origin,
-        text: rendered.text,
-      });
-      if (outcome === "refused") yield* deliverNext(squireId);
+  const deliverNext = Effect.fn("SquireDelivery.deliverNext")(function* (
+    squireId: SquireId,
+  ): Effect.fn.Return<void, SquireDeliveryError> {
+    if (!(yield* squireSwitch.isOn)) return;
+    const found = yield* repository.getSquire(squireId);
+    if (Option.isNone(found)) return;
+    const squire = found.value;
+    const homeThreadId = squire.home_thread_id;
+    if (squire.status !== "active" || squire.lifecycle !== "ready" || homeThreadId === null) {
+      return;
+    }
+    const rows = yield* repository.listEventsByStatus({
+      squireId,
+      statuses: ["pending", "batched"],
     });
+    if (rows.length === 0) return;
+    const shell = yield* projections.getThreadShell(homeThreadId);
+    // A `waiting` run is still active, so the busy check reads activityRunStatus.
+    if (!shell || shell.archivedAt !== null || shell.activityRunStatus != null) return;
+
+    // One batch in flight. Its run's end normally finalizes it; an idle
+    // thread with the batch unfinished means that report was missed, or
+    // the dispatch never committed.
+    const outstanding = rows.filter((row) => row.status === "batched");
+    const outstandingId = outstanding[0]?.batch_id;
+    if (outstandingId) {
+      const context = yield* storedContext(squire, outstandingId, outstanding);
+      const origin = yield* originOf(outstanding, context);
+      const messageId = deliverMessageId(origin, outstandingId);
+      const { messages } = yield* projections.getThreadRecords(homeThreadId, ["messages"], {
+        messageIds: [messageId],
+      });
+      const runId = messages[0]?.runId ?? null;
+      if (messages.length === 0) {
+        const { text } = yield* renderBatch(squire, outstanding, origin, context);
+        const outcome = yield* dispatchBatch(squire, homeThreadId, outstandingId, outstanding, {
+          origin,
+          text,
+        });
+        if (outcome !== "refused") return;
+      } else {
+        if (runId === null) return;
+        const { runs } = yield* projections.getThreadRecords(homeThreadId, ["runs"], {
+          runIds: [runId],
+        });
+        if (!runs.some((run) => TERMINAL_RUN_STATUSES.has(run.status))) return;
+        yield* finalizeBatch(outstandingId);
+      }
+    }
+
+    const pending = rows.filter((row) => row.status === "pending");
+    const unwanted = pending.filter((row) => knownKind(row.kind) && !receives(squire, row.kind));
+    yield* repository.dropPendingEvents(unwanted.map((row) => row.id));
+    const ready = pending.filter((row) => receives(squire, row.kind));
+    if (ready.length === 0) return;
+
+    const batch = chooseBatch(ready);
+    const batchId = batchIdFor(squire, batch);
+    const now = yield* nowIso;
+    // Context rides a batch that exists anyway; it never wakes a member.
+    const collected = yield* collectRoomContext({ repository, rooms }, { squire, batch });
+    // Rendered first, so only rooms whose posts reached the text advance;
+    // a cut room keeps its cursor and its posts ride the next batch.
+    const leadKeys = yield* userStartedLeadKeys(repository, batch);
+    let origin = batchOrigin(batch, collected, leadKeys);
+    let rendered = yield* renderBatch(squire, batch, origin, collected);
+    let context = collected.filter((block) => rendered.roomsShown.includes(block.roomId));
+    // The origin follows what was shown, so a re-dispatch from the stored
+    // windows names the same message id. A demotion only a cut room caused
+    // is undone; the shorter header still fits every room shown.
+    if (batchOrigin(batch, context, leadKeys) !== origin) {
+      origin = batchOrigin(batch, context, leadKeys);
+      rendered = yield* renderBatch(squire, batch, origin, context);
+      context = context.filter((block) => rendered.roomsShown.includes(block.roomId));
+    }
+    const marked = yield* repository.transaction(
+      Effect.gen(function* () {
+        const count = yield* repository.markEventsBatched({
+          ids: batch.map((row) => row.id),
+          batchId,
+        });
+        if (count === 0) return count;
+        yield* advanceRoomCursors(rooms, {
+          squireId,
+          role: squire.role,
+          blocks: context,
+        });
+        const firstId = Math.min(...batch.map((row) => row.id));
+        for (const row of batch) {
+          yield* repository.insertActionLog({
+            squire_id: squireId,
+            kind: "event.received",
+            room_id: null,
+            post_id: null,
+            trigger_id: null,
+            task_id: null,
+            thread_id: row.thread_id,
+            card_id: null,
+            event_id: row.id,
+            run_id: null,
+            invocation_key: null,
+            execution_key: null,
+            data_json: encodeLogData({
+              batchId,
+              kind: row.kind,
+              ...(row.id === firstId && context.length > 0
+                ? { [ROOM_CONTEXT_LOG_KEY]: encodeRoomContextWindows(context) }
+                : {}),
+            }),
+            created_at: now,
+          });
+        }
+        return count;
+      }),
+    );
+    if (marked === 0) return;
+    const outcome = yield* dispatchBatch(squire, homeThreadId, batchId, batch, {
+      origin,
+      text: rendered.text,
+    });
+    if (outcome === "refused") yield* deliverNext(squireId);
+  });
 
   const deliverReady: SquireDelivery["Service"]["deliverReady"] = (squireId) =>
     lockFor(squireId).withPermits(1)(deliverNext(squireId));
-
-  const writeFyi = Effect.fn("SquireDelivery.writeFyi")(function* (input: {
-    readonly squire: SquireRow;
-    readonly runId: RunId;
-    readonly row: SquireEventRow;
-    readonly now: string;
-  }) {
-    const { squire, row, now } = input;
-    const threadId = row.thread_id;
-    if (threadId === null) return;
-    const payload = Option.getOrNull(decodePayload(row.payload_json ?? ""));
-    const shell = yield* projections.getThreadShell(threadId);
-    const title = shell?.title ?? threadId;
-    const outcome = payload?.outcome ?? row.kind;
-    const text = `${title}: ${outcome}`;
-    // The card keys the summary (thread, run, stage) instead of copying it.
-    const trigger = encodeCardTrigger({
-      ...(payload?.runId ? { runId: payload.runId } : {}),
-      ...(payload?.pendingRequest ? { requestId: payload.pendingRequest.requestId } : {}),
-      ...(payload?.pullRequest
-        ? {
-            prKey: `${payload.pullRequest.host}/${payload.pullRequest.repository}#${payload.pullRequest.number}`,
-            headSha: payload.pullRequest.headSha,
-            transition: payload.pullRequest.transition,
-          }
-        : {}),
-    });
-    const cardPayload = encodeCardPayload({ type: "fyi", source: "summary", text, threadId });
-    const open = yield* repository.listCards({
-      squireId: squire.id,
-      statuses: ["open"],
-      targetThreadId: threadId,
-      kinds: ["fyi"],
-    });
-    const existing = open[0];
-    let cardId: SquireCardId;
-    if (existing) {
-      // One open item per (Squire, thread, type); the newer one replaces it.
-      yield* repository.updateCard({
-        id: existing.id,
-        fromStatuses: ["open"],
-        patch: {
-          title,
-          payload_json: cardPayload,
-          trigger_json: trigger,
-          replaced_count: existing.replaced_count + 1,
-        },
-        updatedAt: now,
-      });
-      cardId = existing.id;
-    } else {
-      cardId = SquireCardId.make(`fyi:${squire.id}:${row.id}`);
-      yield* repository.insertCard({
-        id: cardId,
-        squire_id: squire.id,
-        owner_squire_id: squire.id,
-        kind: "fyi",
-        status: "open",
-        target_thread_id: threadId,
-        project_id: shell?.projectId ?? null,
-        title,
-        why: "",
-        payload_json: cardPayload,
-        evidence_json: "{}",
-        trigger_json: trigger,
-        intent_json: null,
-        origin: "event",
-        steer_kind: null,
-        routed_task_id: null,
-        rule_id: null,
-        finding_key: null,
-        escalate_at: null,
-        opened_at: null,
-        executes_at: null,
-        attempt: 0,
-        command_id: null,
-        execution_key: null,
-        dedupe_key: null,
-        replaced_count: 0,
-        ask_json: null,
-        resolution: null,
-        created_at: now,
-        updated_at: now,
-      });
-    }
-    yield* repository.insertActionLog({
-      squire_id: squire.id,
-      kind: "card.created",
-      room_id: null,
-      post_id: null,
-      trigger_id: null,
-      task_id: null,
-      thread_id: threadId,
-      card_id: cardId,
-      event_id: row.id,
-      run_id: input.runId,
-      invocation_key: null,
-      execution_key: null,
-      data_json: encodeLogData({ kind: "fyi", source: "summary" }),
-      created_at: now,
-    });
-  });
 
   const wake: SquireDelivery["Service"]["wake"] = (squireId) =>
     FiberSet.run(
@@ -1038,21 +912,20 @@ const make = Effect.gen(function* () {
       ),
     ).pipe(Effect.asVoid);
 
-  const finalizeRun: SquireDelivery["Service"]["finalizeRun"] = (input) =>
-    Effect.gen(function* () {
-      const { runs } = yield* projections.getThreadRecords(input.homeThreadId, ["runs"], {
-        runIds: [input.runId],
-      });
-      const run = runs.find((entry) => entry.id === input.runId);
-      const parsed = run ? parseSquireMessageId(run.userMessageId) : Option.none();
-      const found = yield* repository.getSquire(input.squireId);
-      if (Option.isSome(parsed) && Option.isSome(found)) {
-        yield* lockFor(input.squireId).withPermits(1)(
-          finalizeBatch(found.value, parsed.value.batchId, input.runId),
-        );
-      }
-      yield* wake(input.squireId);
+  const finalizeRun: SquireDelivery["Service"]["finalizeRun"] = Effect.fn(
+    "SquireDelivery.finalizeRun",
+  )(function* (input) {
+    const { runs } = yield* projections.getThreadRecords(input.homeThreadId, ["runs"], {
+      runIds: [input.runId],
     });
+    const run = runs.find((entry) => entry.id === input.runId);
+    const parsed = run ? parseSquireMessageId(run.userMessageId) : Option.none();
+    const found = yield* repository.getSquire(input.squireId);
+    if (Option.isSome(parsed) && Option.isSome(found)) {
+      yield* lockFor(input.squireId).withPermits(1)(finalizeBatch(parsed.value.batchId));
+    }
+    yield* wake(input.squireId);
+  });
 
   const redispatchBatched: SquireDelivery["Service"]["redispatchBatched"] = Effect.gen(
     function* () {
@@ -1087,7 +960,7 @@ const make = Effect.gen(function* () {
                 runIds: [runId],
               });
               if (!runs.some((run) => TERMINAL_RUN_STATUSES.has(run.status))) return;
-              yield* finalizeBatch(squire, batchId, runId);
+              yield* finalizeBatch(batchId);
               yield* wake(squireId);
               return;
             }

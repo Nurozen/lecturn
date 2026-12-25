@@ -1,8 +1,5 @@
-// Live summary latency and isolation. Runs only with
-// SQUIRE_S0D_PROVIDER set (claudeAgent or codex) and spends provider tokens.
-// Each of SQUIRE_S0D_TURNS (default 20) gold fixture turns carries a fresh
-// nonce in its conversation text, so a leak into spans, logs, or provider
-// transcripts shows up as that nonce. Results go to artifacts/squire-bar/s0d/.
+// Live summary latency and isolation; spends provider tokens, so runs only with SQUIRE_S0D_PROVIDER=claudeAgent|codex.
+// Each gold fixture turn carries a fresh nonce, so a leak into spans, logs, or provider transcripts shows that nonce.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -34,6 +31,7 @@ import { makeClaudeTextGeneration } from "../textGeneration/ClaudeTextGeneration
 import { makeCodexTextGeneration } from "../textGeneration/CodexTextGeneration.ts";
 import { resolveInferenceModel } from "../textGeneration/inferenceModel.ts";
 import goldJson from "./testdata/scenarios/summary-gold.json" with { type: "json" };
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 const provider = process.env.SQUIRE_S0D_PROVIDER;
 const turns = Number(process.env.SQUIRE_S0D_TURNS ?? "20");
@@ -72,7 +70,9 @@ describe.runIf(provider)("summary latency and isolation (live)", () => {
     prefix: "lecturn-squire-s0d-",
   }).pipe(Layer.provideMerge(NodeServices.layer));
 
+  // oxlint-disable-next-line lecturn/no-test-timeout-or-unreasoned-skip -- a live provider run behind an env gate, on real model latency, not a hidden wait.
   it.layer(layer, { timeout: 1_800_000, excludeTestServices: true })(`${driverKind}`, (it) => {
+    // oxlint-disable-next-line lecturn/no-test-timeout-or-unreasoned-skip -- a live provider run behind an env gate, on real model latency, not a hidden wait.
     it.effect(
       `${turns} isolated summaries, p95 under ${P95_LIMIT_MS} ms`,
       () =>
@@ -82,14 +82,14 @@ describe.runIf(provider)("summary latency and isolation (live)", () => {
           const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
           const here = path.dirname(yield* path.fromFileUrl(new URL(import.meta.url)));
           const checkout = path.resolve(here, "../../../..");
-          const home = process.env.HOME ?? "";
+          const home = (yield* HostProcess.Environment).HOME ?? "";
 
           const spawns: Array<{ command: string; args: ReadonlyArray<string>; cwd?: string }> = [];
           const recordingSpawner = ChildProcessSpawner.make((command) => {
             if (command._tag === "StandardCommand") {
               spawns.push({
                 command: command.command,
-                args: command.args,
+                args: command.args.map(String),
                 ...(command.options.cwd ? { cwd: command.options.cwd } : {}),
               });
             }

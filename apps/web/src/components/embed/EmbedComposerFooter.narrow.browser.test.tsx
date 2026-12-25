@@ -9,17 +9,19 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@lecturn/contracts";
+import type { EmbedHostContext } from "@lecturn/contracts/embedBridge";
 import { BrainIcon, LockOpenIcon, PaperclipIcon, SendIcon, SparklesIcon } from "lucide-react";
-import { act, createRef, useLayoutEffect, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { createRef, useLayoutEffect, useState } from "react";
+import { describe, expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
+import { act, render as renderUi, type Screen } from "../../../test/render";
 
 import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
+import { installEmbedTheme } from "../../embed/embedTheme";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
-import { ComposerPromptEditor } from "../ComposerPromptEditor";
+import { ComposerPromptEditorTiptap as ComposerPromptEditor } from "../ComposerPromptEditorTiptap";
 import {
   ComposerControl,
   ComposerControlChevron,
@@ -35,32 +37,60 @@ import { Select, SelectValue } from "../ui/select";
 import { AppRefChipStrip } from "./AppRefChipStrip";
 import { useAppRefChipStore } from "./appRefChipStore";
 import { EmbedComposerFooter } from "./EmbedComposerFooter";
+// The token file RocketWright sends: `--font-sans` names Inter, and the faces come with it.
+import rocketwrightTheme from "../../../../../examples/embed-host/src/rocketwright-theme.json?raw";
 
 const presentation = {
   projectRef: scopeProjectRef(EnvironmentId.make("env-1"), ProjectId.make("project-1")),
 };
 const TARGET = "thread-1";
 
-let root: Root;
 let container: HTMLDivElement;
 
-beforeEach(() => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  document.documentElement.dataset.lecturnEmbed = "";
-  document.documentElement.classList.add("dark");
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
+let testScreen: Screen;
+
+const rocketwright = JSON.parse(rocketwrightTheme) as {
+  variables: Record<string, string>;
+  fontsCss: string;
+};
+const hostContext = (styles?: EmbedHostContext["styles"]): EmbedHostContext => ({
+  theme: "dark",
+  displayMode: "inline",
+  locale: "en-US",
+  ...(styles ? { styles } : {}),
 });
 
-afterEach(async () => {
-  await act(async () => root.unmount());
-  container.remove();
-  delete document.documentElement.dataset.lecturnEmbed;
-  document.documentElement.classList.remove("dark");
-  useAppRefChipStore.getState().clear(TARGET);
-  vi.unstubAllGlobals();
-});
+/**
+ * Themes the pane from RocketWright's host context, as the embed does. Its labels then measure
+ * in the host's Inter on every machine instead of the platform's system font, so whether a label
+ * fits at a given width does not depend on where the test runs.
+ */
+async function setup(): Promise<AsyncDisposable> {
+  let send: (context: EmbedHostContext) => void = () => {};
+  const uninstall = installEmbedTheme({
+    hostContext: () =>
+      hostContext({ variables: rocketwright.variables, css: { fonts: rocketwright.fontsCss } }),
+    subscribeHostContext: (listener) => {
+      send = listener;
+      return () => {};
+    },
+  });
+  container = document.createElement("div");
+  document.body.append(container);
+  testScreen = await renderUi(null, { container, router: false });
+  return {
+    async [Symbol.asyncDispose]() {
+      await testScreen[Symbol.asyncDispose]();
+      // A context without styles drops the host's variables and font faces.
+      send(hostContext());
+      uninstall();
+      delete document.documentElement.dataset.lecturnEmbed;
+      document.documentElement.classList.remove("dark");
+      document.documentElement.style.removeProperty("color-scheme");
+      useAppRefChipStore.getState().clear(TARGET);
+    },
+  };
+}
 
 const instanceId = ProviderInstanceId.make("codex");
 const provider: ServerProvider = {
@@ -226,6 +256,8 @@ function EmbedComposer({ labels }: { labels: Labels }) {
 
 interface Labels {
   readonly model: string;
+  /** The trigger shows the model's short name (Codex drops the GPT family prefix). */
+  readonly shown: string;
   readonly effort: string;
   readonly access: string;
 }
@@ -234,20 +266,24 @@ async function renderAt(paneWidth: number, labels: Labels) {
   // The pane is the embed's whole viewport, so its width is the viewport's.
   await page.viewport(paneWidth, 800);
   useAppRefChipStore.getState().add(TARGET, { ref: "rw:c/fins", label: "rw:c/fins" });
-  await act(async () =>
-    root.render(
-      <EmbedPresentationContext value={presentation}>
-        <EmbedComposer labels={labels} />
-      </EmbedPresentationContext>,
-    ),
+  await testScreen.rerender(
+    <EmbedPresentationContext value={presentation}>
+      <EmbedComposer labels={labels} />
+    </EmbedPresentationContext>,
   );
   await act(async () => document.fonts.ready);
 }
 
-// Typical labels, and the longest RocketWright's pane showed: neither may wrap the footer
-// past two rows.
-const TYPICAL = { model: "Opus 5", effort: "High", access: "Supervised" };
-const LONGEST = { model: "GPT-6-Astra", effort: "Medium", access: "Full access" };
+// Typical labels, and the longest the pane can show (RocketWright's longest model and access,
+// Codex's longest effort): neither may wrap the footer past two rows. At 352 px each set is
+// ~16-20 px from the fit boundary, so the access outcome never hinges on sub-pixel glyph widths.
+const TYPICAL = { model: "Opus 5", shown: "Opus 5", effort: "High", access: "Supervised" };
+const LONGEST = {
+  model: "GPT-6-Astra",
+  shown: "6 Astra",
+  effort: "Extra High",
+  access: "Full access",
+};
 
 const visibleText = (row: Element) =>
   Array.from(row.querySelectorAll<HTMLElement>("button")).map((button) =>
@@ -266,6 +302,7 @@ describe("EmbedComposerFooter in a narrow pane", () => {
     [320, TYPICAL],
     [320, LONGEST],
   ])("keeps the footer to two single-line rows at %i px (%o)", async (width, labels) => {
+    await using _setup = await setup();
     await renderAt(width, labels);
 
     const rows = Array.from(
@@ -291,7 +328,7 @@ describe("EmbedComposerFooter in a narrow pane", () => {
       controlsRow.getBoundingClientRect().bottom,
     );
     const [model, effort, access] = visibleText(controlsRow);
-    expect(model).toBe(labels.model);
+    expect(model).toBe(labels.shown);
     expect(effort).toBe(labels.effort);
     // Access gives way to its icon first; typical labels all fit at RocketWright's width.
     expect(access).toBe(width === 352 && labels === TYPICAL ? labels.access : "");
@@ -300,6 +337,7 @@ describe("EmbedComposerFooter in a narrow pane", () => {
 
   // RocketWright's frozen composer region is 187 px tall with one chip in the strip.
   it("matches RocketWright's composer height with one chip at 352 px", async () => {
+    await using _setup = await setup();
     await renderAt(352, TYPICAL);
 
     expect(container.querySelectorAll('[data-testid="app-ref-chip"]')).toHaveLength(1);

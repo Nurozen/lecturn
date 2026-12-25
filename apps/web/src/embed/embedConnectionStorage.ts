@@ -3,9 +3,9 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { GitHubRoutingPermissions } from "@lecturn/client-runtime/connection";
+import { PullRequestRoutingPermissions } from "@lecturn/client-runtime/connection";
 import {
-  makeBrowserGitHubRoutingPermissions,
+  makeBrowserPullRequestRoutingPermissions,
   makeCatalogServices,
   makeCatalogStore,
 } from "../connection/storage";
@@ -16,19 +16,26 @@ const MEMORY_CATALOG_BACKEND = {
   write: () => Effect.void,
 };
 
+const noCacheEntry = Effect.fn("EmbedConnectionStorage.noCacheEntry")(function () {
+  return Effect.succeedNone;
+});
+const noCacheWrite = Effect.fn("EmbedConnectionStorage.noCacheWrite")(function () {
+  return Effect.void;
+});
+
 const NO_CACHE = Persistence.EnvironmentCacheStore.of({
-  loadShell: () => Effect.succeedNone,
-  saveShell: () => Effect.void,
-  loadThread: () => Effect.succeedNone,
-  saveThread: () => Effect.void,
-  removeThread: () => Effect.void,
-  loadServerConfig: () => Effect.succeedNone,
-  saveServerConfig: () => Effect.void,
-  loadVcsRefs: () => Effect.succeedNone,
-  saveVcsRefs: () => Effect.void,
-  removeVcsRefs: () => Effect.void,
-  clearVcsRefs: () => Effect.void,
-  clear: () => Effect.void,
+  loadShell: noCacheEntry,
+  saveShell: noCacheWrite,
+  loadThread: noCacheEntry,
+  saveThread: noCacheWrite,
+  removeThread: noCacheWrite,
+  loadServerConfig: noCacheEntry,
+  saveServerConfig: noCacheWrite,
+  loadVcsRefs: noCacheEntry,
+  saveVcsRefs: noCacheWrite,
+  removeVcsRefs: noCacheWrite,
+  clearVcsRefs: noCacheWrite,
+  clear: noCacheWrite,
 });
 
 /**
@@ -41,7 +48,7 @@ export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const catalog = yield* makeCatalogStore(MEMORY_CATALOG_BACKEND);
     return makeCatalogServices(catalog).pipe(
-      Context.add(GitHubRoutingPermissions, makeBrowserGitHubRoutingPermissions()),
+      Context.add(PullRequestRoutingPermissions, makeBrowserPullRequestRoutingPermissions()),
       Context.add(Persistence.EnvironmentCacheStore, NO_CACHE),
     );
   }),

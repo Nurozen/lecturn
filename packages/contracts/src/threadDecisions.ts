@@ -494,7 +494,7 @@ const writerNoteFieldsV2 = {
 };
 const validWriterOccurrence = Schema.makeFilter(
   (action: {
-    attribution: typeof DecisionAttribution.Type;
+    attribution: DecisionAttribution;
     occurrenceEvidenceId: string;
     acceptanceEvidence: { proposalEvidenceId: string; acceptanceEvidenceId: string } | null;
     evidence: readonly { evidenceId: string }[];

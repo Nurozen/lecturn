@@ -1,0 +1,14 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "BA887884R2.com.cloudgatherer.lecturn",
+          "BA887884R2.com.cloudgatherer.lecturn.preview",
+          "BA887884R2.com.cloudgatherer.lecturn.dev"
+        ],
+        "components": [{ "/": "/threads/*" }]
+      }
+    ]
+  }
+}

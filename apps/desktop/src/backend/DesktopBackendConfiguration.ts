@@ -4,9 +4,11 @@ import * as NodeOS from "node:os";
 
 import { parsePersistedServerObservabilitySettings } from "@lecturn/shared/serverSettings";
 import { currentDesktopBootstrapToken } from "@lecturn/shared/desktopBootstrapToken";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
@@ -76,32 +78,26 @@ const DESKTOP_BACKEND_ENV_NAMES = [
   "LECTURN_NO_BROWSER",
   "LECTURN_HOST",
   "LECTURN_DESKTOP_WS_URL",
-  "LECTURN_DESKTOP_LAN_ACCESS",
   "LECTURN_DESKTOP_LAN_HOST",
   "LECTURN_DESKTOP_HTTPS_ENDPOINTS",
   "LECTURN_TAILSCALE_SERVE",
   "LECTURN_TAILSCALE_SERVE_PORT",
 ] as const;
 
-// Env vars the WSL backend needs but Windows process.env won't forward across
-// the wsl.exe boundary without WSLENV: provider secrets, the OTLP export
-// settings, plus the LECTURN_STAVE kill switch (a plain boolean, so WSLENV
-// carries it verbatim). The dev-server URL travels as the `--dev-url` CLI flag
-// instead.
+// Windows forwards these into WSL only through WSLENV; the LECTURN_STAVE kill switch is a plain
+// boolean WSLENV carries verbatim. The dev-server URL travels as the `--dev-url` CLI flag instead.
 const WSL_FORWARDED_ENV_NAMES = [
   "OPENAI_API_KEY",
   "ANTHROPIC_API_KEY",
   "LECTURN_STAVE",
   "LECTURN_TELEMETRY_ENABLED",
+  "LECTURN_GITHUB_APP_CLIENT_ID",
   // Otherwise the WSL server keeps exporting to endpoints from the bootstrap.
   "LECTURN_OTEL_SDK_DISABLED",
   "OTEL_SDK_DISABLED",
   "LECTURN_OTLP_HEADERS",
   "LECTURN_OTLP_PROTOCOL",
-  // Forwarded without a WSLENV flag, so the values arrive untranslated. The
-  // server prefers an OTEL endpoint over the bootstrap envelope, so the
-  // LECTURN_OTLP_* URLs travel as variables to keep winning inside the distro
-  // as they do on Windows.
+  // Untranslated LECTURN_OTLP_* URLs must override bootstrap endpoints inside WSL, as they do on Windows.
   "LECTURN_OTLP_TRACES_URL",
   "LECTURN_OTLP_METRICS_URL",
   "LECTURN_OTLP_LOGS_URL",
@@ -120,6 +116,7 @@ const WSL_FORWARDED_ENV_NAMES = [
   "OTEL_TRACES_EXPORTER",
   "OTEL_METRICS_EXPORTER",
   "OTEL_LOGS_EXPORTER",
+  "OTEL_RESOURCE_ATTRIBUTES",
 ] as const;
 
 const WSL_SERVER_SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -152,10 +149,7 @@ const mergeWslEnv = (
 
   const additions = forwardedEnvNames.filter((name) => !seenNames.has(name));
 
-  // Preserve the user's WSLENV exactly as Windows handed it to us — empty
-  // "::" segments and duplicate entries are harmless no-ops to WSL and not
-  // ours to normalize — and only append the secrets we need to forward
-  // across the wsl.exe boundary.
+  // Preserve empty segments and duplicates in the user's WSLENV; only append required variables.
   const parts = [existing, ...additions].filter((part) => part.length > 0);
   return parts.length > 0 ? parts.join(":") : undefined;
 };
@@ -215,17 +209,16 @@ function staveBinaryName(platform: NodeJS.Platform): string {
   return platform === "win32" ? "stave.exe" : "stave";
 }
 
-// Locate the bundled Stave CLI for the Windows/native primary. Packaged builds
-// ship it beside the resource monitor under resources/stave; a checkout falls
-// back to a Go-installed binary (GOBIN, GOPATH/bin, ~/go/bin) and then the
-// prod-resources copy. None means the server decides on its own (LECTURN_STAVE_PATH
-// or the copy inside its dist tree).
+// Packaged builds ship Stave under resources/stave; a checkout falls back to a Go-installed binary
+// (GOBIN, GOPATH/bin, ~/go/bin), then the prod-resources copy. None lets the server decide
+// (LECTURN_STAVE_PATH or the copy inside its dist tree).
 const resolveStavePath = Effect.fn("desktop.backendConfiguration.resolveStavePath")(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const binaryName = staveBinaryName(environment.platform);
-  const goBin = process.env.GOBIN;
-  const goPath = process.env.GOPATH;
+  const env = yield* HostProcess.Environment;
+  const goBin = env.GOBIN;
+  const goPath = env.GOPATH;
   const candidates = environment.isPackaged
     ? [environment.path.join(environment.resourcesPath, "stave", binaryName)]
     : [
@@ -293,10 +286,7 @@ type WslPreflightRuntime =
     }
   | {
       readonly kind: "node-script";
-      // Absolute path to the node binary the preflight validated after the
-      // shared remote resolver repaired PATH. The launch must use this exact
-      // path so it doesn't fall through to a different/old node than the one
-      // node-pty was probed with.
+      // Launch the exact Node path probed with node-pty, even if later PATH lookup would resolve another version.
       readonly nodePath: string;
       readonly linuxEntryPath: string;
     };
@@ -403,13 +393,9 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
       ...(result.retryLimit === undefined ? {} : { retryLimit: result.retryLimit }),
     }) as const;
 
-  // The Linux Stave binary rides at a per-arch path in both runtimes. The
-  // mounted tree is a copy of the Windows-side server tree (see
-  // build-desktop-artifact.ts), so its presence there decides whether the
-  // mounted Linux root carries it too. The staged runtime is the Linux CLI
-  // release archive, which carries it at `stave/<platformKey>/stave` beside
-  // the `lecturn` executable (the same layout as the npm `dist/stave/<key>/`).
-  // The archive cannot be inspected from Windows, so that path is passed
+  // The mounted tree copies the Windows-side server tree (see build-desktop-artifact.ts), so the
+  // Linux Stave binary's presence there decides the mounted root. The staged CLI archive carries it at
+  // `stave/<platformKey>/stave` beside `lecturn`, uninspectable from Windows, so that path is passed
   // as-is; the server skips a bootstrap stavePath that does not exist.
   const stavePlatformKey = `linux-${
     environment.runtimeInfo.hostArch === "arm64" ? "arm64" : "x64"
@@ -465,8 +451,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   if (input.runtimeArchive !== null) {
     const runtime = yield* wslEnv.prepareRuntime(runningDistro, input.runtimeArchive);
     if (runtime.ok) {
-      // The staged runtime supplies its own Node and node-pty. Provider PATH
-      // discovery must not require either dependency for runtime readiness.
+      // Staged runtimes bundle Node and node-pty; provider PATH discovery must not require them.
       const stagedProbe = yield* wslEnv.probeRuntime(runningDistro, runtime.linuxAppRoot);
       if (stagedProbe.ok) {
         yield* wslServerTree.cleanupLegacy;
@@ -507,10 +492,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
     nodePtyOptions,
   );
   if (!nodePtyResult.ok) {
-    // Substituting the staged verdict for a transient mounted failure would
-    // turn a retryable failure into a fatal one, ending the WSL attempt (and,
-    // in wsl-only mode, persisting Windows) before the slow /mnt path had a
-    // chance to answer and clear the bad cache.
+    // Only substitute a staged failure for a fatal mounted failure; transient /mnt failures must remain retryable.
     return stagedFailure && nodePtyResult.fatal
       ? failedStaged(stagedFailure)
       : failedNodePty(nodePtyResult);
@@ -534,16 +516,12 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   } as const;
 });
 
-// In WSL2 mirrored mode the distro's eth0 IP equals the host's, which is the
-// signature we use to detect that mode and switch the renderer URL to loopback.
+// In WSL2 mirrored mode, eth0 matches a host IP; use loopback for the renderer.
 const isLocalHostIpv4 = (ip: string): boolean => {
   const interfaces = NodeOS.networkInterfaces();
   for (const list of Object.values(interfaces)) {
     if (!list) continue;
     for (const entry of list) {
-      // os.networkInterfaces() reports IPv4 `family` as the string "IPv4" on
-      // the Node build Electron ships (41 / Node 22, verified), but some Node
-      // builds report the numeric 4.
       const family = String(entry.family);
       if ((family === "IPv4" || family === "4") && entry.address === ip) return true;
     }
@@ -592,13 +570,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       host: backendExposure.bindHost,
       desktopBootstrapToken: input.bootstrapToken,
       desktopBootstrapSecret: input.bootstrapSecret,
-      // DesktopApp installs the shell environment into process.env before any
-      // backend starts off macOS, and this child extends it (extendEnv below).
-      // A failed Windows probe reports false and leaves server hydration
-      // enabled for another attempt. On macOS DesktopApp loads it in the
-      // background so a slow .zprofile does not hide the window, so the backend
-      // must run its own login-shell probe. WSL gets a different environment,
-      // so its bootstrap never sets this.
+      // Off macOS the desktop applies its cached shell environment and streams the login-shell
+      // result over fd4, so the backend skips its own probe. On macOS the backend also runs its
+      // own login-shell probe. WSL gets a different environment, so its bootstrap never sets this.
       ...(input.shellEnvironmentPrepared === undefined
         ? {}
         : { shellEnvironmentPrepared: input.shellEnvironmentPrepared }),
@@ -622,10 +596,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
 
     return {
       executablePath: process.execPath,
-      // Packaged builds only, so a dev instance never shares the cache with the
-      // prod app it is often run from. `--require` rather than NODE_COMPILE_CACHE,
-      // so the setting does not leak into the provider and terminal processes
-      // the backend starts.
+      // Packaged builds have a separate cache; --require prevents cache settings leaking to provider subprocesses.
       args: [
         ...(environment.isPackaged ? ["--require", environment.compileCachePath] : []),
         environment.backendEntryPath,
@@ -637,6 +608,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       env: {
         ...backendChildEnvPatch(),
         ELECTRON_RUN_AS_NODE: "1",
+        LECTURN_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         LECTURN_CLI_PATH: Option.getOrUndefined(input.cliPath),
       },
       extendEnv: true,
@@ -665,12 +637,9 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
+  const env = yield* HostProcess.Environment;
 
-  // wslhost forwarding is unreliable on some Windows hosts: the desktop's
-  // readiness probe and the renderer's saved-env-style fetch both saw "Failed
-  // to fetch" when the backend only bound to 127.0.0.1 inside WSL. Binding to
-  // 0.0.0.0 plus advertising the WSL IP as the renderer-visible URL avoids that
-  // dependency.
+  // wslhost loopback forwarding is unreliable on some Windows hosts; advertise the WSL IP instead.
   const wslBindHost = "0.0.0.0";
 
   const archivePath = environment.path.join(environment.resourcesPath, WSL_RUNTIME_ARCHIVE_NAME);
@@ -730,9 +699,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     ...buildObservabilityFragment(input.observabilitySettings),
   };
 
-  // Every operation after preflight uses the same concrete distro. In
-  // default-tracking mode this closes the race where the system default
-  // changes between probing and spawning the backend.
+  // Pin the preflight distro so a default change cannot race backend startup.
   const runningDistro = preflight._tag === "Ready" ? preflight.runningDistro : null;
   const distroForConfig = runningDistro ?? input.distro;
 
@@ -750,7 +717,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const forwardedEnv: Record<string, string> = {};
   const forwardedEnvNames: string[] = [];
   for (const name of WSL_FORWARDED_ENV_NAMES) {
-    const value = process.env[name];
+    const value = env[name];
     if (value !== undefined && value.length > 0) {
       forwardedEnv[name] = value;
       forwardedEnvNames.push(name);
@@ -758,7 +725,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   }
 
   const parentEnvWithoutLecturnHome: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(env)) {
     if (key === "LECTURN_HOME") continue;
     parentEnvWithoutLecturnHome[key] = value;
   }
@@ -775,8 +742,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       ...forwardedEnv,
       ...(wslEnv !== undefined ? { WSLENV: wslEnv } : {}),
     },
-    // env is already a complete process.env minus LECTURN_HOME; pass it
-    // verbatim instead of letting the spawner re-merge process.env on top.
+    // env already excludes LECTURN_HOME; merging the host env would restore it.
     extendEnv: false,
     bootstrap,
     bootstrapDelivery: "stdin" as const,
@@ -785,8 +751,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     ...(runningDistro !== null ? { runningDistro } : {}),
   };
 
-  // Forward the dev-server URL as an explicit CLI flag so the WSL backend's
-  // config resolution lands in dev/ instead of userdata/.
+  // Explicit --dev-url keeps WSL state in dev/ rather than userdata/.
   const devUrlArgs = Option.match(environment.devServerUrl, {
     onNone: () => [] as ReadonlyArray<string>,
     onSome: (url) => ["--dev-url", url.href],
@@ -806,10 +771,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     } satisfies DesktopBackendManager.DesktopBackendStartConfig;
   }
 
-  // The WSL server spawns commands its providers reference by name — `npm`/`npx`
-  // for provider updates, and the installed CLIs themselves (e.g. `codex`). Those
-  // live on the user's login-shell PATH, which `wsl.exe --exec` does NOT put on
-  // the process PATH, so `npm install -g ...` fails with NotFound.
+  // wsl.exe --exec omits the login-shell PATH needed to find provider CLIs and npm.
   const runtime = preflight.runtime;
   const launchPath =
     runtime.kind === "executable"
@@ -837,7 +799,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   } satisfies DesktopBackendManager.DesktopBackendStartConfig;
 });
 
-/** @public Service construction is part of the canonical Effect module API. */
+/** @public */
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
@@ -846,19 +808,15 @@ export const make = Effect.gen(function* () {
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const wslServerTree = yield* DesktopWslServerTree.DesktopWslServerTree;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
-  const crypto = yield* Crypto.Crypto;
-  // SynchronizedRef (not a plain Ref) so the read-generate-write is atomic.
-  // crypto.randomBytes is a yield point, and resolvePrimary + resolveWsl can
-  // resolve concurrently; with a plain Ref both could observe None, generate
-  // distinct secrets, and one would overwrite the other — leaving the two
-  // backends deriving mismatched tokens and breaking the shared-token invariant
-  // the renderer relies on.
+  const mac = yield* Mac.Mac;
+  const random = yield* SecureRandom.SecureRandom;
+  // Random generation yields; serialize it so concurrent backends cannot capture distinct bootstrap secrets.
   const secretRef = yield* SynchronizedRef.make(Option.none<string>());
   const getOrCreateBootstrapSecret = SynchronizedRef.modifyEffect(secretRef, (current) =>
     Option.match(current, {
       onSome: (secret) => Effect.succeed([secret, current] as const),
       onNone: () =>
-        crypto.randomBytes(32).pipe(
+        random.randomBytes(32).pipe(
           Effect.map((bytes) => {
             const secret = Hex.encode(bytes);
             return [secret, Option.some(secret)] as const;
@@ -869,10 +827,10 @@ export const make = Effect.gen(function* () {
 
   const sharedInputs = Effect.gen(function* () {
     const bootstrapSecret = yield* getOrCreateBootstrapSecret;
-    const bootstrapToken = currentDesktopBootstrapToken(
+    const bootstrapToken = yield* currentDesktopBootstrapToken(
       bootstrapSecret,
       yield* Clock.currentTimeMillis,
-    );
+    ).pipe(Effect.provideService(Mac.Mac, mac));
     const observabilitySettings = yield* readBackendObservabilitySettings.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
@@ -936,25 +894,20 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  // Dispatch happens at resolve time so toggling wsl-only between restarts
-  // is picked up on the next start cycle (the pool's primary instance is
-  // created once at layer init, but configResolve fires on each restart).
+  // Resolve on each restart so toggling wsl-only takes effect without recreating the pool.
   const describePrimary = Effect.gen(function* () {
     const persistedSettings = yield* settings.get;
     const wslRequested = persistedSettings.wslOnly && persistedSettings.wslBackendEnabled;
-    // Only honor wsl-only when WSL is actually usable. If the user
-    // persisted wsl-only but WSL has since become unavailable (wsl.exe
-    // removed, no distro), fall back to the Windows primary instead of
-    // looping forever on preflight failures: the Connections backend
-    // control is hidden while WSL is unavailable, so a stuck WSL primary
-    // would otherwise leave no in-app way back to Windows.
+    // When WSL is unavailable its controls are hidden; fall back to Windows to keep recovery possible.
     const useWsl = wslRequested && (yield* wslEnvironment.isAvailable);
     return { useWsl, wslRequested, distro: persistedSettings.wslDistro };
   });
 
   const currentBootstrapToken = Effect.gen(function* () {
     const secret = yield* getOrCreateBootstrapSecret;
-    return currentDesktopBootstrapToken(secret, yield* Clock.currentTimeMillis);
+    return yield* currentDesktopBootstrapToken(secret, yield* Clock.currentTimeMillis).pipe(
+      Effect.provideService(Mac.Mac, mac),
+    );
   });
 
   return DesktopBackendConfiguration.of({
@@ -978,8 +931,9 @@ export const make = Effect.gen(function* () {
       }
       return distro ? `WSL (${distro})` : "WSL";
     }).pipe(Effect.withSpan("desktop.backendConfiguration.resolvePrimaryLabel")),
-    resolveWsl: (input) =>
-      Effect.gen(function* () {
+    // The span options depend on each request's port and distro.
+    resolveWsl: Effect.fnUntraced(
+      function* (input) {
         const shared = yield* sharedInputs;
         return yield* resolveWslStartConfig({ ...shared, ...input }).pipe(
           Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
@@ -987,11 +941,14 @@ export const make = Effect.gen(function* () {
           Effect.provideService(DesktopWslServerTree.DesktopWslServerTree, wslServerTree),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
         );
-      }).pipe(
-        Effect.withSpan("desktop.backendConfiguration.resolveWsl", {
-          attributes: { port: input.port, distro: input.distro ?? null },
-        }),
-      ),
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.withSpan("desktop.backendConfiguration.resolveWsl", {
+            attributes: { port: input.port, distro: input.distro ?? null },
+          }),
+        ),
+    ),
   });
 });
 

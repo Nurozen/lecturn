@@ -9,10 +9,10 @@ import {
 } from "@lecturn/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@lecturn/client-runtime/state/shell";
 import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   ThreadId,
   type EnvironmentId,
   type ExternalSessionSummary,
-  type ProviderInteractionMode,
   type RuntimeMode,
   type ScopedThreadRef,
 } from "@lecturn/contracts";
@@ -28,7 +28,6 @@ import { stickyComposerModelSelectionAtom } from "../../state/use-composer-draft
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
-import { resolveProviderInteractionMode } from "../../state/legacy-plan-mode";
 import {
   resolveImportModelSelection,
   resolveThreadImportAvailability,
@@ -64,7 +63,6 @@ type ImportThreadInput = {
   readonly worktreePath: string | null;
   readonly branch: string | null;
   readonly runtimeMode: RuntimeMode;
-  readonly interactionMode: ProviderInteractionMode;
 };
 
 /**
@@ -76,14 +74,9 @@ export type ImportThreadAttempt =
   | { readonly ok: false; readonly message: string | null };
 
 /**
- * Imports an external provider session as a new thread and resolves to its
- * outcome without alerting, so a bulk import can report failures together.
- * Mirrors `useForkThread`: mint the thread id, dispatch once per session, read
- * failures from a message table. The session fixes the provider instance, so
- * the thread starts on that instance's model, while the caller supplies the
- * modes its entry point offers (see `resolveImportThreadModes`) and the
- * instance clamps the interaction mode it cannot honor. A refused import
- * materializes nothing server-side, so there is nothing to compensate.
+ * Resolves to the outcome without alerting, so a bulk import can report failures together.
+ * The caller supplies the modes (see `resolveImportThreadModes`) and the instance clamps
+ * one it cannot honor. A refused import materializes nothing server-side.
  */
 export function useImportThreadAttempt(): (
   input: ImportThreadInput,
@@ -91,7 +84,7 @@ export function useImportThreadAttempt(): (
   const importMutation = useAtomCommand(threadEnvironment.import, { reportFailure: false });
   const inFlightSessionKeys = useRef(new Set<string>());
 
-  return async ({ branch, interactionMode, project, runtimeMode, session, worktreePath }) => {
+  return async ({ branch, project, runtimeMode, session, worktreePath }) => {
     const key = `${project.environmentId}:${session.providerInstanceId}:${session.sessionId}`;
     if (inFlightSessionKeys.current.has(key)) {
       return { ok: false, message: null };
@@ -129,12 +122,7 @@ export function useImportThreadAttempt(): (
         sessionId: session.sessionId,
         modelSelection,
         runtimeMode,
-        interactionMode: resolveProviderInteractionMode(
-          serverConfig?.providers.find(
-            (candidate) => candidate.instanceId === session.providerInstanceId,
-          ),
-          interactionMode,
-        ),
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
         branch,
         worktreePath,
         createdAt: new Date().toISOString(),

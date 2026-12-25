@@ -1,14 +1,20 @@
 import * as Dialog from "../../components/ui/Dialog";
-import { AuthRelayWriteScope } from "@lecturn/contracts";
+import {
+  AuthRelayWriteScope,
+  managedCapabilityDenial,
+  type EnvironmentId,
+} from "@lecturn/contracts";
 import { readEnvironmentScope } from "../../state/session";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { serverEnvironment } from "../../state/server";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAuth } from "@clerk/expo";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Notifications from "expo-notifications";
 import { useNavigation } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AppState, Linking, Platform } from "react-native";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { Linking, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -38,6 +44,7 @@ import {
 import { refreshManagedRelayEnvironments } from "../cloud/managedRelayState";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { sessionRelayTokenReader } from "../cloud/sessionRelayTokenReader";
+import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { runtime } from "../../lib/runtime";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -48,8 +55,58 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { resolveAgentAwarenessPlatformPresentation } from "./SettingsRouteScreen.logic";
 import { useSettingsConnectAccount } from "./useSettingsConnectAccount";
 
+/**
+ * A policy that turns Connect off refuses relay links and preferences, which would fail the
+ * whole batch, so those environments are skipped like ones this session cannot configure.
+ */
+function canLinkEnvironmentToConnect(environmentId: EnvironmentId) {
+  const policy = appAtomRegistry.get(
+    serverEnvironment.configValueAtom(environmentId),
+  )?.managedPolicy;
+  return (
+    readEnvironmentScope(environmentId, AuthRelayWriteScope) &&
+    managedCapabilityDenial(policy, "connect") === undefined
+  );
+}
+
 type NotificationStatus = "checking" | "enabled" | "disabled" | "unsupported";
 type LiveActivityStatus = "checking" | "enabled" | "disabled" | "signed-out" | "linking";
+
+const notificationStatusAtom = makePermissionStatusAtom<NotificationStatus>({
+  label: "mobile:notification-permission",
+  initial: "checking",
+  read: async () => {
+    if (Platform.OS !== "ios" && Platform.OS !== "android") return "unsupported";
+    const result = await settlePromise(() => Notifications.getPermissionsAsync());
+    if (result._tag === "Failure") {
+      reportAtomCommandResult(result, { label: "notification permission refresh" });
+      return "disabled";
+    }
+    if (result.value.granted) {
+      // Lecturn: reopening Settings retries delivery setup without delaying permission UI.
+      void runtime.runPromiseExit(refreshAgentAwarenessRegistration());
+    }
+    return result.value.granted ? "enabled" : "disabled";
+  },
+});
+
+type LiveActivityBasis = {
+  readonly isLoaded: boolean;
+  readonly isSignedIn: boolean | undefined;
+  readonly preferencesResult: unknown;
+};
+
+function liveActivityStatusFrom(
+  isLoaded: boolean,
+  isSignedIn: boolean | undefined,
+  preferencesResult: AsyncResult.AsyncResult<{ readonly liveActivitiesEnabled?: boolean }, unknown>,
+): LiveActivityStatus {
+  if (!isLoaded) return "checking";
+  if (!isSignedIn) return "signed-out";
+  if (AsyncResult.isFailure(preferencesResult)) return "enabled";
+  if (!AsyncResult.isSuccess(preferencesResult)) return "checking";
+  return preferencesResult.value.liveActivitiesEnabled === false ? "disabled" : "enabled";
+}
 
 // Live Activities depend on relay registration; notification permission has
 // its own switch and delivery status.
@@ -100,8 +157,24 @@ function ConfiguredSettingsNotificationsRouteScreen() {
     isSignedIn,
   });
   const { savedConnectionsById } = useSavedRemoteConnections();
-  const [notificationStatus, setNotificationStatus] = useState<NotificationStatus>("checking");
-  const [liveActivityStatus, setLiveActivityStatus] = useState<LiveActivityStatus>("checking");
+  const notificationStatus = useAtomValue(notificationStatusAtom);
+  const setNotificationStatus = useAtomSet(notificationStatusAtom);
+  // A write in progress or a failed one shows its own status until the auth or
+  // preference state it was based on changes.
+  const [liveActivityOverride, setLiveActivityOverride] = useState<{
+    readonly status: LiveActivityStatus;
+    readonly basis: LiveActivityBasis;
+  } | null>(null);
+  const liveActivityBasis: LiveActivityBasis = { isLoaded, isSignedIn, preferencesResult };
+  const liveActivityStatus =
+    liveActivityOverride !== null &&
+    liveActivityOverride.basis.isLoaded === isLoaded &&
+    liveActivityOverride.basis.isSignedIn === isSignedIn &&
+    liveActivityOverride.basis.preferencesResult === preferencesResult
+      ? liveActivityOverride.status
+      : liveActivityStatusFrom(isLoaded, isSignedIn, preferencesResult);
+  const setLiveActivityStatus = (status: LiveActivityStatus) =>
+    setLiveActivityOverride({ status, basis: liveActivityBasis });
   const liveActivityWriteInFlight = useRef(false);
   const deviceRegistered = useDeviceRegistered();
   const notificationsRegistered = useSyncExternalStore(
@@ -120,55 +193,6 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   const connections = Object.values(savedConnectionsById);
   const environmentCount = connections.length;
 
-  const refreshNotifications = async () => {
-    if (Platform.OS !== "ios" && Platform.OS !== "android") {
-      setNotificationStatus("unsupported");
-      return;
-    }
-    const result = await settlePromise(() => Notifications.getPermissionsAsync());
-    if (result._tag === "Failure") {
-      reportAtomCommandResult(result, { label: "notification permission refresh" });
-      setNotificationStatus("disabled");
-      return;
-    }
-    setNotificationStatus(result.value.granted ? "enabled" : "disabled");
-    if (result.value.granted) {
-      // Reopening Settings retries delivery setup without delaying permission UI.
-      void runtime.runPromiseExit(refreshAgentAwarenessRegistration());
-    }
-  };
-
-  useEffect(() => {
-    void refreshNotifications();
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") void refreshNotifications();
-    });
-    return () => subscription.remove();
-  }, [refreshNotifications]);
-
-  useEffect(() => {
-    if (!isLoaded) {
-      setLiveActivityStatus("checking");
-      return;
-    }
-    if (!isSignedIn) {
-      setLiveActivityStatus("signed-out");
-      return;
-    }
-    if (!AsyncResult.isSuccess(preferencesResult)) {
-      if (AsyncResult.isFailure(preferencesResult)) {
-        reportAtomCommandResult(preferencesResult, { label: "live activity preference load" });
-        setLiveActivityStatus("enabled");
-      } else {
-        setLiveActivityStatus("checking");
-      }
-      return;
-    }
-    setLiveActivityStatus(
-      preferencesResult.value.liveActivitiesEnabled === false ? "disabled" : "enabled",
-    );
-  }, [isLoaded, isSignedIn, preferencesResult]);
-
   const promptSignIn = () => {
     Dialog.alert(
       "Sign in to Lecturn Connect",
@@ -177,7 +201,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
         { text: "Cancel", style: "cancel" },
         {
           text: "Continue",
-          onPress: () => navigation.navigate("SettingsSheet", { screen: "SettingsAuth" }),
+          onPress: () => navigation.navigate("SettingsAuth"),
         },
       ],
     );
@@ -297,8 +321,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
     const updateResult = await settleAsyncResult(() =>
       runtime.runPromiseExit(
         setLiveActivityUpdatesEnabled({
-          canConfigureEnvironment: (environmentId) =>
-            readEnvironmentScope(environmentId, AuthRelayWriteScope),
+          canConfigureEnvironment: canLinkEnvironmentToConnect,
           enabled: true,
           previousEnabled: liveActivitiesPreferenceEnabled,
           clerkToken: tokenResult.value,
@@ -324,9 +347,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
     savePreferences({ liveActivitiesEnabled: true });
     refreshManagedRelayEnvironments();
     setLiveActivityStatus("enabled");
-    // The environment link can succeed while this device's own registration
-    // (the push-to-start token the relay needs) has not — don't claim Live
-    // Activities are live until the device is actually registered.
+    // Environment linking can precede device registration; only registered devices can receive Live Activities.
     if (getAgentAwarenessRegistrationStatus() === "registered") {
       Dialog.alert(
         Platform.OS === "android" ? "Ongoing activity enabled" : "Live Activities enabled",
@@ -379,8 +400,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
     const updateResult = await settleAsyncResult(() =>
       runtime.runPromiseExit(
         setLiveActivityUpdatesEnabled({
-          canConfigureEnvironment: (environmentId) =>
-            readEnvironmentScope(environmentId, AuthRelayWriteScope),
+          canConfigureEnvironment: canLinkEnvironmentToConnect,
           enabled: false,
           previousEnabled: liveActivitiesPreferenceEnabled,
           clerkToken: token,

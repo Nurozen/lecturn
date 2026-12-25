@@ -36,6 +36,7 @@
   --lecturn-popover-foreground: oklch(0.269 0 0);
   --lecturn-primary: oklch(0.488 0.217 264);
   --lecturn-primary-foreground: white;
+  --lecturn-destructive: oklch(0.577 0.245 27.325);
   --lecturn-muted: rgb(0 0 0 / 4%);
   --lecturn-muted-foreground: oklch(0.556 0 0);
   --lecturn-accent: rgb(0 0 0 / 4%);
@@ -65,4 +66,9 @@ select:focus-visible,
 textarea:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--lecturn-ring) 72%, transparent);
   outline-offset: -2px;
+}
+
+/* Utility display classes must not override the native hidden state. */
+[hidden] {
+  display: none !important;
 }

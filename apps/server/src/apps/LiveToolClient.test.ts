@@ -1,7 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off globalFetchInEffect:off - A real loopback HTTP server stands in for the app's live endpoint.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off globalFetchInEffect:off - A real loopback HTTP server stands in for the app's live endpoint.
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AppId, AppLoopbackHttpUrl, AppRegistration, type AppsError } from "@lecturn/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -333,7 +334,7 @@ describe("LiveToolClient", () => {
 const PNG_1PX =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
-const registration = Schema.decodeUnknownSync(AppRegistration)({
+const registration = Schema.decodeSync(AppRegistration)({
   appId,
   name: "Example",
   iconDataUrl: PNG_1PX,
@@ -347,7 +348,7 @@ const registryLayer = () => {
   const config = ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-live-tools-" });
   const projects = Layer.succeed(AppProjectService)({
     ensureWorkspace: () => Effect.die("unused"),
-    resolveAppForProject: () => Effect.succeed(Option.none()),
+    resolveAppForProject: () => Effect.succeedNone,
     listThreads: () => Effect.die("unused"),
     streamThreads: () => Stream.die("unused"),
     setThreadAppData: () => Effect.die("unused"),
@@ -367,7 +368,7 @@ const registryLayer = () => {
     Layer.provide(projects),
     Layer.provide(SqlitePersistence.layerMemory),
     Layer.provide(config),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 };
 

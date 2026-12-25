@@ -24,7 +24,7 @@ import {
   clearProjectSettingsOverrides,
   resolveProjectSettings,
 } from "@lecturn/shared/projectSettings";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -116,7 +116,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const events = yield* OrchestrationEventStore.OrchestrationEventStore;
   const sql = yield* SqlClient.SqlClient;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
 
   const revisionsFor = (threadIds: ReadonlyArray<ThreadId>) =>
     readHistoryRevisions(threadIds).pipe(
@@ -152,8 +152,23 @@ const make = Effect.gen(function* () {
     const existing = yield* projects
       .findActiveByAppWorkspace(appId, input.workspaceRoot)
       .pipe(Effect.mapError(unavailable("Could not look up the app project")));
-    if (Option.isSome(existing)) return { projectId: existing.value.projectId };
-    const id = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable("No random id")));
+    const randomId = random.uuidV4();
+    if (Option.isSome(existing)) {
+      const { projectId, title } = existing.value;
+      if (input.title === undefined || input.title === title) return { projectId };
+      const updateId = yield* randomId;
+      return yield* projectService
+        .update({
+          commandId: CommandId.make(`apps:retitle-workspace:${updateId}`),
+          projectId,
+          title: input.title,
+        })
+        .pipe(
+          Effect.as({ projectId }),
+          Effect.mapError(unavailable("Could not rename the app project")),
+        );
+    }
+    const id = yield* randomId;
     const projectId = ProjectId.make(id);
     return yield* projectService
       .create({
@@ -178,6 +193,8 @@ const make = Effect.gen(function* () {
                   })
                 : unavailable("Could not create the app project")(error),
             ),
+          ProjectInvalidError: (error) =>
+            Effect.fail(new AppsError({ code: "invalid", message: error.detail })),
           ProjectNotFoundError: unavailable("Could not create the app project"),
           ProjectNotEmptyError: unavailable("Could not create the app project"),
         }),
@@ -280,10 +297,7 @@ const make = Effect.gen(function* () {
     );
 
   const newCommandId = (operation: string) =>
-    crypto.randomUUIDv4().pipe(
-      Effect.map((id) => CommandId.make(`apps:${operation}:${id}`)),
-      Effect.mapError(unavailable("No random id")),
-    );
+    random.uuidV4().pipe(Effect.map((id) => CommandId.make(`apps:${operation}:${id}`)));
 
   const dispatch = (command: OrchestrationV2ServerCommand) =>
     threadManagement.dispatch(command).pipe(
@@ -383,7 +397,7 @@ const make = Effect.gen(function* () {
       input.projectId,
       Option.getOrNull(project),
     ).settings;
-    const id = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable("No random id")));
+    const id = yield* random.uuidV4();
     const threadId = ThreadId.make(id);
     yield* dispatch({
       type: "thread.create",

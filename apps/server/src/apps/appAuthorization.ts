@@ -1,9 +1,7 @@
 /**
- * Default-deny authorization for `app:` and `embed:` sessions.
- * Scopes have already been checked by the time this runs; this decides which
- * methods such a session may call at all and which projects it may touch.
- * A method missing from `APP_RPC_RULES` is refused, so a new RPC is closed
- * to connected apps until someone decides otherwise.
+ * Default-deny authorization for `app:` and `embed:` sessions, after scope checks: which methods
+ * such a session may call and which projects it may touch. A method missing from `APP_RPC_RULES` is
+ * refused, so a new RPC is closed to connected apps until someone decides otherwise.
  */
 import {
   APPS_WS_METHODS as A,
@@ -58,7 +56,11 @@ import { type AppSubject, formatEmbedSubject, parseAppSubject } from "./subjects
 
 type WsRpc = RpcGroup.Rpcs<typeof WsRpcGroup>;
 export type WsRpcMethod = WsRpc["_tag"];
-type PayloadOf<M extends WsRpcMethod> = Rpc.Payload<Rpc.ExtractTag<WsRpc, M>>;
+/**
+ * One pass over the union. `Rpc.ExtractTag<WsRpc, M>` per method is quadratic in the method
+ * count, and past about 320 methods the table's lookup hits TS2589.
+ */
+type PayloadByMethod = { readonly [R in WsRpc as R["_tag"]]: Rpc.Payload<R> };
 
 export type AccessTarget =
   | { readonly projectId: ProjectId }
@@ -92,12 +94,14 @@ export interface AppRpcRule<P> {
   readonly embed: boolean;
 }
 
-type AppRpcTable = { readonly [M in WsRpcMethod]?: AppRpcRule<PayloadOf<M>> };
+type AppRpcTable = { readonly [M in WsRpcMethod]?: AppRpcRule<PayloadByMethod[M]> };
 
 /** What an embedded chat may do to its own threads; creation goes through `apps.createEmbedThread`. */
 const EMBED_COMMAND_TYPES: ReadonlySet<OrchestrationV2Command["type"]> = new Set([
   "message.dispatch",
   "run.interrupt",
+  // Stop without a run id (the chat's Stop button) also ends the thread's background work.
+  "thread.stop",
   "queued-run.cancel",
   "queued-run.edit",
   "queued-run.reorder",
@@ -114,6 +118,7 @@ const EMBED_COMMAND_TYPES: ReadonlySet<OrchestrationV2Command["type"]> = new Set
   "thread.mark-unread",
   // A held queue and an agent's question each need their way out in the embed too.
   "queue.resume",
+  "queued-run.start",
   "thread.user-input.dismiss",
 ]);
 
@@ -184,6 +189,9 @@ const commandTargets = (command: OrchestrationV2Command): ReadonlyArray<AccessTa
   ) {
     return null;
   }
+  // Sending a guest's pending message is the owner's approval of it, so an embed on its own
+  // shared thread cannot do it; dismissing (`thread.guest-message.dismiss`) is not listed above.
+  if (command.type === "message.dispatch" && command.guestMessageId !== undefined) return null;
   return [{ threadId: command.threadId }, ...commandReferences(command)];
 };
 
@@ -249,6 +257,8 @@ const APP_RPC_RULES: AppRpcTable = {
   [O.subscribeThread]: { resolve: "threadId", ...embed },
   [O.getThreadProjection]: { resolve: "threadId", ...embed },
   [O.getTurnItem]: { resolve: "threadId", ...embed },
+  // A provider-native subagent's own children, read through its parent in the same project.
+  [O.getNativeChildWork]: { resolve: "threadId", ...embed },
   [O.getTurnDiff]: { resolve: "threadId", ...embed },
   [O.searchThread]: { resolve: "threadId", ...embed },
   // Only an existing thread: any create from an embed goes through apps.createEmbedThread.
@@ -524,7 +534,9 @@ export const makeWith = (deps: AppAuthorizationDeps): AppAuthorization["Service"
       Effect.flatMap((ok) => (ok ? Effect.void : Effect.fail(deny()))),
     );
 
-  const authorizeRpc: AppAuthorization["Service"]["authorizeRpc"] = (session, method, payload) => {
+  const authorizeRpc: AppAuthorization["Service"]["authorizeRpc"] = Effect.fn(
+    "AppAuthorization.authorizeRpc",
+  )(function (session, method, payload) {
     const subject = parseAppSubject(session.subject);
     if (subject === null) return Effect.void;
     const call = describeCall(method, payload);
@@ -547,7 +559,7 @@ export const makeWith = (deps: AppAuthorizationDeps): AppAuthorization["Service"
         }),
       ),
     );
-  };
+  });
 
   const filterShellItem: AppAuthorization["Service"]["filterShellItem"] = (session, item) => {
     const subject = parseAppSubject(session.subject);
@@ -557,7 +569,9 @@ export const makeWith = (deps: AppAuthorizationDeps): AppAuthorization["Service"
     ).pipe(Effect.orElseSucceed(() => Option.none()));
   };
 
-  const authorizeHttp: AppAuthorization["Service"]["authorizeHttp"] = (session, path) => {
+  const authorizeHttp: AppAuthorization["Service"]["authorizeHttp"] = Effect.fn(
+    "AppAuthorization.authorizeHttp",
+  )(function (session, path) {
     const subject = parseAppSubject(session.subject);
     if (subject === null) return Effect.void;
     const deny = () =>
@@ -570,7 +584,7 @@ export const makeWith = (deps: AppAuthorizationDeps): AppAuthorization["Service"
     return route.kind === "thread"
       ? decide(ownsThread(subject, route.threadId), deny)
       : Effect.void;
-  };
+  });
 
   const mintEmbedToken = Effect.fn("AppAuthorization.mintEmbedToken")(function* (
     appId: AppId,

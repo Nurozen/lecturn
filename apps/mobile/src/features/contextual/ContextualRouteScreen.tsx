@@ -2,11 +2,7 @@ import { contextualPreparationOutcome } from "@lecturn/client-runtime/state/cont
 import { deliveredGroups } from "./contextualDisclosure";
 import { ContextualHostSettings } from "./ContextualHostSettings";
 import { useAtomValue } from "@effect/atom-react";
-import {
-  useNavigation,
-  type NavigationProp,
-  type StaticScreenProps,
-} from "@react-navigation/native";
+import type { StaticScreenProps } from "@react-navigation/native";
 import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
@@ -20,6 +16,7 @@ import {
 import { useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { contextualEnvironment as contextual } from "../../state/contextual";
 import { serverEnvironment } from "../../state/server";
 import { environmentSession } from "../../state/session";
@@ -27,6 +24,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomHex } from "../../lib/uuid";
 import { ContextualButton as Button, ContextualThreadControl } from "./ContextualControls";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 
 export type ContextualRouteParams = {
   environmentId: string;
@@ -46,31 +44,33 @@ function ContextualScreen(params: ContextualRouteParams) {
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const supported = config?.environment.capabilities.contextual === true;
   return (
-    <ScrollView
-      className="flex-1 bg-screen"
-      contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{ padding: 16, gap: 16 }}
-    >
-      <Text accessibilityRole="header" className="text-2xl font-lecturn-bold text-foreground">
-        Contextual
-      </Text>
-      {!supported ? (
-        <Text className="text-muted-foreground">
-          This host does not support Contextual. Update Lecturn on the host to use this feature.
+    <NativeHeaderPage title="Contextual">
+      <ScrollView
+        className="flex-1 bg-screen"
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ padding: 16, gap: 16 }}
+      >
+        <Text accessibilityRole="header" className="text-2xl font-lecturn-bold text-foreground">
+          Contextual
         </Text>
-      ) : (
-        <>
-          {params.threadId ? (
-            <ContextualThreadPanel
-              environmentId={environmentId}
-              threadId={ThreadId.make(params.threadId)}
-              {...(params.messageId ? { messageId: MessageId.make(params.messageId) } : {})}
-            />
-          ) : null}
-          <ContextualHostSettings environmentId={environmentId} />
-        </>
-      )}
-    </ScrollView>
+        {!supported ? (
+          <Text className="text-foreground-muted">
+            This host does not support Contextual. Update Lecturn on the host to use this feature.
+          </Text>
+        ) : (
+          <>
+            {params.threadId ? (
+              <ContextualThreadPanel
+                environmentId={environmentId}
+                threadId={ThreadId.make(params.threadId)}
+                {...(params.messageId ? { messageId: MessageId.make(params.messageId) } : {})}
+              />
+            ) : null}
+            <ContextualHostSettings environmentId={environmentId} />
+          </>
+        )}
+      </ScrollView>
+    </NativeHeaderPage>
   );
 }
 
@@ -137,9 +137,9 @@ export function ContextualThreadPanel({
   return (
     <View className="gap-3">
       <ContextualThreadControl environmentId={environmentId} threadId={threadId} />
-      {status.error ? <Text className="text-destructive">{status.error}</Text> : null}
+      {status.error ? <Text className="text-danger-foreground">{status.error}</Text> : null}
       {error ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           {error}
         </Text>
       ) : null}
@@ -235,12 +235,12 @@ export function ContextualThreadPanel({
             />
           ) : null}
           {!administer ? (
-            <Text className="text-muted-foreground">
+            <Text className="text-foreground-muted">
               The host administrator can permit additional Slack sources for this project.
             </Text>
           ) : null}
           <Text className="font-lecturn-bold text-foreground">Sources for this thread</Text>
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             Choose the permitted sources to use. No selection means no context is supplied.
           </Text>
           {data.permittedSources?.map((source) => (
@@ -274,7 +274,7 @@ export function ContextualThreadPanel({
               `Contextual: ${preparation.state.replaceAll("-", " ")}`}
           </Text>
           {!preparation.coverage.complete ? (
-            <Text className="text-muted-foreground">
+            <Text className="text-foreground-muted">
               Checks were bounded. Some evidence was not examined; this is not a guarantee of
               consistency.
             </Text>
@@ -327,7 +327,7 @@ export function ContextualThreadPanel({
           ) : null}
         </View>
       ) : null}
-      {conflicts.error ? <Text className="text-destructive">{conflicts.error}</Text> : null}
+      {conflicts.error ? <Text className="text-danger-foreground">{conflicts.error}</Text> : null}
       {conflicts.data?.items.map((conflict) => (
         <ConflictCard
           key={`${conflict.id}:${conflict.revision}`}
@@ -348,26 +348,28 @@ export function ContextualThreadPanel({
       <Text accessibilityRole="header" className="text-xl font-lecturn-bold text-foreground">
         Supplied evidence
       </Text>
-      {disclosures.error ? <Text className="text-destructive">{disclosures.error}</Text> : null}
+      {disclosures.error ? (
+        <Text className="text-danger-foreground">{disclosures.error}</Text>
+      ) : null}
       {disclosures.data?.items.length === 0 ? (
-        <Text className="text-muted-foreground">No context has been supplied to this thread.</Text>
+        <Text className="text-foreground-muted">No context has been supplied to this thread.</Text>
       ) : null}
       {disclosures.data?.items.map((item) => (
         <View key={item.receipt.id} className="gap-3 rounded-xl border border-border p-3">
-          <Text className="text-muted-foreground">
+          <Text className="text-foreground-muted">
             {item.receipt.acceptance} · {item.retention}
             {item.inherited ? " · inherited context" : ""}
             {item.messageId ? ` · message ${item.messageId}` : ""}
           </Text>
           {item.coverage && !item.coverage.complete ? (
-            <Text className="text-muted-foreground">Partial evidence coverage</Text>
+            <Text className="text-foreground-muted">Partial evidence coverage</Text>
           ) : null}
           {deliveredGroups(item.packet?.groups ?? [], item.receipt).map((group) => (
             <View key={group.guidanceId} className="gap-2">
               {group.attribution ? (
                 <Text className="text-foreground">{group.attribution.replaceAll("-", " ")}</Text>
               ) : null}
-              <Text className="text-muted-foreground">
+              <Text className="text-foreground-muted">
                 {group.reasons
                   .map(
                     (reason) =>
@@ -436,16 +438,15 @@ export function ContextualThreadPanel({
 }
 
 export function EvidenceCard({ evidence }: { evidence: ContextualEvidence }) {
-  const navigation =
-    useNavigation<NavigationProp<{ Thread: { environmentId: string; threadId: string } }>>();
+  const openThread = useOpenThreadOverPage();
   const locator = evidence.locator;
   return (
     <View className="gap-2 border-l-2 border-primary pl-3">
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         {evidence.sourceKind === "slack" ? "Slack cache" : "Saved Decision"} · {evidence.author} ·{" "}
         {evidence.occurredAt} · observed {evidence.observedAt} · {evidence.availability}
       </Text>
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         {locator.sourceKind === "slack"
           ? `${locator.workspaceId} / ${locator.channelId}`
           : `Project ${locator.projectId}, thread ${locator.threadId}`}
@@ -457,10 +458,7 @@ export function EvidenceCard({ evidence }: { evidence: ContextualEvidence }) {
         <Button
           label="Open source conversation"
           onPress={() =>
-            navigation.navigate("Thread", {
-              environmentId: locator.environmentId,
-              threadId: locator.threadId,
-            })
+            openThread({ environmentId: locator.environmentId, threadId: locator.threadId })
           }
         />
       ) : evidence.sourceUrl &&
@@ -496,7 +494,7 @@ function ConflictCard({
       <Text accessibilityRole="header" className="font-lecturn-bold text-foreground">
         Conflicting guidance · {conflict.state}
       </Text>
-      <Text className="text-muted-foreground">
+      <Text className="text-foreground-muted">
         Your choice applies only to this task and does not replace saved project Decisions.
       </Text>
       {[conflict.pair.left, conflict.pair.right].map((claim, index) => (
@@ -512,7 +510,7 @@ function ConflictCard({
         </View>
       ))}
       {error ? (
-        <Text accessibilityRole="alert" className="text-destructive">
+        <Text accessibilityRole="alert" className="text-danger-foreground">
           {error}
         </Text>
       ) : null}

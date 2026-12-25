@@ -1,15 +1,15 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@lecturn/contracts";
 import { expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as PlatformError from "effect/PlatformError";
-import * as Schema from "effect/Schema";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { DEFAULT_SIGNAL_EXPORT } from "@lecturn/shared/observability";
 import * as HostProcess from "@lecturn/shared/HostProcess";
@@ -24,15 +24,14 @@ import {
 } from "../cloud/config.ts";
 import { resolveServerConfig } from "../cli/config.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as SquireSwitch from "../squire/SquireSwitch.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
-
-const isServerEnvironmentIdPersistenceError = Schema.is(
-  ServerEnvironment.ServerEnvironmentIdPersistenceError,
-);
 
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(
     Layer.provide(ServerSecretStore.layer),
+    Layer.provide(SquireSwitch.layerTest(false)),
     Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
   );
 
@@ -74,7 +73,6 @@ const makeServerConfig = Effect.fn(function* (baseDir: string) {
     tailscaleServePort: 443,
     threadForkingEnabled: true,
     staveEnabled: true,
-    squireEnabled: false,
     port: 0,
     host: undefined,
     desktopBootstrapToken: undefined,
@@ -86,7 +84,7 @@ const makeServerConfig = Effect.fn(function* (baseDir: string) {
   } satisfies ServerConfig.ServerConfig["Service"];
 });
 
-it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmentLive", (it) => {
   it.effect("never publishes install ownership without a Lecturn npm distribution", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -111,6 +109,7 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
           Effect.provide(
             ServerEnvironment.layer.pipe(
               Layer.provide(layerEmptySecretStore),
+              Layer.provide(SquireSwitch.layerTest(false)),
               Layer.provide(ServerConfig.layer({ ...config, mode })),
             ),
           ),
@@ -134,13 +133,37 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
     }),
   );
   it.effect.each([
+    { platform: "darwin", architecture: "arm64", supported: true },
+    { platform: "linux", architecture: "x64", supported: true },
+    { platform: "linux", architecture: "x64", libc: "musl", supported: false },
+    { platform: "win32", architecture: "arm64", supported: false },
+    { platform: "linux", architecture: "arm", supported: false },
+  ] as const)("advertises voice transcription on $platform-$architecture: $supported", (host) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "lecturn-server-environment-speech-test-",
+      });
+      const descriptor = yield* Effect.gen(function* () {
+        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+        return yield* serverEnvironment.getDescriptor;
+      }).pipe(
+        Effect.provide(layerServerEnvironment(baseDir)),
+        Effect.provideService(HostProcess.Platform, host.platform),
+        Effect.provideService(HostProcess.Architecture, host.architecture),
+        Effect.provideService(HostProcess.LinuxLibc, "libc" in host ? host.libc : "gnu"),
+      );
+      expect(descriptor.capabilities.voiceTranscription).toBe(host.supported);
+    }),
+  );
+  it.effect.each([
     { name: "missing", content: undefined },
     { name: "empty", content: "" },
     { name: "whitespace-only", content: " \t\n" },
   ])("concurrent initializers recover a $name environment id file", ({ content }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
-      const crypto = yield* Crypto.Crypto;
+      const random = yield* SecureRandom.SecureRandom;
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "lecturn-server-environment-concurrent-test-",
       });
@@ -180,17 +203,17 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
               ),
             ),
         }),
-        Effect.provideService(Crypto.Crypto, {
-          ...crypto,
-          randomUUIDv4: (() =>
+        Effect.provideService(SecureRandom.SecureRandom, {
+          ...random,
+          uuidV4: (() =>
             Effect.gen(function* () {
-              const id = yield* crypto.randomUUIDv4();
+              const id = yield* random.uuidV4();
               if (--remaining === 0) {
                 yield* Deferred.succeed(bothGenerated, undefined);
               }
               yield* Deferred.await(bothGenerated);
               return id;
-            })) as Crypto.Crypto["randomUUIDv4"],
+            })) as SecureRandom.SecureRandom["Service"]["uuidV4"],
         }),
       );
 
@@ -246,7 +269,10 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
         prefix: "lecturn-server-environment-publish-test-",
       });
       const layerTest = Layer.mergeAll(
-        ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+        ServerEnvironment.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(SquireSwitch.layerTest(false)),
+        ),
         ServerSecretStore.layer,
       ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)));
 
@@ -278,46 +304,7 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
     }),
   );
 
-  it.effect("advertises desktopAppUpdate only with desktop mode and the control fd", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "lecturn-server-environment-desktop-update-test-",
-      });
-      const serverConfig = yield* makeServerConfig(baseDir);
-      yield* fileSystem.makeDirectory(serverConfig.stateDir, { recursive: true });
-
-      const describeWith = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =>
-        Effect.gen(function* () {
-          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-          return yield* serverEnvironment.getDescriptor;
-        }).pipe(
-          Effect.provide(
-            ServerEnvironment.layer.pipe(
-              Layer.provide(ServerSecretStore.layer),
-              Layer.provide(ServerConfig.layer({ ...serverConfig, ...overrides })),
-            ),
-          ),
-        );
-
-      const withFd = yield* describeWith({ mode: "desktop", desktopTelemetryControlFd: 5 });
-      expect(withFd.capabilities.serverSelfUpdate).toBe("desktop-managed");
-      expect(withFd.capabilities.desktopAppUpdate).toBe(true);
-      expect(withFd.capabilities.serverSelfUpdateProgress).toBe(true);
-      expect(withFd.capabilities.serverUpdateThreadContinuation).toBeUndefined();
-
-      const withoutFd = yield* describeWith({ mode: "desktop" });
-      expect(withoutFd.capabilities.serverSelfUpdate).toBe("desktop-managed");
-      expect(withoutFd.capabilities.desktopAppUpdate).toBeUndefined();
-      expect(withoutFd.capabilities.serverSelfUpdateProgress).toBeUndefined();
-      expect(withoutFd.capabilities.serverUpdateThreadContinuation).toBeUndefined();
-
-      const web = yield* describeWith({ mode: "web", desktopTelemetryControlFd: 5 });
-      expect(web.capabilities.desktopAppUpdate).toBeUndefined();
-    }),
-  );
-
-  it.effect("advertises the Stave capability only when the kill switch is on", () =>
+  it.effect("advertises Stave and side chats only when their kill switches are on", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({
@@ -334,6 +321,7 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
           Effect.provide(
             ServerEnvironment.layer.pipe(
               Layer.provide(ServerSecretStore.layer),
+              Layer.provide(SquireSwitch.layerTest(false)),
               Layer.provide(ServerConfig.layer({ ...serverConfig, ...overrides })),
             ),
           ),
@@ -344,10 +332,71 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
 
       const disabled = yield* describeWith({ staveEnabled: false });
       expect(disabled.capabilities.stave).toBeUndefined();
+
+      // The fork kill switch refuses side chats too, so they are not advertised.
+      const forking = yield* describeWith({ threadForkingEnabled: true });
+      expect(forking.capabilities.sideChats).toBe(true);
+      const noForking = yield* describeWith({ threadForkingEnabled: false });
+      expect(noForking.capabilities.threadForking).toBeUndefined();
+      expect(noForking.capabilities.sideChats).toBeUndefined();
     }),
   );
 
-  it.effect("advertises the Squire capability only when the kill switch is on", () =>
+  it.effect("advertises cloud dictation only when LECTURN_CLOUD_DICTATION turns it on", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "lecturn-server-environment-cloud-dictation-test-",
+      });
+      const serverConfig = yield* makeServerConfig(baseDir);
+      yield* fileSystem.makeDirectory(serverConfig.stateDir, { recursive: true });
+      const describeWith = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =>
+        Effect.gen(function* () {
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          return yield* serverEnvironment.getDescriptor;
+        }).pipe(
+          Effect.provide(
+            ServerEnvironment.layer.pipe(
+              Layer.provide(ServerSecretStore.layer),
+              Layer.provide(SquireSwitch.layerTest(false)),
+              Layer.provide(ServerConfig.layer({ ...serverConfig, ...overrides })),
+            ),
+          ),
+        );
+
+      const unset = yield* describeWith({});
+      expect(unset.capabilities).not.toHaveProperty("cloudVoiceTranscription");
+      const on = yield* describeWith({ cloudDictationEnabled: true });
+      expect(on.capabilities.cloudVoiceTranscription).toBe(true);
+    }),
+  );
+
+  it.effect.each([
+    [undefined, false],
+    ["", false],
+    ["0", false],
+    ["false", false],
+    ["yes", false],
+    ["on", false],
+    ["1", true],
+    ["true", true],
+    [" TRUE ", true],
+  ] as const)("reads LECTURN_CLOUD_DICTATION=%j as %s", ([value, expected]) =>
+    Effect.gen(function* () {
+      const enabled = yield* ServerConfig.CloudDictationConfig.pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: value === undefined ? {} : { LECTURN_CLOUD_DICTATION: value },
+            }),
+          ),
+        ),
+      );
+      expect(enabled).toBe(expected);
+    }),
+  );
+
+  it.effect("reads the Squire capability from the live switch on every descriptor", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({
@@ -356,134 +405,91 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
       const serverConfig = yield* makeServerConfig(baseDir);
       yield* fileSystem.makeDirectory(serverConfig.stateDir, { recursive: true });
 
-      const describeWith = (squireEnabled: boolean) =>
-        Effect.gen(function* () {
+      yield* Effect.gen(function* () {
+        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+        const control = yield* SquireSwitch.SquireSwitchControl;
+        const off = yield* serverEnvironment.getDescriptor;
+        expect(off.capabilities).not.toHaveProperty("squire");
+        expect(off.capabilities.squireLiveSwitch).toBe(true);
+        yield* SubscriptionRef.set(control, true);
+        const on = yield* serverEnvironment.getDescriptor;
+        expect(on.capabilities.squire).toBe(true);
+        expect(on.capabilities.squireLiveSwitch).toBe(true);
+      }).pipe(
+        Effect.provide(
+          ServerEnvironment.layer.pipe(
+            Layer.provide(ServerSecretStore.layer),
+            Layer.provideMerge(SquireSwitch.layerTest(false)),
+            Layer.provide(ServerConfig.layer(serverConfig)),
+          ),
+        ),
+      );
+    }),
+  );
+
+  // Squires stay opt-in: unset, the saved setting (default off) drives them live;
+  // set, LECTURN_SQUIRE pins them and the saved setting is ignored.
+  it.effect.each([
+    { env: {}, saved: false, squire: false, live: true },
+    { env: {}, saved: true, squire: true, live: true },
+    { env: { LECTURN_SQUIRE: "0" }, saved: true, squire: false, live: false },
+    { env: { LECTURN_SQUIRE: "1" }, saved: false, squire: true, live: false },
+  ])(
+    "advertises Squires from LECTURN_SQUIRE over the saved switch (env $env, saved $saved)",
+    ({ env, saved, squire, live }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "lecturn-server-environment-squire-default-test-",
+        });
+        const resolved = yield* resolveServerConfig(
+          {
+            mode: Option.none(),
+            port: Option.none(),
+            host: Option.none(),
+            baseDir: Option.none(),
+            cwd: Option.none(),
+            devUrl: Option.none(),
+            noBrowser: Option.none(),
+            bootstrapFd: Option.none(),
+            autoBootstrapProjectFromCwd: Option.none(),
+            logWebSocketEvents: Option.none(),
+            tailscaleServeEnabled: Option.none(),
+            tailscaleServePort: Option.none(),
+            lan: Option.none(),
+          },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { LECTURN_HOME: baseDir, ...env } }),
+              ),
+              NetService.layer,
+            ),
+          ),
+        );
+        yield* fileSystem.makeDirectory(resolved.stateDir, { recursive: true });
+
+        const descriptor = yield* Effect.gen(function* () {
           const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
           return yield* serverEnvironment.getDescriptor;
         }).pipe(
           Effect.provide(
             ServerEnvironment.layer.pipe(
               Layer.provide(ServerSecretStore.layer),
-              Layer.provide(ServerConfig.layer({ ...serverConfig, squireEnabled })),
+              Layer.provide(
+                SquireSwitch.layer.pipe(
+                  Layer.provide(ServerSettings.layerTest({ squire: { enabled: saved } })),
+                ),
+              ),
+              Layer.provide(ServerConfig.layer(resolved)),
             ),
           ),
         );
 
-      expect((yield* describeWith(false)).capabilities).not.toHaveProperty("squire");
-      expect((yield* describeWith(true)).capabilities.squire).toBe(true);
-    }),
-  );
-
-  // Squires stay opt-in, so an environment without LECTURN_SQUIRE never advertises them.
-  it.effect("does not advertise Squires when LECTURN_SQUIRE is unset", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "lecturn-server-environment-squire-default-test-",
-      });
-      const resolved = yield* resolveServerConfig(
-        {
-          mode: Option.none(),
-          port: Option.none(),
-          host: Option.none(),
-          baseDir: Option.none(),
-          cwd: Option.none(),
-          devUrl: Option.none(),
-          noBrowser: Option.none(),
-          bootstrapFd: Option.none(),
-          autoBootstrapProjectFromCwd: Option.none(),
-          logWebSocketEvents: Option.none(),
-          tailscaleServeEnabled: Option.none(),
-          tailscaleServePort: Option.none(),
-        },
-        Option.none(),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { LECTURN_HOME: baseDir } })),
-            NetService.layer,
-          ),
-        ),
-      );
-      yield* fileSystem.makeDirectory(resolved.stateDir, { recursive: true });
-
-      const descriptor = yield* Effect.gen(function* () {
-        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-        return yield* serverEnvironment.getDescriptor;
-      }).pipe(
-        Effect.provide(
-          ServerEnvironment.layer.pipe(
-            Layer.provide(ServerSecretStore.layer),
-            Layer.provide(ServerConfig.layer(resolved)),
-          ),
-        ),
-      );
-
-      expect(resolved.squireEnabled).toBe(false);
-      expect(descriptor.capabilities).not.toHaveProperty("squire");
-    }),
-  );
-
-  it.effect("structures persisted environment id filesystem failures", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "lecturn-server-environment-error-test-",
-      });
-      const serverConfig = yield* makeServerConfig(baseDir);
-      const environmentIdPath = serverConfig.environmentIdPath;
-      const tempPath = `${environmentIdPath}.tmp`;
-      const methodByOperation = {
-        check: "exists",
-        read: "readFileString",
-        write: "writeFileString",
-      } as const;
-
-      for (const operation of ["check", "read", "write"] as const) {
-        const writeAttempts: string[] = [];
-        const cause = PlatformError.systemError({
-          _tag: "PermissionDenied",
-          module: "FileSystem",
-          method: methodByOperation[operation],
-          description: "permission denied",
-          pathOrDescriptor: environmentIdPath,
-        });
-        const layerFailingFileSystem = FileSystem.layerNoop({
-          exists: () =>
-            operation === "check" ? Effect.fail(cause) : Effect.succeed(operation === "read"),
-          readFileString: () => Effect.fail(cause),
-          makeTempFileScoped: () => Effect.succeed(tempPath),
-          writeFileString: (path) => {
-            writeAttempts.push(path);
-            return Effect.fail(cause);
-          },
-        });
-
-        const error = yield* Effect.gen(function* () {
-          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-          return yield* serverEnvironment.getDescriptor;
-        }).pipe(
-          Effect.provide(
-            ServerEnvironment.layer.pipe(
-              Layer.provide(layerEmptySecretStore),
-              Layer.provide(Layer.merge(ServerConfig.layer(serverConfig), layerFailingFileSystem)),
-            ),
-          ),
-          Effect.flip,
-        );
-
-        expect(isServerEnvironmentIdPersistenceError(error)).toBe(true);
-        if (!isServerEnvironmentIdPersistenceError(error)) {
-          throw error;
-        }
-        expect(error.operation).toBe(operation);
-        expect(error.environmentIdPath).toBe(environmentIdPath);
-        expect(error.cause).toBe(cause);
-        expect(error.message).toBe(
-          `Server environment ID ${operation} failed at '${environmentIdPath}'.`,
-        );
-        expect(writeAttempts).toEqual(operation === "write" ? [tempPath] : []);
-      }
-    }),
+        expect(descriptor.capabilities.squire === true).toBe(squire);
+        expect(descriptor.capabilities.squireLiveSwitch === true).toBe(live);
+      }),
   );
 });

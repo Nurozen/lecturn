@@ -11,6 +11,8 @@ import { connectedAppInstructionsSection } from "@lecturn/provider-core/server/o
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as Effect from "effect/Effect";
 
+import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../../provider/CodexDeveloperInstructions.ts";
+
 type McpSessions = McpProviderSessions.McpProviderSessions["Service"];
 type McpSessionConfig = McpProviderSession.McpProviderSessionConfig;
 
@@ -26,6 +28,38 @@ export function withConnectedAppInstructions<T extends string | undefined>(
 ): T | string {
   const section = connectedAppInstructionsSection(appInstructions);
   return section === undefined ? text : text === undefined ? section : `${text}\n\n${section}`;
+}
+
+/**
+ * Codex turn context for a connected app's registered instructions. They are the app's own
+ * guidance for its tools, so they go in as trusted `application` text, split under Codex's
+ * per-value cap. Collaboration-mode `developer_instructions` would replace Codex's mode text.
+ */
+export function codexConnectedAppInstructionsContext(
+  appInstructions: string | undefined,
+): Record<string, CodexSchema.V2TurnStartParams__AdditionalContextEntry> {
+  const section = connectedAppInstructionsSection(appInstructions);
+  if (section === undefined) return {};
+  const chunks: Array<string> = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const char of section) {
+    const bytes = Buffer.byteLength(char, "utf8");
+    if (currentBytes + bytes > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
+      chunks.push(current);
+      current = "";
+      currentBytes = 0;
+    }
+    current += char;
+    currentBytes += bytes;
+  }
+  chunks.push(current);
+  return Object.fromEntries(
+    chunks.map((value, index) => [
+      `lecturn_app_instructions_${String(index + 1).padStart(2, "0")}`,
+      { kind: "application" as const, value },
+    ]),
+  );
 }
 
 /**
@@ -65,51 +99,52 @@ export function makeCodexMcpActivation(mcpSessions: McpSessions, driver: Provide
 
   return {
     /** After `thread/start` or `thread/resume` answers for an app thread. */
-    report: (input: {
+    report: Effect.fn("connectedAppAdapterHooks.report")(function* (input: {
       readonly nativeThreadId: string;
       readonly threadId: ThreadId;
       readonly providerThreadId: ProviderThreadId;
       readonly mcpSession: McpSessionConfig | undefined;
-    }) =>
-      Effect.gen(function* () {
-        const target = { threadId: input.threadId, providerThreadId: input.providerThreadId };
-        yield* McpProviderSessions.reportThreadMcpActivation({
-          mcpSessions,
-          ...target,
-          driver,
-          mcpActivated: input.mcpSession !== undefined,
-        });
-        // From here to the buffer read nothing yields, so a failure the
-        // handler sees lands either in the buffer or on the mapped thread,
-        // and always after the activation above.
-        if (input.mcpSession !== undefined) {
-          threadsByNativeId.set(input.nativeThreadId, target);
-        } else {
-          threadsByNativeId.delete(input.nativeThreadId);
-        }
-        const early = earlyStartupFailures.get(input.nativeThreadId);
-        earlyStartupFailures.delete(input.nativeThreadId);
-        if (early !== undefined && input.mcpSession !== undefined) {
-          yield* reportFailure(target, early);
-        }
-      }),
+    }) {
+      const target = { threadId: input.threadId, providerThreadId: input.providerThreadId };
+      yield* McpProviderSessions.reportThreadMcpActivation({
+        mcpSessions,
+        ...target,
+        driver,
+        mcpActivated: input.mcpSession !== undefined,
+      });
+      // From here to the buffer read nothing yields, so a failure the
+      // handler sees lands either in the buffer or on the mapped thread,
+      // and always after the activation above.
+      if (input.mcpSession !== undefined) {
+        threadsByNativeId.set(input.nativeThreadId, target);
+      } else {
+        threadsByNativeId.delete(input.nativeThreadId);
+      }
+      const early = earlyStartupFailures.get(input.nativeThreadId);
+      earlyStartupFailures.delete(input.nativeThreadId);
+      if (early !== undefined && input.mcpSession !== undefined) {
+        yield* reportFailure(target, early);
+      }
+    }),
     /** Handles `mcpServer/startupStatus/updated`. */
-    onStartupStatus: (payload: CodexSchema.V2McpServerStatusUpdatedNotification) =>
-      Effect.gen(function* () {
-        if (payload.name !== "lecturn" || payload.status !== "failed") return;
-        const nativeThreadId = payload.threadId;
-        if (nativeThreadId === undefined || nativeThreadId === null) return;
-        const reason = payload.error ?? "Codex could not start Lecturn's MCP server.";
-        const target = threadsByNativeId.get(nativeThreadId);
-        if (target === undefined) {
-          // Codex's own subagent threads are never mapped; keep the buffer small.
-          if (earlyStartupFailures.size < 64) {
-            earlyStartupFailures.set(nativeThreadId, reason);
-          }
-          return;
+    // Runs for every MCP server status notification; most return early, so avoid a span per event.
+    onStartupStatus: Effect.fnUntraced(function* (
+      payload: CodexSchema.V2McpServerStatusUpdatedNotification,
+    ) {
+      if (payload.name !== "lecturn" || payload.status !== "failed") return;
+      const nativeThreadId = payload.threadId;
+      if (nativeThreadId === undefined || nativeThreadId === null) return;
+      const reason = payload.error ?? "Codex could not start Lecturn's MCP server.";
+      const target = threadsByNativeId.get(nativeThreadId);
+      if (target === undefined) {
+        // Codex's own subagent threads are never mapped; keep the buffer small.
+        if (earlyStartupFailures.size < 64) {
+          earlyStartupFailures.set(nativeThreadId, reason);
         }
-        yield* reportFailure(target, reason);
-      }),
+        return;
+      }
+      yield* reportFailure(target, reason);
+    }),
   };
 }
 

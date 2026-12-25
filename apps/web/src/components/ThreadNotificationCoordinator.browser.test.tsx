@@ -1,11 +1,13 @@
 import { threadsForProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { AppId, EnvironmentId, ProjectId, ThreadId } from "@lecturn/contracts";
 import type { ClientSettings } from "@lecturn/contracts/settings";
+import type { AnyRouter } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { fakeTimers, stubGlobal } from "../../test/render";
 
 const state = vi.hoisted(() => ({
   mode: "off" as ClientSettings["notificationMode"],
@@ -33,6 +35,7 @@ const state = vi.hoisted(() => ({
   close: vi.fn(),
   navigate: vi.fn(),
   sound: vi.fn(),
+  settingsListeners: new Set<() => void>(),
   notification: vi.fn(function (_title: string, options: NotificationOptions) {
     return Object.assign(new EventTarget(), { tag: options.tag, close: vi.fn() });
   }),
@@ -128,43 +131,64 @@ function mockThreads() {
   return [stableParent, child];
 }
 
-vi.mock(import("@effect/atom-react"), async (original) => ({
-  ...(await original()),
-  useAtomValue: (() => ({
-    status: state.live ? "live" : "disconnected",
-    snapshot: Option.some({ threads: mockThreads(), projects: mockProjects() }),
-  })) as never,
+// Read lazily by the mocks: their factories run before this module's own bindings exist.
+const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+const environmentIdsAtom = Atom.make<ReadonlyArray<string>>(["env-1"]);
+// Made in the mock factories: a module export is read as soon as its module evaluates.
+const forkAtoms = vi.hoisted(() => ({
+  appStatuses: null as unknown as Atom.Writable<ReadonlyArray<unknown>>,
+  squireEnvironments: null as unknown as Atom.Writable<ReadonlyArray<unknown>>,
 }));
-vi.mock(import("@tanstack/react-router"), async (original) => ({
-  ...(await original()),
-  useNavigate: (() => state.navigate) as never,
-  useParams: (() => state.active) as never,
-}));
+let registry: AtomRegistry.AtomRegistry;
+
+vi.mock(import("../state/shell"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentShell: {
+      ...actual.environmentShell,
+      stateValueAtom: ((id: string) => shellAtom(id)) as never,
+    },
+  };
+});
+vi.mock(import("../state/presentation"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentSummaries: {
+      ...actual.environmentSummaries,
+      get environmentIdsAtom() {
+        return environmentIdsAtom as never;
+      },
+    },
+  };
+});
 vi.mock(import("../hooks/useSettings"), async (original) => ({
   ...(await original()),
-  useClientSettings: ((
-    select: (
-      settings: Pick<ClientSettings, "notificationMode" | "inAppNotificationsEnabled">,
-    ) => unknown,
-  ) => select({ notificationMode: state.mode, inAppNotificationsEnabled: state.inApp })) as never,
-  getClientSettings: (() => ({ notificationMode: state.mode })) as never,
+  subscribeClientSettings: ((listener: () => void) => {
+    state.settingsListeners.add(listener);
+    return () => state.settingsListeners.delete(listener);
+  }) as never,
+  getClientSettings: (() => ({
+    notificationMode: state.mode,
+    inAppNotificationsEnabled: state.inApp,
+  })) as never,
 }));
-vi.mock(import("../state/environments"), async (original) => ({
-  ...(await original()),
-  useEnvironmentIds: (() => ["env-1"]) as never,
-}));
-vi.mock(import("../state/apps"), async (original) => ({
-  ...(await original()),
-  useAppStatuses: (() => state.appStatuses) as never,
-}));
-// A store, not a plain return: the compiled coordinator only re-renders Squire alerts when
-// their snapshot changes, as the real atom subscription would signal.
-const squireStore = vi.hoisted(() => ({
-  environments: [] as ReadonlyArray<unknown>,
-  listeners: new Set<() => void>(),
-}));
+vi.mock(import("../state/apps"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  forkAtoms.appStatuses = Atom.make<ReadonlyArray<unknown>>([]);
+  return { ...(await original()), readableAppStatusesAtom: forkAtoms.appStatuses as never };
+});
+vi.mock(import("../state/squires"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  forkAtoms.squireEnvironments = Atom.make<ReadonlyArray<unknown>>([]);
+  return {
+    ...(await original()),
+    readableSquireEnvironmentsAtom: forkAtoms.squireEnvironments as never,
+  };
+});
 function pushSquireNotifications(sequences: number[]) {
-  squireStore.environments = [
+  registry.set(forkAtoms.squireEnvironments, [
     {
       environmentId: "env-1",
       state: {
@@ -180,24 +204,12 @@ function pushSquireNotifications(sequences: number[]) {
         ],
       },
     },
-  ];
-  for (const listener of squireStore.listeners) listener();
+  ]);
 }
-vi.mock(import("../state/squires"), async (original) => {
-  const { useSyncExternalStore } = await import("react");
-  const subscribe = (listener: () => void) => {
-    squireStore.listeners.add(listener);
-    return () => squireStore.listeners.delete(listener);
-  };
-  return {
-    ...(await original()),
-    useSquireEnvironments: (() =>
-      useSyncExternalStore(subscribe, () => squireStore.environments)) as never,
-  };
-});
 vi.mock(import("../threadNotifications"), async (original) => ({
   ...(await original()),
   playNotificationSound: state.sound,
+  unlockNotificationAudio: vi.fn(),
   setNotificationBadge: vi.fn(),
 }));
 vi.mock(import("./ui/toast"), async (original) => {
@@ -210,20 +222,11 @@ vi.mock(import("./ui/toast"), async (original) => {
 
 import { threadNotificationTag } from "../threadNotifications";
 import { useUiStateStore } from "../uiStateStore";
-import { ThreadNotificationCoordinator } from "./ThreadNotificationCoordinator";
+import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
-let root: Root;
-
-async function render() {
-  await act(() => root.render(<ThreadNotificationCoordinator />));
-}
-
-async function complete() {
-  state.completedAt = "2026-09-13T10:00:00.000Z";
-  await render();
-}
-
-beforeEach(() => {
+// The mocked modules read `state`, so every test starts by resetting all of it. The service
+// starts on the first render, since some tests change state before it starts.
+function setup() {
   vi.clearAllMocks();
   Object.assign(state, {
     mode: "off",
@@ -245,194 +248,62 @@ beforeEach(() => {
     appProject: false,
     appStatuses: [],
   });
+  state.settingsListeners.clear();
   stableParent = null;
-  squireStore.environments = [];
+  const stack = new AsyncDisposableStack();
+  registry = AtomRegistry.make();
+  const testRegistry = registry;
+  stack.defer(() => testRegistry.dispose());
   useUiStateStore.setState({ sidebarMode: "projects", sidebarAppScopeKey: null });
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.spyOn(document, "visibilityState", "get").mockImplementation(
-    () => state.visible as DocumentVisibilityState,
+  stack.use(
+    vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => state.visible as DocumentVisibilityState),
   );
-  vi.spyOn(document, "hasFocus").mockImplementation(() => state.focused);
-  vi.stubGlobal("Notification", Object.assign(state.notification, { permission: "granted" }));
-  root = createRoot(document.createElement("div"));
-});
-
-afterEach(async () => {
-  await act(() => root.unmount());
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
-
-describe("thread notifications", () => {
-  it.each([true, false])("keeps subagents silent with focus=%s", async (focused) => {
-    state.subagent = true;
-    state.focused = focused;
-    state.mode = "notifications-and-sound";
-    await render();
-    await complete();
-    state.input = true;
-    await render();
-    expect(state.sound).not.toHaveBeenCalled();
-    expect(state.add).not.toHaveBeenCalled();
-    expect(state.notification).not.toHaveBeenCalled();
-  });
-
-  it("alerts on the parent when its delegated subagent asks for approval", async () => {
-    state.mode = "notifications-and-sound";
-    state.delegatedChild = "running";
-    await render();
-    state.delegatedChild = "approval";
-    await render();
-    await render();
-    expect(state.add).toHaveBeenCalledTimes(1);
-    expect(state.add).toHaveBeenLastCalledWith(
-      expect.objectContaining({ title: "Approval needed", description: "Fix the login form" }),
-    );
-  });
-
-  it("alerts once with system alerts off and opens the completed thread", async () => {
-    await render();
-    await complete();
-    await render();
-    expect(state.add).toHaveBeenCalledTimes(1);
-    const toast = state.add.mock.calls[0]?.[0];
-    expect(toast?.title).toBe("Thread completed");
-    expect(toast?.description).toBe("Fix the login form");
-    toast?.actionProps.onClick();
-    expect(state.close).toHaveBeenCalledWith("toast-1");
-    expect(state.navigate).toHaveBeenCalledWith({
-      to: "/$environmentId/$threadId",
-      params: { environmentId: "env-1", threadId: "thread-1" },
-    });
-    expect(state.notification).not.toHaveBeenCalled();
-  });
-
-  it.each(["active", "blurred", "hidden", "archived", "disabled"])(
-    "does not show a completion toast for %s threads",
-    async (condition) => {
-      await render();
-      if (condition === "active") state.active.threadId = "thread-1";
-      if (condition === "blurred") state.focused = false;
-      if (condition === "hidden") state.visible = "hidden";
-      if (condition === "archived") state.archivedAt = "2026-09-13T09:00:00.000Z";
-      if (condition === "disabled") state.inApp = false;
-      await complete();
-      expect(state.add).not.toHaveBeenCalled();
+  stack.use(vi.spyOn(document, "hasFocus").mockImplementation(() => state.focused));
+  stack.use(
+    stubGlobal("Notification", Object.assign(state.notification, { permission: "granted" })),
+  );
+  const router = {
+    state: {
+      get matches() {
+        return [{ params: state.active }];
+      },
     },
-  );
-
-  it.each([
-    ["input", "Input needed"],
-    ["approval", "Approval needed"],
-    ["sessionError", "Thread failed"],
-    ["turnError", "Thread failed"],
-    ["limited", "Usage limit reached"],
-  ] as const)("uses the same %s event for in-app and desktop alerts", async (event, title) => {
-    state.mode = "notifications-and-sound";
-    await render();
-    state[event] = true;
-    await render();
-    await render();
-    expect(state.add).toHaveBeenCalledTimes(1);
-    expect(state.add).toHaveBeenLastCalledWith(expect.objectContaining({ title }));
-    expect(state.sound).toHaveBeenCalledWith("input", expect.any(Function));
-    expect(state.notification).not.toHaveBeenCalled();
-
-    state[event] = false;
-    await render();
-    state.focused = false;
-    state[event] = true;
-    await render();
-    await render();
-    expect(state.add).toHaveBeenCalledTimes(1);
-    expect(state.notification).toHaveBeenCalledTimes(1);
-    expect(state.notification).toHaveBeenCalledWith(title, {
-      body: "Fix the login form",
-      tag: expect.any(String),
-      silent: true,
+    navigate: state.navigate,
+  } as unknown as AnyRouter;
+  let started = false;
+  const renderCoordinator = async () => {
+    testRegistry.set(forkAtoms.appStatuses, state.appStatuses);
+    testRegistry.set(shellAtom("env-1"), {
+      status: state.live ? "live" : "disconnected",
+      snapshot: Option.some({ threads: mockThreads(), projects: mockProjects() }),
     });
-  });
-
-  it("alerts when only a dev server is left running, not while a monitor can wake the agent", async () => {
-    await render();
-    state.background = [{ taskId: "watch", kind: "monitor" }];
-    await complete();
-    expect(state.add).not.toHaveBeenCalled();
-    state.background = [{ taskId: "dev", kind: "command" }];
-    await render();
-    expect(state.add).toHaveBeenCalledTimes(1);
-    expect(state.add).toHaveBeenLastCalledWith(
-      expect.objectContaining({ title: "Thread completed" }),
-    );
-  });
-
-  it("keeps background desktop alerts when in-app notifications are disabled", async () => {
-    state.focused = false;
-    state.inApp = false;
-    state.mode = "notifications";
-    await render();
-    await complete();
-    expect(state.add).not.toHaveBeenCalled();
-    expect(state.notification).toHaveBeenCalledTimes(1);
-    state.inApp = true;
-    await render();
-    expect(state.add).not.toHaveBeenCalled();
-  });
-
-  it("does not replay a completion when opting in from all alerts off", async () => {
-    state.inApp = false;
-    await render();
-    await complete();
-    state.inApp = true;
-    await render();
-    expect(state.add).not.toHaveBeenCalled();
-  });
-
-  it("compares the environment as well as the thread", async () => {
-    state.active = { environmentId: "env-2", threadId: "thread-1" };
-    await render();
-    await complete();
-    expect(state.add).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not replay completed threads on first load or reconnect", async () => {
-    await complete();
-    state.live = false;
-    await render();
-    state.live = true;
-    await render();
-    expect(state.add).not.toHaveBeenCalled();
-  });
-
-  it("keeps sound but replaces the system popup when showing a toast", async () => {
-    state.mode = "notifications-and-sound";
-    await render();
-    await complete();
-    expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
-    expect(state.add).toHaveBeenCalledTimes(1);
-    expect(state.notification).not.toHaveBeenCalled();
-  });
-
-  it("keeps system alerts when the app is in the background", async () => {
-    state.mode = "notifications";
-    state.focused = false;
-    await render();
-    await complete();
-    expect(state.add).not.toHaveBeenCalled();
-    expect(state.notification).toHaveBeenCalledWith("Thread completed", {
-      body: "Fix the login form",
-      tag: expect.any(String),
-      silent: true,
-    });
-  });
-});
+    if (!started) {
+      started = true;
+      stack.defer(startThreadNotifications(testRegistry, router));
+    }
+  };
+  return {
+    render: renderCoordinator,
+    // A completion notifies as soon as the shell reports it.
+    complete: async () => {
+      using _timers = fakeTimers();
+      state.completedAt = "2026-09-13T10:00:00.000Z";
+      await renderCoordinator();
+      await vi.advanceTimersByTimeAsync(0);
+    },
+    [Symbol.asyncDispose]: () => stack.disposeAsync(),
+  };
+}
 
 describe("squire notifications", () => {
   it("toasts only for intents pushed after the first look and opens the Squire", async () => {
+    await using app = setup();
     pushSquireNotifications([1]);
-    await render();
+    await app.render();
     expect(state.add).not.toHaveBeenCalled();
-    await act(() => pushSquireNotifications([1, 2]));
+    pushSquireNotifications([1, 2]);
     expect(state.add).toHaveBeenCalledTimes(1);
     const toast = state.add.mock.calls[0]?.[0];
     expect(toast).toMatchObject({ title: "Lead", description: "1 item waits on you" });
@@ -445,10 +316,12 @@ describe("squire notifications", () => {
 });
 
 describe("app thread notifications", () => {
-  beforeEach(() => {
+  function setupApp() {
+    const app = setup();
     state.appProject = true;
     state.appStatuses = [{ environmentId: "env-1", app: { appId: APP_ID, name: "RocketWright" } }];
-  });
+    return app;
+  }
 
   function expectOpenedUnderApps() {
     expect(state.navigate).toHaveBeenCalledWith({
@@ -479,10 +352,13 @@ describe("app thread notifications", () => {
   ] as const)(
     "toasts on %s in Projects mode and opens the thread under its app",
     async (event, title) => {
-      await render();
+      await using app = setupApp();
+      await app.render();
+      using _timers = fakeTimers();
       if (event === "approval") state.approval = true;
       else state.completedAt = "2026-09-13T10:00:00.000Z";
-      await render();
+      await app.render();
+      await vi.advanceTimersByTimeAsync(0);
       expect(state.add).toHaveBeenCalledTimes(1);
       const toast = state.add.mock.calls[0]?.[0];
       expect(toast?.title).toBe(title);
@@ -499,28 +375,35 @@ describe("app thread notifications", () => {
   ] as const)(
     "raises a system alert on %s that opens the thread under its app",
     async (event, title) => {
+      await using app = setupApp();
       state.mode = "notifications";
       state.focused = false;
-      await render();
+      await app.render();
+      using _timers = fakeTimers();
       if (event === "approval") state.approval = true;
       else state.completedAt = "2026-09-13T10:00:00.000Z";
-      await render();
-      expect(state.notification).toHaveBeenCalledWith(title, {
-        body: "Fix the login form",
-        tag: threadNotificationTag(EnvironmentId.make("env-1"), ThreadId.make("thread-1")),
-        silent: true,
-      });
+      await app.render();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.notification).toHaveBeenCalledWith(
+        title,
+        expect.objectContaining({
+          body: "Fix the login form",
+          tag: threadNotificationTag(EnvironmentId.make("env-1"), ThreadId.make("thread-1")),
+          silent: true,
+        }),
+      );
       const notification = state.notification.mock.results[0]?.value as EventTarget;
-      vi.spyOn(window, "focus").mockImplementation(() => undefined);
+      using _focus = vi.spyOn(window, "focus").mockImplementation(() => undefined);
       notification.dispatchEvent(new Event("click"));
       expectOpenedUnderApps();
     },
   );
 
   it("leaves the sidebar in Projects mode when opening a project thread", async () => {
+    await using app = setupApp();
     state.appProject = false;
-    await render();
-    await complete();
+    await app.render();
+    await app.complete();
     const toast = state.add.mock.calls[0]?.[0];
     expect(toast?.title).toBe("Thread completed");
     toast?.actionProps.onClick();

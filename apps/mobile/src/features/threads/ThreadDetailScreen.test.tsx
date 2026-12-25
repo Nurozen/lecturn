@@ -1,0 +1,465 @@
+import * as ThreadRequests from "@lecturn/client-runtime/state/thread-requests";
+import { AppId, RuntimeRequestId, SquireId } from "@lecturn/contracts";
+import * as React from "react";
+import * as ReactCompilerRuntime from "react/compiler-runtime";
+import * as ReactJsxRuntime from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AsyncResult } from "effect/reactivity";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
+
+import * as Layout from "../../lib/layout";
+import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
+import {
+  allowsThreadRouteControl,
+  resolveThreadRouteControls,
+  SQUIRE_THREAD_CONTROLS,
+  type ThreadRouteControls,
+} from "./threadRouteControls";
+
+interface ComposerProps {
+  readonly placeholder: string;
+  readonly followUpBehavior: string;
+  readonly onSendMessage: () => Promise<unknown>;
+  readonly offersSideChat?: boolean;
+  readonly onFreshSession?: () => void;
+}
+
+/** What the last render handed the composer and the feed, and the labels of what it pressed. */
+const rendered = {
+  composer: null as ComposerProps | null,
+  turnDiffEnabled: undefined as boolean | undefined,
+  renderFeedItem: null as ((info: { item: unknown; index: number }) => React.ReactNode) | null,
+  labels: [] as string[],
+  usageLimitCard: null as { readonly readOnly?: boolean } | null,
+};
+
+// What the screens read but these tests do not look at: hook results, config, and helpers.
+// Callable, chainable, empty when spread, and blank when stringified or compared.
+const unused: unknown = new Proxy(function unusedExport() {}, {
+  get: (_, key) => {
+    if (key === "__esModule") return true;
+    if (key === "prototype") return undefined;
+    if (key === Symbol.toPrimitive) return () => "";
+    if (key === Symbol.iterator) return () => [][Symbol.iterator]();
+    return unused;
+  },
+  apply: () => unused,
+});
+// Capitalized exports are rendered, read as namespaces (`Animated.View`), or chained as builders
+// (`FadeIn.delay(100).duration(200)`). React is the caller that passes a props object.
+const passthrough: unknown = new Proxy(function Passthrough() {}, {
+  get: (_, key) => {
+    if (key === "prototype") return undefined;
+    if (key === Symbol.toPrimitive) return () => "";
+    return passthrough;
+  },
+  apply: (_, __, [props]) =>
+    typeof props === "object" && props !== null ? <>{props.children}</> : passthrough,
+});
+const stubbed = (overrides: Record<string, unknown> = {}) =>
+  new Proxy(overrides, {
+    get: (target, key) => {
+      if (key === "__esModule") return true;
+      if (typeof key === "string" && key in target) return target[key];
+      // `default` is the `Animated` of `react-native-reanimated`.
+      return typeof key === "string" && /^([A-Z]|default$)/.test(key) ? passthrough : unused;
+    },
+  });
+const modulesWith = (overrides: Record<string, unknown>) =>
+  new Proxy(
+    {
+      // Static markup rendering rejects a store subscription that has no server snapshot.
+      react: {
+        ...React,
+        useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
+      },
+      "react/jsx-runtime": ReactJsxRuntime,
+      "react/compiler-runtime": ReactCompilerRuntime,
+      ...overrides,
+    } as Record<string, unknown>,
+    {
+      has: () => true,
+      get: (target, key: string) => (key in target ? target[key] : stubbed()),
+    },
+  );
+
+type Screen = (props: Record<string, unknown>) => React.ReactNode;
+let DetailScreen: Screen;
+let FeedView: Screen;
+beforeAll(() => {
+  DetailScreen = loadCompiledMobileModule({
+    file: "src/features/threads/ThreadDetailScreen.tsx",
+    modules: modulesWith({
+      "@lecturn/client-runtime/state/thread-requests": ThreadRequests,
+      "@lecturn/contracts": stubbed({ isProviderNativeSubagentThread: () => false }),
+      "./threadRouteControls": { allowsThreadRouteControl },
+      "./ThreadComposer": {
+        ThreadComposer: (props: ComposerProps) => {
+          rendered.composer = props;
+          return null;
+        },
+      },
+      "./ThreadFeed": {
+        ThreadFeed: (props: { readonly turnDiffEnabled: boolean }) => {
+          rendered.turnDiffEnabled = props.turnDiffEnabled;
+          return null;
+        },
+      },
+      "./UsageLimitRecoveryCard": {
+        UsageLimitRecoveryCard: (props: { readonly readOnly?: boolean }) => {
+          rendered.usageLimitCard = props;
+          return null;
+        },
+      },
+    }),
+    expose: ["ThreadDetailBody"],
+  }).exports.ThreadDetailBody as never;
+  FeedView = loadCompiledMobileModule({
+    file: "src/features/threads/ThreadFeed.tsx",
+    modules: modulesWith({
+      "@legendapp/list/keyboard": {
+        KeyboardAwareLegendList: (props: {
+          readonly renderItem: NonNullable<typeof rendered.renderFeedItem>;
+        }) => {
+          rendered.renderFeedItem = props.renderItem;
+          return null;
+        },
+      },
+      "react-native": stubbed({
+        Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
+        StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+        Pressable: (props: {
+          readonly accessibilityLabel?: string;
+          readonly children?: React.ReactNode;
+        }) => {
+          if (props.accessibilityLabel !== undefined)
+            rendered.labels.push(props.accessibilityLabel);
+          return <>{props.children}</>;
+        },
+      }),
+    }),
+    expose: ["ThreadFeedView"],
+  }).exports.ThreadFeedView as never;
+});
+
+/** Props and records these tests name, with every other field stubbed. */
+const onlyTheFields = (fields: Record<string, unknown>) =>
+  new Proxy(fields, { get: (target, key) => (key in target ? target[key as string] : unused) });
+/** Calls the component itself, because React copies a props object and would lose the stub. */
+const renderWith = (
+  component: (props: Record<string, unknown>) => React.ReactNode,
+  fields: Record<string, unknown>,
+) => {
+  const Rendered = () => component(onlyTheFields(fields));
+  renderToStaticMarkup(<Rendered />);
+};
+
+function renderDetailScreen(input: {
+  readonly approvals?: ReadonlyArray<ThreadRequests.ThreadPendingApproval>;
+  readonly controls?: ThreadRouteControls | undefined;
+  readonly fields?: Record<string, unknown>;
+}) {
+  const approvals = input.approvals ?? [];
+  const onRespondToApproval = vi.fn(async () => AsyncResult.success(undefined));
+  // What the composer state does with a redirect: it runs the decline, then dispatches.
+  const onSendMessage = vi.fn(
+    async (_followUp: unknown, beforeDispatch?: () => Promise<boolean>) => {
+      await beforeDispatch?.();
+      return null;
+    },
+  );
+  rendered.composer = null;
+  rendered.usageLimitCard = null;
+  renderWith(DetailScreen, {
+    controls: input.controls,
+    draftMode: undefined,
+    selectedThread: onlyTheFields({ id: "thread-1", importedFrom: null }),
+    selectedThreadFeed: [],
+    contentPresentation: { kind: "ready" },
+    activePendingApproval: approvals[0] ?? null,
+    activePendingApprovals: approvals,
+    activePendingUserInput: null,
+    creationState: null,
+    respondingApprovalId: null,
+    followUpBehavior: "queue",
+    composerPlaceholder: "Ask the agent",
+    onRespondToApproval,
+    onSendMessage,
+    ...input.fields,
+  });
+  return { composer: rendered.composer!, onRespondToApproval, onSendMessage };
+}
+
+describe("backdrop", () => {
+  it("is drawn once, by the screen around the per-thread body", () => {
+    const backdrops: Array<string | undefined> = [];
+    const { exports } = loadCompiledMobileModule({
+      file: "src/features/threads/ThreadDetailScreen.tsx",
+      modules: modulesWith({
+        "@lecturn/client-runtime/state/thread-requests": ThreadRequests,
+        "@lecturn/contracts": stubbed({ isProviderNativeSubagentThread: () => false }),
+        "./threadRouteControls": { allowsThreadRouteControl },
+        "../../components/ArcaneBackdrop": {
+          ArcaneBackdrop: (props: { readonly transitionKey?: string }) => {
+            backdrops.push(props.transitionKey);
+            return null;
+          },
+        },
+      }),
+      expose: ["ThreadDetailBody"],
+    });
+    const Screen = exports.ThreadDetailScreen as Screen;
+    const Body = exports.ThreadDetailBody as Screen;
+    const base = {
+      environmentId: "environment-1",
+      selectedThread: onlyTheFields({ id: "thread-1", projectId: "project-1" }),
+      contentPresentation: { kind: "ready" },
+      selectedThreadFeed: [],
+      activePendingApprovals: [],
+      queuedMessages: [],
+      feedbackSubmissions: [],
+      creationState: null,
+      queuedRunEdit: null,
+      statusRequests: {},
+      setStatusRequests: () => {},
+    };
+    for (const draftMode of [undefined, onlyTheFields({ content: () => null })]) {
+      backdrops.length = 0;
+      // The body remounts per thread, so a sweep drawn inside it would never animate.
+      renderToStaticMarkup(<Body {...base} draftMode={draftMode} />);
+      expect(backdrops).toEqual([]);
+      renderToStaticMarkup(<Screen {...base} draftMode={draftMode} />);
+      expect(backdrops).toEqual(["environment-1:project-1"]);
+    }
+  });
+});
+
+const providerApproval: ThreadRequests.ThreadPendingApproval = {
+  requestId: RuntimeRequestId.make("provider-approval"),
+  requestKind: "command",
+  createdAt: "2026-10-25T00:00:00.000Z",
+  responseCapability: "live",
+};
+const appApproval: ThreadRequests.ThreadPendingApproval = {
+  ...providerApproval,
+  requestId: RuntimeRequestId.make("app-approval"),
+  connectedAppTool: {
+    appId: AppId.make("dev.rocketwright"),
+    appName: "RocketWright",
+    toolName: "rw_simulate",
+    reason: null,
+    source: "static",
+  },
+};
+
+describe("sending with approvals pending", () => {
+  it("declines provider approvals and steers the turn", async () => {
+    const { composer, onRespondToApproval, onSendMessage } = renderDetailScreen({
+      approvals: [providerApproval],
+    });
+    expect(composer.placeholder).toBe("Send a message to decline and redirect the agent");
+    expect(composer.followUpBehavior).toBe("steer");
+
+    await composer.onSendMessage();
+
+    expect(onSendMessage).toHaveBeenCalledWith(
+      undefined,
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(onRespondToApproval).toHaveBeenCalledWith(providerApproval.requestId, "decline");
+  });
+
+  it.each([
+    ["alone", [appApproval]],
+    ["behind a provider approval", [providerApproval, appApproval]],
+    ["ahead of a provider approval", [appApproval, providerApproval]],
+  ])("declines nothing with an app tool approval %s", async (_name, approvals) => {
+    const { composer, onRespondToApproval, onSendMessage } = renderDetailScreen({ approvals });
+    expect(composer.placeholder).toBe("Ask the agent");
+    expect(composer.followUpBehavior).toBe("queue");
+
+    await composer.onSendMessage();
+
+    expect(onSendMessage).toHaveBeenCalledWith(undefined, undefined, expect.any(Function));
+    expect(onRespondToApproval).not.toHaveBeenCalled();
+  });
+});
+
+describe("turn diff stat", () => {
+  const homeControls = resolveThreadRouteControls({
+    squire: { squireId: SquireId.make("release"), role: "home" },
+    squireSupported: true,
+  });
+  const runFold = {
+    type: "run-fold",
+    id: "run-fold",
+    label: "Worked for 2s",
+    expanded: false,
+    runId: "run-1",
+    checkpointSummary: { files: [{ additions: 3, deletions: 1 }] },
+  };
+
+  /** The review shortcut as the feed renders it from the screen's `turnDiffEnabled`. */
+  function feedLabels(turnDiffEnabled: boolean) {
+    rendered.labels = [];
+    renderWith(FeedView, {
+      environmentId: "environment-1",
+      threadId: "thread-1",
+      feed: [],
+      queuedMessages: [],
+      contentPresentation: { kind: "ready" },
+      turnDiffEnabled,
+      workRowSizing: { textSizeKey: "default" },
+    });
+    renderToStaticMarkup(<>{rendered.renderFeedItem!({ item: runFold, index: 0 })}</>);
+    return rendered.labels;
+  }
+
+  it("follows the git control", () => {
+    expect(SQUIRE_THREAD_CONTROLS.has("git")).toBe(false);
+    renderDetailScreen({ controls: homeControls });
+    expect(rendered.turnDiffEnabled).toBe(false);
+    renderDetailScreen({});
+    expect(rendered.turnDiffEnabled).toBe(true);
+  });
+
+  it("offers the review only while the git control is allowed", () => {
+    const review = "Review 1 file changed, 3 additions, 1 deletions";
+    expect(feedLabels(true)).toContain(review);
+    expect(feedLabels(false)).not.toContain(review);
+  });
+});
+
+describe("feed end inset", () => {
+  const overlayHeight = 174;
+  // Runs the feed through the real Legend List keyboard wrapper; only the native views are stubs.
+  it.each(["android", "ios"] as const)("reports the whole overlay to the list on %s", (os) => {
+    const reportedBottoms: Array<number | undefined> = [];
+    let onContentInsetChange: ((inset: { readonly bottom: number }) => void) | undefined;
+    const list = {
+      reportContentInset: (inset: { readonly bottom?: number }) =>
+        reportedBottoms.push(inset.bottom),
+    };
+    const shared = <T,>(value: T) => ({ value, get: () => value, set: () => {} });
+    const reactNative = stubbed({
+      Platform: { OS: os, select: (options: Record<string, unknown>) => options[os] },
+      StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+    });
+    const legendKeyboard = loadCompiledMobileModule({
+      file: "node_modules/@legendapp/list/keyboard.js",
+      platform: os,
+      modules: modulesWith({
+        "react-native": reactNative,
+        "react-native-reanimated": stubbed({
+          useSharedValue: shared,
+          useAnimatedRef: () => () => {},
+          useAnimatedReaction: () => {},
+          useScrollViewOffset: () => shared(0),
+        }),
+        "react-native-keyboard-controller": stubbed({
+          KeyboardController: { state: () => ({ height: 0 }) },
+          useKeyboardHandler: () => {},
+          KeyboardChatScrollView: (props: {
+            readonly onContentInsetChange: NonNullable<typeof onContentInsetChange>;
+          }) => {
+            onContentInsetChange = props.onContentInsetChange;
+            return null;
+          },
+        }),
+        "@legendapp/list/react-native": {
+          internal: {
+            typedForwardRef: React.forwardRef,
+            useCombinedRef:
+              (...refs: ReadonlyArray<React.Ref<unknown> | undefined>) =>
+              (value: unknown) => {
+                for (const ref of refs) {
+                  if (typeof ref === "function") ref(value);
+                  else if (ref) ref.current = value;
+                }
+              },
+          },
+        },
+        "@legendapp/list/reanimated": {
+          AnimatedLegendList: (props: {
+            readonly ref: (value: unknown) => void;
+            readonly renderScrollComponent: (props: object) => React.ReactNode;
+          }) => {
+            props.ref(list);
+            return props.renderScrollComponent({});
+          },
+        },
+      }),
+    }).exports;
+    const Feed = loadCompiledMobileModule({
+      file: "src/features/threads/ThreadFeed.tsx",
+      platform: os,
+      modules: modulesWith({
+        "@legendapp/list/keyboard": legendKeyboard,
+        "react-native": reactNative,
+        "../../lib/layout": Layout,
+      }),
+      expose: ["ThreadFeedView"],
+    }).exports.ThreadFeedView as never;
+    renderWith(Feed, {
+      environmentId: "environment-1",
+      threadId: "thread-1",
+      feed: [],
+      queuedMessages: [],
+      contentPresentation: { kind: "ready" },
+      workRowSizing: { textSizeKey: "default" },
+      listRef: { current: null },
+      freeze: shared(false),
+      contentInsetEndAdjustment: shared(overlayHeight),
+      contentBottomInset: overlayHeight,
+      usesAutomaticContentInsets: true,
+    });
+    // Our keyboard-controller patch reports the padding alone, without the list's own inset.
+    onContentInsetChange!({ bottom: overlayHeight });
+    expect(reportedBottoms).toEqual([overlayHeight, overlayHeight]);
+  });
+});
+
+describe("side chats and fresh sessions", () => {
+  const homeControls = resolveThreadRouteControls({
+    squire: { squireId: SquireId.make("release"), role: "home" },
+    squireSupported: true,
+  });
+  const fields = {
+    canOperateThread: true,
+    queuedRunEdit: null,
+    offersSideChat: true,
+    selectedThread: onlyTheFields({ id: "thread-1", importedFrom: null, latestRun: {} }),
+    serverConfig: onlyTheFields({ environment: { capabilities: { freshContext: true } } }),
+  };
+
+  it("offers /side and /clear on an ordinary thread", () => {
+    const { composer } = renderDetailScreen({ fields });
+    expect(composer.offersSideChat).toBe(true);
+    expect(composer.onFreshSession).toBeTypeOf("function");
+  });
+
+  it("offers neither on a Squire's home thread", () => {
+    expect(SQUIRE_THREAD_CONTROLS.has("agents")).toBe(false);
+    expect(SQUIRE_THREAD_CONTROLS.has("compact")).toBe(false);
+    const { composer } = renderDetailScreen({ controls: homeControls, fields });
+    expect(composer.offersSideChat).toBe(false);
+    expect(composer.onFreshSession).toBeUndefined();
+  });
+});
+
+// Lecturn (D71): the shared thread atom drops usage-limit rows, so the card must still say why.
+describe("usage-limit card", () => {
+  const homeControls = resolveThreadRouteControls({
+    squire: { squireId: SquireId.make("release"), role: "home" },
+    squireSupported: true,
+  });
+
+  it("shows read-only on a Squire's home thread and with actions elsewhere", () => {
+    expect(SQUIRE_THREAD_CONTROLS.has("usage-limits")).toBe(false);
+    renderDetailScreen({ controls: homeControls });
+    expect(rendered.usageLimitCard?.readOnly).toBe(true);
+    renderDetailScreen({});
+    expect(rendered.usageLimitCard?.readOnly).toBe(false);
+  });
+});

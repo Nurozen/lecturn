@@ -6,9 +6,8 @@ import { useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { AndroidSheetHeader } from "../../../components/ui/AndroidScreenHeader";
+import { SheetHeader } from "../../../components/ui/SheetHeader";
 import { ScreenContent } from "../../../components/ui/ScreenContent";
-import { NativeStackScreenOptions } from "../../../native/StackHeader";
 import { AppText as Text, AppTextInput as TextInput } from "../../../components/ui/AppText";
 import { cn } from "../../../lib/cn";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -43,8 +42,9 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const { selectedThread, selectedThreadProject } = useThreadSelection();
-  const { selectedThreadGitCwd, selectedThreadWorktreePath, selectedThreadGitRepository } =
-    useSelectedThreadWorktree(props.route.params.repoKey);
+  const { selectedThreadGitCwd, selectedThreadGitRepository } = useSelectedThreadWorktree(
+    props.route.params.repoKey,
+  );
   const gitState = useSelectedThreadGitState(props.route.params.repoKey);
   const gitActions = useSelectedThreadGitActions(props.route.params.repoKey);
   const { canChangeThreadBranch } = gitActions;
@@ -54,7 +54,7 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
 
   const gitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadGitCwd !== null
-      ? vcsEnvironment.status({
+      ? vcsEnvironment.branch({
           environmentId: selectedThread.environmentId,
           input: { cwd: selectedThreadGitCwd },
         })
@@ -62,7 +62,8 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
   );
 
   const currentBranchLabel = gitStatus.data?.refName ?? selectedThread?.branch ?? "Detached HEAD";
-  const currentWorktreePath = selectedThreadWorktreePath;
+  // A Stave space's checkout is its selected repository, not the space root.
+  const currentWorktreePath = selectedThreadGitCwd;
   const availableBranches = gitState.selectedThreadBranches;
   const branchesLoading = gitState.selectedThreadBranchesLoading;
   const busy =
@@ -71,9 +72,10 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
     selectedThreadGitCwd === null;
 
   const [newBranchName, setNewBranchName] = useState("");
-  const [worktreeBaseBranch, setWorktreeBaseBranch] = useState(
-    currentBranchLabel === "Detached HEAD" ? "main" : currentBranchLabel,
-  );
+  const [worktreeBaseBranchOverride, setWorktreeBaseBranchOverride] = useState<string | null>(null);
+  const worktreeBaseBranch =
+    worktreeBaseBranchOverride ??
+    (currentBranchLabel === "Detached HEAD" ? "main" : currentBranchLabel);
   const [worktreeBranchName, setWorktreeBranchName] = useState("");
 
   const disabledExistingBranchNames: Array<string> = [];
@@ -87,28 +89,14 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
   return (
     <View
       collapsable={false}
-      className="bg-sheet ios:flex-1"
+      className="bg-sheet ios:flex-1 android:flex-col-reverse"
       style={Platform.OS === "android" ? { maxHeight: windowHeight * 0.92 } : undefined}
     >
-      {Platform.OS === "android" ? (
-        <NativeStackScreenOptions
-          options={{
-            sheetCornerRadius: 28,
-            sheetAllowedDetents: "fitToContents",
-          }}
-        />
-      ) : null}
-      {Platform.OS === "android" ? (
-        <AndroidSheetHeader
-          title={worktreesSupported ? "Branches & worktrees" : "Branches"}
-          onBack={() => navigation.goBack()}
-          hideBottomBorder
-        />
-      ) : null}
       <ScreenContent fitToContents>
         <ScrollView
           nestedScrollEnabled
           className="android:shrink android:grow-0 ios:flex-1"
+          contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
           contentInset={{ bottom: Math.max(insets.bottom, 18) + 18 }}
@@ -158,7 +146,7 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
               ) : null}
               <TextInput
                 value={worktreeBaseBranch}
-                onChangeText={setWorktreeBaseBranch}
+                onChangeText={setWorktreeBaseBranchOverride}
                 placeholder="main"
                 accessibilityLabel="Worktree base branch"
                 className={INPUT_CLASS_NAME}
@@ -255,6 +243,10 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
           </View>
         </ScrollView>
       </ScreenContent>
+      <SheetHeader
+        title={worktreesSupported ? "Branches & worktrees" : "Branches"}
+        onClose={() => navigation.goBack()}
+      />
     </View>
   );
 }

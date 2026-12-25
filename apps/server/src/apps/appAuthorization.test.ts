@@ -8,6 +8,8 @@ import {
   ORCHESTRATION_V2_WS_METHODS as O,
   ProjectId,
   ThreadId,
+  EnvironmentHttpApi,
+  SPEECH_STREAM_PATH,
   ThreadNoteId,
   WS_METHODS as W,
   type AppBinding,
@@ -207,6 +209,7 @@ describe("app RPC allowlist", () => {
         [A.appsList, {}],
         [W.projectsWriteFile, { cwd: "/work/rocket" }],
         [W.serverProbe, {}],
+        [W.serverListTextGeneratorModels, { id: "router" }],
       ] as const) {
         expect(yield* allowed(appSession, method, payload)).toBe(false);
       }
@@ -227,6 +230,15 @@ describe("app RPC allowlist", () => {
         false,
       );
       expect(yield* allowed(embedSession, O.searchThread, { threadId: missingThread })).toBe(false);
+      expect(yield* allowed(embedSession, O.getNativeChildWork, { threadId: rocketThread })).toBe(
+        true,
+      );
+      expect(yield* allowed(embedSession, O.getNativeChildWork, { threadId: normalThread })).toBe(
+        false,
+      );
+      expect(yield* allowed(appSession, O.getNativeChildWork, { threadId: rocketThread })).toBe(
+        false,
+      );
       expect(
         yield* allowed(embedSession, A.appsCreateEmbedThread, { projectId: rocketProject }),
       ).toBe(true);
@@ -245,6 +257,10 @@ describe("app RPC allowlist", () => {
       expect(yield* allowed(embedSession, W.providerAuthStart, {})).toBe(false);
       expect(yield* allowed(embedSession, W.providerInstallStart, {})).toBe(false);
       expect(yield* allowed(embedSession, W.serverUpdateSettings, { patch: {} })).toBe(false);
+      // It makes the server call a URL the caller may supply.
+      expect(yield* allowed(embedSession, W.serverListTextGeneratorModels, { id: "router" })).toBe(
+        false,
+      );
       expect(yield* allowed(embedSession, W.serverGetConfig, {})).toBe(true);
       expect(yield* allowed(embedSession, W.subscribeServerConfig, {})).toBe(true);
       expect(yield* allowed(embedSession, W.serverProbe, {})).toBe(true);
@@ -272,9 +288,19 @@ describe("app RPC allowlist", () => {
       expect(yield* dispatch({ type: "runtime-request.respond", threadId: rocketThread })).toBe(
         true,
       );
+      // A child approval shown in its parent is answered on, and checked against, its own thread.
+      expect(yield* dispatch({ type: "runtime-request.respond", threadId: normalThread })).toBe(
+        false,
+      );
       expect(yield* dispatch({ type: "run.interrupt", threadId: rocketThread })).toBe(true);
+      expect(yield* dispatch({ type: "thread.stop", threadId: rocketThread })).toBe(true);
+      expect(yield* dispatch({ type: "thread.stop", threadId: normalThread })).toBe(false);
       expect(yield* dispatch({ type: "thread.create", threadId: rocketThread })).toBe(false);
       expect(yield* dispatch({ type: "thread.delete", threadId: rocketThread })).toBe(false);
+      // Tags are the owner's private labels, as for guests.
+      expect(
+        yield* dispatch({ type: "thread.tag.set", threadId: rocketThread, tag: "x", tagged: true }),
+      ).toBe(false);
       expect(
         yield* dispatch({ type: "thread.metadata.update", threadId: rocketThread, title: "Fins" }),
       ).toBe(true);
@@ -581,6 +607,7 @@ describe("app RPC allowlist", () => {
         "thread.visit",
         "thread.mark-unread",
         "queue.resume",
+        "queued-run.start",
         "thread.user-input.dismiss",
       ]) {
         const dispatch = (threadId: ThreadId) =>
@@ -589,6 +616,28 @@ describe("app RPC allowlist", () => {
         expect(yield* dispatch(otherAppThread)).toBe(false);
         expect(yield* dispatch(normalThread)).toBe(false);
       }
+    }),
+  );
+
+  it.effect("leaves a guest's pending message to the owner", () =>
+    Effect.gen(function* () {
+      const send = command({
+        type: "message.dispatch",
+        threadId: rocketThread,
+        dispatchMode: { type: "start_immediately" },
+        guestMessageId: "guest-message-1",
+      });
+      const dismiss = command({
+        type: "thread.guest-message.dismiss",
+        threadId: rocketThread,
+        guestMessageId: "guest-message-1",
+      });
+      expect(yield* allowed(embedSession, O.dispatchCommand, send)).toBe(false);
+      expect(yield* allowed(embedSession, O.dispatchCommand, dismiss)).toBe(false);
+      expect(yield* allowed(appSession, O.dispatchCommand, send)).toBe(false);
+      expect(yield* allowed(appSession, O.dispatchCommand, dismiss)).toBe(false);
+      expect(yield* allowed(session("owner"), O.dispatchCommand, send)).toBe(true);
+      expect(yield* allowed(session("owner"), O.dispatchCommand, dismiss)).toBe(true);
     }),
   );
 
@@ -821,11 +870,48 @@ describe("app HTTP authorization", () => {
   it.effect("keeps the app credential to the socket and ticket routes", () =>
     Effect.gen(function* () {
       expect(yield* httpAllowed(appSession, "/api/auth/websocket-ticket")).toBe(true);
+      expect(yield* httpAllowed(appSession, "/api/auth/websocket-ticket/rpc")).toBe(true);
+      expect(yield* httpAllowed(embedSession, "/api/auth/websocket-ticket/rpc")).toBe(true);
+      expect(yield* httpAllowed(appSession, "/api/auth/websocket-ticket/media")).toBe(false);
+      expect(yield* httpAllowed(embedSession, "/api/auth/websocket-ticket/media")).toBe(false);
       expect(yield* httpAllowed(appSession, "/ws")).toBe(true);
       expect(yield* httpAllowed(appSession, `/api/orchestration/threads/${rocketThread}`)).toBe(
         false,
       );
       expect(yield* httpAllowed(appSession, "/api/orchestration/shell")).toBe(false);
+    }),
+  );
+
+  // `/api/auth/pairing-token` also mints the codes that connect another app over MCP.
+  it.effect(
+    "refuses minting pairing credentials and approval codes to app and embed sessions",
+    () =>
+      Effect.gen(function* () {
+        for (const subject of [appSession, embedSession]) {
+          for (const path of ["/api/auth/pairing-token", "/api/auth/pairing-links"]) {
+            expect(yield* httpAllowed(subject, path), path).toBe(false);
+          }
+        }
+      }),
+  );
+
+  // Embed tokens hold orchestration:operate, so this path allowlist alone keeps dictation away.
+  it.effect("refuses every voice route and the media ticket to app and embed sessions", () =>
+    Effect.gen(function* () {
+      const voicePaths = [
+        ...Object.values(EnvironmentHttpApi.groups.voice.endpoints).map(
+          (endpoint) => endpoint.path,
+        ),
+        SPEECH_STREAM_PATH,
+        "/api/auth/websocket-ticket/media",
+      ];
+      expect(voicePaths).toHaveLength(17);
+      for (const path of voicePaths) {
+        for (const subject of [appSession, embedSession]) {
+          expect(yield* httpAllowed(subject, path), path).toBe(false);
+          expect(yield* httpAllowed(subject, `${path}?ticket=t`), path).toBe(false);
+        }
+      }
     }),
   );
 });

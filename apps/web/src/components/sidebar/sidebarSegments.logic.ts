@@ -61,11 +61,9 @@ export interface SidebarSegment<Thread, Project> {
 }
 
 /**
- * One segment per known account in known-list order, kept even when empty so
- * its bar can say "Needs sign-in" or "No threads". Then one segment without an
- * account, last, for this device, direct, Tailscale, and SSH environments and
- * for relay entries that have no owner yet. That one is left out when empty,
- * unless a draft waits there for a project that has not loaded.
+ * One segment per known account in known-list order, kept when empty so its bar can say
+ * "Needs sign-in" or "No threads", then a last account-less segment (this device, direct,
+ * Tailscale, SSH, unowned relay entries), dropped when empty unless a draft waits there.
  */
 export function buildSidebarSegments<
   Thread extends EnvironmentScoped,
@@ -127,11 +125,9 @@ export interface SegmentStickyLayout {
 }
 
 /**
- * Sticky offsets per segment. At the top a bar sticks under the bars before
- * it, so what is scrolled past stays named. At the bottom only a bar with an
- * attention pill sticks, which is the one thing an account below the fold has
- * to say. A row is covered by its own and earlier bars above, and by later
- * attention bars below, and that is what it keeps clear of when scrolled to.
+ * At the top a bar sticks under the bars before it, so what is scrolled past stays named; at
+ * the bottom only a bar with an attention pill sticks. A row keeps clear of its own and
+ * earlier bars above and later attention bars below when scrolled to.
  */
 export function layoutSegmentBars(
   segments: ReadonlyArray<{ readonly accountId: string | null; readonly attention: unknown }>,
@@ -326,8 +322,10 @@ export interface SidebarSegmentView<Thread, Node> extends SidebarListScope<Threa
   readonly collapsed: boolean;
   readonly attention: ThreadStatusPill | null;
   readonly hasRows: boolean;
-  /** Settled rows behind "Show more". */
+  /** Settled rows behind "Show more", older ones not read yet included. */
   readonly hiddenSettledCount: number;
+  /** Older settled threads the shell left out, read in pages as the shelf grows. */
+  readonly unloadedSettledCount: number;
   /** Configured page size, excluding any extra deep-linked current row. */
   readonly settledVisibleCount: number;
   /** Which drafts the segment's draft block keeps, inside `scopedProjectKeys`. */
@@ -349,11 +347,9 @@ export type OwnsEnvironment = (environmentId: string) => boolean;
 export const OWNS_EVERY_ENVIRONMENT: OwnsEnvironment = () => true;
 
 /**
- * Per segment id, whether an environment's drafts show there. It asks the
- * environment, never the loaded projects: a draft outlives its project shell
- * while the environment is offline, needs sign-in, or is still starting. Built
- * apart from the views so the memoized draft block keeps still while thread
- * shells stream in.
+ * Asks the environment, never the loaded projects: a draft outlives its project shell while
+ * the environment is offline, needs sign-in, or is starting. Built apart from the views so
+ * the memoized draft block keeps still while thread shells stream in.
  */
 export function buildSegmentEnvironmentFilters(
   segmentation: SidebarSegmentation,
@@ -424,6 +420,8 @@ export interface SidebarSegmentViewsInput<Thread, Node> extends Omit<
   readonly shelves: SegmentShelves;
   readonly isRouteThread: (thread: Thread) => boolean;
   readonly statusOf: (thread: Thread) => ThreadStatusPill | null;
+  /** Older settled threads not read yet in the environments a segment owns. */
+  readonly unloadedSettledCountOf?: ((ownsEnvironment: OwnsEnvironment) => number) | undefined;
 }
 
 /**
@@ -452,6 +450,8 @@ export function buildSidebarSegmentViews<
     const mine = (threads: ReadonlyArray<Thread>) => threads.filter((thread) => own.has(thread));
     const environmentIds = new Set(segment.projects.map((project) => project.environmentId));
     const shelf = input.shelves.get(segment.id) ?? {};
+    const ownsEnvironment = input.environmentFilters.get(segment.id) ?? OWNS_EVERY_ENVIRONMENT;
+    const unloadedSettledCount = input.unloadedSettledCountOf?.(ownsEnvironment) ?? 0;
     const workingShelfExpanded = shelf.workingExpanded ?? input.workingShelfExpanded ?? false;
     const snoozedShelfExpanded = shelf.snoozedExpanded ?? input.snoozedShelfExpanded;
     const settledShelfExpanded = shelf.settledExpanded ?? input.settledShelfExpanded;
@@ -491,7 +491,8 @@ export function buildSidebarSegmentViews<
         [...pinnedThreads, ...activeThreads, ...workingThreads].map(input.statusOf),
       ),
       hasRows: segment.threads.length > 0 || (input.nestSagaProjects && scopedSagaTree.length > 0),
-      hiddenSettledCount: settledPage.hiddenCount,
+      hiddenSettledCount: settledPage.hiddenCount + unloadedSettledCount,
+      unloadedSettledCount,
       settledVisibleCount: shelf.settledVisibleCount ?? input.settledVisibleCount,
       pinnedThreads,
       activeThreads,
@@ -513,7 +514,7 @@ export function buildSidebarSegmentViews<
       workingShelfExpanded,
       snoozedShelfExpanded,
       settledShelfExpanded,
-      ownsEnvironment: input.environmentFilters.get(segment.id) ?? OWNS_EVERY_ENVIRONMENT,
+      ownsEnvironment,
     };
   });
 }

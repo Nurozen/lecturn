@@ -1,21 +1,24 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@lecturn/contracts";
-import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 
 import {
-  PI_LECTURN_MCP_EXTENSION_FILENAME,
   LECTURN_MCP_BEARER_ENV,
   LECTURN_MCP_URL_ENV,
   LECTURN_PI_RUNTIME_MODE_ENV,
   LECTURN_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as NodePath from "effect/Path";
+import * as NodeFS from "effect/FileSystem";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   buildPiRpcLaunch,
   materializePiLecturnMcpExtension,
   resolvePiLaunchArgs,
 } from "./mcpInjection.ts";
+import { PI_LECTURN_MCP_EXTENSION_SOURCE } from "./mcpExtensionSource.ts";
 
 const threadId = ThreadId.make("thread-pi-lecturn-mcp");
 
@@ -88,7 +91,6 @@ describe("pi Lecturn MCP injection", () => {
       "--extension",
       "/tmp/cache/pi-lecturn-mcp-extension.ts",
     ]);
-    assert.isFalse(permissionOnly.hasLecturnMcp);
     assert.isUndefined(permissionOnly.env[LECTURN_MCP_URL_ENV]);
     assert.isUndefined(permissionOnly.env[LECTURN_MCP_BEARER_ENV]);
     assert.equal(permissionOnly.env[LECTURN_PI_RUNTIME_MODE_ENV], "auto-accept-edits");
@@ -96,18 +98,6 @@ describe("pi Lecturn MCP injection", () => {
       permissionOnly.env[LECTURN_PI_MCP_EXTENSION_PATH_ENV],
       "/tmp/cache/pi-lecturn-mcp-extension.ts",
     );
-  });
-
-  it("falls back to Pi's first supported mode for legacy auto threads", () => {
-    const launch = buildPiRpcLaunch({
-      launchArgs: [],
-      environment: {},
-      mcpSession: undefined,
-      extensionPath: "/tmp/cache/pi-lecturn-mcp-extension.ts",
-      runtimeMode: "auto",
-    });
-
-    assert.equal(launch.env[LECTURN_PI_RUNTIME_MODE_ENV], "approval-required");
   });
 
   it("forces tools and user extensions off for unattended text generation", () => {
@@ -124,7 +114,9 @@ describe("pi Lecturn MCP injection", () => {
       environment: {},
       mcpSession,
       extensionPath: "/tmp/cache/pi-lecturn-mcp-extension.ts",
+      sessionPath: "/fake/persisted.jsonl",
       ephemeral: true,
+      shortLived: true,
       disableExtensions: true,
       disableTools: true,
     });
@@ -134,10 +126,19 @@ describe("pi Lecturn MCP injection", () => {
       "--no-session",
       "--provider",
       "anthropic",
+      "--offline",
       "--no-extensions",
       "--no-tools",
     ]);
-    assert.isFalse(launch.hasLecturnMcp);
+    const alreadyOffline = buildPiRpcLaunch({
+      launchArgs: ["--offline"],
+      environment: {},
+      mcpSession: undefined,
+      extensionPath: undefined,
+      ephemeral: true,
+      shortLived: true,
+    });
+    assert.deepEqual(alreadyOffline.args, ["--mode", "rpc", "--no-session", "--offline"]);
     assert.deepInclude(resolvePiLaunchArgs("--mode text"), {
       ok: false,
       message: "Pi launch argument '--mode' is controlled by Lecturn and cannot be overridden.",
@@ -157,21 +158,57 @@ describe("pi Lecturn MCP injection", () => {
     assert.isTrue(resolvePiLaunchArgs("--provider openrouter --model=deepseek/v4").ok);
     assert.isTrue(resolvePiLaunchArgs("--model deepseek/v4").ok);
   });
+});
 
-  it.effect("materializes the MCP bridge with namespaced tool registration", () =>
+describe("materializePiLecturnMcpExtension", () => {
+  // A pi launch concurrent with the materialize reads the extension file from
+  // disk; a truncate-then-write exposes an empty or partial file mid-write and
+  // the launch loads a broken extension.
+  it.live("never exposes a torn extension file to a concurrent reader", () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-pi-extensions-" });
-      const mcpDest = yield* materializePiLecturnMcpExtension(cacheDir);
-      assert.isTrue(mcpDest.endsWith(PI_LECTURN_MCP_EXTENSION_FILENAME));
-      const mcpSource = yield* fs.readFileString(mcpDest);
-      assert.include(mcpSource, "export default async function lecturnMcpExtension");
-      assert.include(mcpSource, "before_agent_start");
-      assert.include(mcpSource, 'pi.on("tool_call"');
-      assert.include(mcpSource, "Allow ${event.toolName}?");
-      assert.include(mcpSource, '"mcp-protocol-version"');
-      assert.include(mcpSource, '"tools/call"');
-      assert.include(mcpSource, "mcp__lecturn__");
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      const fs = yield* NodeFS.FileSystem;
+      const path = yield* NodePath.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-pi-atomic-" });
+      const anomalies: Array<string> = [];
+      const stopAfter = 120;
+      const writer = yield* Effect.forkChild(
+        Effect.gen(function* () {
+          for (let index = 0; index < stopAfter; index += 1) {
+            yield* fs
+              .remove(path.join(directory, "pi-lecturn-mcp-extension.ts"), { force: true })
+              .pipe(Effect.ignore);
+            yield* Effect.all(
+              [
+                materializePiLecturnMcpExtension(directory),
+                materializePiLecturnMcpExtension(directory),
+              ],
+              { concurrency: "unbounded" },
+            );
+          }
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      );
+      const reader = yield* Effect.forkChild(
+        Effect.forever(
+          Effect.gen(function* () {
+            const text = yield* fs
+              .readFileString(path.join(directory, "pi-lecturn-mcp-extension.ts"))
+              .pipe(Effect.option);
+            if (Option.isNone(text)) return; // Missing between writes: legitimate.
+            // A read that SUCCEEDS must return the full extension: an empty or
+            // partial read means the writer truncated the file mid-write.
+            if (text.value.length === 0) {
+              anomalies.push("empty: truncated mid-write");
+            } else if (text.value.length !== PI_LECTURN_MCP_EXTENSION_SOURCE.length) {
+              anomalies.push(
+                `partial: ${text.value.length} of ${PI_LECTURN_MCP_EXTENSION_SOURCE.length} chars`,
+              );
+            }
+          }),
+        ),
+      );
+      yield* Fiber.join(writer);
+      yield* Fiber.interrupt(reader);
+      expect(anomalies).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

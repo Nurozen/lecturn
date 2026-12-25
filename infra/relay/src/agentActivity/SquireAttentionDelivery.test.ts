@@ -2,7 +2,7 @@ import { EnvironmentId, ThreadId } from "@lecturn/contracts";
 import { RelayAgentActivityState } from "@lecturn/contracts/relay";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
-import type * as Cloudflare from "alchemy/Cloudflare";
+import type * as Cloudflare from "@alchemy.run/cloudflare";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -32,10 +32,9 @@ import fixtureJson from "./squireAttention.fixture.json" with { type: "json" };
 
 /**
  * D27 end to end: the payload sequence the server's Squire row publishes
- * (written by apps/server/src/relay/AgentAwarenessRelay.test.ts) buzzes each
- * phone exactly when the Squire first needs the user. The relay alerts only on
- * entry into attention, so this replays it through ingestion and real APNs and
- * FCM delivery decisions; only the network clients are fake.
+ * (apps/server/src/relay/AgentAwarenessRelay.test.ts) buzzes each phone exactly when the Squire
+ * first needs the user, through ingestion and real APNs and FCM delivery decisions; only the
+ * network clients are fake.
  */
 
 const SquireFixture = Schema.Struct({
@@ -163,23 +162,19 @@ function harness(options: { readonly concurrent: boolean }) {
   const liveActivities = LiveActivities.LiveActivities.of({
     register: () => Effect.void,
     listTargets: () => Effect.sync(() => [...devices.values()]),
+    listIdleArmedTargets: () => Effect.succeed([]),
     markDelivery: (input) =>
       updateDevice(input.deviceId, {
         last_aggregate_json: input.aggregate === null ? null : encodeJson(input.aggregate),
         last_live_activity_delivery_at: input.deliveredAt,
-        // As the store does: a start or an end retires the update token.
-        ...(input.kind === "live_activity_start" || input.kind === "live_activity_end"
-          ? { activity_push_token: null }
-          : {}),
+        // As the store does: an end retires the update token.
+        ...(input.kind === "live_activity_end" ? { activity_push_token: null } : {}),
         ...(input.kind === "live_activity_end" ? { ended_at: input.deliveredAt } : {}),
       }),
     withPushNotificationLock: (target, use) =>
       Effect.suspend(() => use(devices.get(target.device_id) ?? target)),
     markPushNotified: (input) =>
       updateDevice(input.deviceId, { notified_push_events_json: encodeJson(input.events) }),
-    markStartQueued: (input) =>
-      updateDevice(input.deviceId, { remote_start_queued_at: input.queuedAt }),
-    clearStartQueued: (input) => updateDevice(input.deviceId, { remote_start_queued_at: null }),
     invalidateDeliveryToken: () => Effect.void,
   });
 
@@ -225,6 +220,7 @@ function harness(options: { readonly concurrent: boolean }) {
     record: () => Effect.void,
     claimSourceJob: () => Effect.succeed("claimed"),
     completeSourceJob: () => Effect.void,
+    pruneExpired: Effect.succeed(0),
   });
 
   const ok = { ok: true, status: 200, apnsId: "apns-id" } as const;

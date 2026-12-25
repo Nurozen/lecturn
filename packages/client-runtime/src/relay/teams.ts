@@ -49,7 +49,15 @@ const SeatPreview = Schema.Struct({
   effectiveAt: Schema.Number,
 });
 export type TeamSeatPreview = typeof SeatPreview.Type;
-class TeamsRequestError extends Error {}
+const decodeRedirectResult = Schema.decodeUnknownSync(Schema.Struct({ url: Schema.String }));
+const decodeTeamList = Schema.decodeUnknownSync(
+  Schema.Struct({ organizations: Schema.Array(RelayTeamOrganization) }),
+);
+const decodeTeamDetail = Schema.decodeUnknownSync(TeamDetail);
+const decodeSeatPreview = Schema.decodeUnknownSync(SeatPreview);
+class TeamsRequestError extends Schema.TaggedError<TeamsRequestError>()("TeamsRequestError", {
+  message: Schema.String,
+}) {}
 
 export function createTeamsClient(options: {
   relayUrl: string;
@@ -58,9 +66,10 @@ export function createTeamsClient(options: {
 }) {
   const origin = normalizeSecureRelayUrl(options.relayUrl);
   async function request(path: string, body?: unknown): Promise<unknown> {
-    if (!origin) throw new TeamsRequestError("Teams is not configured for this installation.");
+    if (!origin)
+      throw new TeamsRequestError({ message: "Teams is not configured for this installation." });
     const token = await options.getToken();
-    if (!token) throw new TeamsRequestError("Sign in to manage your team.");
+    if (!token) throw new TeamsRequestError({ message: "Sign in to manage your team." });
     let response: Response;
     try {
       response = await (options.fetch ?? globalThis.fetch)(`${origin}/v1/teams${path}`, {
@@ -74,24 +83,25 @@ export function createTeamsClient(options: {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch {
-      throw new TeamsRequestError("Could not reach Teams. Check your connection and try again.");
+      throw new TeamsRequestError({
+        message: "Could not reach Teams. Check your connection and try again.",
+      });
     }
     if (!response.ok)
-      throw new TeamsRequestError(
-        response.status === 403
-          ? "You no longer have permission for this team action. Refresh your team."
-          : response.status === 409
-            ? "This team changed while you were working. Refresh and try again."
-            : "Could not complete the team action. Refresh and try again.",
-      );
+      throw new TeamsRequestError({
+        message:
+          response.status === 403
+            ? "You no longer have permission for this team action. Refresh your team."
+            : response.status === 409
+              ? "This team changed while you were working. Refresh and try again."
+              : "Could not complete the team action. Refresh and try again.",
+      });
     return response.status === 204 ? null : response.json();
   }
   const path = (id: string, action = "") =>
     `/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
   async function redirect(id: string, action: "checkout" | "portal", body: unknown) {
-    const result = Schema.decodeUnknownSync(Schema.Struct({ url: Schema.String }))(
-      await request(path(id, action), body),
-    );
+    const result = decodeRedirectResult(await request(path(id, action), body));
     const url = new URL(result.url);
     if (
       url.protocol !== "https:" ||
@@ -100,15 +110,12 @@ export function createTeamsClient(options: {
       url.username ||
       url.password
     )
-      throw new TeamsRequestError("Invalid billing destination.");
+      throw new TeamsRequestError({ message: "Invalid billing destination." });
     return result.url;
   }
   return {
-    list: async () =>
-      Schema.decodeUnknownSync(
-        Schema.Struct({ organizations: Schema.Array(RelayTeamOrganization) }),
-      )(await request("")),
-    detail: async (id: string) => Schema.decodeUnknownSync(TeamDetail)(await request(path(id))),
+    list: async () => decodeTeamList(await request("")),
+    detail: async (id: string) => decodeTeamDetail(await request(path(id))),
     create: (name: string) => request("", { name }),
     invite: (id: string, email: string, role: "admin" | "member") =>
       request(path(id, "invite"), { email, role }),
@@ -119,13 +126,12 @@ export function createTeamsClient(options: {
     removeMember: (id: string, userId: string) => request(path(id, "remove-member"), { userId }),
     seat: (id: string, userId: string, assigned: boolean) =>
       request(path(id, "seat"), { userId, assigned }),
-    policy: (id: string, policy: typeof RelayTeamPolicy.Type) =>
-      request(path(id, "policy"), { policy }),
+    policy: (id: string, policy: RelayTeamPolicy) => request(path(id, "policy"), { policy }),
     checkout: (id: string, interval: "month" | "year", seats: number) =>
       redirect(id, "checkout", { interval, seats }),
     portal: (id: string) => redirect(id, "portal", {}),
     previewSeats: async (id: string, seats: number) =>
-      Schema.decodeUnknownSync(SeatPreview)(await request(path(id, "seat-preview"), { seats })),
+      decodeSeatPreview(await request(path(id, "seat-preview"), { seats })),
     confirmSeats: (id: string, previewId: string) =>
       request(path(id, "seat-confirm"), { previewId }),
   };

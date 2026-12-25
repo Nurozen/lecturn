@@ -6,7 +6,12 @@ import * as NodePath from "node:path";
 import { forkSession, type SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
 import * as Schema from "effect/Schema";
 
-export class ClaudeSessionNotFound extends Error {}
+class ClaudeSessionNotFound extends Schema.TaggedError<ClaudeSessionNotFound>()(
+  "ClaudeSessionNotFound",
+  { message: Schema.String },
+) {}
+
+export const isClaudeSessionNotFound = Schema.is(ClaudeSessionNotFound);
 
 const Uuid = Schema.String.check(Schema.isUUID());
 const isUuid = Schema.is(Uuid);
@@ -64,9 +69,9 @@ export async function forkClaudeSession(input: {
       sessions.set(sessionId, session);
       return session;
     }
-    throw new ClaudeSessionNotFound(
-      `Claude session ${sessionId} was not found in this provider's config directory.`,
-    );
+    throw new ClaudeSessionNotFound({
+      message: `Claude session ${sessionId} was not found in this provider's config directory.`,
+    });
   }
   const source = await loadSession(input.sourceSessionId);
   let anchor = input.upToMessageId;
@@ -93,7 +98,7 @@ export async function forkClaudeSession(input: {
         try {
           ancestor = await loadSession(provenance.sessionId);
         } catch (error) {
-          if (error instanceof ClaudeSessionNotFound) break;
+          if (isClaudeSessionNotFound(error)) break;
           throw error;
         }
         const messageUuid = provenance.messageUuid;

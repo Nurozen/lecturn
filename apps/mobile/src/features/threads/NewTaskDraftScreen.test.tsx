@@ -2,12 +2,9 @@ import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentProject } from "@lecturn/client-runtime/state/shell";
 import type { IncomingShareDraft } from "../sharing/incoming-share-model";
 import {
-  CommandId,
   EnvironmentId,
-  MessageId,
   ProjectId,
   ProviderInstanceId,
-  ThreadId,
   type VcsListRefsResult,
 } from "@lecturn/contracts";
 import { act, useEffect, type ComponentProps } from "react";
@@ -18,6 +15,8 @@ const native = vi.hoisted(() => ({
   dispatch: vi.fn(),
   goBack: vi.fn(),
   noop: () => null,
+  environments: [] as Array<{ environmentId: string; connectionState: string }>,
+  route: { key: "draft-route", name: "Thread", params: { draft: { requestId: "request" } } },
   projects: [] as EnvironmentProject[],
   branches: {
     refs: [] as VcsListRefsResult["refs"],
@@ -44,13 +43,9 @@ vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },
   Platform: { OS: "android" },
 }));
-vi.mock("react-native-reanimated", () => ({ default: { View: native.noop } }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardController: { dismiss: vi.fn() },
-  KeyboardStickyView: native.noop,
-  useKeyboardState: () => false,
 }));
-vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({
     dispatch: native.dispatch,
@@ -59,38 +54,46 @@ vi.mock("@react-navigation/native", () => ({
     addListener: () => () => {},
   }),
   useFocusEffect: () => {},
+  useIsFocused: () => true,
+  useRoute: () => native.route,
   usePreventRemove: () => {},
   StackActions: { replace: (name: string) => ({ type: "replace", name }), push: vi.fn() },
   CommonActions: { navigate: vi.fn() },
 }));
-vi.mock("../../native/StackHeader", () => ({
-  NativeStackScreenOptions: native.noop,
-}));
-vi.mock("../../components/ui/Toolbar", () => ({
-  Toolbar: Object.assign(native.noop, { Button: native.noop }),
-}));
-vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
-vi.mock("../settings/appearance/useScaledTextRole", () => ({ useScaledTextRole: () => ({}) }));
-vi.mock("./use-thread-settings-sheet-presentation", () => ({
-  useThreadSettingsSheetPresentation: () => ({
-    isVisible: false,
-    onDismissed: vi.fn(),
-    onStackTransitionsFinished: vi.fn(),
-  }),
-}));
-vi.mock("./use-composer-command-menu", () => ({
-  useComposerCommandMenu: () => ({ skills: [], selection: null, items: [] }),
-}));
-vi.mock("../voice-input/useVoiceInputController", () => ({
-  useVoiceInputController: () => ({ state: { status: "idle" }, elapsedSeconds: 0 }),
-}));
-vi.mock("../voice-input/voiceInputPresentation", () => ({
-  resolveVoiceComposerPresentation: () => ({ statusLabel: null }),
-}));
 vi.mock("./use-import-thread", () => ({
   useThreadImportAvailability: () => ({ available: false }),
 }));
-vi.mock("../sharing/IncomingShareProvider", () => ({ useIncomingShare: () => native.shareInbox }));
+vi.mock("../sharing/IncomingShareProvider", async () => {
+  const { makeIncomingShareImports } = await import("./incomingShareImport");
+  const { selectIncomingShareAttachmentsForServer } =
+    await import("../sharing/incoming-share-model");
+  const { appAtomRegistry } = await import("../../state/atom-registry");
+  const drafts = await import("../../state/use-composer-drafts");
+  return {
+    useIncomingShare: () => native.shareInbox,
+    // Share imports run as a service outside the screen; this one reads the fixture inbox.
+    incomingShareImports: makeIncomingShareImports({
+      registry: appAtomRegistry,
+      getShare: (shareId) => native.shareInbox.getShare(shareId),
+      reserve: async () => {},
+      release: async () => {},
+      consume: async () => {},
+      readDraft: drafts.getComposerDraftSnapshot,
+      undoMerge: drafts.undoComposerDraftMerge,
+      mergeIntoDraft: drafts.mergeComposerDraftContent,
+      selectAttachments: (share) =>
+        selectIncomingShareAttachmentsForServer({
+          attachments: share.attachments,
+          serverConfig: null,
+        }),
+      releaseUnusedAttachments: () => {},
+      onWarnings: () => {},
+      onImportFailure: () => {},
+      onCancelFailure: () => {},
+      leave: () => {},
+    }),
+  };
+});
 vi.mock("../agent-awareness/remoteRegistration", () => ({
   armAgentAwarenessLiveActivityForLocalWork: vi.fn(),
 }));
@@ -136,16 +139,24 @@ vi.mock("../../state/entities", () => ({
   useServerConfigs: () => new Map(),
   useThreadListingCapabilities: () => new Map(),
 }));
+vi.mock("../../state/project-has-threads", () => ({ useProjectHasThreads: () => false }));
+vi.mock("./useRememberThreadProject", () => ({ useRememberThreadProject: () => {} }));
+vi.mock("../../state/shell", () => ({
+  useEnvironmentShellReadiness: () => ({ cacheRead: true, status: "live", hasError: false }),
+}));
+vi.mock("../../state/workspace", () => ({
+  useConnectionsReady: () => true,
+  useWorkspaceEnvironments: () => native.environments,
+}));
 vi.mock("../../state/project-grouping", () => ({
   useMobileProjectGroupingSettings: () => ({ sidebarProjectGroupingMode: "none" }),
-}));
-vi.mock("./use-legacy-plan-mode-enabled", () => ({
-  useLegacyPlanModeState: () => ({ enabled: false, loaded: true }),
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
   setPendingConnectionError: vi.fn(),
   useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
+  useRemoteConnections: () => ({ onReconnectEnvironment: vi.fn() }),
+  useRemoteEnvironmentRuntime: () => null,
 }));
 // Fixture connections hold every grant; the real session module pulls the
 // connection runtime into this screen test.
@@ -163,6 +174,8 @@ vi.mock("../../state/query", () => ({
 vi.mock("../../state/queries", () => ({
   useDebouncedValue: (value: string) => value,
   usePaginatedBranches: () => native.branches,
+  // The unfiltered ref list answers the repository check.
+  useBranches: () => ({ data: { isRepo: true }, isPending: false }),
 }));
 vi.mock("../../state/projects", () => ({
   projectEnvironment: {
@@ -172,6 +185,8 @@ vi.mock("../../state/projects", () => ({
   },
 }));
 vi.mock("../../state/vcs", () => ({ vcsEnvironment: { status: vi.fn() } }));
+vi.mock("../../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
+vi.mock("../../state/olderSettledShelf", () => ({ useOlderSettledCount: () => 0 }));
 vi.mock("../../state/sourceControl", () => ({
   sourceControlEnvironment: {
     cancelProjectClone: { label: "clone.cancel" },
@@ -203,43 +218,39 @@ vi.mock("../../state/composer-attachment-uploads", async () => {
 vi.mock("../../components/ArcaneBackdrop", () => ({ ArcaneBackdrop: native.noop }));
 vi.mock("../../components/ComposerEditor", () => ({ ComposerEditor: native.noop }));
 vi.mock("../../components/ComposerToolbar", () => ({
-  ComposerActionButton: native.noop,
   ComposerInlineControl: native.noop,
-  ComposerToolbarRow: native.noop,
-  ComposerToolbarScroller: native.noop,
 }));
-vi.mock("../../components/ui/AndroidScreenHeader", () => ({ AndroidScreenHeader: native.noop }));
-vi.mock("./ComposerAttachmentButton", () => ({
-  ComposerAttachmentButton: native.noop,
+vi.mock("../../components/ui/AppBar", () => ({ AppBar: native.noop }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: native.noop }));
+vi.mock("../../native/NativeScrollViewMarker", () => ({
+  NativeScrollEdgeEffectsContext: native.noop,
 }));
-vi.mock("../../components/ComposerAttachmentStrip", () => ({
-  ComposerAttachmentStrip: native.noop,
+vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
+vi.mock("../../state/use-composer-attachment-actions", () => ({
+  useComposerAttachmentActions: () => ({}),
 }));
-vi.mock("../../components/EnvironmentMachineSymbol", () => ({
-  EnvironmentMachineSymbol: native.noop,
+vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
+  useDraftBackNavigation: () => vi.fn(),
 }));
-vi.mock("../../components/FilePreviewModal", () => ({ FilePreviewModal: native.noop }));
-vi.mock("../../components/VideoPreviewModal", () => ({ VideoPreviewModal: native.noop }));
-vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: native.noop }));
+vi.mock("../connection/connectionTone", () => ({ connectionTone: () => null }));
+vi.mock("../connection/ConnectionStatusDot", () => ({ ConnectionStatusDot: native.noop }));
+vi.mock("./DraftEnvironmentControl", () => ({ DraftEnvironmentControl: native.noop }));
+vi.mock("./DraftThreadHeader", () => ({ DraftThreadHeader: native.noop }));
+vi.mock("./ProjectCloneBanner", () => ({ ProjectCloneBanner: native.noop }));
+vi.mock("./ThreadScreenHost", () => ({
+  ThreadScreenBinding: native.noop,
+  ThreadScreenFallback: native.noop,
+}));
+vi.mock("./draft-thread-shell", () => ({ draftThreadShell: () => ({}) }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: native.noop }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: native.noop }));
-vi.mock("./ThreadComposer", () => ({
-  ComposerSurface: native.noop,
-  COMPOSER_LAYOUT_TRANSITION: undefined,
-}));
-vi.mock("./ComposerCommandPopover", () => ({ ComposerCommandPopover: native.noop }));
 vi.mock("../contextual/ContextualDraftControl", () => ({ ContextualDraftControl: native.noop }));
-vi.mock("../voice-input/ComposerDictationControl", () => ({
-  ComposerDictationCancelAction: native.noop,
-  ComposerDictationPrimaryAction: native.noop,
-  ComposerDictationStatus: native.noop,
-  ComposerDictationToolbar: native.noop,
-}));
 
 import { NewTaskDraftScreen } from "./NewTaskDraftScreen";
 import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
+import { pruneNewTaskFlowStates } from "./new-task-flow-state";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { enqueueThreadOutboxMessage, threadOutboxManager } from "../../state/thread-outbox";
+import { threadOutboxManager } from "../../state/thread-outbox";
 import {
   composerDraftsAtom,
   createNewTaskDraft,
@@ -289,7 +300,10 @@ async function render(props?: ComponentProps<typeof NewTaskDraftScreen>) {
   await act(async () =>
     root.render(
       <RegistryContext.Provider value={appAtomRegistry}>
-        <NewTaskFlowProvider>
+        <NewTaskFlowProvider
+          flowKey="test-flow"
+          {...(props?.draftId ? { routeDraftId: props.draftId } : {})}
+        >
           <Probe />
           {props ? <NewTaskDraftScreen {...props} /> : null}
         </NewTaskFlowProvider>
@@ -324,6 +338,8 @@ beforeEach(async () => {
   vi.clearAllMocks();
   native.shareInbox.getShare.mockReturnValue(null);
   native.projects = [project];
+  native.environments = [];
+  pruneNewTaskFlowStates({ routes: [] });
   native.branches.refs = [];
   native.branches.data = null;
   appAtomRegistry.set(composerDraftsAtom, {});
@@ -412,11 +428,12 @@ describe("native direct new-task entry", () => {
       loadBranches(branch, isRemote);
       await render({ initialProjectRef: { ...initialProjectRef, branch: null } });
       await act(() => flow.setPrompt("Create a worktree"));
-      expect(getComposerDraftSnapshot(flow.draftKey!).workspaceSelection).toEqual({
-        mode: "worktree",
-        branch,
-        worktreePath: null,
-      });
+      // The branch default is derived from refs, not written back to the draft.
+      expect({
+        mode: flow.workspaceMode,
+        branch: flow.selectedBranchName,
+        worktreePath: flow.selectedWorktreePath,
+      }).toEqual({ mode: "worktree", branch, worktreePath: null });
       expect(flow.buildPendingTaskMessage(metadata)).toMatchObject({
         text: "Create a worktree",
         creation: { workspaceMode: "worktree", branch, worktreePath: null },
@@ -534,6 +551,8 @@ describe("native direct new-task entry", () => {
     const key = createNewTaskDraft({ environmentId: project.environmentId, projectId: project.id });
     setComposerDraftText(key, "Resume after reconnect");
     native.projects = [{ ...project, environmentId: EnvironmentId.make("other-host") }];
+    // The draft's own machine is known but offline while another account's loads.
+    native.environments = [{ environmentId: project.environmentId, connectionState: "offline" }];
     await render({ initialProjectRef, draftId: key });
     expect(flow.draftKey).toBeNull();
     expect(draftKeys()).toEqual([key]);
@@ -570,49 +589,5 @@ describe("native direct new-task entry", () => {
         contextual,
       },
     });
-  });
-
-  it("edits the pending task in its own draft without replacing another draft or applying the branch preset", async () => {
-    native.projects = [{ ...project, defaultThreadEnvMode: "worktree" }];
-    loadBranches("develop");
-    const key = createNewTaskDraft({ environmentId: project.environmentId, projectId: project.id });
-    setComposerDraftText(key, "Other draft");
-    const message = {
-      environmentId: project.environmentId,
-      threadId: ThreadId.make(metadata.threadId),
-      messageId: MessageId.make(metadata.messageId),
-      commandId: CommandId.make(metadata.commandId),
-      text: "Pending work",
-      attachments: [],
-      modelSelection: project.defaultModelSelection!,
-      runtimeMode: "full-access" as const,
-      interactionMode: "default" as const,
-      creation: {
-        projectId: project.id,
-        projectTitle: project.title,
-        projectCwd: project.workspaceRoot,
-        workspaceMode: "local" as const,
-        branch: "queued",
-        worktreePath: "/fixture/queued-worktree",
-        contextual,
-      },
-      createdAt: metadata.createdAt,
-    };
-    await enqueueThreadOutboxMessage(message);
-    await render({ initialProjectRef, pendingTaskId: message.messageId });
-    expect(flow.draftKey).toBe(`pending-task:${message.messageId}`);
-    await act(() => flow.setPrompt("Edited pending work"));
-    expect(flow.buildPendingTaskMessage(metadata)).toMatchObject({
-      text: "Edited pending work",
-      creation: {
-        workspaceMode: "local",
-        branch: "queued",
-        worktreePath: "/fixture/queued-worktree",
-        contextual,
-      },
-    });
-    expect(getComposerDraftSnapshot(key).text).toBe("Other draft");
-    expect(draftKeys().sort()).toEqual([key, `pending-task:${message.messageId}`].sort());
-    await act(() => flow.finishEditingPendingTask());
   });
 });

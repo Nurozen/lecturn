@@ -3,6 +3,7 @@ import {
   DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_SERVER_SETTINGS,
+  isListedThreadLineage,
   type ModelSelection,
   type OrchestrationProjectShell,
   ProjectId,
@@ -14,7 +15,7 @@ import { resolveProjectAutoPull } from "@lecturn/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -27,8 +28,11 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "./config.ts";
+import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -48,6 +52,7 @@ import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { forkParked, forkParkedFiber } from "./serverActivation.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { ContextualService } from "./contextual/ContextualService.ts";
@@ -68,7 +73,10 @@ import { SquireLifecycle } from "./squire/SquireLifecycle.ts";
 import { SquireCiExcerpt } from "./squire/SquireCiExcerpt.ts";
 import { SquireProbe } from "./squire/SquireProbe.ts";
 import { SquireReactor } from "./squire/SquireReactor.ts";
+import { SquireCursorAtStart, syncCursorWithSwitch } from "./squire/SquireCursorStartup.ts";
+import * as SquireRepository from "./squire/SquireRepository.ts";
 import { SquireSummaries } from "./squire/SquireSummaries.ts";
+import * as SquireSwitch from "./squire/SquireSwitch.ts";
 import { DecisionRelations } from "./threadDecisions/DecisionRelations.ts";
 import { DecisionWorker } from "./threadDecisions/DecisionWorker.ts";
 import {
@@ -133,37 +141,39 @@ export const makeCommandGate = Effect.gen(function* () {
   );
   yield* Effect.forkScoped(commandWorker);
 
+  const enqueueCommand = Effect.fn("serverRuntimeStartup.enqueueCommand")(function* <A, E>(
+    effect: Effect.Effect<A, E>,
+  ): Effect.fn.Return<A, E | ServerRuntimeStartupError> {
+    const readinessState = yield* Ref.get(commandReadinessState);
+    if (readinessState === "ready") {
+      return yield* effect;
+    }
+    if (readinessState !== "pending") {
+      return yield* readinessState;
+    }
+
+    const result = yield* Deferred.make<A, E | ServerRuntimeStartupError>();
+    yield* Queue.offer(commandQueue, {
+      run: Deferred.await(commandReady).pipe(
+        Effect.flatMap(() => effect),
+        Effect.exit,
+        Effect.flatMap((exit) => settleQueuedCommand(result, exit)),
+      ),
+    });
+    return yield* Deferred.await(result);
+  });
+
   return {
     awaitCommandReady: Deferred.await(commandReady),
     signalCommandReady: Effect.gen(function* () {
       yield* Ref.set(commandReadinessState, "ready");
       yield* Deferred.succeed(commandReady, undefined).pipe(Effect.orDie);
     }),
-    failCommandReady: (error) =>
-      Effect.gen(function* () {
-        yield* Ref.set(commandReadinessState, error);
-        yield* Deferred.fail(commandReady, error).pipe(Effect.orDie);
-      }),
-    enqueueCommand: <A, E>(effect: Effect.Effect<A, E>) =>
-      Effect.gen(function* () {
-        const readinessState = yield* Ref.get(commandReadinessState);
-        if (readinessState === "ready") {
-          return yield* effect;
-        }
-        if (readinessState !== "pending") {
-          return yield* readinessState;
-        }
-
-        const result = yield* Deferred.make<A, E | ServerRuntimeStartupError>();
-        yield* Queue.offer(commandQueue, {
-          run: Deferred.await(commandReady).pipe(
-            Effect.flatMap(() => effect),
-            Effect.exit,
-            Effect.flatMap((exit) => settleQueuedCommand(result, exit)),
-          ),
-        });
-        return yield* Deferred.await(result);
-      }),
+    failCommandReady: Effect.fn("serverRuntimeStartup.failCommandReady")(function* (error) {
+      yield* Ref.set(commandReadinessState, error);
+      yield* Deferred.fail(commandReady, error).pipe(Effect.orDie);
+    }),
+    enqueueCommand,
   } satisfies CommandGate;
 });
 
@@ -174,11 +184,11 @@ const recordStartupHeartbeat = Effect.gen(function* () {
 
   const { threadCount, projectCount } = yield* Effect.all({
     projects: projects.snapshot,
-    threads: threads.getShellSnapshot(),
+    threadCount: threads.countThreads(),
   }).pipe(
-    Effect.map(({ projects: projectSnapshot, threads: shellSnapshot }) => ({
+    Effect.map(({ projects: projectSnapshot, threadCount }) => ({
       projectCount: projectSnapshot.projects.length,
-      threadCount: shellSnapshot.threads.length + shellSnapshot.archivedThreads.length,
+      threadCount,
     })),
     Effect.catch((cause) =>
       Effect.logWarning("failed to gather V2 startup counts for telemetry", {
@@ -196,9 +206,10 @@ const recordStartupHeartbeat = Effect.gen(function* () {
     threadCount,
     projectCount,
   });
+  yield* analytics.recordOwners(yield* getServerOwners, "server");
 });
 
-export const getAutoBootstrapThreadModelSelection = (): ModelSelection => ({
+const getAutoBootstrapThreadModelSelection = (): ModelSelection => ({
   instanceId: ProviderInstanceId.make("codex"),
   model: DEFAULT_MODEL,
 });
@@ -283,7 +294,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   );
 });
 
-export const resolveWelcomeBase = Effect.gen(function* () {
+const resolveWelcomeBase = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const segments = serverConfig.cwd.split(/[/\\]/).filter(Boolean);
   const projectName = segments[segments.length - 1] ?? "project";
@@ -295,8 +306,8 @@ export const resolveWelcomeBase = Effect.gen(function* () {
 });
 
 const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
-  const crypto = yield* Crypto.Crypto;
-  const randomUUID = crypto.randomUUIDv4();
+  const random = yield* SecureRandom.SecureRandom;
+  const randomUUID = random.uuidV4();
   const serverConfig = yield* ServerConfig.ServerConfig;
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -314,10 +325,8 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       title: path.basename(serverConfig.cwd) || "project",
       workspaceRoot: serverConfig.cwd,
     });
-    const shell = yield* threads.getShellSnapshot();
-    const existingThread = shell.threads.find(
-      (thread) =>
-        thread.projectId === project.id && thread.lineage.relationshipToParent !== "subagent",
+    const existingThread = (yield* threads.listActiveShellIndex()).find(
+      (thread) => thread.projectId === project.id && isListedThreadLineage(thread.lineage),
     );
     if (existingThread === undefined) {
       const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -380,44 +389,37 @@ const resolveStartupBrowserTarget = Effect.gen(function* () {
     : yield* serverAuth.issueStartupPairingUrl(baseTarget);
 });
 
-/**
- * Prints the startup pairing URL to stdout, where `lecturn` users and the dev runner
- * read it. The URL carries a one-time admin token, so it skips the logger: log
- * records also land in the trace file and any configured OTLP collector.
- */
+/** Prints the one-time admin pairing URL to stdout only; logger records reach trace files and collectors. */
 export const announceStartupPairingUrl = (pairingUrl: string) =>
   Effect.logInfo("Authentication required. Open Lecturn using the pairing URL.").pipe(
-    // Indented to match the annotation line the pretty logger printed before.
     Effect.andThen(Console.log(`  pairingUrl: ${pairingUrl}`)),
   );
 
-// No URL here: the browser target carries the pairing token, which
-// announceStartupPairingUrl has already printed to stdout.
+// Pairing tokens belong only in announceStartupPairingUrl's stdout output.
 export const logBrowserAutoOpenUnavailable = Effect.logInfo("browser auto-open unavailable", {
   hint: "Open the pairing URL above in your browser.",
 });
 
-export const maybeOpenBrowser = (target: string) =>
-  Effect.gen(function* () {
-    const serverConfig = yield* ServerConfig.ServerConfig;
-    if (serverConfig.noBrowser) {
-      return;
-    }
-    const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
+export const maybeOpenBrowser = Effect.fn("serverRuntimeStartup.maybeOpenBrowser")(function* (
+  target: string,
+) {
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  if (serverConfig.noBrowser) {
+    return;
+  }
+  const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
 
-    yield* externalLauncher.launchBrowser(target).pipe(
-      // The target carries the pairing token, and a failed launch records its
-      // command line on the span, so this call stays out of traces.
-      Effect.withTracerEnabled(false),
-      Effect.catch(() => logBrowserAutoOpenUnavailable),
-    );
-  });
+  yield* externalLauncher.launchBrowser(target).pipe(
+    // The target carries the pairing token, and a failed launch records its
+    // command line on the span, so this call stays out of traces.
+    Effect.withTracerEnabled(false),
+    Effect.catch(() => logBrowserAutoOpenUnavailable),
+  );
+});
 
 const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
-    // Attributes on the span itself, not annotateSpans: an annotation follows
-    // every fiber forked inside the phase, such as the effect worker, for the
-    // life of the server.
+    // Use span attributes; annotations would follow long-lived forked fibers for the server's lifetime.
     Effect.withSpan(`server.startup.${phase}`, { attributes: { "startup.phase": phase } }),
   );
 
@@ -474,25 +476,37 @@ export const startLecturnReactors = Effect.gen(function* () {
   if (Option.isSome(watches)) yield* watches.value.start;
   const discovery = yield* Effect.serviceOption(PullRequestWatchDiscovery);
   if (Option.isSome(discovery)) yield* discovery.value.start;
-  // Present only with LECTURN_SQUIRE on: resumes setups and deletes a crash interrupted.
+  const squireSwitch = yield* Effect.serviceOption(SquireSwitch.SquireSwitch);
+  if (Option.isSome(squireSwitch)) yield* followSquireSwitch(squireSwitch.value);
+});
+
+/**
+ * One Squire on period, each piece forked into the period's scope so turning
+ * the switch off interrupts it. Each service is optional so focused runtimes
+ * without it still start.
+ */
+const squireOnPeriod = Effect.fn("serverRuntimeStartup.squireOnPeriod")(function* (
+  turnedOn: boolean,
+) {
+  // Resumes setups and deletes a crash interrupted.
   const squireLifecycle = yield* Effect.serviceOption(SquireLifecycle);
-  if (Option.isSome(squireLifecycle)) yield* forkParked(squireLifecycle.value.reconcileAll);
+  if (Option.isSome(squireLifecycle)) yield* Effect.forkScoped(squireLifecycle.value.reconcileAll);
   // Summaries a crash left `generating` settle to `partial` before the
   // reactor could start new ones for the same run.
   const squireSummaries = yield* Effect.serviceOption(SquireSummaries);
   const settleSquireSummaries = Option.isSome(squireSummaries)
     ? squireSummaries.value.settleInterrupted.pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Squire summary settle at startup failed", { cause }),
-        ),
+        Effect.catchCause((cause) => Effect.logWarning("Squire summary settle failed", { cause })),
       )
     : Effect.void;
   const squireReactor = yield* Effect.serviceOption(SquireReactor);
   if (Option.isSome(squireReactor))
-    yield* forkParked(settleSquireSummaries.pipe(Effect.andThen(squireReactor.value.start)));
+    yield* Effect.forkScoped(
+      settleSquireSummaries.pipe(Effect.andThen(squireReactor.value.start({ turnedOn }))),
+    );
   const squireDelivery = yield* Effect.serviceOption(SquireDelivery);
   if (Option.isSome(squireDelivery))
-    yield* forkParked(
+    yield* Effect.forkScoped(
       squireDelivery.value.redispatchBatched.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Squire batch re-dispatch failed; the next wake retries", { cause }),
@@ -502,7 +516,7 @@ export const startLecturnReactors = Effect.gen(function* () {
   // Lecturn: a Jev request in flight at a restart is asked again under its request id.
   const squireJev = yield* Effect.serviceOption(SquireJevRouting);
   if (Option.isSome(squireJev))
-    yield* forkParked(
+    yield* Effect.forkScoped(
       squireJev.value.resumePending.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Squire Jev resume failed; the deadline falls back", { cause }),
@@ -516,25 +530,91 @@ export const startLecturnReactors = Effect.gen(function* () {
   const reconcileSquireActions = Option.isSome(squireActions)
     ? squireActions.value.reconcileStartup.pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Squire action reconcile at startup failed", { cause }),
+          Effect.logWarning("Squire action reconcile failed", { cause }),
         ),
       )
     : Effect.void;
   if (Option.isSome(squireClock))
-    yield* forkParked(reconcileSquireActions.pipe(Effect.andThen(squireClock.value.start)));
+    yield* Effect.forkScoped(reconcileSquireActions.pipe(Effect.andThen(squireClock.value.start)));
   // Excerpts CI-failure cards off committed rows; a restart re-reads its window.
   const squireCiExcerpt = yield* Effect.serviceOption(SquireCiExcerpt);
-  if (Option.isSome(squireCiExcerpt)) yield* forkParked(squireCiExcerpt.value.start);
+  if (Option.isSome(squireCiExcerpt)) yield* Effect.forkScoped(squireCiExcerpt.value.start);
   // An ask a crash left running resumes or settles from its derived ids.
   const squireProbe = yield* Effect.serviceOption(SquireProbe);
   if (Option.isSome(squireProbe))
-    yield* forkParked(
+    yield* Effect.forkScoped(
       squireProbe.value.reconcileStartup.pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Squire probe reconcile at startup failed", { cause }),
-        ),
+        Effect.catchCause((cause) => Effect.logWarning("Squire probe reconcile failed", { cause })),
       ),
     );
+});
+
+/**
+ * The cursor sync runs first on the way in, before anything can commit an event the jump would
+ * skip, and last on the way out, after the reactor that rewrites the cursor's flag stops. The
+ * start's sync ran at layer build (SquireCursorAtStart) or, without it, runs here unparked.
+ */
+const followSquireSwitch = Effect.fn("serverRuntimeStartup.followSquireSwitch")(function* (
+  squireSwitch: SquireSwitch.SquireSwitch["Service"],
+) {
+  const repository = yield* Effect.serviceOption(SquireRepository.SquireRepository);
+  const events = yield* Effect.serviceOption(OrchestrationEventStore.OrchestrationEventStore);
+  // Squire bookkeeping must not stop the switch: a failed sync is logged and
+  // reads as `None`. An off period whose write failed leaves the cursor
+  // marked on, so the next on period forces the jump past the off period
+  // instead of delivering it.
+  let offUnrecorded = false;
+  const syncCursor = (on: boolean) =>
+    Option.isNone(repository) || Option.isNone(events)
+      ? Effect.succeedSome(false)
+      : syncCursorWithSwitch(on, { forceJump: on && offUnrecorded }).pipe(
+          Effect.provideService(SquireRepository.SquireRepository, repository.value),
+          Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, events.value),
+          Effect.tap(() => Effect.sync(() => void (offUnrecorded = false))),
+          Effect.asSome,
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Squire cursor sync failed", { on, cause }).pipe(
+              Effect.andThen(Effect.sync(() => void (offUnrecorded ||= !on))),
+              Effect.as(Option.none<boolean>()),
+            ),
+          ),
+        );
+  const atStart = yield* Effect.serviceOption(SquireCursorAtStart);
+  let presynced: { readonly on: boolean; readonly turnedOn: boolean } | undefined = Option.isSome(
+    atStart,
+  )
+    ? atStart.value
+    : yield* Effect.gen(function* () {
+        const on = yield* squireSwitch.isOn;
+        return { on, turnedOn: Option.getOrElse(yield* syncCursor(on), () => false) };
+      });
+  const parent = yield* Effect.scope;
+  let period: Scope.Closeable | undefined;
+  yield* forkParked(
+    Stream.runForEach(squireSwitch.changes, (on) =>
+      Effect.gen(function* () {
+        const synced = presynced;
+        presynced = undefined;
+        if (on) {
+          if (period !== undefined) return;
+          const turnedOn =
+            synced?.on === true
+              ? synced.turnedOn
+              : Option.getOrElse(yield* syncCursor(true), () => false);
+          const scope = yield* Scope.fork(parent, "parallel");
+          period = scope;
+          yield* squireOnPeriod(turnedOn).pipe(Scope.provide(scope));
+          return;
+        }
+        if (period !== undefined) {
+          const scope = period;
+          period = undefined;
+          yield* Scope.close(scope, Exit.void);
+        }
+        if (synced?.on !== false) yield* syncCursor(false);
+      }),
+    ),
+  );
 });
 
 interface StartupOptions {
@@ -568,320 +648,317 @@ export const startEffectWorkerWithRelay = Effect.fn(
   );
 });
 
-export function runOrderedV2StartupPhases<
-  Import,
-  Recovery,
-  Bootstrap,
-  ImportError,
-  RecoveryError,
-  DelegationError,
-  WorkerError,
-  BootstrapError,
-  ImportContext,
-  RecoveryContext,
-  DelegationContext,
-  WorkerContext,
-  BootstrapContext,
->(input: {
-  readonly importLegacyShells: Effect.Effect<Import, ImportError, ImportContext>;
-  readonly recover: Effect.Effect<Recovery, RecoveryError, RecoveryContext>;
-  readonly recoverDelegatedTasks: Effect.Effect<void, DelegationError, DelegationContext>;
-  readonly startEffectWorker: Effect.Effect<void, WorkerError, WorkerContext>;
-  readonly autoBootstrap: Effect.Effect<Bootstrap, BootstrapError, BootstrapContext>;
-}) {
-  return Effect.gen(function* () {
+const runOrderedV2StartupPhases = Effect.fn("serverRuntimeStartup.runOrderedV2StartupPhases")(
+  function* <
+    Import,
+    Recovery,
+    Bootstrap,
+    ImportError,
+    RecoveryError,
+    DelegationError,
+    WorkerError,
+    BootstrapError,
+    ImportContext,
+    RecoveryContext,
+    DelegationContext,
+    WorkerContext,
+    BootstrapContext,
+  >(input: {
+    readonly importLegacyShells: Effect.Effect<Import, ImportError, ImportContext>;
+    readonly recover: Effect.Effect<Recovery, RecoveryError, RecoveryContext>;
+    readonly recoverDelegatedTasks: Effect.Effect<void, DelegationError, DelegationContext>;
+    readonly startEffectWorker: Effect.Effect<void, WorkerError, WorkerContext>;
+    readonly autoBootstrap: Effect.Effect<Bootstrap, BootstrapError, BootstrapContext>;
+  }) {
     yield* input.importLegacyShells;
     const recovery = yield* input.recover;
     yield* input.recoverDelegatedTasks;
     yield* input.startEffectWorker;
     const bootstrap = yield* input.autoBootstrap;
     return { recovery, bootstrap } as const;
-  });
-}
+  },
+);
 
-const make = (options?: StartupOptions) =>
-  Effect.gen(function* () {
-    const serverConfig = yield* ServerConfig.ServerConfig;
-    const keybindings = yield* Keybindings.Keybindings;
-    const legacyV1ThreadImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
-    const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-    const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
-    const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
-    const serverSettings = yield* ServerSettings.ServerSettingsService;
-    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-    const crypto = yield* Crypto.Crypto;
-    const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
+const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  const keybindings = yield* Keybindings.Keybindings;
+  const legacyV1ThreadImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+  const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
+  const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+  const random = yield* SecureRandom.SecureRandom;
+  const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
 
-    const commandGate = yield* makeCommandGate;
-    const httpListening = yield* Deferred.make<void>();
-    const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
+  const commandGate = yield* makeCommandGate;
+  const httpListening = yield* Deferred.make<void>();
+  const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
 
-    yield* Effect.addFinalizer(() =>
-      Effect.gen(function* () {
-        yield* commandGate.failCommandReady(
-          new ServerRuntimeStartupError({
-            mode: serverConfig.mode,
-            host: serverConfig.host ?? null,
-            port: serverConfig.port,
-            cause: "Server runtime is shutting down.",
-          }),
-        );
-        const workerFiber = yield* Ref.getAndSet(effectWorkerFiber, null);
-        if (workerFiber !== null) {
-          yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
-        }
-        yield* providerRuntimeRecovery.prepareForShutdown.pipe(
-          Effect.ensuring(providerSessions.shutdown),
-        );
-        const reconciliation = yield* providerRuntimeRecovery.reconcile("shutdown");
-        yield* Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation);
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("V2 orchestration shutdown reconciliation failed", {
-            cause: Cause.pretty(cause),
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      yield* commandGate.failCommandReady(
+        new ServerRuntimeStartupError({
+          mode: serverConfig.mode,
+          host: serverConfig.host ?? null,
+          port: serverConfig.port,
+          cause: "Server runtime is shutting down.",
+        }),
+      );
+      const workerFiber = yield* Ref.getAndSet(effectWorkerFiber, null);
+      if (workerFiber !== null) {
+        yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
+      }
+      yield* providerRuntimeRecovery.prepareForShutdown.pipe(
+        Effect.ensuring(providerSessions.shutdown),
+      );
+      const reconciliation = yield* providerRuntimeRecovery.reconcile("shutdown");
+      yield* Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation);
+    }).pipe(
+      Effect.withSpan("server.shutdown"),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("V2 orchestration shutdown reconciliation failed", {
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    ),
+  );
+
+  const startup = Effect.gen(function* () {
+    yield* Effect.logDebug("startup phase: starting keybindings runtime");
+    yield* runStartupPhase(
+      "keybindings.start",
+      keybindings.start.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("failed to start keybindings runtime", {
+            path: error.configPath,
+            detail: error.detail,
+            cause: error.cause,
           }),
         ),
       ),
     );
 
-    const startup = Effect.gen(function* () {
-      yield* Effect.logDebug("startup phase: starting keybindings runtime");
-      yield* runStartupPhase(
-        "keybindings.start",
-        keybindings.start.pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("failed to start keybindings runtime", {
-              path: error.configPath,
-              detail: error.detail,
-              cause: error.cause,
-            }),
-          ),
-        ),
-      );
-
-      yield* Effect.logDebug("startup phase: starting server settings runtime");
-      yield* runStartupPhase(
-        "settings.start",
-        serverSettings.start.pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("failed to start server settings runtime", {
-              path: error.settingsPath,
-              operation: error.operation,
-              providerInstanceId: error.providerInstanceId,
-              environmentVariable: error.environmentVariable,
-              cause: error.cause,
-            }),
-          ),
-        ),
-      );
-
-      const welcomeBase = yield* resolveWelcomeBase;
-      const environment = yield* serverEnvironment.getDescriptor;
-      const legacyMigrationThreadCount = yield* legacyV1ThreadImporter.pendingThreadCount;
-      if (legacyMigrationThreadCount > 0) {
-        yield* lifecycleEvents.publish({
-          version: 1,
-          type: "legacyThreadMigration",
-          payload: {
-            status: "running",
-            totalThreadCount: legacyMigrationThreadCount,
-          },
-        });
-      }
-      const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
-        importLegacyShells: runStartupPhase(
-          "orchestration-v2.legacy-v1.import-shells",
-          legacyV1ThreadImporter.reconcileShells.pipe(
-            Effect.tap((summary) =>
-              summary.importedThreadCount === 0
-                ? Effect.void
-                : Effect.logInfo("Imported legacy v1 thread shells", summary),
-            ),
-          ),
-        ),
-        recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
-        recoverDelegatedTasks: runStartupPhase(
-          "orchestration-v2.delegated-tasks.recover",
-          orchestrator.recoverDelegatedTasks,
-        ),
-        startEffectWorker: runStartupPhase(
-          "orchestration-v2.effect-worker.start",
-          startEffectWorkerWithRelay({
-            runWorker: EffectWorker.runDaemon,
-            startRelay: agentAwarenessRelay.start(),
-            workerFiberRef: effectWorkerFiber,
+    yield* Effect.logDebug("startup phase: starting server settings runtime");
+    yield* runStartupPhase(
+      "settings.start",
+      serverSettings.start.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("failed to start server settings runtime", {
+            path: error.settingsPath,
+            operation: error.operation,
+            providerInstanceId: error.providerInstanceId,
+            environmentVariable: error.environmentVariable,
+            cause: error.cause,
           }),
         ),
-        autoBootstrap: (serverConfig.autoBootstrapProjectFromCwd
-          ? runStartupPhase(
-              "welcome.autobootstrap",
-              resolveAutoBootstrapWelcomeTargets.pipe(Effect.provideService(Crypto.Crypto, crypto)),
-            )
-          : Effect.succeed({})
-        ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
+      ),
+    );
+
+    const welcomeBase = yield* resolveWelcomeBase;
+    const environment = yield* serverEnvironment.getDescriptor;
+    const legacyMigrationThreadCount = yield* legacyV1ThreadImporter.pendingThreadCount;
+    if (legacyMigrationThreadCount > 0) {
+      yield* lifecycleEvents.publish({
+        version: 1,
+        type: "legacyThreadMigration",
+        payload: {
+          status: "running",
+          totalThreadCount: legacyMigrationThreadCount,
+        },
       });
-      yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
-      yield* runStartupPhase("lecturn.reactors.start", startLecturnReactors);
-      // Runs after activation: the status check fetches every enabled project's
-      // remote, and awaiting it here held command readiness for that long.
-      yield* runStartupPhase(
-        "projects.auto-pull",
-        Effect.gen(function* () {
-          const shells = yield* (yield* ProjectStore.ProjectStoreV2).listShells();
-          const staveShells = yield* Effect.serviceOption(StaveProjectShells);
-          const projects = Option.isSome(staveShells)
-            ? yield* staveShells.value.decorate(shells)
-            : shells;
-          const settings = yield* serverSettings.getSettings;
-          yield* autoPullProjects(projects, settings);
+    }
+    const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
+      importLegacyShells: runStartupPhase(
+        "orchestration-v2.legacy-v1.import-shells",
+        legacyV1ThreadImporter.reconcileShells.pipe(
+          Effect.tap((summary) =>
+            summary.importedThreadCount === 0
+              ? Effect.void
+              : Effect.logInfo("Imported legacy v1 thread shells", summary),
+          ),
+        ),
+      ),
+      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
+      recoverDelegatedTasks: runStartupPhase(
+        "orchestration-v2.delegated-tasks.recover",
+        orchestrator.recoverDelegatedTasks,
+      ),
+      startEffectWorker: runStartupPhase(
+        "orchestration-v2.effect-worker.start",
+        startEffectWorkerWithRelay({
+          runWorker: EffectWorker.runDaemon,
+          startRelay: agentAwarenessRelay.start(),
+          workerFiberRef: effectWorkerFiber,
         }),
-      ).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Failed to load projects for automatic pull", { cause }),
-        ),
-        forkParked,
-      );
+      ),
+      autoBootstrap: (serverConfig.autoBootstrapProjectFromCwd
+        ? runStartupPhase(
+            "welcome.autobootstrap",
+            resolveAutoBootstrapWelcomeTargets.pipe(
+              Effect.provideService(SecureRandom.SecureRandom, random),
+            ),
+          )
+        : Effect.succeed({})
+      ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
+    });
+    yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    yield* runStartupPhase("lecturn.reactors.start", startLecturnReactors);
+    // Runs after activation: the status check fetches every enabled project's
+    // remote, and awaiting it here held command readiness for that long.
+    yield* runStartupPhase(
+      "projects.auto-pull",
+      Effect.gen(function* () {
+        const shells = yield* (yield* ProjectStore.ProjectStoreV2).listShells();
+        const staveShells = yield* Effect.serviceOption(StaveProjectShells);
+        const projects = Option.isSome(staveShells)
+          ? yield* staveShells.value.decorate(shells)
+          : shells;
+        const settings = yield* serverSettings.getSettings;
+        yield* autoPullProjects(projects, settings);
+      }),
+    ).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Failed to load projects for automatic pull", { cause }),
+      ),
+      forkParked,
+    );
 
-      const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
-        Effect.tap((summary) =>
-          summary.importedThreadCount === 0
-            ? Effect.void
-            : Effect.logInfo("Hydrated legacy v1 thread transcripts", summary),
-        ),
-      );
-      yield* (
-        legacyMigrationThreadCount > 0
-          ? importPendingTranscripts.pipe(
-              Effect.tap(() =>
-                lifecycleEvents.publish({
-                  version: 1,
-                  type: "legacyThreadMigration",
-                  payload: {
-                    status: "complete",
-                    totalThreadCount: legacyMigrationThreadCount,
-                  },
-                }),
-              ),
-            )
-          : importPendingTranscripts
-      ).pipe(forkParked);
+    const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
+      Effect.tap((summary) =>
+        summary.importedThreadCount === 0
+          ? Effect.void
+          : Effect.logInfo("Hydrated legacy v1 thread transcripts", summary),
+      ),
+    );
+    yield* (
+      legacyMigrationThreadCount > 0
+        ? importPendingTranscripts.pipe(
+            Effect.tap(() =>
+              lifecycleEvents.publish({
+                version: 1,
+                type: "legacyThreadMigration",
+                payload: {
+                  status: "complete",
+                  totalThreadCount: legacyMigrationThreadCount,
+                },
+              }),
+            ),
+          )
+        : importPendingTranscripts
+    ).pipe(forkParked);
 
-      yield* forkParked(
-        Effect.gen(function* () {
-          yield* Effect.logDebug("startup phase: recording startup heartbeat");
-          yield* recordStartupHeartbeat.pipe(
-            Effect.withSpan("server.startup.heartbeat.record", {
-              attributes: { "startup.phase": "heartbeat.record" },
-            }),
-            Effect.ignoreCause({ log: true }),
+    yield* forkParked(
+      Effect.gen(function* () {
+        yield* Effect.logDebug("startup phase: recording startup heartbeat");
+        yield* recordStartupHeartbeat.pipe(
+          Effect.withSpan("server.startup.heartbeat.record", {
+            attributes: { "startup.phase": "heartbeat.record" },
+          }),
+          Effect.ignoreCause({ log: true }),
+        );
+        if (serverConfig.startupPresentation === "headless") {
+          yield* Effect.logDebug("startup phase: headless access info");
+          const accessInfo = yield* issueHeadlessServeAccessInfo();
+          yield* runStartupPhase(
+            "headless.output",
+            Console.log(formatHeadlessServeOutput(accessInfo)),
           );
-          if (serverConfig.startupPresentation === "headless") {
-            yield* Effect.logDebug("startup phase: headless access info");
-            const accessInfo = yield* issueHeadlessServeAccessInfo();
-            yield* runStartupPhase(
-              "headless.output",
-              Console.log(formatHeadlessServeOutput(accessInfo)),
-            );
-          } else {
-            yield* Effect.logDebug("startup phase: browser open check");
-            const startupBrowserTarget = yield* resolveStartupBrowserTarget;
-            if (serverConfig.mode !== "desktop") {
-              yield* announceStartupPairingUrl(startupBrowserTarget);
-            }
-            yield* runStartupPhase("browser.open", maybeOpenBrowser(startupBrowserTarget));
+        } else {
+          yield* Effect.logDebug("startup phase: browser open check");
+          const startupBrowserTarget = yield* resolveStartupBrowserTarget;
+          if (serverConfig.mode !== "desktop") {
+            yield* announceStartupPairingUrl(startupBrowserTarget);
           }
-        }),
-      );
+          yield* runStartupPhase("browser.open", maybeOpenBrowser(startupBrowserTarget));
+        }
+      }),
+    );
 
-      yield* Effect.logDebug("startup phase: waiting for http listener");
-      yield* runStartupPhase("http.wait", Deferred.await(httpListening));
-      yield* runStartupPhase(
-        "auxiliary-roots.parked",
-        options?.awaitAuxiliaryParked ?? Effect.void,
-      );
+    yield* Effect.logDebug("startup phase: waiting for http listener");
+    yield* runStartupPhase("http.wait", Deferred.await(httpListening));
+    yield* runStartupPhase("auxiliary-roots.parked", options?.awaitAuxiliaryParked ?? Effect.void);
 
-      const updateOutcome = yield* launcher.prepareTrial;
+    const updateOutcome = yield* launcher.prepareTrial;
 
-      yield* Effect.logDebug("startup phase: publishing welcome event", {
-        environmentId: environment.environmentId,
-        cwd: welcomeBase.cwd,
-        projectName: welcomeBase.projectName,
-        bootstrapProjectId: bootstrapTargets.bootstrapProjectId,
-        bootstrapThreadId: bootstrapTargets.bootstrapThreadId,
-      });
-      yield* runStartupPhase(
-        "welcome.publish",
-        lifecycleEvents.publish({
-          version: 1,
-          type: "welcome",
-          payload: {
-            environment,
-            ...welcomeBase,
-            ...bootstrapTargets,
-          },
-        }),
-      );
-
-      yield* options?.activate ?? Effect.void;
-      yield* Effect.logDebug("Accepting commands");
-      yield* commandGate.signalCommandReady;
-      yield* Effect.logDebug("startup phase: publishing ready event");
-      yield* runStartupPhase(
-        "ready.publish",
-        lifecycleEvents.publish({
-          version: 1,
-          type: "ready",
-          payload: {
-            at: DateTime.formatIso(yield* DateTime.now),
-            environment,
-            ...(updateOutcome === undefined ? {} : { updateOutcome }),
-          },
-        }),
-      );
-      yield* Effect.logDebug("startup phase: complete");
-      yield* flushCompileCache;
-    }).pipe(
-      Effect.withSpan("server.startup", {
-        kind: "server",
-        root: true,
-        attributes: {
-          "server.mode": serverConfig.mode,
-          "server.port": serverConfig.port,
-          "server.host": serverConfig.host ?? "default",
+    yield* Effect.logDebug("startup phase: publishing welcome event", {
+      environmentId: environment.environmentId,
+      cwd: welcomeBase.cwd,
+      projectName: welcomeBase.projectName,
+      bootstrapProjectId: bootstrapTargets.bootstrapProjectId,
+      bootstrapThreadId: bootstrapTargets.bootstrapThreadId,
+    });
+    yield* runStartupPhase(
+      "welcome.publish",
+      lifecycleEvents.publish({
+        version: 1,
+        type: "welcome",
+        payload: {
+          environment,
+          ...welcomeBase,
+          ...bootstrapTargets,
         },
       }),
     );
 
-    yield* Effect.forkScoped(
-      Effect.exit(startup).pipe(
-        Effect.flatMap((startupExit) => {
-          if (Exit.isSuccess(startupExit)) return Effect.void;
-          const error = new ServerRuntimeStartupError({
-            mode: serverConfig.mode,
-            host: serverConfig.host ?? null,
-            port: serverConfig.port,
-            cause: startupExit.cause,
-          });
-          return Effect.logError("server runtime startup failed", {
-            cause: Cause.pretty(startupExit.cause),
-          }).pipe(
-            Effect.andThen(commandGate.failCommandReady(error)),
-            Effect.andThen(options?.abort?.(error) ?? Effect.void),
-          );
-        }),
-      ),
+    yield* options?.activate ?? Effect.void;
+    yield* Effect.logDebug("Accepting commands");
+    yield* commandGate.signalCommandReady;
+    yield* Effect.logDebug("startup phase: publishing ready event");
+    yield* runStartupPhase(
+      "ready.publish",
+      lifecycleEvents.publish({
+        version: 1,
+        type: "ready",
+        payload: {
+          at: DateTime.formatIso(yield* DateTime.now),
+          environment,
+          ...(updateOutcome === undefined ? {} : { updateOutcome }),
+        },
+      }),
     );
+    yield* Effect.logDebug("startup phase: complete");
+    yield* flushCompileCache;
+  }).pipe(
+    Effect.withSpan("server.startup", {
+      kind: "server",
+      root: true,
+      attributes: {
+        "server.mode": serverConfig.mode,
+        "server.port": serverConfig.port,
+        "server.host": serverConfig.host ?? "default",
+      },
+    }),
+  );
 
-    return {
-      awaitCommandReady: commandGate.awaitCommandReady,
-      markHttpListening: Deferred.succeed(httpListening, undefined),
-      enqueueCommand: commandGate.enqueueCommand,
-    } satisfies ServerRuntimeStartup["Service"];
-  });
+  yield* Effect.forkScoped(
+    Effect.exit(startup).pipe(
+      Effect.flatMap((startupExit) => {
+        if (Exit.isSuccess(startupExit)) return Effect.void;
+        const error = new ServerRuntimeStartupError({
+          mode: serverConfig.mode,
+          host: serverConfig.host ?? null,
+          port: serverConfig.port,
+          cause: startupExit.cause,
+        });
+        return Effect.logError("server runtime startup failed", {
+          cause: Cause.pretty(startupExit.cause),
+        }).pipe(
+          Effect.andThen(commandGate.failCommandReady(error)),
+          Effect.andThen(options?.abort?.(error) ?? Effect.void),
+        );
+      }),
+    ),
+  );
+
+  return {
+    awaitCommandReady: commandGate.awaitCommandReady,
+    markHttpListening: Deferred.succeed(httpListening, undefined),
+    enqueueCommand: commandGate.enqueueCommand,
+  } satisfies ServerRuntimeStartup["Service"];
+});
 
 export const layerWithOptions = (options?: StartupOptions) =>
   Layer.effect(ServerRuntimeStartup, make(options));
-
-const layer = layerWithOptions();

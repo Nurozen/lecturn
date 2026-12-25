@@ -9,8 +9,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMaintenance.ts";
 import { resolveAutoSettlementAt } from "../../orchestration-v2/ThreadSettlementService.ts";
+import * as ProjectionReplay from "../../orchestration-v2/testkit/ProjectionReplay.ts";
 import { listLinkedPullRequestThreads } from "../../pullRequest/linkedThreads.ts";
 import { runMigrations } from "../Migrations.ts";
 
@@ -55,7 +55,7 @@ const thread = (id: string) => ({
 });
 
 const layer = it.layer(
-  ProjectionMaintenance.layer.pipe(
+  ProjectionReplay.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
         Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
@@ -131,11 +131,11 @@ layer("064_CanonicalizeThreadPullRequestLinks", (it) => {
           'user', ${v1Payload}, '{}', 1)
       `;
 
-      assert.deepEqual(yield* runMigrations(), [
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 82 }), [
         [81, "CanonicalizeThreadPullRequestLinks"],
         [82, "Squire"],
       ]);
-      assert.deepEqual(yield* runMigrations(), []);
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 82 }), []);
       const rows = yield* sql<{ readonly thread_id: string; readonly payload_json: string }>`
         SELECT thread_id, payload_json FROM orchestration_v2_projection_threads
       `;
@@ -171,7 +171,7 @@ layer("064_CanonicalizeThreadPullRequestLinks", (it) => {
       `;
       assert.equal(v1?.payload_json, v1Payload);
 
-      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const maintenance = yield* ProjectionReplay.ProjectionReplay;
       assert.isTrue((yield* maintenance.rebuild).valid);
       for (const [host, repository, id] of [
         ["github.com", "acme/web", "github"],
@@ -186,7 +186,9 @@ layer("064_CanonicalizeThreadPullRequestLinks", (it) => {
         );
       }
 
-      // The merge still settles the thread once the sync reactor records it.
+      // The merge still settles the thread once the sync reactor records it. Settlement
+      // reads the waiting-link index a later migration adds.
+      yield* runMigrations();
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const [renamed] = yield* projections.getSettlementCandidates(ThreadId.make("renamed"));
       assert.isDefined(renamed);

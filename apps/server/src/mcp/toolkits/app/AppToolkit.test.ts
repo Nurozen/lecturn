@@ -1,4 +1,5 @@
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -65,6 +66,7 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as RuntimePolicy from "../../../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstanceRegistry from "../../../provider/ProviderInstanceRegistry.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -145,6 +147,7 @@ const layerProjection = layerProjectionFor(thread);
  */
 const layerRuntimePolicyFor = (supportedRuntimeModes?: ReadonlyArray<RuntimeMode>) =>
   RuntimePolicy.layerFromProjectStore.pipe(
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
         getInstance: () =>
@@ -160,22 +163,22 @@ const layerRuntimePolicyFor = (supportedRuntimeModes?: ReadonlyArray<RuntimeMode
     Layer.provide(
       Layer.mock(ProjectStore.ProjectStoreV2)({
         get: () =>
-          Effect.succeed(
-            Option.some({
-              projectId,
-              title: "Counters",
-              workspaceRoot,
-              defaultModelSelection: null,
-              defaultThreadEnvMode: null,
-              autoPull: false,
-              faviconPath: null,
-              projectIcon: null,
-              scripts: [],
-              createdAt: "2026-10-25T12:00:00.000Z",
-              updatedAt: "2026-10-25T12:00:00.000Z",
-              deletedAt: null,
-            }),
-          ),
+          Effect.succeedSome({
+            projectId,
+            title: "Counters",
+            workspaceRoot,
+            defaultModelSelection: null,
+            defaultThreadEnvMode: null,
+            autoPull: false,
+            faviconPath: null,
+            projectIcon: null,
+            scripts: [],
+            createdAt: "2026-10-25T12:00:00.000Z",
+            updatedAt: "2026-10-25T12:00:00.000Z",
+            deletedAt: null,
+            pinnedAt: null,
+            archivedAt: null,
+          }),
       }),
     ),
   );
@@ -762,13 +765,15 @@ const withFreshRegistration = <A, E>(
         providerInstanceId,
         app: { appId, projectId },
       });
-      const serverLayer = McpHttpServer.toolkitRegistration(
-        ProbeToolkit,
-        McpToolAccess.toLayer(ProbeToolkit, {
-          probe: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
-        }),
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            probe: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+          }),
+        ),
       ).pipe(
-        Layer.provideMerge(McpHttpServer.layerMcpTransport),
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
         Layer.provide(Layer.succeedContext(apps)),
       );
@@ -799,7 +804,7 @@ const withFreshRegistration = <A, E>(
         reaper,
       });
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest));
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer)));
 
 const appToolNames = (client: Client) =>
   Effect.promise(() => client.listTools()).pipe(

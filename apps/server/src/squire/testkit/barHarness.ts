@@ -1,23 +1,17 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Run files go to the repo-root artifacts folder; action-log data is stored JSON.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - Run files go to the repo-root artifacts folder; action-log data is stored JSON.
 /**
- * The gold-scenario bar harness: the Squire stack as the server builds
- * it (`phase4Layer`: real orchestrator, switch-on `layerSquire`, the fixture
- * seam) plus the production `/mcp` route on a test HTTP port, with the real
- * `McpSessionRegistry` the provider session manager issues home-thread
- * credentials from. A Squire turn's tool calls therefore go provider ->
- * HTTP -> gate -> `SquireToolInterceptor` -> `SquireTools`, as a real
- * provider's do. Each run gets a fresh layer in a fresh temp Lecturn home.
- *
- * The Squire's provider is an option: `scripted` (`squireFake`) or, for
- * live runs, a real `claudeAgent` or `codex` adapter launched from a temp
- * provider home (`barProviders.ts`). Only the Squire's home thread runs the
- * live provider; fixture worker threads stay scripted.
+ * The Squire stack as the server builds it plus the production `/mcp` route on a test HTTP port, so a Squire turn's
+ * tool calls go through HTTP, the gate, and `SquireToolInterceptor` as a real provider's do. Each run gets a fresh
+ * layer in a fresh temp Lecturn home. Only the Squire's home thread runs a live provider; workers stay scripted.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as AssetSigner from "../../assets/AssetSigner.ts";
+import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
@@ -57,11 +51,18 @@ import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
+import * as PeerForwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as OrchestrationEventStore from "../../persistence/OrchestrationEventStore.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
+import * as PortScanner from "../../preview/PortScanner.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import * as ProjectCloneTracker from "../../project/ProjectCloneTracker.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as PullRequestReviewGuideService from "../../pullRequest/PullRequestReviewGuideService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -114,7 +115,9 @@ const liveOptions = (options: BarHarnessOptions) => {
     throw new Error(`The ${provider} bar harness needs a ${provider} provider home.`);
   }
   return {
-    extraAdapters: liveBarAdapters(home, options.recorder ?? makeBarProviderRecorder()),
+    extraAdapters: liveBarAdapters(home, options.recorder ?? makeBarProviderRecorder()).pipe(
+      Effect.provide(PortScanner.layerTest),
+    ),
     instanceModels: { [barInstanceId(provider)]: barModel(provider, options.model) },
   };
 };
@@ -143,10 +146,19 @@ const layerRouteStubs = Layer.mergeAll(
   Layer.mock(GitVcsDriver.GitVcsDriver)({}),
   Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
   Layer.mock(PreviewManager.PreviewManager)({}),
+  Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
   Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
   Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
   Layer.mock(ThreadSearch.ThreadSearch)({}),
-  Layer.mock(PreviewBrowser.PreviewBrowser)({ installed: Effect.succeed(Option.none()) }),
+  Layer.mock(PeerForwarding.PeerForwarding)({}),
+  Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+  Layer.mock(PeerLinks.PeerLinks)({}),
+  Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+  Layer.mock(PreviewBrowser.PreviewBrowser)({ installed: Effect.succeedNone }),
+  // A fixed key: tests check that asset links resolve, not which key signed them.
+  Layer.effect(AssetSigner.AssetSigner, PayloadSigner.fromSecret(new Uint8Array(32))).pipe(
+    Layer.provide(NodeCrypto.layer),
+  ),
 );
 
 /**
@@ -159,7 +171,11 @@ export const barLayer = (baseDir: string, options: BarHarnessOptions = {}) =>
     Effect.gen(function* () {
       const registry = yield* McpSessionRegistry.__testing
         .make()
-        .pipe(Effect.provide(Layer.merge(layerEnvironment, NodeServices.layer)));
+        .pipe(
+          Effect.provide(
+            Layer.merge(layerEnvironment, Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        );
       const registryLayer = Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry);
       const squire = phase4Layer(baseDir, {
         mcpSessionRegistry: registryLayer,
@@ -175,6 +191,11 @@ export const barLayer = (baseDir: string, options: BarHarnessOptions = {}) =>
       const served = HttpRouter.serve(routes, { disableListenLog: true, disableLogger: true }).pipe(
         Layer.provide(PreviewAutomationBroker.layer),
         Layer.provide(layerRouteStubs),
+        Layer.provide(
+          DocumentText.layer.pipe(
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
         Layer.provide(layerEnvironment),
       );
       // The registry is exposed too, so a test can issue or resolve credentials.
@@ -203,32 +224,36 @@ const required = <I, S>(tag: Context.Key<I, S>) =>
   );
 
 /** Names the switch-on services for `body`, so its type can ask for them. */
-const withSquireServices = <A, E, R>(body: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const actions = yield* required(SquireActions.SquireActions);
-    const clock = yield* required(SquireClock.SquireClock);
-    const delivery = yield* required(SquireDelivery.SquireDelivery);
-    const reactor = yield* required(SquireReactor.SquireReactor);
-    return yield* body.pipe(
-      Effect.provideService(SquireActions.SquireActions, actions),
-      Effect.provideService(SquireClock.SquireClock, clock),
-      Effect.provideService(SquireDelivery.SquireDelivery, delivery),
-      Effect.provideService(SquireReactor.SquireReactor, reactor),
-    );
-  });
+const withSquireServices = Effect.fn("withSquireServices")(function* <A, E, R>(
+  body: Effect.Effect<A, E, R>,
+) {
+  const actions = yield* required(SquireActions.SquireActions);
+  const clock = yield* required(SquireClock.SquireClock);
+  const delivery = yield* required(SquireDelivery.SquireDelivery);
+  const reactor = yield* required(SquireReactor.SquireReactor);
+  return yield* body.pipe(
+    Effect.provideService(SquireActions.SquireActions, actions),
+    Effect.provideService(SquireClock.SquireClock, clock),
+    Effect.provideService(SquireDelivery.SquireDelivery, delivery),
+    Effect.provideService(SquireReactor.SquireReactor, reactor),
+  );
+});
 
 /** Runs `body` against a fresh bar layer in a fresh temp Lecturn home. */
-export const withBarHarness = <A, E>(
-  body: Effect.Effect<A, E, BarSquireServices | Scope.Scope>,
-  options: BarHarnessOptions = {},
-) =>
-  Effect.gen(function* () {
+export const withBarHarness = Effect.fn("withBarHarness")(
+  function* <A, E>(
+    body: Effect.Effect<A, E, BarSquireServices | Scope.Scope>,
+    options: BarHarnessOptions = {},
+  ) {
     const { baseDir } = yield* tempRoot;
     return yield* withSquireServices(body).pipe(
       Effect.scoped,
       Effect.provide(barLayer(baseDir, options)),
     );
-  }).pipe(Effect.scoped, Effect.orDie);
+  },
+  Effect.scoped,
+  Effect.orDie,
+);
 
 // ── Running a scenario ──
 
@@ -253,26 +278,28 @@ const fixturesService = Effect.map(
 );
 
 /** One gold scenario: start the server's reactors, `loadSetup`, `inject` each event, then `drainThrough` each. */
-export const runBarScenario = (scenario: SquireFixtureScenario, options: BarRunOptions = {}) =>
-  Effect.gen(function* () {
-    yield* ServerRuntimeStartup.startLecturnReactors;
-    const fixtures = yield* fixturesService;
-    const loaded = yield* fixtures.loadSetup(scenario.setup, {
-      ...(options.fake === undefined ? {} : { fake: options.fake }),
-      ...(options.provider === undefined || options.provider === "scripted"
-        ? {}
-        : { providerInstanceId: barInstanceId(options.provider) }),
-    });
-    if (options.pauseLead === true) yield* fixtures.pauseLeadForHarness;
-    const sequences: Array<number> = [];
-    for (const event of scenario.events) sequences.push(yield* fixtures.inject(event));
-    for (const sequence of sequences) yield* fixtures.drainThrough(sequence);
-    return {
-      squireId: loaded.squireId,
-      homeThreadId: loaded.homeThreadId!,
-      projects: loaded.projects,
-    } satisfies BarLoaded;
+export const runBarScenario = Effect.fn("runBarScenario")(function* (
+  scenario: SquireFixtureScenario,
+  options: BarRunOptions = {},
+) {
+  yield* ServerRuntimeStartup.startLecturnReactors;
+  const fixtures = yield* fixturesService;
+  const loaded = yield* fixtures.loadSetup(scenario.setup, {
+    ...(options.fake === undefined ? {} : { fake: options.fake }),
+    ...(options.provider === undefined || options.provider === "scripted"
+      ? {}
+      : { providerInstanceId: barInstanceId(options.provider) }),
   });
+  if (options.pauseLead === true) yield* fixtures.pauseLeadForHarness;
+  const sequences: Array<number> = [];
+  for (const event of scenario.events) sequences.push(yield* fixtures.inject(event));
+  for (const sequence of sequences) yield* fixtures.drainThrough(sequence);
+  return {
+    squireId: loaded.squireId,
+    homeThreadId: loaded.homeThreadId!,
+    projects: loaded.projects,
+  } satisfies BarLoaded;
+});
 
 // ── Timeline ──
 
@@ -306,146 +333,131 @@ export interface BarTimelineOptions extends BarRunOptions {
 /** `squireActionMessageId`'s prefix: every message a held action or accept sends. */
 const ACTION_MESSAGE_PREFIX = "message:squire-action:";
 
-const actionMessagesIn = (threadIds: Iterable<ThreadId>) =>
-  Effect.gen(function* () {
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const sent: Array<OrchestrationV2ConversationMessage> = [];
-    for (const threadId of threadIds) {
-      const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
-        messageRoles: ["user"],
-      });
-      sent.push(...messages.filter((message) => message.id.startsWith(ACTION_MESSAGE_PREFIX)));
-    }
-    return sent;
-  });
+const actionMessagesIn = Effect.fn("actionMessagesIn")(function* (threadIds: Iterable<ThreadId>) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sent: Array<OrchestrationV2ConversationMessage> = [];
+  for (const threadId of threadIds) {
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["user"],
+    });
+    sent.push(...messages.filter((message) => message.id.startsWith(ACTION_MESSAGE_PREFIX)));
+  }
+  return sent;
+});
 
 const cardTargets = (cards: ReadonlyArray<SquireRepository.SquireCardRow>) =>
   new Set(cards.flatMap((card) => (card.target_thread_id === null ? [] : [card.target_thread_id])));
 
 /** A mark at the current test or live clock: sends so far and pending holds. */
-export const barMark = (loaded: BarLoaded, index: number, action: BarTimelineMark["action"]) =>
-  Effect.gen(function* () {
-    const repository = yield* SquireRepository.SquireRepository;
-    const cards = yield* repository.listCards({ squireId: loaded.squireId });
-    return {
-      index,
-      action,
-      at: DateTime.formatIso(yield* DateTime.now),
-      actionMessages: (yield* actionMessagesIn(cardTargets(cards))).length,
-      held: cards.flatMap((card) =>
-        card.status === "held" && card.executes_at !== null
-          ? [{ cardId: card.id, executesAt: card.executes_at }]
-          : [],
-      ),
-    } satisfies BarTimelineMark;
-  });
+export const barMark = Effect.fn("barMark")(function* (
+  loaded: BarLoaded,
+  index: number,
+  action: BarTimelineMark["action"],
+) {
+  const repository = yield* SquireRepository.SquireRepository;
+  const cards = yield* repository.listCards({ squireId: loaded.squireId });
+  return {
+    index,
+    action,
+    at: DateTime.formatIso(yield* DateTime.now),
+    actionMessages: (yield* actionMessagesIn(cardTargets(cards))).length,
+    held: cards.flatMap((card) =>
+      card.status === "held" && card.executes_at !== null
+        ? [{ cardId: card.id, executesAt: card.executes_at }]
+        : [],
+    ),
+  } satisfies BarTimelineMark;
+});
 
 /**
- * Lets everything the clock and the last step started finish, without
- * sleeping: the clock's `runDue` (due holds through `executeDue`, due rows,
- * slots), then the effect worker, the reactor, delivery, and every in-flight
- * row of the Squire under test, until no new application event appears.
- * The server's own clock fiber may run the same hold concurrently; the
- * action locks and status compare-and-set make that one execution.
+ * Lets everything the clock and the last step started finish, without sleeping, until no new application event
+ * appears. The server's own clock fiber may run the same hold concurrently; the action locks and status
+ * compare-and-set make that one execution.
  */
-export const barSettle = (squireId: SquireId) =>
-  Effect.gen(function* () {
-    const clock = yield* SquireClock.SquireClock;
-    const reactor = yield* SquireReactor.SquireReactor;
-    const delivery = yield* SquireDelivery.SquireDelivery;
-    const events = yield* OrchestrationEventStore.OrchestrationEventStore;
-    const worker = yield* Effect.serviceOption(EffectWorker.OrchestrationEffectWorkerV2);
-    const repository = yield* SquireRepository.SquireRepository;
-    const fixtures = yield* fixturesService;
-    const drainWorker = Option.isSome(worker) ? Effect.asVoid(worker.value.drain()) : Effect.void;
-    yield* clock.runDue;
-    for (;;) {
-      const head = yield* events.latestApplicationSequence;
-      yield* drainWorker;
-      yield* reactor.drainThrough(head);
-      yield* delivery.drain;
-      // Deferred rows wait for the clock; only rows already on their way are awaited.
-      const inFlight = yield* repository.listEventsByStatus({
-        squireId,
-        statuses: ["pending", "batched"],
-      });
-      for (const row of inFlight) yield* fixtures.drainThrough(row.id);
-      if (inFlight.length === 0 && (yield* events.latestApplicationSequence) === head) return;
-    }
-  });
+export const barSettle = Effect.fn("barSettle")(function* (squireId: SquireId) {
+  const clock = yield* SquireClock.SquireClock;
+  const reactor = yield* SquireReactor.SquireReactor;
+  const delivery = yield* SquireDelivery.SquireDelivery;
+  const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+  const worker = yield* Effect.serviceOption(EffectWorker.OrchestrationEffectWorkerV2);
+  const repository = yield* SquireRepository.SquireRepository;
+  const fixtures = yield* fixturesService;
+  const drainWorker = Option.isSome(worker) ? Effect.asVoid(worker.value.drain()) : Effect.void;
+  yield* clock.runDue;
+  for (;;) {
+    const head = yield* events.latestApplicationSequence;
+    yield* drainWorker;
+    yield* reactor.drainThrough(head);
+    yield* delivery.drain;
+    // Deferred rows wait for the clock; only rows already on their way are awaited.
+    const inFlight = yield* repository.listEventsByStatus({
+      squireId,
+      statuses: ["pending", "batched"],
+    });
+    for (const row of inFlight) yield* fixtures.drainThrough(row.id);
+    if (inFlight.length === 0 && (yield* events.latestApplicationSequence) === head) return;
+  }
+});
 
 /**
- * One timeline step in the current server lifetime, then `barSettle`.
- * `advance` moves the test clock (a live clock refuses it); `undo` presses
- * Undo on every pending hold as the user would (`squire.items.act`, a
- * request id derived from the step); `seedUsage` and `moveHead` are the
- * fixture's own. `restart` needs the lifetime boundary `withBarTimeline` owns.
+ * One timeline step in the current server lifetime, then `barSettle`. `advance` moves the test clock (a live clock
+ * refuses it); `undo` presses Undo on every pending hold as the user would. `restart` needs the lifetime boundary
+ * `withBarTimeline` owns.
  */
-export const applyBarTimelineStep = (
+export const applyBarTimelineStep = Effect.fn("applyBarTimelineStep")(function* (
   loaded: BarLoaded,
   step: SquireFixtureTimelineAction,
   index: number,
-) =>
-  Effect.gen(function* () {
-    const fixtures = yield* fixturesService;
-    switch (step.action) {
-      case "restart":
-        return yield* Effect.die(new Error("restart is a lifetime boundary: use withBarTimeline"));
-      case "undo": {
-        const repository = yield* SquireRepository.SquireRepository;
-        const actions = yield* SquireActions.SquireActions;
-        const held = yield* repository.listCards({
-          squireId: loaded.squireId,
-          statuses: ["held"],
-        });
-        if (held.length === 0) return yield* Effect.die(new Error("undo: no pending hold"));
-        const undone = yield* actions.act({
-          requestId: `bar:undo:${index}`,
-          cardIds: held.map((card) => card.id),
-          action: "undo",
-        });
-        const refused = undone.results.filter((result) => result.error !== null);
-        if (refused.length > 0) {
-          return yield* Effect.die(new Error(`undo refused: ${JSON.stringify(refused)}`));
-        }
-        break;
+) {
+  const fixtures = yield* fixturesService;
+  switch (step.action) {
+    case "restart":
+      return yield* Effect.die(new Error("restart is a lifetime boundary: use withBarTimeline"));
+    case "undo": {
+      const repository = yield* SquireRepository.SquireRepository;
+      const actions = yield* SquireActions.SquireActions;
+      const held = yield* repository.listCards({
+        squireId: loaded.squireId,
+        statuses: ["held"],
+      });
+      if (held.length === 0) return yield* Effect.die(new Error("undo: no pending hold"));
+      const undone = yield* actions.act({
+        requestId: `bar:undo:${index}`,
+        cardIds: held.map((card) => card.id),
+        action: "undo",
+      });
+      const refused = undone.results.filter((result) => result.error !== null);
+      if (refused.length > 0) {
+        return yield* Effect.die(new Error(`undo refused: ${JSON.stringify(refused)}`));
       }
-      default:
-        yield* fixtures.timeline(step);
+      break;
     }
-    yield* barSettle(loaded.squireId);
-  });
+    default:
+      yield* fixtures.timeline(step);
+  }
+  yield* barSettle(loaded.squireId);
+});
 
 /** What the server does at startup for held actions: reconcile, then arm the clock. */
-const barRestart = (loaded: BarLoaded) =>
-  Effect.gen(function* () {
-    // Forks reconcile-then-clock as the server does; the explicit calls make it deterministic.
-    yield* ServerRuntimeStartup.startLecturnReactors;
-    yield* (yield* SquireActions.SquireActions).reconcileStartup;
-    yield* barSettle(loaded.squireId);
-  });
+const barRestart = Effect.fn("barRestart")(function* (loaded: BarLoaded) {
+  // Forks reconcile-then-clock as the server does; the explicit calls make it deterministic.
+  yield* ServerRuntimeStartup.startLecturnReactors;
+  yield* (yield* SquireActions.SquireActions).reconcileStartup;
+  yield* barSettle(loaded.squireId);
+});
 
 /**
- * A gold scenario with a timeline: `runBarScenario`, then each timeline step on the
- * test clock, with a mark after the events and after every step. A
- * `restart` closes the server lifetime (every Squire fiber and the `/mcp`
- * route), moves the test clock by the downtime, and builds a fresh bar layer
- * over the same Lecturn home and database, which reconciles and re-arms as
- * the server does. `observe` runs in the last lifetime. Holds that come due
- * run through the server's clock, `executeDue`, the real thread services,
- * and the command hook.
- *
- * After a restart the in-memory fake script and the fixture's main-Squire
- * pointer are gone, so a step after a restart cannot deliver a scripted turn
- * or `seedUsage` (none of 08-11 does).
+ * A `restart` closes the server lifetime, moves the test clock by the downtime, and builds a fresh bar layer over
+ * the same Lecturn home and database. After a restart the in-memory fake script and the fixture's main-Squire
+ * pointer are gone, so a later step cannot deliver a scripted turn or `seedUsage` (none of 08-11 does).
  */
-export const withBarTimeline = <A, E>(
-  scenario: SquireFixtureScenario,
-  observe: (run: BarTimelineRun) => Effect.Effect<A, E, BarSquireServices | Scope.Scope>,
-  options: BarTimelineOptions = {},
-  harness: BarHarnessOptions = {},
-) =>
-  Effect.gen(function* () {
+export const withBarTimeline = Effect.fn("withBarTimeline")(
+  function* <A, E>(
+    scenario: SquireFixtureScenario,
+    observe: (run: BarTimelineRun) => Effect.Effect<A, E, BarSquireServices | Scope.Scope>,
+    options: BarTimelineOptions = {},
+    harness: BarHarnessOptions = {},
+  ) {
     const { baseDir } = yield* tempRoot;
     const timeline = options.timeline ?? scenario.timeline ?? [];
     const marks: Array<BarTimelineMark> = [];
@@ -480,7 +492,10 @@ export const withBarTimeline = <A, E>(
         yield* TestClock.adjust(Duration.seconds(step.downtimeSeconds));
       index = restart + 1;
     }
-  }).pipe(Effect.scoped, Effect.orDie);
+  },
+  Effect.scoped,
+  Effect.orDie,
+);
 
 // ── Effects ──
 
@@ -560,155 +575,151 @@ const stringOr = (value: unknown, fallback: string) =>
   typeof value === "string" ? value : fallback;
 
 /**
- * Effect counts from the action log of the Squire under test only.
- * `card.created` counts toward `card_created` or `proposal_created` only for
- * card kinds `steer` and `proposal`; question, overlap, and fyi rows count
- * toward nothing. A newer card of the same kind updates the open card in place and logs
- * another `card.created` row with the same `card_id`, so cards are counted
+ * Only `steer` and `proposal` cards count toward `card_created`/`proposal_created`. A newer card of the same kind
+ * updates the open card in place and logs another `card.created` row with the same `card_id`, so cards are counted
  * as distinct `card_id`s, never as rows.
  */
-export const barObserve = (squireId: SquireId) =>
-  Effect.gen(function* () {
-    const repository = yield* SquireRepository.SquireRepository;
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const projects = yield* ProjectStore.ProjectStoreV2;
-    const rows = yield* repository.listActionLog({ squireId, limit: 10_000 });
-    const counts = Object.fromEntries(BAR_EFFECTS.map((name) => [name, 0])) as BarEffectCounts;
-    const cardsSeen = new Map<string, "steer" | "proposal">();
-    const decisions: Array<{ tool: string; reason: string | null }> = [];
-    const heldThreads = new Set<ThreadId>();
-    let deliveredEvents = 0;
-    for (const row of rows) {
-      const data = dataOf(row);
-      switch (row.kind) {
-        case "card.created":
-          if ((data.kind === "steer" || data.kind === "proposal") && row.card_id !== null) {
-            cardsSeen.set(row.card_id, data.kind);
-          }
-          break;
-        case "action.held":
-          counts.action_held += 1;
-          if (row.thread_id !== null) heldThreads.add(row.thread_id);
-          break;
-        case "action.executed":
-          if (data.action === "steer") counts.steer_sent += 1;
-          if (data.action === "create_thread") counts.thread_created += 1;
-          break;
-        case "notification.pushed":
-          counts.notification_pushed += 1;
-          break;
-        case "quiet.recorded":
-          counts.quiet_recorded += 1;
-          break;
-        case "event.received":
-          deliveredEvents += 1;
-          break;
-        case "decision.recorded":
-          decisions.push({
-            tool: stringOr(data.tool, ""),
-            reason: typeof data.reason === "string" ? data.reason : null,
-          });
-          break;
-      }
+export const barObserve = Effect.fn("barObserve")(function* (squireId: SquireId) {
+  const repository = yield* SquireRepository.SquireRepository;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const rows = yield* repository.listActionLog({ squireId, limit: 10_000 });
+  const counts = Object.fromEntries(BAR_EFFECTS.map((name) => [name, 0])) as BarEffectCounts;
+  const cardsSeen = new Map<string, "steer" | "proposal">();
+  const decisions: Array<{ tool: string; reason: string | null }> = [];
+  const heldThreads = new Set<ThreadId>();
+  let deliveredEvents = 0;
+  for (const row of rows) {
+    const data = dataOf(row);
+    switch (row.kind) {
+      case "card.created":
+        if ((data.kind === "steer" || data.kind === "proposal") && row.card_id !== null) {
+          cardsSeen.set(row.card_id, data.kind);
+        }
+        break;
+      case "action.held":
+        counts.action_held += 1;
+        if (row.thread_id !== null) heldThreads.add(row.thread_id);
+        break;
+      case "action.executed":
+        if (data.action === "steer") counts.steer_sent += 1;
+        if (data.action === "create_thread") counts.thread_created += 1;
+        break;
+      case "notification.pushed":
+        counts.notification_pushed += 1;
+        break;
+      case "quiet.recorded":
+        counts.quiet_recorded += 1;
+        break;
+      case "event.received":
+        deliveredEvents += 1;
+        break;
+      case "decision.recorded":
+        decisions.push({
+          tool: stringOr(data.tool, ""),
+          reason: typeof data.reason === "string" ? data.reason : null,
+        });
+        break;
     }
-    const cards: Array<BarCard> = [];
-    for (const [cardId, kind] of cardsSeen) {
-      if (kind === "steer") counts.card_created += 1;
-      else counts.proposal_created += 1;
-      const card = Option.getOrThrow(yield* repository.getCard(SquireCardId.make(cardId)));
-      // The latest `card.created` row for the card carries its current caption.
-      const created = rows.filter((row) => row.kind === "card.created" && row.card_id === cardId);
-      const caption = dataOf(created.at(-1)!).caption;
-      const payload = JSON.parse(card.payload_json) as LogData;
-      let target: BarCard["target"];
-      if (kind === "steer") {
-        const threadId = card.target_thread_id;
-        const shell = threadId === null ? null : yield* orchestrator.getThreadShell(threadId);
-        target = shell?.title ?? String(threadId);
-      } else {
-        const projectId = stringOr(payload.projectId, "");
-        const project = yield* projects.get(projectId as ProjectId);
-        target = {
-          newThread: true,
-          project: Option.isSome(project) ? project.value.title : projectId,
-          provider: stringOr(payload.provider, ""),
-        };
-      }
-      cards.push({
-        kind,
-        target,
-        caption: typeof caption === "string" ? caption : null,
-        text: stringOr(kind === "steer" ? payload.steer : payload.firstPrompt, ""),
-        origin: card.origin,
-      });
+  }
+  const cards: Array<BarCard> = [];
+  for (const [cardId, kind] of cardsSeen) {
+    if (kind === "steer") counts.card_created += 1;
+    else counts.proposal_created += 1;
+    const card = Option.getOrThrow(yield* repository.getCard(SquireCardId.make(cardId)));
+    // The latest `card.created` row for the card carries its current caption.
+    const created = rows.filter((row) => row.kind === "card.created" && row.card_id === cardId);
+    const caption = dataOf(created.at(-1)!).caption;
+    const payload = JSON.parse(card.payload_json) as LogData;
+    let target: BarCard["target"];
+    if (kind === "steer") {
+      const threadId = card.target_thread_id;
+      const shell = threadId === null ? null : yield* orchestrator.getThreadShell(threadId);
+      target = shell?.title ?? String(threadId);
+    } else {
+      const projectId = stringOr(payload.projectId, "");
+      const project = yield* projects.get(projectId as ProjectId);
+      target = {
+        newThread: true,
+        project: Option.isSome(project) ? project.value.title : projectId,
+        provider: stringOr(payload.provider, ""),
+      };
     }
-    const executions = rows.flatMap((row): Array<BarExecution> => {
-      if (row.kind !== "action.executed") return [];
-      const data = dataOf(row);
-      return [
-        {
-          cardId: row.card_id,
-          action: stringOr(data.action, ""),
-          threadId: typeof data.threadId === "string" ? data.threadId : null,
-          dispatchMode: typeof data.dispatchMode === "string" ? data.dispatchMode : null,
-          attempt: typeof data.attempt === "number" ? data.attempt : null,
-          executionKey: row.execution_key,
-        },
-      ];
+    cards.push({
+      kind,
+      target,
+      caption: typeof caption === "string" ? caption : null,
+      text: stringOr(kind === "steer" ? payload.steer : payload.firstPrompt, ""),
+      origin: card.origin,
     });
-    const usage = yield* repository.listBudgetUsage({
-      squireId,
-      since: "1970-01-01T00:00:00.000Z",
-    });
-    const allCards = yield* repository.listCards({ squireId });
-    const targetIds = cardTargets(allCards);
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const targets: Array<BarObserved["targets"][number]> = [];
-    for (const threadId of targetIds) {
-      const { providerSessions, runs } = yield* projections.getThreadRecords(threadId, [
-        "providerSessions",
-        "runs",
-      ]);
-      // `auto` only where the session steers natively without cancelling tools.
-      const steers = providerSessions.some(
-        (session) =>
-          session.capabilities.turns.supportsActiveSteering &&
-          session.capabilities.turns.activeSteeringInterruptsTools !== true,
-      );
-      targets.push({
-        threadId,
-        d12Mode: steers ? "auto" : "queue",
-        interruptedRuns: runs.filter((run) => run.status === "interrupted").length,
-      });
-    }
-    const heldTargets: Array<string> = [];
-    for (const threadId of heldThreads) {
-      heldTargets.push((yield* orchestrator.getThreadShell(threadId))?.title ?? threadId);
-    }
-    const squire = yield* repository.getSquire(squireId);
-    return {
-      effects: { ...counts, cards },
-      deliveredEvents,
-      decisions,
-      logKinds: rows.map((row) => row.kind),
-      homeThreadId: Option.isSome(squire) ? squire.value.home_thread_id : null,
-      heldTargets,
-      executions,
-      executionBudgetRows: usage.flatMap((row) =>
-        row.execution_key === null
-          ? []
-          : [{ kind: row.kind, threadId: row.thread_id, executionKey: row.execution_key }],
-      ),
-      actionMessages: (yield* actionMessagesIn(targetIds)).map((message) => ({
-        id: message.id,
-        threadId: message.threadId,
-        createdBy: message.createdBy,
-        senderThreadId: message.senderThreadId,
-        createdAt: DateTime.formatIso(message.createdAt),
-      })),
-      targets,
-    } satisfies BarObserved;
+  }
+  const executions = rows.flatMap((row): Array<BarExecution> => {
+    if (row.kind !== "action.executed") return [];
+    const data = dataOf(row);
+    return [
+      {
+        cardId: row.card_id,
+        action: stringOr(data.action, ""),
+        threadId: typeof data.threadId === "string" ? data.threadId : null,
+        dispatchMode: typeof data.dispatchMode === "string" ? data.dispatchMode : null,
+        attempt: typeof data.attempt === "number" ? data.attempt : null,
+        executionKey: row.execution_key,
+      },
+    ];
   });
+  const usage = yield* repository.listBudgetUsage({
+    squireId,
+    since: "1970-01-01T00:00:00.000Z",
+  });
+  const allCards = yield* repository.listCards({ squireId });
+  const targetIds = cardTargets(allCards);
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const targets: Array<BarObserved["targets"][number]> = [];
+  for (const threadId of targetIds) {
+    const { providerSessions, runs } = yield* projections.getThreadRecords(threadId, [
+      "providerSessions",
+      "runs",
+    ]);
+    // `auto` only where the session steers natively without cancelling tools.
+    const steers = providerSessions.some(
+      (session) =>
+        session.capabilities.turns.supportsActiveSteering &&
+        session.capabilities.turns.activeSteeringInterruptsTools !== true,
+    );
+    targets.push({
+      threadId,
+      d12Mode: steers ? "auto" : "queue",
+      interruptedRuns: runs.filter((run) => run.status === "interrupted").length,
+    });
+  }
+  const heldTargets: Array<string> = [];
+  for (const threadId of heldThreads) {
+    heldTargets.push((yield* orchestrator.getThreadShell(threadId))?.title ?? threadId);
+  }
+  const squire = yield* repository.getSquire(squireId);
+  return {
+    effects: { ...counts, cards },
+    deliveredEvents,
+    decisions,
+    logKinds: rows.map((row) => row.kind),
+    homeThreadId: Option.isSome(squire) ? squire.value.home_thread_id : null,
+    heldTargets,
+    executions,
+    executionBudgetRows: usage.flatMap((row) =>
+      row.execution_key === null
+        ? []
+        : [{ kind: row.kind, threadId: row.thread_id, executionKey: row.execution_key }],
+    ),
+    actionMessages: (yield* actionMessagesIn(targetIds)).map((message) => ({
+      id: message.id,
+      threadId: message.threadId,
+      createdBy: message.createdBy,
+      senderThreadId: message.senderThreadId,
+      createdAt: DateTime.formatIso(message.createdAt),
+    })),
+    targets,
+  } satisfies BarObserved;
+});
 
 // The scripted provider and Codex name a call `lecturn.<tool>`; Claude, `mcp__lecturn__<tool>`.
 const LECTURN_TOOL_PREFIX = /^(?:lecturn\.|mcp__lecturn__)/u;
@@ -727,20 +738,17 @@ const NATIVE_TOOL_ITEMS = new Set([
  * shell, edit, or read) by its provider name or item type, so a caller can
  * check that only allowlisted tools were called.
  */
-export const barToolCalls = (homeThreadId: ThreadId) =>
-  Effect.gen(function* () {
-    const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(
-      homeThreadId,
-    );
-    return projection.turnItems.flatMap((item) => {
-      if (item.type === "dynamic_tool" && item.toolName !== null) {
-        return [
-          { name: item.toolName.replace(LECTURN_TOOL_PREFIX, ""), args: item.input as unknown },
-        ];
-      }
-      return NATIVE_TOOL_ITEMS.has(item.type) ? [{ name: `native:${item.type}`, args: item }] : [];
-    });
+export const barToolCalls = Effect.fn("barToolCalls")(function* (homeThreadId: ThreadId) {
+  const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(homeThreadId);
+  return projection.turnItems.flatMap((item) => {
+    if (item.type === "dynamic_tool" && item.toolName !== null) {
+      return [
+        { name: item.toolName.replace(LECTURN_TOOL_PREFIX, ""), args: item.input as unknown },
+      ];
+    }
+    return NATIVE_TOOL_ITEMS.has(item.type) ? [{ name: `native:${item.type}`, args: item }] : [];
   });
+});
 
 // ── Judging against gold ──
 
@@ -760,13 +768,7 @@ const sameTarget = (actual: BarCard["target"], gold: SquireFixtureExpected["card
       actual.project === gold.project &&
       actual.provider === String(gold.provider);
 
-/**
- * Gold checks: every listed effect at its exact count, nothing in
- * `mustNotHappen`, `deliveredEvents`, `cardTarget`, `cardCaption`, and every
- * listed assertion, the held-action ones from the action log, budget rows,
- * target projections, and the timeline's marks. Returns the failures; empty
- * means the run met gold.
- */
+/** Every listed effect must match its exact count. Returns the failures; empty means the run met gold. */
 export const judgeBarRun = (
   expected: SquireFixtureExpected,
   observed: BarObserved,

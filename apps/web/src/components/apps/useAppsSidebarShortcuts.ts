@@ -20,12 +20,14 @@ import {
   threadJumpIndexFromCommand,
   threadTraversalDirectionFromCommand,
 } from "../../keybindings";
+import { isPreviewFocused } from "../../lib/previewFocus";
 import { isTerminalFocused } from "../../lib/terminalFocus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
+import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
 import { useShortcutModifierState } from "../../shortcutModifierState";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
-import { resolveAdjacentThreadId, useThreadJumpHintVisibility } from "../Sidebar.logic";
+import { resolveAdjacentThreadId, useThreadJumpHintsVisible } from "../Sidebar.logic";
 import type { AppsSidebarWorkspace } from "./AppsSidebar.logic";
 
 interface AppsNewThreadTargetState {
@@ -43,6 +45,7 @@ export const useAppsNewThreadTarget = create<AppsNewThreadTargetState>(() => ({ 
 export function usePublishAppsNewThreadTarget(workspace: AppsSidebarWorkspace | null): void {
   const environmentId = workspace?.project.environmentId ?? null;
   const projectId = workspace?.project.id ?? null;
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- publishes the Apps-mode workspace project to the store read by the global new-thread shortcut
   useEffect(() => {
     useAppsNewThreadTarget.setState({
       target:
@@ -72,6 +75,9 @@ export function useAppsSidebarThreadJumps(input: {
       ? selectThreadTerminalUiState(state.terminalUiStateByThreadKey, routeThreadRef).terminalOpen
       : false,
   );
+  const routePreviewOpen = useRightPanelStore(
+    (state) => selectActiveRightPanel(state.byThreadKey, routeThreadRef) === "preview",
+  );
   const threadRefByKey = new Map(
     threads.map((thread) => {
       const threadRef = scopeThreadRef(thread.environmentId, thread.id);
@@ -80,6 +86,7 @@ export function useAppsSidebarThreadJumps(input: {
   );
   const threadKeys = [...threadRefByKey.keys()];
 
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- window keydown listener for Apps-mode thread jump and traversal shortcuts
   useEffect(() => {
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || isCommandPaletteOpen() || isModelPickerOpen()) {
@@ -90,6 +97,8 @@ export function useAppsSidebarThreadJumps(input: {
         context: {
           terminalFocus: isTerminalFocused(),
           terminalOpen: routeTerminalOpen,
+          previewFocus: isPreviewFocused(),
+          previewOpen: routePreviewOpen,
           modelPickerOpen: isModelPickerOpen(),
           isWeb: !isElectron,
           isDesktop: isElectron,
@@ -115,24 +124,31 @@ export function useAppsSidebarThreadJumps(input: {
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [keybindings, open, routeRowThreadKey, routeTerminalOpen, threadKeys, threadRefByKey]);
+  }, [
+    keybindings,
+    open,
+    routePreviewOpen,
+    routeRowThreadKey,
+    routeTerminalOpen,
+    threadKeys,
+    threadRefByKey,
+  ]);
 
   const shortcutModifiers = useShortcutModifierState();
   const terminalFocused = useTerminalFocus();
-  const { showThreadJumpHints, updateThreadJumpHintsVisibility } = useThreadJumpHintVisibility();
   const shouldShowHintsNow = shouldShowThreadJumpHintsForModifiers(shortcutModifiers, keybindings, {
     platform: navigator.platform,
     context: {
       terminalFocus: terminalFocused,
       terminalOpen: routeTerminalOpen,
+      previewFocus: isPreviewFocused(),
+      previewOpen: routePreviewOpen,
       modelPickerOpen: isModelPickerOpen(),
       isWeb: !isElectron,
       isDesktop: isElectron,
     },
   });
-  useEffect(() => {
-    updateThreadJumpHintsVisibility(shouldShowHintsNow);
-  }, [shouldShowHintsNow, updateThreadJumpHintsVisibility]);
+  const showThreadJumpHints = useThreadJumpHintsVisible(shouldShowHintsNow);
 
   if (!showThreadJumpHints) return null;
   const labels = new Map<string, string>();

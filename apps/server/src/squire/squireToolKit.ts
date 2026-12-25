@@ -1,13 +1,10 @@
 /**
- * The seam feature layers use to add Squire role tools without editing
- * `SquireTools`: a handler gets the call's context and the kit, whose keyed
- * writes stay idempotent (card, hold, and log rows commit with `tool.called` in one
- * transaction). Handlers register into `SquireToolRegistry` when their layer
- * is built, so layer order does not matter.
- *
+ * The kit's keyed writes stay idempotent: card, hold, and log rows commit with `tool.called` in one transaction.
+ * Handlers register into `SquireToolRegistry` when their layer is built, so layer order does not matter.
  * @module squire/squireToolKit
  */
 import type {
+  ProjectId,
   SquireCardId,
   SquireCardOrigin,
   SquireId,
@@ -114,6 +111,20 @@ export interface SquireToolKit {
       R
     >,
   ) => Effect.Effect<SquireToolResult, E | PersistenceSqlError, R>;
+  /**
+   * Inside the transaction raising an approval: the refusal when the user denied this slot since
+   * they last wrote in this Squire's chat. A thread's slot is its thread and kind; without a
+   * thread it is the project and title. Return it as the `commit` body's result.
+   */
+  readonly deniedRefusal: (
+    ctx: SquireToolContext,
+    slot: {
+      readonly kind: "steer" | "proposal";
+      readonly targetThreadId: ThreadId | null;
+      readonly projectId: ProjectId | null;
+      readonly title: string;
+    },
+  ) => Effect.Effect<Option.Option<SquireToolResult>, PersistenceSqlError>;
   /** The run's delivered batch rows; empty for a user turn. */
   readonly batchEvents: (
     ctx: SquireToolContext,
@@ -161,10 +172,11 @@ export class SquireToolRegistry extends Context.Service<
 const makeRegistry = Effect.sync(() => {
   const handlers = new Map<string, SquireToolHandler>();
   return SquireToolRegistry.of({
-    register: (added) =>
-      Effect.sync(() => {
+    register: Effect.fn("SquireToolRegistry.register")(function (added) {
+      return Effect.sync(() => {
         for (const handler of added) handlers.set(handler.definition.name, handler);
-      }),
+      });
+    }),
     get: (name) => Option.fromNullishOr(handlers.get(name)),
     forRole: (role) => [...handlers.values()].filter((handler) => handler.roles.includes(role)),
   });

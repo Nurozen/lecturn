@@ -1,17 +1,13 @@
 /**
- * Live Jev routing against a funded test environment. Never runs
- * in CI: it spends allowance and needs a relay credential. Run with
- *
- *   LECTURN_SQUIRE_JEV_LIVE=1 LECTURN_SQUIRE_JEV_RELAY_URL=... \
- *   LECTURN_SQUIRE_JEV_CREDENTIAL=... LECTURN_SQUIRE_JEV_ENVIRONMENT_ID=... \
- *   LECTURN_SQUIRE_JEV_GENERATION=... vp test run <this file>
- *
- * and it writes p50/p95 latency and the confidence spread to
- * `artifacts/squire-bar/jev/latency.json`.
+ * Live Jev routing; never in CI (spends allowance, needs a relay credential). Needs LECTURN_SQUIRE_JEV_LIVE=1 and the
+ * LECTURN_SQUIRE_JEV_{RELAY_URL,CREDENTIAL,ENVIRONMENT_ID,GENERATION} values, plus LECTURN_TEST_KEEP_PROVIDER_ENV=1:
+ * without it the test setup strips the LECTURN_* gates and this skips silently.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, type SquireRoutingRequest } from "@lecturn/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -118,6 +114,7 @@ describe.skipIf(env.LECTURN_SQUIRE_JEV_LIVE !== "1")("Jev routing (live)", () =>
       };
       const http = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer));
       const client = yield* ExtensionsCloudClient.make.pipe(
+        Effect.provide(NodeCrypto.layer),
         Effect.provideService(ServerSecretStore, store),
         Effect.provideService(ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(
@@ -133,7 +130,7 @@ describe.skipIf(env.LECTURN_SQUIRE_JEV_LIVE !== "1")("Jev routing (live)", () =>
       const samples = [];
       for (const [index, body] of posts.entries()) {
         const requestId = `squire-route:live-${run}-${index}`;
-        const started = performance.now();
+        const started = yield* Clock.currentTimeMillis;
         const outcome = yield* Effect.result(
           client.route({
             featureId: "squires",
@@ -145,7 +142,7 @@ describe.skipIf(env.LECTURN_SQUIRE_JEV_LIVE !== "1")("Jev routing (live)", () =>
             post: { body },
           }),
         );
-        const ms = performance.now() - started;
+        const ms = (yield* Clock.currentTimeMillis) - started;
         samples.push(
           outcome._tag === "Success"
             ? { body, ms, ...outcome.success.judgments[0]! }

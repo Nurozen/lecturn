@@ -1,12 +1,8 @@
 /**
- * The command allowlist on Squire-marked threads, always on so a
- * home thread listed by a switch-off or pre-Squire client stays guarded.
- * Default deny: only Squire modules (inside `SquireDispatchOrigin`) run
- * arbitrary commands on a marked thread; anyone else may read, send with the
- * thread's own model, answer a request, and stop.
- *
- * Inside `SquireDispatchOrigin` it also re-checks a held execution's or an
- * accept's trigger under the target's command lock.
+ * Always on, so a home thread listed by a switch-off or pre-Squire client stays guarded. Default deny: only
+ * `SquireDispatchOrigin` runs arbitrary commands on a marked thread; anyone else may read, send with the thread's
+ * own model, answer a request, and stop. It also re-checks a held execution's or an accept's trigger under the
+ * target's command lock.
  */
 import {
   CommandId,
@@ -42,11 +38,8 @@ import * as SquireRepository from "./SquireRepository.ts";
 const CONTRIBUTION = "squire";
 
 /**
- * - `squire`: only a Squire-dispatched command passes.
- * - `user`: passes from any caller.
- * - `user-message`: a user's message in the thread's own model (`allowedUserMessage`).
- * - `plumbing`: server bookkeeping that cannot change provider, model, modes,
- *   cwd, PR links, or lifecycle.
+ * `squire`: only Squire-dispatched. `user`: any caller. `user-message`: a user's message in the thread's own model.
+ * `plumbing`: server bookkeeping that cannot change provider, model, modes, cwd, PR links, or lifecycle.
  */
 type SquireCommandRule = "squire" | "user" | "user-message" | "plumbing";
 
@@ -71,6 +64,8 @@ export const SQUIRE_COMMAND_RULES = {
   "thread.visit": "user",
   "thread.mark-unread": "user",
   "thread.metadata.update": "squire",
+  "thread.tag.set": "squire",
+  "thread.project.adopt-folder": "squire",
   "thread.pull-request.link": "squire",
   "thread.pull-request.unlink": "squire",
   "thread.pull-request-link.sync": "squire",
@@ -92,6 +87,7 @@ export const SQUIRE_COMMAND_RULES = {
   "run.interrupt": "user",
   "queued-message.promote-to-steer": "squire",
   "queue.resume": "user",
+  "queued-run.start": "user",
   "queued-run.reorder": "squire",
   "queued-run.cancel": "squire",
   "queued-run.edit": "squire",
@@ -108,11 +104,27 @@ export const SQUIRE_COMMAND_RULES = {
   "thread.created.record": "squire",
   "provider.switch": "squire",
   "thread.background-work.settle": "plumbing",
-  "thread.stop": "plumbing",
+  // A user's Stop, like `run.interrupt` (provenance is stamped the same way).
+  "thread.stop": "user",
   "thread.app-data.set": "squire",
   "thread.continued-in.set": "squire",
   "runtime-request.app-expire": "squire",
   "secret_request.record": "squire",
+  // Linked environments: a Squire credential reaches no `lecturn_*` tool, so none start here.
+  "delegated_task.remote.request": "squire",
+  "delegated_task.remote.complete": "squire",
+  "delegated_task.remote.stop": "squire",
+  "link_request.record": "squire",
+  // Guest links never reach Squire threads: `GuestShareService` refuses to create one there.
+  "thread.guest-share.open": "squire",
+  "thread.guest-share.redeem": "squire",
+  "thread.guest-share.close": "squire",
+  "thread.guest-message.submit": "squire",
+  "thread.guest-message.dismiss": "squire",
+  // EffectWorker dispatches it outside `SquireDispatchOrigin` when a request cannot be delivered.
+  "runtime-request.delivery.fail": "plumbing",
+  // EffectWorker records an unconfirmed Stop, outside `SquireDispatchOrigin`.
+  "thread.interrupt.unresponsive": "plumbing",
 } as const satisfies Record<OrchestrationV2ServerCommand["type"], SquireCommandRule>;
 
 // A type the table does not know (a newer peer, a decode gap) is Squire-only.
@@ -143,6 +155,17 @@ const allowedUserMessage = (command: MessageDispatch, threadModel: ModelSelectio
   (command.modelSelection === undefined ||
     (threadModel !== undefined && sameModel(command.modelSelection, threadModel)));
 
+/**
+ * The usage-limit auto-resume of the thread's own run, sent by the server as the agent. The
+ * orchestrator still checks it is the thread's latest limited run with recovery armed.
+ */
+const allowedUsageLimitResume = (command: MessageDispatch) =>
+  command.usageLimitContinuationOfRunId !== undefined &&
+  command.creationSource === "server" &&
+  command.dispatchMode.type === "start_immediately" &&
+  command.modelSelection === undefined &&
+  !command.messageId.startsWith("message:squire:");
+
 /** Whether a command from outside `SquireDispatchOrigin` may run on a marked thread. */
 const allowedOnMarkedThread = (
   command: OrchestrationV2ServerCommand,
@@ -153,7 +176,12 @@ const allowedOnMarkedThread = (
     case "plumbing":
       return true;
     case "user-message":
-      return command.type === "message.dispatch" && allowedUserMessage(command, threadModel);
+      // A fresh context releases the provider session, which only Squire may detach here.
+      return (
+        command.type === "message.dispatch" &&
+        command.freshContext !== true &&
+        (allowedUserMessage(command, threadModel) || allowedUsageLimitResume(command))
+      );
     case "squire":
       return false;
   }
@@ -282,64 +310,65 @@ const make = Effect.gen(function* () {
    */
   const unreadable = (cause: unknown) =>
     reject("Could not re-check the Squire action. Try again.", cause);
-  const recheckTrigger = (command: OrchestrationV2ServerCommand) =>
-    Effect.gen(function* () {
-      if (command.type !== "message.dispatch") return;
-      const parsed = parseSquireActionCommandId(command.commandId);
-      if (parsed === undefined || Option.isNone(squires)) return;
-      if (Option.isSome(receipts)) {
-        const receipt = yield* receipts.value
-          .getByCommandId({ commandId: CommandId.make(command.commandId) })
-          .pipe(Effect.mapError(unreadable));
-        if (Option.isSome(receipt)) return;
-      }
-      const card = yield* squires.value
-        .getCard(SquireCardId.make(parsed.cardId))
+  const recheckTrigger = Effect.fn("SquireCommandHook.recheckTrigger")(function* (
+    command: OrchestrationV2ServerCommand,
+  ) {
+    if (command.type !== "message.dispatch") return;
+    const parsed = parseSquireActionCommandId(command.commandId);
+    if (parsed === undefined || Option.isNone(squires)) return;
+    if (Option.isSome(receipts)) {
+      const receipt = yield* receipts.value
+        .getByCommandId({ commandId: CommandId.make(command.commandId) })
         .pipe(Effect.mapError(unreadable));
-      const intent = Option.flatMap(card, (row) => decodeSquireActionIntent(row.intent_json));
-      if (Option.isNone(intent) || intent.value.type !== "steer") {
-        return yield* reject("This Squire action no longer exists.");
-      }
-      if (intent.value.threadId !== command.threadId) {
-        return yield* reject("This Squire action names another thread.");
-      }
-      const broken = yield* squirePreconditionBroken(
-        projections,
-        command.threadId,
-        intent.value.precondition,
-      ).pipe(Effect.mapError(unreadable));
-      if (broken !== undefined) {
-        return yield* reject(`Not sent: ${broken} after the Squire raised it.`);
-      }
-    });
+      if (Option.isSome(receipt)) return;
+    }
+    const card = yield* squires.value
+      .getCard(SquireCardId.make(parsed.cardId))
+      .pipe(Effect.mapError(unreadable));
+    const intent = Option.flatMap(card, (row) => decodeSquireActionIntent(row.intent_json));
+    if (Option.isNone(intent) || intent.value.type !== "steer") {
+      return yield* reject("This Squire action no longer exists.");
+    }
+    if (intent.value.threadId !== command.threadId) {
+      return yield* reject("This Squire action names another thread.");
+    }
+    const broken = yield* squirePreconditionBroken(
+      projections,
+      command.threadId,
+      intent.value.precondition,
+    ).pipe(Effect.mapError(unreadable));
+    if (broken !== undefined) {
+      return yield* reject(`Not sent: ${broken} after the Squire raised it.`);
+    }
+  });
 
-  const aroundCommand = <A, E, R>(
+  // Wraps every dispatched command; the dispatch owns the span.
+  const aroundCommand = Effect.fnUntraced(function* <A, E, R>(
     input: LecturnCommandAdmissionInput,
     commit: Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E | LecturnHookRejectedError, R> =>
-    Effect.gen(function* () {
-      if (input.scope !== "thread") return yield* commit;
-      const command = input.command;
-      const markers = yield* markedThreads;
-      if (yield* SquireDispatchOrigin) {
-        yield* recheckTrigger(command);
-        return yield* commit.pipe(Effect.tap(() => track(command)));
-      }
-      if (markerSetBy(command) !== undefined) {
-        return yield* reject("Only a Squire can create Squire threads.");
-      }
-      let marker: SquireThreadMarker | undefined;
-      for (const threadId of namedThreadIds(command)) {
-        marker ??= markers.get(threadId);
-      }
-      if (marker === undefined) return yield* commit;
-      const model =
-        command.type === "message.dispatch" && command.modelSelection !== undefined
-          ? yield* threadModel(command.threadId)
-          : undefined;
-      if (allowedOnMarkedThread(command, model)) return yield* commit;
-      return yield* reject(yield* managedBy(marker));
-    });
+  ): Effect.fn.Return<A, E | LecturnHookRejectedError, R> {
+    if (input.scope !== "thread") return yield* commit;
+    const command = input.command;
+    const markers = yield* markedThreads;
+    if (yield* SquireDispatchOrigin) {
+      yield* recheckTrigger(command);
+      return yield* commit.pipe(Effect.tap(() => track(command)));
+    }
+    if (markerSetBy(command) !== undefined) {
+      return yield* reject("Only a Squire can create Squire threads.");
+    }
+    let marker: SquireThreadMarker | undefined;
+    for (const threadId of namedThreadIds(command)) {
+      marker ??= markers.get(threadId);
+    }
+    if (marker === undefined) return yield* commit;
+    const model =
+      command.type === "message.dispatch" && command.modelSelection !== undefined
+        ? yield* threadModel(command.threadId)
+        : undefined;
+    if (allowedOnMarkedThread(command, model)) return yield* commit;
+    return yield* reject(yield* managedBy(marker));
+  });
 
   return { name: CONTRIBUTION, aroundCommand };
 });

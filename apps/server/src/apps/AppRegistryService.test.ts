@@ -1,9 +1,11 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AppsError, ProjectId } from "@lecturn/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -66,7 +68,7 @@ const grant = (registry: Registry, input: typeof registration) =>
     return credential.token;
   });
 
-it.layer(NodeServices.layer)("AppRegistryService", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AppRegistryService", (it) => {
   it.effect("shows a new app's pairing request until it expires, then drops the app", () => {
     const { layer } = makeLayer();
     return Effect.gen(function* () {

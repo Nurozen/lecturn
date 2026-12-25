@@ -57,6 +57,8 @@ for (const [prefix, background] of [
   await write(get("WebFavicon16Png"), await render(background, 16));
   await write(get("WebFavicon32Png"), await render(background, 32));
   await write(get("WebAppleTouchIconPng"), await render(background, 180));
+  await write(get("WebIcon192Png"), await render(background, 192));
+  await write(get("WebIcon512Png"), await render(background, 512));
   const project = get("IconComposerProject");
   await write(`${project}/Assets/lecturn.svg`, source);
   await write(
@@ -90,6 +92,13 @@ for (const folder of ["apps/web/public", "apps/marketing/public"]) {
     ["WebFavicon16Png", "favicon-16x16.png"],
     ["WebFavicon32Png", "favicon-32x32.png"],
     ["WebAppleTouchIconPng", "apple-touch-icon.png"],
+    // Installable icons for the web app manifest (Firefox on Android).
+    ...(folder === "apps/web/public"
+      ? [
+          ["WebIcon192Png", "icon-192x192.png"],
+          ["WebIcon512Png", "icon-512x512.png"],
+        ]
+      : []),
   ]) {
     const sourcePath = BRAND_ASSET_PATHS[`production${suffix}` as keyof typeof BRAND_ASSET_PATHS];
     await write(`${folder}/${filename}`, await NodeFSP.readFile(NodePath.join(root, sourcePath)));

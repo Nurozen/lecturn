@@ -1,12 +1,19 @@
 import type { ConnectedAppToolApprovalInfo } from "@lecturn/contracts";
 import { appToolApprovalLabel } from "@lecturn/shared/appToolPresentation";
+import {
+  FULL_ACCESS_OVERRIDE_QUESTION,
+  fullAccessOverrideExplanation,
+} from "@lecturn/client-runtime/state/thread-requests";
 import { memo } from "react";
 import { type PendingApproval } from "../../session-logic";
+import { InlineButton } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { composerFloatingLayerProps } from "./composerEventScope";
 import { cn } from "~/lib/utils";
 import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
 import { appApprovalReasonLine } from "./composerApprovalState";
 
-const NOT_RESUMABLE_DETAIL = "Provider process is gone — interrupt or restart the run to respond.";
+const NOT_RESUMABLE_DETAIL = "Provider process is gone. Interrupt or restart the run to respond.";
 
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
@@ -60,6 +67,22 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
       <span className="flex w-full min-w-0 items-center gap-2 text-2xs text-muted-foreground">
         <span className="shrink-0 font-medium text-warning">{fallbackLabel}</span>
         {approval.appName ? <span className="min-w-0 truncate">{approval.appName}</span> : null}
+        {approval.fullAccessOverride ? (
+          <Popover>
+            <PopoverTrigger openOnHover render={<InlineButton tone="muted" />}>
+              {FULL_ACCESS_OVERRIDE_QUESTION}
+            </PopoverTrigger>
+            <PopoverPopup
+              {...composerFloatingLayerProps}
+              aria-label={FULL_ACCESS_OVERRIDE_QUESTION}
+              tooltipStyle
+              side="top"
+              className="max-w-[min(22rem,calc(100vw-2rem))] whitespace-normal"
+            >
+              {fullAccessOverrideExplanation(approval.fullAccessOverride)}
+            </PopoverPopup>
+          </Popover>
+        ) : null}
         {pendingCount > 1 ? (
           <span className="ml-auto shrink-0 tabular-nums">1/{pendingCount}</span>
         ) : null}
@@ -79,20 +102,19 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
           ? NOT_RESUMABLE_DETAIL
           : approval.detail || fallbackLabel}
       </Detail>
+      {approval.reason ? (
+        <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-break-word">
+          {approval.reason}
+        </span>
+      ) : null}
     </span>
   );
 });
 
 /**
- * The tool with the app's reason under it, as one item of the banner row
- * (`data-app-tool-approval`, ComposerBanner): the actions sit beside it while
- * the tool's whole name fits next to them, and otherwise wrap below the reason.
- * The reason is prose the app wrote for the user, not a command, so it reads as
- * text and wraps to a second line before truncating. It takes no width of its
- * own, so a long one never pushes the actions down. The embed keeps
- * the actions on the title's row, so there the reason takes a line of its own
- * under both (embedComposer.css) and the title truncates only once the compact
- * actions leave it no room.
+ * Actions sit beside the tool while its whole name fits, else wrap below the reason. The
+ * reason is app-written prose: it wraps before truncating and takes no width, so it never
+ * pushes the actions down. The embed keeps actions on the title row (embedComposer.css).
  */
 function ConnectedAppToolApproval({
   approval,

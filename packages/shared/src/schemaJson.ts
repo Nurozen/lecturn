@@ -17,8 +17,7 @@ interface SchemaDiagnosticIssue {
   readonly path: ReadonlyArray<PropertyKey>;
 }
 
-// Schema's default formatter includes actual values. These diagnostics cross
-// process and UI boundaries, so retain only issue kinds and bounded paths.
+// Default Schema diagnostics include values; expose only issue kinds and bounded paths across process/UI boundaries.
 
 function truncateDiagnostic(value: string, maxLength: number): string {
   return value.length <= maxLength ? value : `${value.slice(0, maxLength - 3)}...`;
@@ -160,7 +159,7 @@ const decodeJsonString = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknow
 const parseLenientJsonGetter = SchemaGetter.transformEffect((input: string) => {
   // Match comments together so URLs stay inside blocks; whitespace keeps adjacent tokens apart.
   let stripped = input.replace(
-    /("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    /("(?:[^"\\]|\\.)*")|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
     (match, stringLiteral: string | undefined) => (stringLiteral ? match : " "),
   );
 

@@ -29,6 +29,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -327,24 +328,26 @@ const awaitMessageAfter = (threadId: ThreadId, afterSequence: number) =>
   );
 
 describe("Squire reactor and delivery integration", () => {
-  it.effect("the switch alone decides whether the reactor, delivery, and clock exist", () =>
-    withHome(({ restart }) =>
-      Effect.gen(function* () {
-        const present = Effect.gen(function* () {
-          return [
-            Option.isSome(yield* Effect.serviceOption(SquireReactor.SquireReactor)),
-            Option.isSome(yield* Effect.serviceOption(SquireDelivery.SquireDelivery)),
-            Option.isSome(yield* Effect.serviceOption(SquireClock.SquireClock)),
-          ];
-        });
-        assert.deepStrictEqual(yield* restart()(present), [true, true, true]);
-        assert.deepStrictEqual(yield* restart({ squireEnabled: false })(present), [
-          false,
-          false,
-          false,
-        ]);
-      }),
-    ),
+  it.effect(
+    "the reactor, delivery, and clock exist whatever the switch says, so it flips live",
+    () =>
+      withHome(({ restart }) =>
+        Effect.gen(function* () {
+          const present = Effect.gen(function* () {
+            return [
+              Option.isSome(yield* Effect.serviceOption(SquireReactor.SquireReactor)),
+              Option.isSome(yield* Effect.serviceOption(SquireDelivery.SquireDelivery)),
+              Option.isSome(yield* Effect.serviceOption(SquireClock.SquireClock)),
+            ];
+          });
+          assert.deepStrictEqual(yield* restart()(present), [true, true, true]);
+          assert.deepStrictEqual(yield* restart({ squireEnabled: false })(present), [
+            true,
+            true,
+            true,
+          ]);
+        }),
+      ),
   );
 
   it.effect("the Squire clock ticks on the runtime's Scheduler and builds none of its own", () =>
@@ -363,7 +366,7 @@ describe("Squire reactor and delivery integration", () => {
     ),
   );
 
-  it.effect("(i) a tracked turn is one delivered batch on the home thread and one FYI", () =>
+  it.effect("(i) a tracked turn is one delivered batch on the home thread and no card", () =>
     withHome(({ squireId, homeThreadId, restart }) =>
       restart()(
         Effect.gen(function* () {
@@ -392,9 +395,7 @@ describe("Squire reactor and delivery integration", () => {
             ["turn-finished:delivered"],
           );
           const repository = yield* SquireRepository.SquireRepository;
-          const fyis = yield* repository.listCards({ squireId, kinds: ["fyi"] });
-          assert.lengthOf(fyis, 1);
-          assert.strictEqual(fyis[0]!.target_thread_id, tracked);
+          assert.lengthOf(yield* repository.listCards({ squireId }), 0);
           assert.lengthOf(yield* squireMessages(homeThreadId), 1);
         }),
       ),
@@ -410,7 +411,7 @@ describe("Squire reactor and delivery integration", () => {
           yield* write([prEvent("sha2", "passing", now)]);
           yield* write([prEvent("sha3", "failing", now)]);
           const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-          yield* maintenance.compactEventStore;
+          yield* maintenance.pruneEventStore();
           yield* startServer;
           yield* settle;
           const prKey = "github.com/acme/billing-service#321";
@@ -425,6 +426,44 @@ describe("Squire reactor and delivery integration", () => {
         }),
       ),
     ),
+  );
+
+  it.effect(
+    "(ii) covered pruning before ingest keeps fail, pass, fail on three heads: 3 rows",
+    () =>
+      withHome(({ squireId, restart }) =>
+        restart({ pruneCoveredEvents: true })(
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            yield* write([prEvent("sha1", "failing", now)]);
+            yield* write([prEvent("sha2", "passing", now)]);
+            yield* write([prEvent("sha3", "failing", now)]);
+            const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+            // Decision ingestion read them all, so only the Squire cursor holds them back.
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`UPDATE decision_ingestion_cursor
+            SET sequence = (SELECT MAX(sequence) FROM orchestration_events) WHERE id = 1`;
+            yield* maintenance.pruneEventStore();
+            yield* TestClock.adjust("1 day");
+            yield* maintenance.pruneEventStore();
+            const [marked] = yield* sql<{ readonly count: number }>`
+            SELECT COUNT(*) AS count FROM orchestration_v2_projection_metadata
+            WHERE projection_name = 'event-log-prune-mark'`;
+            assert.equal(marked?.count, 1);
+            yield* startServer;
+            yield* settle;
+            const prKey = "github.com/acme/billing-service#321";
+            const keys = [...(yield* rows(squireId)), ...(yield* deferredRows)].map(
+              (row) => row.state_key,
+            );
+            assert.sameMembers(keys, [
+              `${prKey}:sha1:checks:failed`,
+              `${prKey}:sha2:checks:passed`,
+              `${prKey}:sha3:checks:failed`,
+            ]);
+          }),
+        ),
+      ),
   );
 
   it.effect("(iii) a turn committed with the switch off is never delivered", () =>

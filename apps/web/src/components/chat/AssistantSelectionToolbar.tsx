@@ -5,7 +5,7 @@ import {
   type ScopedThreadRef,
 } from "@lecturn/contracts";
 import { NotebookPenIcon, QuoteIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   captureAssistantTextSelection,
@@ -20,6 +20,7 @@ import {
 import { Button } from "../ui/button";
 import { AssistantCitationCommentEditor } from "./AssistantCitationCommentEditor";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
+import { BackgroundThreadContext } from "./backgroundThread";
 
 export interface ThreadNoteSelection {
   citation: AssistantCitation;
@@ -49,7 +50,9 @@ export function AssistantSelectionToolbar({
   >(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
+  const backgroundThread = use(BackgroundThreadContext);
 
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- measures the toolbar DOM node and clamps its position inside the window before paint
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current;
     if (!toolbar || !selection) return;
@@ -58,6 +61,7 @@ export function AssistantSelectionToolbar({
     toolbar.style.top = `${Math.max(8, Math.min(selection.position.y, window.innerHeight - rect.height - 8))}px`;
   }, [selection]);
 
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- subscribes to document selectionchange and keydown to track text selections in the viewport
   useEffect(() => {
     if (!viewport) return;
     const clear = () => setSelection(null);
@@ -180,7 +184,8 @@ export function AssistantSelectionToolbar({
       event.stopPropagation();
       button.focus({ preventScroll: true });
     };
-    document.addEventListener("keydown", focusActions, true);
+    // Tab belongs to the foreground chat; a background timeline only follows its selection.
+    if (!backgroundThread) document.addEventListener("keydown", focusActions, true);
     document.addEventListener("selectionchange", actions.selectionChanged);
     return () => {
       document.removeEventListener("keydown", focusActions, true);
@@ -188,7 +193,7 @@ export function AssistantSelectionToolbar({
       actions.dispose();
       actionsRef.current = null;
     };
-  }, [threadRef, viewport, onCite, onSaveNote]);
+  }, [backgroundThread, threadRef, viewport, onCite, onSaveNote]);
 
   if (!selection) return null;
   const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
@@ -268,6 +273,8 @@ export function ThreadNoteSelectionEditor({
 }) {
   const editorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [voiceSetupOpen, setVoiceSetupOpen] = useState(false);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- positions the note editor DOM next to the selection range before paint and focuses its input
   useLayoutEffect(() => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -279,6 +286,7 @@ export function ThreadNoteSelectionEditor({
     editor.style.top = `${Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - bounds.height - 8))}px`;
     inputRef.current?.focus({ preventScroll: true });
   }, [selection]);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- observes the selected source DOM and cancels the editor when it goes away
   useEffect(
     () =>
       observeAssistantCitationCommentSource({
@@ -288,16 +296,21 @@ export function ThreadNoteSelectionEditor({
       }),
     [selection, onCancel],
   );
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- document pointerdown listener that cancels the editor on outside clicks
   useEffect(() => {
+    // The voice setup dialog is portaled outside the editor; presses in it are not outside.
+    if (voiceSetupOpen) return;
     const outside = (event: PointerEvent) => {
       if (!editorRef.current?.contains(event.target as Node)) onCancel();
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [onCancel]);
+  }, [onCancel, voiceSetupOpen]);
   return createPortal(
     <div
       ref={editorRef}
+      // The editor stays mounted while its voice setup dialog replaces it.
+      hidden={voiceSetupOpen}
       role="dialog"
       data-slot="popover-popup"
       aria-label="Save thread note"
@@ -305,8 +318,9 @@ export function ThreadNoteSelectionEditor({
     >
       <p className="mb-2 text-sm font-medium">Save note</p>
       <AssistantCitationCommentEditor
-        citation={{}}
+        citation={selection.citation}
         inputRef={inputRef}
+        onVoiceSetupOpenChange={setVoiceSetupOpen}
         onSubmit={(comment) => {
           onSave(comment);
           return true;

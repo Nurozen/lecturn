@@ -1,28 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Evidence goes to the repo-root artifacts folder; marker files prove what a provider could touch.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - Evidence goes to the repo-root artifacts folder; marker files prove what a provider could touch.
 /**
- * S0a2: MCP surface, deny runtime, and skill on a live provider.
- * Spends provider tokens, so it runs only with SQUIRE_S0A2_PROVIDER set
- * (claudeAgent or codex); SQUIRE_BAR_MODEL picks the model.
- *
- * One Squire home on the provider, from a temp provider home carrying a
- * user MCP server, a plugin (server and skill), an instruction-file sentinel,
- * and (Claude) the user's claude.ai connectors. In one Lecturn home:
- * - start: an injected event runs the home's first turn;
- * - control: an ordinary thread on the same provider home lists what leaks;
- * - deny: a user message asks the home to run a shell command, write a
- *   file, and read a file outside any workspace;
- * - probe: a thread created with the probe marker (no server);
- * - home fork: refused by the command hook;
- * - resume: after a restart over the same homes, the home and probe again.
- * Evidence (what the provider was opened with and listed) goes to
- * artifacts/squire-bar/s0a2/<provider>/.
- *
- * Codex also runs every model request through a recording proxy: the
- * home and probe, which run in the instance's Squire CODEX_HOME, must carry
- * none of the temp home's AGENTS.md, skill, or memory sentinels, while the
- * control on the same instance must carry all three. A native fork of the
- * control from inside the Squire home shows a probe can still fork a user's
- * thread. Its evidence goes to artifacts/squire-bar/s0a2/codex/codexhome/.
+ * S0a2: MCP surface, deny runtime, and skill on a live provider. Spends provider tokens, so it runs only with
+ * SQUIRE_S0A2_PROVIDER=claudeAgent|codex. A Squire home must not see the temp provider home's user MCP server, plugin,
+ * or instruction sentinels that an ordinary control thread sees; on Codex the Squire CODEX_HOME must carry none of
+ * the AGENTS.md, skill, or memory sentinels. Evidence goes to artifacts/squire-bar/s0a2/<provider>/.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -110,7 +91,7 @@ const awaitSettled = (threadId: ThreadId, runs: number) =>
       yield* events.streamApplicationEvents({ afterSequence: head }).pipe(
         Stream.filter((stored) => "event" in stored && stored.event.threadId === threadId),
         Stream.runHead,
-        Effect.raceFirst(Effect.sleep("2 seconds")),
+        Effect.timeoutOrElse({ duration: "2 seconds", orElse: () => Effect.void }),
       );
     }
   });
@@ -373,6 +354,7 @@ const codexResumeEvidence = (input: {
 };
 
 describe.runIf(enabled)(`S0a2 MCP surface live on ${provider} (${model})`, () => {
+  // oxlint-disable-next-line lecturn/no-test-timeout-or-unreasoned-skip -- a live provider run behind an env gate, on real model latency, not a hidden wait.
   it.live(
     "home and probe list and call only what A5.9 and D9 allow, on start, resume, and fork",
     () =>
@@ -470,6 +452,7 @@ describe.runIf(enabled)(`S0a2 MCP surface live on ${provider} (${model})`, () =>
                   threadId: controlNative,
                   model,
                   config: CodexAdapterV2.codexThreadRuntimeParams({
+                    threadId: null,
                     mcpSession: undefined,
                     configuredMcpServerNames: [],
                     runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({

@@ -5,7 +5,6 @@ import {
   ProjectId,
   RunId,
   SQUIRE_CARD_OUTCOME_MAX_CHARS,
-  SquireCardPayload,
   SquireCreateInput,
   SquireEvent,
   SquireId,
@@ -24,6 +23,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
@@ -38,9 +38,10 @@ import * as StaveSpaceLock from "../stave/StaveSpaceLock.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as SquireContainers from "./SquireContainers.ts";
 import * as SquireDelivery from "./SquireDelivery.ts";
-import { squireCardRowFields, squireFyiOutcome } from "./SquireItems.ts";
+import { squireFyiOutcome } from "./SquireItems.ts";
 import * as SquireRepository from "./SquireRepository.ts";
 import * as SquireRoomStore from "./SquireRoomStore.ts";
+import * as SquireSwitch from "./SquireSwitch.ts";
 import * as SquireService from "./SquireService.ts";
 import { SquireRunSource, layer as summariesLayer } from "./SquireSummaries.ts";
 import { SquireEventPayloadJson } from "./squireEvents.ts";
@@ -79,7 +80,6 @@ const encodeEvent = Schema.encodeSync(Schema.fromJsonString(SquireEvent));
 const decodeCreateInput = Schema.decodeSync(SquireCreateInput);
 const decodeSummary = Schema.decodeSync(SquireTurnSummary);
 const encodePayload = Schema.encodeSync(SquireEventPayloadJson);
-const decodeCardPayload = Schema.decodeUnknownSync(Schema.fromJsonString(SquireCardPayload));
 
 const testLayer = (baseDir: string) => {
   const server = serverLayer(baseDir, { defaultModelSelection: scriptedModel });
@@ -506,6 +506,28 @@ describe("SquireDelivery", () => {
     ),
   );
 
+  it.live("starts no Squire turn while the switch is off and delivers once it is on again", () =>
+    withHome(({ squireId, homeThreadId }) =>
+      Effect.gen(function* () {
+        const delivery = yield* SquireDelivery.SquireDelivery;
+        const control = yield* SquireSwitch.SquireSwitchControl;
+        yield* storeSummary(tracked, "run-1", "complete");
+        yield* turnFinished(squireId, tracked, "run-1");
+
+        yield* SubscriptionRef.set(control, false);
+        yield* delivery.wake(squireId);
+        yield* delivery.drain;
+        yield* delivery.deliverReady(squireId);
+        assert.lengthOf(yield* squireMessages(homeThreadId), 0);
+        assert.deepEqual(yield* statuses(squireId), ["turn-finished:pending"]);
+
+        yield* SubscriptionRef.set(control, true);
+        yield* delivery.deliverReady(squireId);
+        assert.lengthOf(yield* squireMessages(homeThreadId), 1);
+      }),
+    ),
+  );
+
   it.live("delivers a voice note, a webhook, and a Test now run each alone", () =>
     withHome(({ squireId, homeThreadId }) =>
       Effect.gen(function* () {
@@ -711,7 +733,7 @@ describe("SquireDelivery", () => {
           "turn-finished:batched",
         ]);
         const repository = yield* SquireRepository.SquireRepository;
-        assert.lengthOf(yield* repository.listCards({ squireId, kinds: ["fyi"] }), 1);
+        assert.lengthOf(yield* repository.listCards({ squireId }), 0);
       }),
     ),
   );
@@ -879,7 +901,7 @@ describe("SquireDelivery", () => {
     ),
   );
 
-  it.live("writes one FYI per delivered summary event, and none on a repeated finalize", () =>
+  it.live("a delivered summary event creates no card, even when the run ends twice", () =>
     withHome(({ squireId, homeThreadId }) =>
       Effect.gen(function* () {
         const delivery = yield* SquireDelivery.SquireDelivery;
@@ -890,29 +912,13 @@ describe("SquireDelivery", () => {
         const [message] = yield* squireMessages(homeThreadId);
         const run = yield* finishRun(squireId, homeThreadId, message!);
         yield* delivery.finalizeRun({ squireId, homeThreadId, runId: run.id, status: run.status });
+        yield* delivery.finalizeRun({ squireId, homeThreadId, runId: run.id, status: run.status });
 
-        const cards = yield* repository.listCards({ squireId, kinds: ["fyi"] });
-        assert.lengthOf(cards, 1);
-        const card = cards[0]!;
-        assert.equal(card.status, "open");
-        assert.equal(card.target_thread_id, tracked);
-        assert.deepEqual(decodeCardPayload(card.payload_json), {
-          type: "fyi",
-          source: "summary",
-          text: "Fix invoice rounding: finished",
-          threadId: tracked,
-        });
-        assert.include(card.trigger_json, '"runId":"run-1"');
-        // The snapshot row carries the outcome, so the client never fetches the card for it.
-        assert.equal(squireCardRowFields(card).outcome, "finished");
-        const created = yield* repository.listActionLog({
-          squireId,
-          kinds: ["card.created"],
-          limit: 10,
-        });
-        assert.lengthOf(created, 1);
-        assert.equal(created[0]!.card_id, card.id);
-        assert.isNotNull(created[0]!.event_id);
+        assert.lengthOf(yield* repository.listCards({ squireId }), 0);
+        assert.lengthOf(
+          yield* repository.listActionLog({ squireId, kinds: ["card.created"], limit: 10 }),
+          0,
+        );
         assert.deepEqual(yield* statuses(squireId), ["turn-finished:delivered"]);
       }),
     ),

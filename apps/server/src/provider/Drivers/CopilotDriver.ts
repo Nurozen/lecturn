@@ -4,7 +4,7 @@
  * @module provider/Drivers/CopilotDriver
  */
 import { GithubCopilotSettings, ProviderDriverKind } from "@lecturn/contracts";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -63,11 +63,9 @@ const COPILOT_PACKAGE_MAINTENANCE = {
 };
 
 /**
- * npm, bun, pnpm, and Vite+ installs update through their package manager, and
- * only once that manager is proven to own the executable. Every other install
- * (Homebrew cask, WinGet, the install script) updates itself with
- * `copilot update`. The npm package name stays set either way so the registry
- * version check still works.
+ * npm, bun, pnpm and Vite+ installs update through their package manager, only once it is proven
+ * to own the executable; every other install runs `copilot update`. The npm package name stays set
+ * either way so the registry version check still works.
  */
 export const COPILOT_UPDATE_RESOLVER: ProviderMaintenanceCapabilitiesResolver = {
   resolve: (context) => {
@@ -94,7 +92,7 @@ export type CopilotDriverEnv =
   | StaveMemoryWiring
   | CopilotAdapterV2DriverEnv
   | ChildProcessSpawner.ChildProcessSpawner
-  | Crypto.Crypto
+  | SecureRandom.SecureRandom
   | FileSystem.FileSystem
   | HttpClient.HttpClient
   | Path.Path
@@ -111,124 +109,130 @@ export const CopilotDriver: ProviderDriver<GithubCopilotSettings, CopilotDriverE
   },
   configSchema: GithubCopilotSettings,
   defaultConfig: (): GithubCopilotSettings => decodeCopilotSettings({}),
-  create: ({ instanceId, displayName, accentColor, environment, enabled, config }) =>
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const crypto = yield* Crypto.Crypto;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const httpClient = yield* HttpClient.HttpClient;
-      const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-      const processEnv = yield* mergeProviderInstanceEnvironment(environment);
-      const continuationIdentity = defaultProviderContinuationIdentity({
-        driverKind: DRIVER_KIND,
-        instanceId,
-      });
-      const stampIdentity = withInstanceIdentity({
-        instanceId,
-        driverKind: DRIVER_KIND,
-        displayName,
-        accentColor,
-        continuationGroupKey: continuationIdentity.continuationKey,
-      });
-      const effectiveConfig = { ...config, enabled } satisfies GithubCopilotSettings;
-      const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
-        resolveProviderMaintenanceCapabilitiesEffect(COPILOT_UPDATE_RESOLVER, {
-          binaryPath: effectiveConfig.binaryPath,
-          env: processEnv,
-        }).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        ),
-      );
-
-      const staveMemoryWiring = yield* StaveMemoryWiring;
-      const orchestrationAdapter = yield* CopilotAdapterV2Driver.create({
-        instanceId,
-        displayName,
-        accentColor,
-        environment,
-        enabled,
-        config,
+  create: Effect.fn("CopilotDriver.create")(function* ({
+    instanceId,
+    displayName,
+    accentColor,
+    environment,
+    enabled,
+    config,
+  }) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const random = yield* SecureRandom.SecureRandom;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const httpClient = yield* HttpClient.HttpClient;
+    const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
+    const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const continuationIdentity = defaultProviderContinuationIdentity({
+      driverKind: DRIVER_KIND,
+      instanceId,
+    });
+    const stampIdentity = withInstanceIdentity({
+      instanceId,
+      driverKind: DRIVER_KIND,
+      displayName,
+      accentColor,
+      continuationGroupKey: continuationIdentity.continuationKey,
+    });
+    const effectiveConfig = { ...config, enabled } satisfies GithubCopilotSettings;
+    const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
+      resolveProviderMaintenanceCapabilitiesEffect(COPILOT_UPDATE_RESOLVER, {
+        binaryPath: effectiveConfig.binaryPath,
+        env: processEnv,
       }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderDriverError({
-              driver: DRIVER_KIND,
-              instanceId,
-              detail: "Failed to build GitHub Copilot orchestration adapter.",
-              cause,
-            }),
-        ),
-        Effect.provideService(StaveMemoryWiring, staveMemoryWiring),
-      );
-      const textGeneration = yield* makeCopilotTextGeneration(effectiveConfig, processEnv);
-
-      const checkProvider = checkCopilotProviderStatus(effectiveConfig, processEnv).pipe(
-        Effect.map(stampIdentity),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provideService(Crypto.Crypto, crypto),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
-      );
+      ),
+    );
 
-      const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
-      const snapshot = yield* makeManagedServerProvider<
-        ProviderSnapshotSettings<GithubCopilotSettings>
-      >({
-        resolveMaintenance,
-        discovery: {
-          waitForShell: !/[\\/]/.test(effectiveConfig.binaryPath?.trim() ?? ""),
-          refreshEnvironment: () =>
-            mergeProviderInstanceEnvironment(environment).pipe(
-              Effect.map((next) => {
-                Object.assign(processEnv, next);
-              }),
-            ),
-        },
-        getSettings: snapshotSettings.getSettings,
-        streamSettings: snapshotSettings.streamSettings,
-        haveSettingsChanged: haveProviderSnapshotSettingsChanged,
-        initialSnapshot: (settings) =>
-          buildInitialCopilotProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
-        checkProvider,
-        detectionTimeout: COPILOT_DETECTION_TIMEOUT_MS,
-        enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
-          resolveMaintenance().pipe(
-            Effect.flatMap((maintenanceCapabilities) =>
-              enrichCopilotSnapshot({
-                snapshot: currentSnapshot,
-                maintenanceCapabilities,
-                enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
-                publishSnapshot,
-                httpClient,
-                latestVersions,
-              }),
-            ),
-          ),
-      }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderDriverError({
-              driver: DRIVER_KIND,
-              instanceId,
-              detail: `Failed to build GitHub Copilot snapshot: ${cause.message ?? String(cause)}`,
-              cause,
+    const staveMemoryWiring = yield* StaveMemoryWiring;
+    const orchestrationAdapter = yield* CopilotAdapterV2Driver.create({
+      instanceId,
+      displayName,
+      accentColor,
+      environment,
+      enabled,
+      config,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            detail: "Failed to build GitHub Copilot orchestration adapter.",
+            cause,
+          }),
+      ),
+      Effect.provideService(StaveMemoryWiring, staveMemoryWiring),
+    );
+    const textGeneration = yield* makeCopilotTextGeneration(effectiveConfig, processEnv);
+
+    const checkProvider = checkCopilotProviderStatus(effectiveConfig, processEnv).pipe(
+      Effect.map(stampIdentity),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(SecureRandom.SecureRandom, random),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+
+    const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
+    const snapshot = yield* makeManagedServerProvider<
+      ProviderSnapshotSettings<GithubCopilotSettings>
+    >({
+      resolveMaintenance,
+      discovery: {
+        waitForShell: !/[\\/]/.test(effectiveConfig.binaryPath?.trim() ?? ""),
+        refreshEnvironment: () =>
+          mergeProviderInstanceEnvironment(environment).pipe(
+            Effect.map((next) => {
+              Object.assign(processEnv, next);
             }),
+          ),
+      },
+      getSettings: snapshotSettings.getSettings,
+      streamSettings: snapshotSettings.streamSettings,
+      haveSettingsChanged: haveProviderSnapshotSettingsChanged,
+      initialSnapshot: (settings) =>
+        buildInitialCopilotProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
+      checkProvider,
+      detectionTimeout: COPILOT_DETECTION_TIMEOUT_MS,
+      enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
+        resolveMaintenance().pipe(
+          Effect.flatMap((maintenanceCapabilities) =>
+            enrichCopilotSnapshot({
+              snapshot: currentSnapshot,
+              maintenanceCapabilities,
+              enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
+              publishSnapshot,
+              httpClient,
+              latestVersions,
+            }),
+          ),
         ),
-      );
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            detail: `Failed to build GitHub Copilot snapshot: ${cause.message ?? String(cause)}`,
+            cause,
+          }),
+      ),
+    );
 
-      return {
-        instanceId,
-        driverKind: DRIVER_KIND,
-        continuationIdentity,
-        displayName,
-        accentColor,
-        enabled,
-        snapshot,
-        orchestrationAdapter,
-        textGeneration,
-      } satisfies ProviderInstance;
-    }),
+    return {
+      instanceId,
+      driverKind: DRIVER_KIND,
+      continuationIdentity,
+      displayName,
+      accentColor,
+      enabled,
+      snapshot,
+      orchestrationAdapter,
+      textGeneration,
+    } satisfies ProviderInstance;
+  }),
 };

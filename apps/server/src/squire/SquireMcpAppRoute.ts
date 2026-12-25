@@ -1,13 +1,7 @@
 /**
- * Showcase cards' requests. Lecturn serves them from Squire state, so a
- * card's buttons work on every provider, with the thread stopped, and in a copy
- * of the thread in the same environment: the card is authorized by the item
- * ids its own publish call recorded, never by the thread it is shown in.
- *
- * Its two tools are app-only (`_meta.ui.visibility: ["app"]`) and exist only
- * here, never on /mcp, so no agent can call them. Each acts as the user
- * through `SquireActions.act`, after the client's confirm (the tools are not
- * read-only) and the Operate scope `mcpApps.callTool` requires.
+ * A showcase card is authorized by the item ids its own publish call recorded, never by the thread it is shown in.
+ * Its two tools are app-only and exist only here, never on /mcp, so no agent can call them. Each acts as the user
+ * after the client's confirm and the Operate scope `mcpApps.callTool` requires.
  */
 import {
   McpAppRequestError,
@@ -106,37 +100,40 @@ const make = Effect.gen(function* () {
   const readResource: SquireMcpAppRoute["readResource"] = (input) =>
     Effect.fail(fail(input.threadId, "not-an-app"));
 
-  const act = (card: SquireShowcaseCard, action: "accept" | "dismiss", cardId: SquireCardId) =>
-    Effect.gen(function* () {
-      const found = yield* repository.getCard(cardId);
-      if (Option.isNone(found)) return outdated(cardId, "missing");
-      const row = found.value;
-      // Re-read at the click: the page is a snapshot and may be days old.
-      if (row.status !== "open") return outdated(cardId, row.status);
-      const owner = yield* repository.getSquire(row.owner_squire_id);
-      if (Option.isNone(owner) || owner.value.lifecycle === "deleting") {
-        return text("This item's Squire no longer exists.", { cardId }, true);
-      }
-      const { results } = yield* actions.act({
-        // Deterministic, so a retried click is the same request.
-        requestId: `showcase:${action}:${cardId}:${card.itemId}`.slice(0, 200),
-        cardIds: [cardId],
-        action,
-      });
-      const outcome = results[0];
-      if (outcome === undefined) return text("Nothing happened.", { cardId }, true);
-      if (outcome.error !== null) {
-        const again = yield* repository.getCard(cardId);
-        if (Option.isSome(again) && again.value.status !== "open") {
-          return outdated(cardId, again.value.status);
-        }
-        return text(outcome.error.message, { cardId, status: outcome.status }, true);
-      }
-      return text(action === "accept" ? "Accepted." : "Dismissed.", {
-        cardId,
-        status: action === "accept" ? "accepted" : outcome.status,
-      });
+  const act = Effect.fn("SquireMcpAppRoute.act")(function* (
+    card: SquireShowcaseCard,
+    action: "accept" | "dismiss",
+    cardId: SquireCardId,
+  ) {
+    const found = yield* repository.getCard(cardId);
+    if (Option.isNone(found)) return outdated(cardId, "missing");
+    const row = found.value;
+    // Re-read at the click: the page is a snapshot and may be days old.
+    if (row.status !== "open") return outdated(cardId, row.status);
+    const owner = yield* repository.getSquire(row.owner_squire_id);
+    if (Option.isNone(owner) || owner.value.lifecycle === "deleting") {
+      return text("This item's Squire no longer exists.", { cardId }, true);
+    }
+    const { results } = yield* actions.act({
+      // Deterministic, so a retried click is the same request.
+      requestId: `showcase:${action}:${cardId}:${card.itemId}`.slice(0, 200),
+      cardIds: [cardId],
+      action,
     });
+    const outcome = results[0];
+    if (outcome === undefined) return text("Nothing happened.", { cardId }, true);
+    if (outcome.error !== null) {
+      const again = yield* repository.getCard(cardId);
+      if (Option.isSome(again) && again.value.status !== "open") {
+        return outdated(cardId, again.value.status);
+      }
+      return text(outcome.error.message, { cardId, status: outcome.status }, true);
+    }
+    return text(action === "accept" ? "Accepted." : "Dismissed.", {
+      cardId,
+      status: action === "accept" ? "accepted" : outcome.status,
+    });
+  });
 
   const callTool: SquireMcpAppRoute["callTool"] = Effect.fn("SquireMcpAppRoute.callTool")(
     function* (input) {

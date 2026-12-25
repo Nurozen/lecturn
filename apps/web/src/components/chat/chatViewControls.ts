@@ -1,5 +1,6 @@
 import type { KeybindingCommand } from "@lecturn/contracts";
 
+import { composerShortcutCommands } from "./composerShortcuts";
 import { useChatShortcuts, type ChatShortcutsInput } from "./useChatShortcuts";
 
 /**
@@ -34,21 +35,21 @@ export type ChatViewControl =
   | "diff"
   | "model-picker"
   | "runtime-mode"
-  | "interaction-mode"
   /** Attach button, pasted or dropped files, and long pastes folded into files. */
   | "attachments"
-  /** Plan follow-up and "implement in a new thread". */
-  | "plan"
   | "compact"
+  /** `/clear`: the next send starts a fresh provider session. */
+  | "fresh-session"
   | "usage-limits"
   | "queued-runs"
   | "contextual"
   | "fork"
-  | "rollback"
   | "edit-from-here"
   | "cite"
   | "notes"
   | "run-command"
+  /** The composer microphone and its dictation shortcut. */
+  | "dictation"
   /** Thread find, the turn minimap, and scroll to end. */
   | "timeline-navigation"
   /**
@@ -113,17 +114,26 @@ export function useChatViewShortcuts(
   controls: ChatViewControls | undefined,
   input: ChatShortcutsInput,
 ): void {
+  const allowed = (command: string) => {
+    const control = SHORTCUT_CONTROLS[command as KeybindingCommand];
+    return control !== undefined && controls?.has(control) === true;
+  };
   useChatShortcuts(
     controls === undefined
       ? input
       : {
           ...input,
-          commands: Object.fromEntries(
-            Object.entries(input.commands).filter(([command]) => {
-              const control = SHORTCUT_CONTROLS[command as KeybindingCommand];
-              return control !== undefined && controls.has(control);
-            }),
-          ),
+          commands: {
+            // useChatShortcuts adds the composer's chords itself; a denied one passes the key on.
+            ...Object.fromEntries(
+              Object.keys(composerShortcutCommands(input.composerRef, input.branchToolbarRef))
+                .filter((command) => !allowed(command))
+                .map((command) => [command, () => false]),
+            ),
+            ...Object.fromEntries(
+              Object.entries(input.commands).filter(([command]) => allowed(command)),
+            ),
+          },
         },
   );
 }

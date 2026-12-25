@@ -1,4 +1,4 @@
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -46,11 +46,13 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
   copilotSettings: GithubCopilotSettings,
   environment: NodeJS.ProcessEnv = process.env,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
 
-  const runCopilotJson = <S extends Schema.Top>({
+  const runCopilotJson = Effect.fn("CopilotTextGeneration.runCopilotJson")(function* <
+    S extends Schema.Top,
+  >({
     operation,
     cwd,
     prompt,
@@ -62,13 +64,14 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
       | "generatePrContent"
       | "generateBranchName"
       | "generateThreadTitle"
-      | "generateWorkflowSummary";
+      | "generateWorkflowSummary"
+      | "generateTranscriptionPostProcessing";
     cwd: string;
     prompt: string;
     outputSchemaJson: S;
     modelSelection: ModelSelection;
-  }): Effect.Effect<S["Type"], TextGenerationError, S["DecodingServices"]> =>
-    Effect.gen(function* () {
+  }): Effect.fn.Return<S["Type"], TextGenerationError, S["DecodingServices"]> {
+    return yield* Effect.gen(function* () {
       const inference = operation === "generateWorkflowSummary";
       const commandCwd = inference
         ? yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-workflow-inference-" }).pipe(
@@ -91,7 +94,7 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
         childProcessSpawner: commandSpawner,
         cwd: commandCwd,
         clientInfo: { name: "lecturn-git-text", version: "0.0.0" },
-      }).pipe(Effect.provideService(Crypto.Crypto, crypto));
+      }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
 
       yield* runtime.handleRequestPermission((request) => {
         const rejectOptionId = request.options.find(
@@ -218,6 +221,7 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
       ),
       Effect.scoped,
     );
+  });
 
   const generateCommitMessage: TextGeneration.TextGeneration["Service"]["generateCommitMessage"] =
     Effect.fn("CopilotTextGeneration.generateCommitMessage")(function* (input) {
@@ -342,12 +346,25 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
       return { summary, stage: generated.stage, confidence: generated.confidence };
     });
 
+  const generateTranscriptionPostProcessing: TextGeneration.TextGeneration["Service"]["generateTranscriptionPostProcessing"] =
+    Effect.fn("CopilotTextGeneration.generateTranscriptionPostProcessing")(function* (input) {
+      // Copilot has no structured output flag; the reply is pulled from its JSON object.
+      return yield* runCopilotJson({
+        operation: "generateTranscriptionPostProcessing",
+        cwd: input.cwd,
+        prompt: `${input.prompt}\n\nReturn a JSON object with key: transcription.`,
+        outputSchemaJson: TextGenerationOperations.TranscriptionPostProcessingOutput,
+        modelSelection: input.modelSelection,
+      });
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
     generateThreadTitle,
     generateWorkflowSummary,
+    generateTranscriptionPostProcessing,
     // Copilot's JSON runner has no read-only tool mode to investigate a checkout with.
     generateReviewGuide: () =>
       Effect.fail(

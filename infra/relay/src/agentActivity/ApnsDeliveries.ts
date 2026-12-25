@@ -1,4 +1,3 @@
-import { makeAggregateState } from "./agentActivityAggregate.ts";
 import { filterPermittedActivity } from "../teams/TeamNotifications.ts";
 import type {
   RelayAgentActivityAggregateState,
@@ -13,6 +12,7 @@ import {
 } from "@lecturn/contracts/relay";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -20,12 +20,11 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import {
-  isExpiredAgentActivityState,
-  isTerminalPhase,
   sanitizeAgentActivityAggregateState,
   sanitizeApnsNotificationPayload,
   statusForAgentActivity,
 } from "./agentActivityPayloads.ts";
+import { makeAggregateState } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
 import {
   ApnsDeliveryJobLiveActivityAggregateMissing,
@@ -35,7 +34,6 @@ import {
   type ApnsAlertEvent,
   type ApnsNotificationPayload,
   SignedApnsDeliveryJob,
-  isApnsDeliveryJobVerificationError,
   verifySignedApnsDeliveryJob,
   type ApnsDeliveryJobVerificationError,
 } from "./apnsDeliveryJobs.ts";
@@ -47,6 +45,7 @@ import * as ApnsDeliveryQueue from "./ApnsDeliveryQueue.ts";
 import { ManagedAccess, type ManagedAccessUnavailable } from "../billing/ManagedAccess.ts";
 import { withSpanAttributes } from "../observability.ts";
 import type { NotifiedPushEvent } from "../persistence/schema.ts";
+import { rowPhasesChanged } from "./agentActivityAlerts.ts";
 
 const MIN_LIVE_ACTIVITY_UPDATE_INTERVAL_MS = 15_000;
 const FRESHLY_ARMED_GRACE_MS = 2 * 60 * 1_000;
@@ -58,12 +57,12 @@ const PERMANENT_APNS_TOKEN_REASONS = new Set([
 
 type LiveActivityDeliveryKind = Extract<
   RelayDeliveryKind,
-  "live_activity_start" | "live_activity_update" | "live_activity_end"
+  "live_activity_update" | "live_activity_end"
 >;
 
 type ChosenLiveActivityDelivery =
   | {
-      readonly kind: "live_activity_start" | "live_activity_update";
+      readonly kind: "live_activity_update";
       readonly token: string;
       readonly aggregate: RelayAgentActivityAggregateState;
       readonly alert: ApnsLiveActivityAlert | null;
@@ -126,8 +125,6 @@ export class ApnsDeliveryTransportError extends Schema.TaggedError<ApnsDeliveryT
     return `APNs ${this.kind} delivery failed for device ${this.deviceId}.`;
   }
 }
-
-export const isApnsDeliveryTransportError = Schema.is(ApnsDeliveryTransportError);
 
 const decodeRelayAgentActivityAggregateStateJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(RelayAgentActivityAggregateStateSchema),
@@ -244,11 +241,9 @@ export function alertForAttentionTransition(input: {
   return alertForRows(newlyAttentionRows(input), "agents need attention");
 }
 
-// Alert copy for an update whose aggregate contains threads that finished
-// (Done/Failed) since the previously delivered aggregate — the mid-flight
-// completion buzz while other agents keep the activity alive. Requires the
-// thread to have been present and non-terminal before, so a baseline-less
-// replay or a row that merely fell off the display cap never rings.
+// Alert copy for threads that finished (Done/Failed) since the previously delivered aggregate.
+// Requires the thread to have been present and non-terminal before, so a baseline-less replay
+// or a row that merely fell off the display cap never rings.
 function newlyTerminalRows(
   previousAggregate: RelayAgentActivityAggregateState | null,
   nextAggregate: RelayAgentActivityAggregateState,
@@ -338,10 +333,9 @@ function shouldUpdateLiveActivity(input: {
   if (aggregateNeedsAttention(input.nextAggregate)) {
     return true;
   }
-  // A thread finishing must never be throttled away: when a completion and a
-  // new start land in the same window, activeCount is unchanged and the Done
-  // transition (and its alert) would otherwise be suppressed.
-  if (newlyTerminalRows(input.previousAggregate, input.nextAggregate).length > 0) {
+  // Phase and row changes may be the last update until the next transition.
+  // Throttling them would leave the card showing a stale state indefinitely.
+  if (rowPhasesChanged(input.previousAggregate, input.nextAggregate)) {
     return true;
   }
   const lastDeliveryAtMs =
@@ -358,8 +352,7 @@ function shouldUpdateLiveActivity(input: {
   );
 }
 
-// Completions replayed long after the fact (server restarts republish every
-// recently-finished thread) must not ring the device again.
+// Restart replays of old completions must not ring again.
 const TERMINAL_NOTIFICATION_FRESHNESS_MS = 2 * 60 * 1_000;
 
 // Bounds the per-device record. Entries normally leave when their thread moves
@@ -436,14 +429,10 @@ export interface PushNotificationDecision {
   readonly notifiedIfQueued: ReadonlyArray<NotifiedPushEvent>;
 }
 
-// The single decision point for the alert-push channel: which event (if any)
-// rings, and what the device's already-notified record becomes. An event rings
-// once; it may ring again only after its thread was seen in another state
-// (Input -> Working -> Input), which is what prunes it from the record here.
-// Threads absent from the aggregate are left alone because notification-only
-// publishes carry just the published thread. Any reason to stay silent must
-// return `notification: null` so the event stays unrecorded and can ring later;
-// that includes `userPresent`, a publish made while the user is at a client.
+// The single decision point for the alert-push channel. An event rings once, and again only
+// after its thread was seen in another state (Input -> Working -> Input). Threads absent from
+// the aggregate are left alone: notification-only publishes carry just the published thread.
+// Every silent outcome (`userPresent` too) returns `notification: null` so it can ring later.
 export function decidePushNotification(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
@@ -552,9 +541,7 @@ function settleLiveActivityRings(
   );
 }
 
-// "suppressed" means a Live Activity owns this state but no update is due
-// (unchanged or throttled); callers must not fall back to an alert push, or
-// every republish of a waiting aggregate would ring the device.
+// Suppressed Live Activity updates must not fall back to alert pushes or unchanged replays would ring.
 function chooseLiveActivityDelivery(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
@@ -578,11 +565,7 @@ function chooseLiveActivityDelivery(input: {
     return null;
   }
   if (input.aggregate === null) {
-    // Except right after arming: the app arms the card the moment the user
-    // starts work, and the token registration's replay can land before the
-    // environment's first publish for the brand-new thread. Ending here
-    // would retire the token and orphan the card at its seed content, so a
-    // freshly armed card keeps its seed until real state arrives.
+    // Registration replay can precede a new thread's first publish; preserve a freshly armed card until state arrives.
     const armedAtMs = Option.match(
       input.target.remote_started_at === null
         ? Option.none()
@@ -706,8 +689,6 @@ function chooseDelivery(input: {
 
 function deliveryEvent(kind: LiveActivityDeliveryKind): Apns.ApnsLiveActivityEvent {
   switch (kind) {
-    case "live_activity_start":
-      return "start";
     case "live_activity_update":
       return "update";
     case "live_activity_end":
@@ -808,11 +789,7 @@ interface LiveActivityDeliveryTarget {
   readonly aps_environment?: "sandbox" | "production" | null;
 }
 
-// Devices register the bundle id and APS environment of the build they run
-// (dev/preview/prod variants have distinct bundle ids; development-signed
-// builds get sandbox tokens). Sending with mismatched routing yields
-// DeviceTokenNotForTopic/BadDeviceToken, so per-device values override the
-// relay-wide defaults when present.
+// Bundle ids and APS environments vary by build; route per device to avoid DeviceTokenNotForTopic/BadDeviceToken.
 function credentialsForTarget(
   credentials: RelayConfiguration.ApnsCredentials,
   target: LiveActivityDeliveryTarget,
@@ -826,11 +803,9 @@ function credentialsForTarget(
 
 function expectedCurrentToken(input: {
   readonly target: LiveActivities.TargetRow;
-  readonly kind: RelayDeliveryKind;
+  readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
 }): string | null {
   switch (input.kind) {
-    case "live_activity_start":
-      return input.target.push_to_start_token;
     case "live_activity_update":
     case "live_activity_end":
       return input.target.activity_push_token;
@@ -849,7 +824,7 @@ interface SendLiveActivityDeliveryInputBase {
 
 export type SendLiveActivityDeliveryInput =
   | (SendLiveActivityDeliveryInputBase & {
-      readonly kind: "live_activity_start" | "live_activity_update";
+      readonly kind: "live_activity_update";
       readonly aggregate: RelayAgentActivityAggregateState;
       readonly alert?: ApnsLiveActivityAlert | null;
     })
@@ -866,7 +841,6 @@ function makeLiveActivityDeliveryRequest(
 ) {
   const epochSeconds = Math.floor(now.epochMilliseconds / 1_000);
   const base = {
-    accountId: input.target.user_id,
     token: input.token,
     nowEpochSeconds: epochSeconds,
     nowIso: DateTime.formatIso(now),
@@ -878,7 +852,6 @@ function makeLiveActivityDeliveryRequest(
     iosMajorVersion: input.target.ios_major_version ?? undefined,
   };
   switch (input.kind) {
-    case "live_activity_start":
     case "live_activity_update":
       return {
         epochSeconds,
@@ -942,7 +915,7 @@ export class ApnsDeliveries extends Context.Service<
   }
 >()("lecturn-relay/agentActivity/ApnsDeliveries") {}
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const managedAccess = yield* ManagedAccess;
   const permitted = (
     userId: string,
@@ -1020,27 +993,34 @@ export const make = Effect.gen(function* () {
   const liveActivities = yield* LiveActivities.LiveActivities;
   const deliveryQueue = yield* ApnsDeliveryQueue.ApnsDeliveryQueue;
   const config = yield* RelayConfiguration.RelayConfiguration;
+  const mac = yield* Mac.Mac;
   const apns = yield* Apns.ApnsClient;
   const activityRows = yield* AgentActivityRows.AgentActivityRows;
 
-  // Start jobs are decided at publish time, but consecutive publishes land in
-  // the same queue batch: a start chosen from a running aggregate can be
-  // delivered moments after a newer terminal publish already ended the user's
-  // work, birthing an orphan activity that shows stale content forever (no
-  // token is ever registered for it, so nothing can update or end it).
-  // Re-validate at delivery time that the user still has live work; fail open
-  // on persistence errors so a database hiccup never drops a legitimate start.
-  const userStillHasLiveWork = Effect.fnUntraced(function* (userId: string) {
+  // Only content the user may still see owns the card: an access-loss cleanup
+  // end must not be skipped because unpermitted rows remain.
+  const userHasContentToShow = Effect.fnUntraced(function* (
+    userId: string,
+    originCreatedAtSeconds?: number,
+  ) {
     const now = yield* DateTime.now;
     return yield* activityRows.listForUser({ userId }).pipe(
-      Effect.map((states) =>
-        states.some(
-          (state) =>
-            !isTerminalPhase(state) && !isExpiredAgentActivityState(state, now.epochMilliseconds),
+      Effect.flatMap((activeStates) =>
+        filterPermittedActivity(
+          managedAccess,
+          userId,
+          makeAggregateState({
+            activeStates,
+            terminalState: null,
+            nowMs: now.epochMilliseconds,
+          }),
+          originCreatedAtSeconds,
         ),
       ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("live-work recheck failed; allowing queued start", { cause }).pipe(
+      Effect.map((permitted) => permitted !== null),
+      // Keep the card on persistence or billing failures; a later sweep can retry.
+      Effect.catch((error) =>
+        Effect.logWarning("Content recheck failed; keeping the card", { error }).pipe(
           Effect.as(true),
         ),
       ),
@@ -1128,7 +1108,7 @@ export const make = Effect.gen(function* () {
 
   const currentSignedJobTarget = Effect.fnUntraced(function* (input: {
     readonly target: LiveActivityDeliveryTarget;
-    readonly kind: RelayDeliveryKind;
+    readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
     readonly token: string;
   }) {
     return yield* liveActivities.listTargets({ userId: input.target.user_id }).pipe(
@@ -1194,11 +1174,6 @@ export const make = Effect.gen(function* () {
       input.kind !== "live_activity_end"
     ) {
       yield* discardDeniedJob(input);
-      if (input.kind === "live_activity_start")
-        yield* liveActivities.clearStartQueued({
-          userId: input.target.user_id,
-          deviceId: input.target.device_id,
-        });
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
     // Alerts may contain a thread title removed by authorization filtering.
@@ -1218,11 +1193,6 @@ export const make = Effect.gen(function* () {
       ))
     ) {
       yield* discardDeniedJob(input);
-      if (input.kind === "live_activity_start")
-        yield* liveActivities.clearStartQueued({
-          userId: input.target.user_id,
-          deviceId: input.target.device_id,
-        });
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
     const now = yield* DateTime.now;
@@ -1242,6 +1212,7 @@ export const make = Effect.gen(function* () {
         cause,
       );
     if (input.sourceJobId) {
+      const sourceJobId = input.sourceJobId;
       const claim = yield* attempts.claimSourceJob({
         userId: input.target.user_id,
         environmentId: null,
@@ -1335,7 +1306,6 @@ export const make = Effect.gen(function* () {
                 ),
         };
       } else if (
-        input.kind !== "live_activity_start" &&
         aggregate !== null &&
         !(yield* aggregateRowsAreCurrent({ userId: input.target.user_id, aggregate }))
       ) {
@@ -1345,22 +1315,20 @@ export const make = Effect.gen(function* () {
         });
         return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
       }
-    }
-    if (
-      input.kind === "live_activity_start" &&
-      !(yield* userStillHasLiveWork(input.target.user_id))
-    ) {
-      yield* liveActivities.clearStartQueued({
-        userId: input.target.user_id,
-        deviceId: input.target.device_id,
-      });
-      if (input.sourceJobId) {
+      // A contentless end must not retire a card that newer work now owns. An
+      // end for a device that turned Live Activities off still goes out.
+      if (
+        input.kind === "live_activity_end" &&
+        aggregate === null &&
+        parsePreferences(currentTarget.preferences_json)?.liveActivitiesEnabled !== false &&
+        (yield* userHasContentToShow(input.target.user_id, input.originCreatedAtSeconds))
+      ) {
         yield* attempts.completeSourceJob({
-          sourceJobId: input.sourceJobId,
-          apnsReason: "Stale APNs start job skipped.",
+          sourceJobId,
+          apnsReason: "Stale APNs end job skipped.",
         });
+        return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
       }
-      return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
     if (
       !(yield* aggregatePermitted(
@@ -1370,11 +1338,6 @@ export const make = Effect.gen(function* () {
         input.originCreatedAtSeconds,
       ))
     ) {
-      if (input.kind === "live_activity_start")
-        yield* liveActivities.clearStartQueued({
-          userId: input.target.user_id,
-          deviceId: input.target.device_id,
-        });
       if (input.sourceJobId)
         yield* attempts.completeSourceJob({
           sourceJobId: input.sourceJobId,
@@ -1433,11 +1396,6 @@ export const make = Effect.gen(function* () {
         deviceId: input.target.device_id,
         kind: input.kind,
         invalidatedAt: iso,
-      });
-    } else if (input.kind === "live_activity_start") {
-      yield* liveActivities.clearStartQueued({
-        userId: input.target.user_id,
-        deviceId: input.target.device_id,
       });
     }
     if (input.sourceJobId) {
@@ -1643,14 +1601,11 @@ export const make = Effect.gen(function* () {
       ),
     );
     const now = yield* DateTime.now;
-    const payload = verifySignedApnsDeliveryJob({
+    const payload = yield* verifySignedApnsDeliveryJob({
       secret: config.apnsDeliveryJobSigningSecret,
       job: signedJob,
       nowMs: now.epochMilliseconds,
-    });
-    if (isApnsDeliveryJobVerificationError(payload)) {
-      return yield* payload;
-    }
+    }).pipe(Effect.provideService(Mac.Mac, mac));
     yield* Effect.annotateCurrentSpan({
       "relay.mobile.device_id": payload.target.deviceId,
       "user.id": payload.target.userId,
@@ -1662,7 +1617,6 @@ export const make = Effect.gen(function* () {
     const originCreatedAtSeconds = Date.parse(payload.createdAt) / 1000;
     return yield* Effect.suspend(() => {
       switch (payload.kind) {
-        case "live_activity_start":
         case "live_activity_update":
           if (payload.aggregate === null) {
             return Effect.fail(
@@ -1911,14 +1865,6 @@ export const make = Effect.gen(function* () {
             ),
       );
     }
-    if (delivery.kind === "live_activity_start") {
-      const now = yield* DateTime.now;
-      yield* liveActivities.markStartQueued({
-        userId: input.target.user_id,
-        deviceId: input.target.device_id,
-        queuedAt: DateTime.formatIso(now),
-      });
-    }
     return result;
   });
 
@@ -1926,14 +1872,18 @@ export const make = Effect.gen(function* () {
     sendLiveActivity,
     sendPushNotification,
     processSignedJob,
-    sendPushNotificationForTarget: (input) =>
-      liveActivities.withPushNotificationLock(input.target, (target) =>
+    sendPushNotificationForTarget: Effect.fn(
+      "relay.apns_deliveries.send_push_notification_for_target",
+    )(function (input) {
+      return liveActivities.withPushNotificationLock(input.target, (target) =>
         sendPushNotificationForTarget({ ...input, target }),
-      ),
-    sendForTarget: (input) =>
-      liveActivities.withPushNotificationLock(input.target, (target) =>
+      );
+    }),
+    sendForTarget: Effect.fn("relay.apns_deliveries.send_for_target")(function (input) {
+      return liveActivities.withPushNotificationLock(input.target, (target) =>
         sendForTarget({ ...input, target }),
-      ),
+      );
+    }),
   });
 });
 

@@ -2,6 +2,8 @@ import { HStack, Image, Link, Rectangle, Spacer, Text, VStack, ZStack } from "@e
 import type { ComponentProps, ReactNode } from "react";
 import type { RelayPullRequestActivity } from "@lecturn/contracts";
 import {
+  accessibilityElement,
+  accessibilityLabel,
   activityBackgroundTint,
   background,
   clipShape,
@@ -10,6 +12,7 @@ import {
   frame,
   layoutPriority,
   lineLimit,
+  minimumScaleFactor,
   padding,
   opacity,
   resizable,
@@ -58,9 +61,7 @@ export interface AgentActivityProps {
   readonly activities: ReadonlyArray<AgentActivityRowProps>;
 }
 
-// This function is serialized into the widget extension's JS bundle, so it
-// must stay self-contained: no references to module-scope helpers, only the
-// imported view/modifier factories.
+// Widget serialization excludes module helpers; use only imported view/modifier factories.
 export function AgentActivity(
   props: AgentActivityProps,
   environment: LiveActivityEnvironment,
@@ -132,9 +133,7 @@ export function AgentActivity(
     if (phase === "running" || phase === "starting") return 2;
     return 3;
   };
-  // Past the stale date the system stops vouching for the content, so every
-  // in-flight row degrades to "stale" rather than claiming an agent is still
-  // working.
+  // Mark in-flight rows stale after expiry so they cannot claim agents still work.
   const activities: ReadonlyArray<AgentActivityRowProps> = environment.isStale
     ? props.activities.map((row) =>
         row.phase === "completed" || row.phase === "failed"
@@ -190,15 +189,16 @@ export function AgentActivity(
     : environment.isStale
       ? "Out of date"
       : `${props.activeCount} active`;
+  const showCompactGlyph = !attentionRow && !failedRow && !allDone && !environment.isStale;
   const summary = attentionSuffix || activeLabel;
 
-  // Any registered scheme variant routes back to this app; taps are delivered
-  // to the widget's containing app, so the prod scheme is safe for all builds.
+  // Widget taps target the containing app, so its production scheme is safe in every build.
   const deepLinkRow = attentionRow ?? row0;
   const deepLink =
     deepLinkRow && deepLinkRow.deepLink.startsWith("/") && !deepLinkRow.deepLink.startsWith("//")
       ? `lecturn://${deepLinkRow.deepLink.slice(1)}${props.accountId ? `?accountId=${encodeURIComponent(props.accountId)}` : ""}`
       : null;
+  const linkModifiers = deepLink ? [widgetURL(deepLink)] : [];
 
   type SFName = NonNullable<ComponentProps<typeof Image>["systemName"]>;
   const phaseSymbol = (phase: AgentActivityPhase): SFName => {
@@ -217,14 +217,22 @@ export function AgentActivity(
         return "clock.arrow.circlepath";
       case "running":
       default:
-        return "arrow.triangle.2.circlepath";
+        // Matches the thread list's Working indicator.
+        return "circle.dashed";
     }
   };
 
   // SF Symbols, like the logo, ignore frame/foregroundStyle applied directly to
   // the image; size + tint them through a container the resizable symbol fills.
-  const renderGlyph = (systemName: SFName, size: number, color: Foreground) => (
-    <HStack modifiers={[frame({ width: size, height: size }), foregroundStyle(color)]}>
+  const renderGlyph = (
+    systemName: SFName,
+    size: number,
+    color: Foreground,
+    modifiers: typeof linkModifiers = [],
+  ) => (
+    <HStack
+      modifiers={[frame({ width: size, height: size }), foregroundStyle(color), ...modifiers]}
+    >
       <Image systemName={systemName} modifiers={[resizable()]} />
     </HStack>
   );
@@ -256,10 +264,7 @@ export function AgentActivity(
       >
         {row.threadTitle}
       </Text>
-      {/* No layoutPriority and no frame on the project: two bare texts take
-          their ideal width when it fits and shrink proportionally only when it
-          doesn't — so short rows never truncate, and long title + long project
-          truncate together. */}
+      {/* Bare texts share shrinkage proportionally; project frames or layoutPriority would prevent balanced truncation. */}
       {row.projectTitle !== row.threadTitle ? (
         <Text modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}>
           {row.projectTitle}
@@ -318,8 +323,8 @@ export function AgentActivity(
   // dropped), so we size it via a container frame the resizable image fills and
   // tint it through the container's foreground style, which the template image
   // inherits.
-  const renderLogo = (height: number, color: Foreground) => (
-    <HStack modifiers={[frame({ width: height, height }), foregroundStyle(color)]}>
+  const renderLogo = (height: number, color: Foreground, modifiers: typeof linkModifiers = []) => (
+    <HStack modifiers={[frame({ width: height, height }), foregroundStyle(color), ...modifiers]}>
       <Image assetName="LecturnMark" modifiers={[resizable()]} />
     </HStack>
   );
@@ -460,25 +465,43 @@ export function AgentActivity(
         ) : null}
       </VStack>,
     ),
-    compactLeading: renderLogo(16, subdued ? "secondary" : systemGold),
-    compactTrailing: (
+    compactLeading: renderLogo(16, subdued ? "secondary" : systemGold, linkModifiers),
+    // While agents are only working, stay quiet: the thread list's Working
+    // glyph marks the activity without a count. Labels appear only for
+    // attention or outcomes.
+    compactTrailing: showCompactGlyph ? (
+      <HStack
+        modifiers={[
+          padding({ trailing: 2 }),
+          accessibilityElement("ignore"),
+          accessibilityLabel(agentsLabel),
+          ...linkModifiers,
+        ]}
+      >
+        {renderGlyph(phaseSymbol(heroRow?.phase ?? "running"), 14, phaseTint(heroRow?.phase, true))}
+      </HStack>
+    ) : (
       <Text
         modifiers={[
           font({ weight: "semibold", size: 11 }),
           foregroundStyle(phaseTint(heroRow?.phase, true)),
+          lineLimit(1),
+          minimumScaleFactor(0.5),
+          ...linkModifiers,
         ]}
       >
         {attentionRow
           ? attentionRow.phase === "waiting_for_approval"
             ? "Approval"
             : "Input"
-          : activeLabel}
+          : failedRow
+            ? "Failed"
+            : activeLabel}
       </Text>
     ),
-    minimal:
-      (attentionRow || failedRow || allDone) && heroRow
-        ? renderGlyph(phaseSymbol(heroRow.phase), 15, phaseTint(heroRow.phase, true))
-        : renderLogo(14, subdued ? "secondary" : systemGold),
+    minimal: heroRow
+      ? renderGlyph(phaseSymbol(heroRow.phase), 15, phaseTint(heroRow.phase, true), linkModifiers)
+      : renderLogo(14, subdued ? "secondary" : systemGold, linkModifiers),
     expandedLeading: (
       <HStack
         spacing={5}

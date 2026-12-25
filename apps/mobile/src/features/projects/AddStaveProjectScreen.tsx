@@ -41,7 +41,7 @@ import {
   type StaveArchiveTaskState,
 } from "@lecturn/client-runtime/state/stave-archive";
 import type { EnvironmentId, ProjectId, StaveOperation } from "@lecturn/contracts";
-import { CommonActions, useNavigation } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -54,6 +54,7 @@ import { GlassCard } from "../../components/GlassCard";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
+import { replaceNewTaskFlowWithThread } from "./replaceNewTaskFlowWithThread";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import {
@@ -79,11 +80,9 @@ import {
 } from "./AddProjectScreen";
 
 /**
- * Mobile "New Stave space" / "New Stave saga": one scrolling form each over
- * the same pure wizard rules as web, then the streamed operation's progress.
- * Deliberately smaller than the web wizard: no memory, custom kinds, edit
- * bases, reference pins, land-after ordering, dry-run preview or inline repo
- * registration.
+ * Mobile "New Stave space" / "New Stave saga" over the web wizard's pure rules. Deliberately
+ * smaller than web: no memory, custom kinds, edit bases, reference pins, land-after
+ * ordering, dry-run preview or inline repo registration.
  */
 
 /** No operation started yet: the placeholder atom stays `idle`. */
@@ -126,12 +125,7 @@ function useOpenNewTaskInProject() {
   const navigation = useNavigation();
   return useCallback(
     (environmentId: EnvironmentId, projectId: ProjectId, title: string) =>
-      navigation.dispatch(
-        CommonActions.reset({
-          index: 0,
-          routes: [{ name: "NewTaskDraft", params: { environmentId, projectId, title } }],
-        }),
-      ),
+      replaceNewTaskFlowWithThread(navigation, { draft: { environmentId, projectId, title } }),
     [navigation],
   );
 }
@@ -182,6 +176,7 @@ function useStaveCreateOperation(environmentId: EnvironmentId | null) {
   };
 
   const result = state.status === "finished" ? state.result : undefined;
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- opens the created project through the navigator once the operation stream reports it
   useEffect(() => {
     if (environmentId === null || openedRef.current) return;
     if (result?.kind !== "createSpace" && result?.kind !== "createSaga") return;
@@ -671,6 +666,7 @@ function ExistingStaveSpaces(props: {
   );
   const busy = task !== null;
   const { onBusyChange } = props;
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- holds the parent's mode-switch lock while a task runs and releases it on unmount
   useEffect(() => {
     onBusyChange(busy);
     return () => onBusyChange(false);

@@ -11,9 +11,17 @@ class LecturnTerminalModule : Module() {
     // logs so a stale native binary is distinguishable from a broken key pipeline.
     Constants(
       "hardwareKeyRevision" to 2,
+      "outputRevision" to 1,
     )
 
     View(LecturnTerminalView::class) {
+      AsyncFunction("writeOutput") { view: LecturnTerminalView, data: String, reset: Boolean ->
+        view.writeOutput(data, reset)
+      }
+
+      // The Android input field already clears after every change.
+      AsyncFunction("resetInput") { _: LecturnTerminalView -> }
+
       Prop("terminalKey") { view: LecturnTerminalView, terminalKey: String ->
         view.terminalKey = terminalKey
       }
@@ -61,7 +69,15 @@ class LecturnTerminalModule : Module() {
       Prop("captureRequest") { view: LecturnTerminalView, request: Double ->
         view.captureRequest = request
       }
+
+      Prop("sharedGrid") { view: LecturnTerminalView, sharedGrid: List<Int> ->
+        view.sharedGrid = sharedGrid
+      }
       Events("onInput", "onResize", "onCapture")
+
+      OnViewDidUpdateProps { view: LecturnTerminalView ->
+        view.applyPendingBuffer()
+      }
 
       OnViewDestroys { view: LecturnTerminalView ->
         view.cleanup()

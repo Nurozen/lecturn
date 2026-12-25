@@ -1,5 +1,6 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Tests sign bodies the way GitHub does.
 import * as NodeCrypto from "node:crypto";
+import * as PlatformCrypto from "@effect/platform-node/NodeCrypto";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -21,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -32,6 +34,7 @@ import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as SquireDelivery from "./SquireDelivery.ts";
 import * as SquirePolicyLock from "./SquirePolicyLock.ts";
 import * as SquireRepository from "./SquireRepository.ts";
+import * as SquireSwitch from "./SquireSwitch.ts";
 import * as SquireService from "./SquireService.ts";
 import { SquireRunSource, layer as summariesLayer } from "./SquireSummaries.ts";
 import * as SquireTriggers from "./SquireTriggers.ts";
@@ -65,15 +68,10 @@ const memorySecrets = Layer.sync(ServerSecretStore.ServerSecretStore, () => {
 });
 
 const layerConfig = (squireEnabled: boolean) =>
-  Layer.effect(
-    ServerConfig.ServerConfig,
-    Effect.map(ServerConfig.ServerConfig, (config) =>
-      ServerConfig.make({ ...config, squireEnabled }),
-    ),
-  ).pipe(
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-triggers-" })),
-    Layer.provide(NodeServices.layer),
-  );
+  Layer.merge(
+    ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-triggers-" }),
+    SquireSwitch.layerTest(squireEnabled),
+  ).pipe(Layer.provide(NodeServices.layer));
 
 const withTriggers = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
@@ -85,6 +83,7 @@ const withTriggers = <A, E, R>(
   }).pipe(
     Effect.provide(
       SquireTriggers.layer.pipe(
+        Layer.provide(PlatformCrypto.layer),
         Layer.provideMerge(SquirePolicyLock.layer),
         Layer.provideMerge(SquireRepository.layer),
         Layer.provideMerge(SqlitePersistence.layerMemory),
@@ -353,6 +352,29 @@ describe("SquireTriggers schedules", () => {
       { enabled: false },
     ),
   );
+
+  it.effect("refuses a webhook, a create, and a due slot once the switch turns off, live", () =>
+    withTriggers(
+      Effect.gen(function* () {
+        yield* seed();
+        const hook = yield* webhook();
+        yield* schedule({ kind: "interval", hours: 1 });
+        yield* SubscriptionRef.set(yield* SquireSwitch.SquireSwitchControl, false);
+
+        assert.equal(yield* receive(hook.trigger.id, bearer(hook.secret), unreadBody), "not_found");
+        assert.equal(
+          yield* refusal(schedule({ kind: "interval", hours: 2 })),
+          "disabled_by_server",
+        );
+        yield* advance(2 * 60 * 60_000);
+        assert.equal(yield* fire, 0);
+        assert.lengthOf(yield* events, 0);
+
+        yield* SubscriptionRef.set(yield* SquireSwitch.SquireSwitchControl, true);
+        assert.equal(yield* receive(hook.trigger.id, bearer(hook.secret)), "queued");
+      }),
+    ),
+  );
 });
 
 describe("SquireTriggers CRUD", () => {
@@ -473,6 +495,34 @@ describe("SquireTriggers webhooks", () => {
         // No delivery header: the server makes an id, so each request is its own event.
         assert.equal(yield* receive(trigger.id, bearer(secret)), "queued");
         assert.lengthOf(yield* events, 3);
+      }),
+    ),
+  );
+
+  // The checks are Effects: a bare call is a truthy object, and every request would pass.
+  it.effect("runs the Bearer and signature checks: only the right secret or signature passes", () =>
+    withTriggers(
+      Effect.gen(function* () {
+        yield* seed();
+        const { trigger, secret } = yield* webhook();
+        const signed = body(JSON.stringify({ zen: "Approachable is better than simple." }));
+        const tampered = body(JSON.stringify({ zen: "Approachable is worse than simple." }));
+        const refused = [
+          bearer("not-the-secret"),
+          hubSignature("not-the-secret", signed),
+          hubSignature(secret, tampered),
+          { "X-Hub-Signature-256": "sha256=not-hex" },
+        ];
+        for (const headers of refused) {
+          assert.equal(yield* receive(trigger.id, headers, Effect.succeed(signed)), "unauthorized");
+        }
+        assert.lengthOf(yield* events, 0);
+        assert.equal(yield* receive(trigger.id, bearer(secret), Effect.succeed(signed)), "queued");
+        assert.equal(
+          yield* receive(trigger.id, hubSignature(secret, signed), Effect.succeed(signed)),
+          "queued",
+        );
+        assert.lengthOf(yield* events, 2);
       }),
     ),
   );

@@ -10,14 +10,22 @@ decisions; orchestration deltas are additive fields marked `Lecturn:`. Server co
 
 ## Kill switch
 
-Squires are opt-in and off by default. The server decides once at start: `LECTURN_SQUIRE` when set,
-otherwise the saved `squire.enabled` setting, read from `settings.json` in
-[cli/config.ts][cli-config] like the OTLP endpoints. Desktop users cannot set environment
-variables, so the Settings switch is their only way in, and it takes effect on restart because the
-Squire layer is built at startup. Off means no `squire` capability, `squire.*` RPCs
-fail `disabled_by_server`, webhooks answer 404, and no reactor, timer, or Jev request runs. The
-guard rails for marked threads stay on in both states: the deny runtime, the narrowed MCP
-credential and its gate, provider-side MCP isolation, and the command allowlist.
+Squires are opt-in and off by default. [SquireSwitch.ts][switch] owns the switch: the saved
+`squire.enabled` setting, applied live, unless `LECTURN_SQUIRE` is set, which pins it for the
+process and withholds the `squireLiveSwitch` capability. Desktop users cannot set environment
+variables, so the Settings switch is their only way in.
+
+Because the switch can flip under a running server, every Squire service is built whatever it
+says, and nothing may capture it at construction: gates read it per call, and background work
+(reactor, clock, delivery re-dispatch, Jev resume, CI excerpts, the read model's event followers)
+runs only inside an on period that startup opens and closes on each change. Off means no `squire`
+capability, `squire.*` RPCs fail `disabled_by_server`, webhooks and the action-log export answer
+404, the MCP gate lists nothing, delivery starts no new turn (running ones finish), and nothing
+ticks. A flip re-sends the server config snapshot, the only way the descriptor reaches clients.
+The settings stream applies a write asynchronously, so the RPC gate re-reads the saved setting
+before it refuses: a client may call `squire.lead.open` right after its own write. The guard rails
+for marked threads stay on in both states: the deny runtime, the narrowed MCP credential and its
+gate, provider-side MCP isolation, and the command allowlist.
 
 ## Threads first
 
@@ -72,6 +80,12 @@ isolation on start, resume, and fork.
 
 ## Events
 
+Settled and archived threads are outside every Squire's scope, thread grants included:
+`SquireScope` reads the shell fresh on each decision, so a settle untracks at once and an unsettle
+brings the grants back. When a thread settles or archives the reactor drops its waiting events and
+outdates its cards and holds, and a held steer re-checks at execution, since the settle may not have
+reached the reactor yet.
+
 [SquireReactor.ts][reactor] classifies each transition from its stored payload, never the current
 projection, and dedupes on (Squire, kind, thread, state key). PR keys are absolute states, because
 the sync reactor republishes unchanged snapshots, so the daily prune keeps PR keys while their
@@ -80,8 +94,10 @@ thread lives; other finished rows go after 30 days because their keys never recu
 `isHeadShaRevision` must gate anything that treats the revision as a commit. A snapshot with
 neither yields no event. Compaction would delete the PR
 events the reactor has not read; [SquireCompactionFloor.ts][floor] keeps them, `lecturn doctor`
-included. Turning the switch on fast-forwards the cursor, so the off period is never delivered;
-the skipped project and thread deletes still cascade, from current state, on that start.
+included. Turning the switch on fast-forwards the cursor before anything else in the on period
+runs, so the off period is never delivered; the skipped project and thread deletes still cascade,
+from current state, when the reactor starts. Turning it off records the cursor as off only after the
+reactor has stopped, since the reactor rewrites the flag it read when it started.
 User stops are silent and are classified from `createdBy` on `run.interrupt` and `thread.stop`,
 because thread `actor_kind` never records a client.
 
@@ -93,13 +109,28 @@ the stored result. Held and accepted actions follow the durable protocol in
 [SquireActions.ts][actions]: the receipt decides the outcome, and because the orchestrator replays a
 rejected receipt forever, a deliberate retry needs a new attempt number.
 
+**Approvals.** An approval is an open steer or proposal. It renders and counts only in the raiser's
+chat, so a badge never needs correcting for what another chat shows. One a background turn raised
+waits [`SQUIRE_APPROVAL_TTL`][repository], refreshed when a re-raise replaces it in place, then the
+clock moves it to `outdated`/`expired` writing no Lead event and no push: a stale ask leaves quietly,
+and its rule offer stays savable. An approval the user or a voice note started never expires.
+
+Deny is dismiss on an open approval. The slot (thread and kind, or project and title for a proposal
+with no thread) is refused until the user next writes in that Squire's chat. That message closes the
+Squire's open approvals and ends its denials, and it can be a steer into a running turn, so the
+trigger is the user's `user_message` item, bounded by its time so cards raised after it survive. It
+writes no Lead event: the user just settled those items where the Lead would report them. A denial
+is in force while its card's `expires_at` is null; ending it stamps that column, so the history row
+keeps reading Denied.
+
 **Holds are not items.** A held Auto action is a `squire_card` in `held` status, outside the
 one-open-card index, so it never replaces an open card for the same thread and kind. The read model
 pairs them (`heldOverCardId`) so every surface shows the hold under the card it would supersede.
 Undo supersedes the older card, then opens the hold in its place, so the newer intent wins. Pausing
 does not: `openHeldCards` opens each hold, newest first, only where no open card holds that slot,
 and marks the rest `outdated` (`superseded`). An open card therefore survives a pause and the
-holds under it are dropped.
+holds under it are dropped. A hold never expires and a chat message does not cancel it, since the
+Undo window is the user's say; one that reopens as an approval gets its TTL then.
 
 **Origins.** Text a Squire wrote never drives an Auto action or a rule match, directly or laundered
 through the Lead. Voice, webhook, test, sweep, and unknown origins are recommend-only and ignore
@@ -165,6 +196,9 @@ including clients older than the mode.
 ## Notifications
 
 Transport follows notification intents, not decision counts; Notify Off writes none.
+`squire_notify` is the alert: an FYI card and a `notification.pushed` row, with the reply as the body.
+The phone counts open FYIs, so a visit to the home thread or a user message there closes them, or
+attention would never clear; the inactivity check stays open until answered.
 [SquireMobileAttention.ts][mobile-attention] publishes one relay row per Squire with a count, never
 item text, and `userPresent: false`, because the relay's own suppression counts mobile clients.
 [SquirePresence.ts][presence] owns hold-back: only a focused web or desktop client with input in
@@ -177,13 +211,14 @@ intent is recorded as coalesced.
 
 [orchestrator]: ../../apps/server/src/orchestration-v2/Orchestrator.ts
 [squire]: ../../apps/server/src/squire/
-[cli-config]: ../../apps/server/src/cli/config.ts
+[switch]: ../../apps/server/src/squire/SquireSwitch.ts
 [squire-thread]: ../../apps/server/src/squire/squireThread.ts
 [command-hook]: ../../apps/server/src/squire/SquireCommandHook.ts
 [service]: ../../apps/server/src/squire/SquireService.ts
 [reactor]: ../../apps/server/src/squire/SquireReactor.ts
 [floor]: ../../apps/server/src/squire/SquireCompactionFloor.ts
 [actions]: ../../apps/server/src/squire/SquireActions.ts
+[repository]: ../../apps/server/src/squire/SquireRepository.ts
 [room-routing]: ../../apps/server/src/squire/squireRoomRouting.ts
 [jev]: ../../apps/server/src/squire/SquireJevRouter.ts
 [app-route]: ../../apps/server/src/squire/SquireMcpAppRoute.ts

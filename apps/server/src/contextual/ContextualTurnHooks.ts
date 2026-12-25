@@ -1,25 +1,8 @@
 /**
- * Contextual on the V2 orchestrator: a Lecturn orchestration-hook contribution.
- *
- * - beforeTurnStart (runtime only, once per start attempt): admit the run,
- *   prepare or resume its cited-context packet, defer the start while a
- *   conflict awaits review (no effect slot is held; re-attempted on the next
- *   Contextual change or a short poll), bind the packet to the dispatch and
- *   return it as provider-only context placed before the user text. Every V2
- *   adapter receives it in the turn input, so no adapter-level dispatch hook
- *   is needed. A canceled turn settles the run as cancelled, not failed.
- * - onRunTerminal: record the delivery receipt from the orchestrator's own
- *   provider-turn record (accepted / rejected / unknown) and finish the run's
- *   admission row; a run interrupted before dispatch cancels its preparation;
- *   a rollback invalidates preparations of removed messages.
- * - onThreadLifecycle: initialize thread settings, inherit fork/import
- *   origin, and clean up on delete.
- * - aroundCommand: apply thread.create's `contextual` option after commit and
- *   clean up project deletions.
- * - a live application-event tail (from boot, never a replay) records native
- *   compaction as a new context epoch.
- *
- * None of these fire on a projection rebuild (the V1 runtime-only rule).
+ * The cited-context packet is returned from beforeTurnStart as provider-only context before the
+ * user text, so every V2 adapter gets it in the turn input with no adapter dispatch hook. A
+ * canceled turn settles the run as cancelled, not failed. None of these hooks fire on a projection
+ * rebuild, and the compaction tail starts live from boot, never as a replay.
  */
 import {
   type MessageId,
@@ -29,6 +12,7 @@ import {
   type RunId,
   type ThreadId,
   TurnId,
+  parseGoalCommand,
 } from "@lecturn/contracts";
 import { Cause, Context, DateTime, Effect, Layer, Option, Schema, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -57,11 +41,9 @@ import { ContextualTurnCoordinator } from "./ContextualTurnCoordinator.ts";
 import { ContextualTurnQueue, type ContextualQueuedTurn } from "./ContextualTurnQueue.ts";
 
 /**
- * A held turn (conflict awaiting review) defers its start: the run stays
- * "starting" and holds no orchestrator effect slot. The start is re-attempted
- * on any Contextual change (resolution publishes) or after this interval.
- * There is no hold limit: like V1, the turn waits until the user reviews,
- * cancels the turn, or stops the run.
+ * A turn held for conflict review stays "starting" without an effect slot and is re-attempted on
+ * any Contextual change or after this interval. There is no hold limit: the turn waits until the
+ * user reviews, cancels the turn, or stops the run.
  */
 const HOLD_RETRY_MS = 5_000;
 const RECENT_CONTEXT_MESSAGES = 12;
@@ -173,9 +155,10 @@ export const make = Effect.gen(function* () {
     return yield* cancelTurn(begun.failure);
   });
 
-  const beforeTurnStart = (input: LecturnTurnStartInput) =>
-    Effect.gen(function* () {
-      if (input.compaction) return;
+  const beforeTurnStart = Effect.fn("ContextualTurnHooks.beforeTurnStart")(
+    function* (input: LecturnTurnStartInput) {
+      // Codex and Claude send a /goal prompt verbatim (no prefix), so the packet waits a turn.
+      if (input.compaction || parseGoalCommand(input.message) !== null) return;
       const { thread, run, message } = input;
       // Retries of one run reuse the dispatch bound by the first attempt.
       const cached = inFlight.get(run.id);
@@ -221,20 +204,24 @@ export const make = Effect.gen(function* () {
             ).text;
       inFlight.set(run.id, { threadId: thread.id, evidence, prefix });
       return prefix === undefined ? {} : { contextPrefix: prefix };
-    }).pipe(
-      Effect.catchCause((cause) => {
-        // A run.interrupt cancels the start effect; never turn that into a send.
-        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
-        const failure = Cause.findErrorOption(cause);
-        if (Option.isSome(failure) && isRejected(failure.value)) return Effect.fail(failure.value);
-        // Optional context never blocks a turn: storage/evaluation failures fail open.
-        return Effect.logWarning("Contextual turn preparation failed; sending without context", {
-          threadId: input.thread.id,
-          runId: input.run.id,
-          cause,
-        }).pipe(Effect.as({}));
-      }),
-    );
+    },
+    (effect, input) =>
+      effect.pipe(
+        Effect.catchCause((cause) => {
+          // A run.interrupt cancels the start effect; never turn that into a send.
+          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+          const failure = Cause.findErrorOption(cause);
+          if (Option.isSome(failure) && isRejected(failure.value))
+            return Effect.fail(failure.value);
+          // Optional context never blocks a turn: storage/evaluation failures fail open.
+          return Effect.logWarning("Contextual turn preparation failed; sending without context", {
+            threadId: input.thread.id,
+            runId: input.run.id,
+            cause,
+          }).pipe(Effect.as({}));
+        }),
+      ),
+  );
 
   const providerTurnFor = (runId: RunId) =>
     sql<{ provider_turn_id: string; native_id: string | null; status: string }>`
@@ -245,103 +232,105 @@ export const make = Effect.gen(function* () {
       Effect.map((rows) => rows[0] ?? null),
     );
 
-  const onRunTerminal = (notice: LecturnRunTerminalNotice) =>
-    Effect.gen(function* () {
-      const at = yield* contextualNow;
-      if (notice.status === "rolled_back") {
-        inFlight.delete(notice.runId);
-        yield* lifecycle.applyThreadRemoval({ threadId: notice.threadId, kind: "rolled-back", at });
-        return;
-      }
-      const entry = inFlight.get(notice.runId);
+  const onRunTerminal = Effect.fn("ContextualTurnHooks.onRunTerminal")(function* (
+    notice: LecturnRunTerminalNotice,
+  ) {
+    const at = yield* contextualNow;
+    if (notice.status === "rolled_back") {
       inFlight.delete(notice.runId);
-      const queued = yield* queue.get(notice.runId);
-      if (queued === null) return;
-      if (queued.state !== "dispatching") {
-        // Interrupted, failed or deleted before its packet was bound: V1 session-stop semantics.
-        yield* lifecycle.cancelQueuedTurns({ threadId: notice.threadId, runId: notice.runId, at });
-        return;
-      }
-      if (entry?.evidence === undefined) {
-        yield* queue.finish(
-          notice.runId,
-          notice.reconciled || entry === undefined ? "unknown" : "done",
-        );
-        return;
-      }
-      const turn = yield* providerTurnFor(notice.runId);
-      const accepted =
-        turn !== null &&
-        (turn.native_id !== null || ["running", "completed", "interrupted"].includes(turn.status));
-      const acceptance = notice.reconciled
-        ? "unknown"
-        : accepted
-          ? "accepted"
-          : turn === null
-            ? "rejected"
-            : "unknown";
-      const dispatch = prepareContextualDispatch(
-        { threadId: notice.threadId, contextualEvidence: entry.evidence },
-        "fresh",
-        entry.evidence.providerInstanceId,
+      yield* lifecycle.applyThreadRemoval({ threadId: notice.threadId, kind: "rolled-back", at });
+      return;
+    }
+    const entry = inFlight.get(notice.runId);
+    inFlight.delete(notice.runId);
+    const queued = yield* queue.get(notice.runId);
+    if (queued === null) return;
+    if (queued.state !== "dispatching") {
+      // Interrupted, failed or deleted before its packet was bound: V1 session-stop semantics.
+      yield* lifecycle.cancelQueuedTurns({ threadId: notice.threadId, runId: notice.runId, at });
+      return;
+    }
+    if (entry?.evidence === undefined) {
+      yield* queue.finish(
+        notice.runId,
+        notice.reconciled || entry === undefined ? "unknown" : "done",
       );
-      const receipt = yield* dispatch.receipt(
-        acceptance,
-        acceptance === "accepted" && turn ? TurnId.make(turn.provider_turn_id) : null,
-        acceptance === "accepted" && turn
-          ? (turn.native_id ?? `v2-provider-turn:${turn.provider_turn_id}`)
-          : null,
-      );
-      if (receipt) yield* coordinator.observe(receipt);
-      yield* queue.finish(notice.runId, acceptance === "unknown" ? "unknown" : "done");
-    });
+      return;
+    }
+    const turn = yield* providerTurnFor(notice.runId);
+    const accepted =
+      turn !== null &&
+      (turn.native_id !== null || ["running", "completed", "interrupted"].includes(turn.status));
+    const acceptance = notice.reconciled
+      ? "unknown"
+      : accepted
+        ? "accepted"
+        : turn === null
+          ? "rejected"
+          : "unknown";
+    const dispatch = prepareContextualDispatch(
+      { threadId: notice.threadId, contextualEvidence: entry.evidence },
+      "fresh",
+      entry.evidence.providerInstanceId,
+    );
+    const receipt = yield* dispatch.receipt(
+      acceptance,
+      acceptance === "accepted" && turn ? TurnId.make(turn.provider_turn_id) : null,
+      acceptance === "accepted" && turn
+        ? (turn.native_id ?? `v2-provider-turn:${turn.provider_turn_id}`)
+        : null,
+    );
+    if (receipt) yield* coordinator.observe(receipt);
+    yield* queue.finish(notice.runId, acceptance === "unknown" ? "unknown" : "done");
+  });
 
-  const onThreadLifecycle = (notice: LecturnThreadLifecycleNotice) =>
-    Effect.gen(function* () {
-      switch (notice.kind) {
-        case "created":
-          yield* initializeContextualThread(sql, notice);
-          return;
-        case "forked":
-          yield* initializeContextualThread(sql, {
-            threadId: notice.threadId,
-            projectId: notice.projectId,
-          });
-          yield* applyContextualOrigin(sql, {
-            threadId: notice.threadId,
-            projectId: notice.projectId,
-            parentThreadId: notice.sourceThreadId,
-          });
-          yield* lifecycle.applyFork({
-            parentThreadId: notice.sourceThreadId,
-            threadId: notice.threadId,
-          });
-          return;
-        case "imported":
-          yield* initializeContextualThread(sql, {
-            threadId: notice.threadId,
-            projectId: notice.projectId,
-          });
-          yield* applyContextualOrigin(sql, {
-            threadId: notice.threadId,
-            projectId: notice.projectId,
-          });
-          return;
-        case "deleted":
-          yield* lifecycle.applyThreadRemoval({
-            threadId: notice.threadId,
-            kind: "deleted",
-            at: yield* contextualNow,
-          });
-          return;
-        default:
-          return;
-      }
-    });
+  const onThreadLifecycle = Effect.fn("ContextualTurnHooks.onThreadLifecycle")(function* (
+    notice: LecturnThreadLifecycleNotice,
+  ) {
+    switch (notice.kind) {
+      case "created":
+        yield* initializeContextualThread(sql, notice);
+        return;
+      case "forked":
+        yield* initializeContextualThread(sql, {
+          threadId: notice.threadId,
+          projectId: notice.projectId,
+        });
+        yield* applyContextualOrigin(sql, {
+          threadId: notice.threadId,
+          projectId: notice.projectId,
+          parentThreadId: notice.sourceThreadId,
+        });
+        yield* lifecycle.applyFork({
+          parentThreadId: notice.sourceThreadId,
+          threadId: notice.threadId,
+        });
+        return;
+      case "imported":
+        yield* initializeContextualThread(sql, {
+          threadId: notice.threadId,
+          projectId: notice.projectId,
+        });
+        yield* applyContextualOrigin(sql, {
+          threadId: notice.threadId,
+          projectId: notice.projectId,
+        });
+        return;
+      case "deleted":
+        yield* lifecycle.applyThreadRemoval({
+          threadId: notice.threadId,
+          kind: "deleted",
+          at: yield* contextualNow,
+        });
+        return;
+      default:
+        return;
+    }
+  });
 
   /** thread.create's Lecturn `contextual` option (launchThread forwards it). */
-  const applyCreateOption = (command: OrchestrationV2ServerCommand) =>
-    Effect.gen(function* () {
+  const applyCreateOption = Effect.fn("ContextualTurnHooks.applyCreateOption")(
+    function* (command: OrchestrationV2ServerCommand) {
       if (command.type !== "thread.create" || !("contextual" in command) || !command.contextual)
         return;
       const current = yield* settings.thread(command.threadId);
@@ -351,19 +340,22 @@ export const make = Effect.gen(function* () {
         enabled: command.contextual.enabled,
         sourceIds: [...command.contextual.sourceIds],
       });
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to apply the new thread's Contextual choice", { cause }),
-      ),
-    );
-  const applyProjectDeletion = (projectId: ProjectId) =>
-    Effect.gen(function* () {
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to apply the new thread's Contextual choice", { cause }),
+    ),
+  );
+  const applyProjectDeletion = Effect.fn("ContextualTurnHooks.applyProjectDeletion")(
+    function* (projectId: ProjectId) {
       yield* lifecycle.applyProjectDeleted({ projectId, at: yield* contextualNow });
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Contextual project cleanup failed", { projectId, cause }),
+    },
+    (effect, projectId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Contextual project cleanup failed", { projectId, cause }),
+        ),
       ),
-    );
+  );
 
   const contribution: LecturnOrchestrationHooksContribution = {
     name: "contextual",

@@ -3,6 +3,7 @@
  * over in-memory SQLite, with thread shells (the orchestrator's projection,
  * an external dependency here) held in a Ref the test edits.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type OrchestrationV2ThreadShell,
@@ -25,6 +26,7 @@ import * as SquireDigest from "../SquireDigest.ts";
 import * as SquireRepository from "../SquireRepository.ts";
 import * as SquireScope from "../SquireScope.ts";
 import * as SquireSweep from "../SquireSweep.ts";
+import * as SquireSwitch from "../SquireSwitch.ts";
 
 export const PROJECT = ProjectId.make("project:work");
 
@@ -60,15 +62,10 @@ const projectionsLayer = Layer.unwrap(
   ),
 );
 
-const configLayer = Layer.effect(
-  ServerConfig.ServerConfig,
-  Effect.map(ServerConfig.ServerConfig, (config) =>
-    ServerConfig.make({ ...config, squireEnabled: true }),
-  ),
-).pipe(
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-sweep-" })),
-  Layer.provide(NodeServices.layer),
-);
+const configLayer = Layer.merge(
+  ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-sweep-" }),
+  SquireSwitch.layerTest(true),
+).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 /** A fresh store and shell list per test. */
 export const sweepLayer = () =>

@@ -1,20 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { AppId, EnvironmentId } from "@lecturn/contracts";
 import { LegendList } from "@legendapp/list/react-native";
-import { useNavigation } from "@react-navigation/native";
 import { useEffect, useState, type ReactElement } from "react";
 import { View, type ScrollViewProps } from "react-native";
 
 import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { AppText } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
+import { NativeHeaderPage } from "../../components/ui/NativeHeaderPage";
 import { useAppStatusesByEnvironment } from "../../state/apps";
 import { useAppProjects, useAppThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
-import { threadListEnvironmentsAtom } from "../../state/server";
+import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { HierarchyRow } from "../home/HierarchyRow";
-import { useHomeThreadSelection } from "../home/home-thread-navigation";
 import {
   DEFAULT_GROUP_DISPLAY_STATE,
   nextGroupDisplayState,
@@ -25,6 +23,8 @@ import { buildSidebarHierarchy } from "../threads/sidebar-hierarchy";
 import { ThreadListGroupHeader } from "../threads/thread-list-items";
 import { ThreadListV2SettledShelfHeader } from "../threads/thread-list-v2-items";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
+import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { AppCardHeader } from "./AppCardHeader";
 import { AppDetailSheet } from "./AppDetailSheet";
 import { AppPairingRow } from "./AppPairingRow";
@@ -60,6 +60,7 @@ function AppThreadSectionLabel(props: { readonly label: AppSectionLabel }) {
 
 function useMinuteClock(): string {
   const [now, setNow] = useState(() => new Date().toISOString());
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- ticks a one-minute interval timer for relative ages and clears it on unmount
   useEffect(() => {
     const id = setInterval(() => setNow(new Date().toISOString()), 60_000);
     return () => clearInterval(id);
@@ -79,7 +80,6 @@ export function AppsTree(props: {
   readonly contentTopInset?: number;
   readonly onScrollOffset?: (offset: number) => void;
 }) {
-  const navigation = useNavigation();
   const { environments } = useEnvironments();
   const statuses = useAppStatusesByEnvironment(environments);
   const projects = useAppProjects();
@@ -105,7 +105,15 @@ export function AppsTree(props: {
   const frames = appCardFrames(items);
   const { providersByEnvironmentId } = useAtomValue(threadListEnvironmentsAtom);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
-  const selectThread = useHomeThreadSelection();
+  const selectDetail = useSelectWorkspaceDetail();
+  const openThreadOverPage = useOpenThreadOverPage();
+  // The Apps tab selects like any list; one app's page is drilled into, so iOS pushes over it.
+  const openThread = (params: ReactNavigation.RootParamList["Thread"]) =>
+    props.appId === undefined
+      ? selectDetail({ name: "Thread", params })
+      : openThreadOverPage(params);
+  const selectThread = (thread: { readonly environmentId: EnvironmentId; readonly id: string }) =>
+    openThread({ environmentId: String(thread.environmentId), threadId: String(thread.id) });
   const [detailAppId, setDetailAppId] = useState<AppId | null>(null);
   const detailCard = cards.find((card) => card.appId === detailAppId) ?? null;
 
@@ -131,9 +139,8 @@ export function AppsTree(props: {
     const project = appCardTargetWorkspace(card);
     if (project === null) return null;
     return () =>
-      navigation.navigate("NewTaskSheet", {
-        screen: "NewTaskDraft",
-        params: {
+      openThread({
+        draft: {
           environmentId: String(project.environmentId),
           projectId: String(project.id),
           title: project.title,
@@ -218,7 +225,6 @@ export function AppsTree(props: {
         contentInset={
           props.contentTopInset === undefined ? undefined : { top: props.contentTopInset }
         }
-        contentInsetStartAdjustment={props.contentTopInset ?? 0}
         contentContainerStyle={{ paddingTop: 8, paddingBottom: props.contentBottomInset }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
@@ -274,15 +280,16 @@ export function AppsTree(props: {
 }
 
 /** One app's workspaces and threads, the target of `lecturn://apps/<appId>`. */
-export function AppThreadsScreen(props: { readonly appId: AppId }) {
+export function AppThreadsScreen(props: { readonly appId: AppId; readonly onBack: () => void }) {
   const { environments } = useEnvironments();
   const statuses = useAppStatusesByEnvironment(environments);
   const title = appScreenTitle(statuses, props.appId) ?? "";
   return (
-    <View className="flex-1 bg-screen">
-      <NativeStackScreenOptions options={{ title }} />
-      <ArcaneBackdrop />
-      <AppsTree appId={props.appId} searchQuery="" contentBottomInset={24} />
-    </View>
+    <NativeHeaderPage title={title} onBack={props.onBack}>
+      <View className="flex-1 bg-screen">
+        <ArcaneBackdrop />
+        <AppsTree appId={props.appId} searchQuery="" contentBottomInset={24} />
+      </View>
+    </NativeHeaderPage>
   );
 }

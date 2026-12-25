@@ -6,7 +6,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import * as Layout from "../../lib/layout";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
+import * as RootStackReset from "../../lib/root-stack-reset";
+import * as AdaptiveWorkspaceContextModule from "./adaptive-workspace-context";
 import type * as AdaptiveWorkspaceLayoutModule from "./AdaptiveWorkspaceLayout";
+import type { InspectorContent } from "./inspector-panes";
+import * as DeferredNavigation from "./deferred-navigation";
+import * as FloatingWorkspaceTabsModule from "./workspace/floating-workspace-tabs";
+import * as WorkspacePresentationContext from "./workspace-presentation-context";
+import * as WorkspaceOverlayRoutes from "./workspace-overlay-routes";
 
 // The inspector loop only exists in compiled code: the React Compiler decides which closures and
 // derived objects keep their identity between renders. So this suite runs the layout module
@@ -14,22 +21,48 @@ import type * as AdaptiveWorkspaceLayoutModule from "./AdaptiveWorkspaceLayout";
 let layoutRenders = 0;
 let screenRenders = 0;
 let readerRenders = 0;
-const navigation = { navigate: vi.fn(), dispatch: vi.fn(), getState: () => undefined };
+let navigationState: unknown = undefined;
+const navigation = {
+  navigate: vi.fn(),
+  dispatch: vi.fn(),
+  getParent: () => undefined,
+  getState: () => navigationState,
+};
+const focusedScreenNavigation = { isFocused: () => true, addListener: () => () => undefined };
+const workspaceTabNavigationState = vi.fn(() => ({ index: 0, routes: [{ name: "Home" }] }));
 const windowSize = { width: 1280, height: 800, scale: 2, fontScale: 1 };
-const selectWorkspace = vi.fn();
 const openThreadPullRequests = vi.fn();
+// Stable like the real hook's handler, so it never changes the sidebar's props identity.
+const openPendingTaskStub = vi.fn();
 const preferences = { value: { threadListFilters: undefined } };
+// Stable like the real atom's value, so it never changes the context value's identity.
+const noProjects: readonly never[] = [];
+const noInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+const enabledTabs = ["threads", "settings"] as const;
+const controlSizing = { scale: 1, fabSize: 56 };
+const keyboardContext = { reanimated: { progress: { value: 0 } } };
 
 function Passthrough(props: { readonly children?: React.ReactNode }) {
   return <>{props.children}</>;
 }
 
+let animatedViewClassNames: string[] = [];
+function AnimatedViewStub(props: {
+  readonly className?: string;
+  readonly children?: React.ReactNode;
+}) {
+  if (props.className !== undefined) animatedViewClassNames.push(props.className);
+  return <>{props.children}</>;
+}
+
 let shownInspector: string | null = null;
 function InspectorPaneStub(props: {
-  readonly active: boolean;
-  readonly renderInspector?: () => React.ReactNode;
+  readonly active?: boolean;
+  readonly content: InspectorContent | undefined;
 }) {
-  return props.active && props.renderInspector ? props.renderInspector() : null;
+  const content = props.content;
+  if (!props.active || !content) return null;
+  return content.panes.find((pane) => pane.key === content.active)?.render() ?? null;
 }
 function PaneContent(props: { readonly name: string }) {
   React.useLayoutEffect(() => {
@@ -46,6 +79,22 @@ const stubModules: Record<string, unknown> = {
   "react/jsx-runtime": ReactJsxRuntime,
   "react/compiler-runtime": ReactCompilerRuntime,
   "../../lib/layout": Layout,
+  "./adaptive-workspace-context": AdaptiveWorkspaceContextModule,
+  "./deferred-navigation": DeferredNavigation,
+  "./workspace-presentation-context": WorkspacePresentationContext,
+  "../settings/appearance/AppearancePreferencesProvider": { useAndroidFloatingTabs: () => false },
+  "../../state/use-selected-thread-worktree": { useThreadCwd: () => null },
+  "../../state/use-thread-pr": { withKnownPullRequestSummary: <T,>(params: T) => params },
+  "../../components/ui/useAndroidControlSizing": { useAndroidControlSizing: () => controlSizing },
+  "./workspace/navigation-tabs": { useEnabledNavigationTabs: () => enabledTabs },
+  "./workspace/floating-workspace-tabs": FloatingWorkspaceTabsModule,
+  "../settings/SettingsWorkspaceLayout": { SettingsWorkspaceLayout: Passthrough },
+  "../../lib/uuid": { uuidv4: () => "uuid" },
+  "../../state/atom-registry": { appAtomRegistry: { get: () => [] } },
+  "../../state/entities": { useProjects: () => noProjects },
+  "../../state/threads": { environmentThreadShells: { navigationThreadShellsAtom: {} } },
+  "../threads/new-task-project-selection": { newTaskDestination: () => ({ route: "Home" }) },
+  "./workspace/WorkspaceTabsContext": { useWorkspaceTabs: () => null },
   "@lecturn/contracts": {
     EnvironmentId: { make: (value: string) => value },
     ThreadId: { make: (value: string) => value },
@@ -59,28 +108,35 @@ const stubModules: Record<string, unknown> = {
     // the callback's identity changes.
     useFocusEffect: (effect: React.EffectCallback) => React.useEffect(() => effect(), [effect]),
     useNavigation: () => navigation,
-    NavigationContext: React.createContext<unknown>(undefined),
+    // Every screen here is focused; the inspector hook registers on navigation focus events.
+    NavigationContext: React.createContext<unknown>(focusedScreenNavigation),
     NavigationRouteContext: React.createContext<unknown>(undefined),
-    CommonActions: { reset: (state: unknown) => ({ type: "RESET", state }) },
-    StackActions: { replace: (name: string) => ({ type: "REPLACE", name }) },
   },
   "react-native": {
     Platform: { OS: "android", select: (options: { android?: unknown }) => options.android },
     useWindowDimensions: () => windowSize,
     View: Passthrough,
+    Pressable: Passthrough,
+    Keyboard: { dismiss: () => undefined },
+    BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
   },
   "react-native-reanimated": {
     __esModule: true,
-    default: { View: Passthrough },
+    default: { View: AnimatedViewStub },
     runOnJS: (fn: unknown) => fn,
     useAnimatedStyle: () => ({}),
-    useDerivedValue: () => React.useRef({ value: 0 }).current,
-    useSharedValue: (value: number) => React.useRef({ value }).current,
+    useDerivedValue: () => React.useRef({ value: 0, get: () => 0 }).current,
+    useSharedValue: (value: number) => {
+      const shared = React.useRef({
+        value,
+        get: () => shared.value,
+        set(next: number) {
+          shared.value = next;
+        },
+      }).current;
+      return shared;
+    },
     withTiming: (value: number) => value,
-  },
-  "../../lib/adaptive-navigation": {
-    resolveThreadSelectionNavigationAction: () => "push",
-    resolveThreadSelectionOverlayState: () => null,
   },
   "../../lib/scopedEntities": {
     scopedThreadKey: (environmentId: string, threadId: string) => `${environmentId}:${threadId}`,
@@ -95,11 +151,20 @@ const stubModules: Record<string, unknown> = {
     useHardwareKeyboardCommand: () => undefined,
   },
   "../home/AndroidHomeFab": { AndroidHomeFabLayout: Passthrough },
-  "../workspace/AndroidWorkspaceSidebar": { AndroidWorkspaceSidebar: Passthrough },
-  "../workspace/useAndroidWorkspaceSelection": {
-    useAndroidWorkspaceSelection: () => selectWorkspace,
+  "./workspace/AndroidWorkspaceSidebar": { AndroidWorkspaceSidebar: Passthrough },
+  "./workspace/AndroidWorkspaceNavigation": {
+    AndroidWorkspaceNavigation: () => null,
+    FloatingWorkspaceTabs: () => null,
+    ANDROID_WORKSPACE_RAIL_WIDTH: 72,
   },
+  "./workspace/workspace-detail-selection": {
+    selectWorkspaceDetail: (detail: unknown) => ({ type: "SELECT_WORKSPACE_DETAIL", detail }),
+  },
+  "./workspace/useSelectWorkspaceDetail": { startOpeningDetail: () => undefined },
   "../home/home-list-options": { HomeListOptionsProvider: Passthrough },
+  "../home/usePendingTaskListActions": {
+    usePendingTaskListActions: () => ({ openPendingTask: openPendingTaskStub }),
+  },
   "../threads/ThreadNavigationSidebar": { ThreadNavigationSidebar: () => null },
   "../threads/use-open-thread-pull-requests": {
     useOpenThreadPullRequests: () => openThreadPullRequests,
@@ -110,7 +175,23 @@ const stubModules: Record<string, unknown> = {
   },
   "./workspace-pane-animation": { WORKSPACE_PANE_TIMING: { duration: 0 } },
   "./workspace-inspector-pane": { WorkspaceInspectorPane: InspectorPaneStub },
-  "./workspace-content-width": { WorkspaceContentWidthContext: React.createContext(null) },
+  "./workspace-inspector-sheet": { WorkspaceInspectorSheet: () => null },
+  "./workspace/WorkspaceThreadSidebar": { WorkspaceThreadSidebar: () => null },
+  "../keyboard/useSoftKeyboardShowing": { useSoftKeyboardShowing: () => false },
+  "../../components/ui/useToolbarLayout": {
+    useToolbarLayout: () => ({ height: 64, paddingTop: 0, paddingBottom: 0 }),
+  },
+  "../../components/ui/Pane": { PaneContext: React.createContext(null) },
+  "./workspace-content-width": {
+    WorkspaceContentWidthContext: React.createContext(null),
+    WorkspaceSettledContentWidthContext: React.createContext(null),
+  },
+  "react-native-keyboard-controller": {
+    KeyboardController: { dismiss: () => Promise.resolve() },
+    useKeyboardContext: () => keyboardContext,
+    useKeyboardState: (select: (state: { readonly isVisible: boolean }) => unknown) =>
+      select({ isVisible: false }),
+  },
   "../../native/v5-workspace-context": {
     NativeWorkspaceModeContext: React.createContext(false),
     NativeWorkspaceInspectorContext: React.createContext(null),
@@ -121,6 +202,22 @@ const stubModules: Record<string, unknown> = {
       return null;
     },
   },
+  "react-native-safe-area-context": {
+    SafeAreaInsetsContext: React.createContext(noInsets),
+    useSafeAreaInsets: () => noInsets,
+  },
+  "./workspace/AndroidWorkspaceTabsProvider": { useAndroidWorkspaceRoot: () => null },
+  "../settings/settings-navigation": { openSettings: vi.fn() },
+  "../../lib/root-stack-reset": RootStackReset,
+  "./workspace/workspace-selection-store": {
+    currentWorkspaceSelections: () => ({}),
+    workspaceSelectionCheck: { thread: () => false, pullRequest: () => false },
+  },
+  "./workspace/workspace-tab-navigation": {
+    workspaceTabNavigationState,
+    workspaceTabColumns: () => false,
+  },
+  "./workspace-overlay-routes": WorkspaceOverlayRoutes,
   "../../native/AndroidHingeObserver": { AndroidHingeObserver: () => null },
   "../../native/window-hinge-context": { WindowHingeContext: React.createContext(null) },
 };
@@ -150,9 +247,12 @@ function InspectorScreen(props: { readonly initialPane: () => React.ReactNode })
     setScreenPane = (render) => setPane(() => render);
     rerenderScreen = () => setTick((tick) => tick + 1);
   });
-  layout.useAdaptiveWorkspacePaneRole("inspector");
-  layout.useRegisterWorkspaceInspector(pane);
-  return null;
+  // Metro compiles every screen, so content built from unchanged state keeps its identity.
+  const content = React.useMemo<InspectorContent>(
+    () => ({ active: "pane", panes: [{ key: "pane", render: pane }] }),
+    [pane],
+  );
+  return <layout.Inspector content={content} />;
 }
 
 function ContextReader() {
@@ -165,7 +265,11 @@ let root: Root;
 async function renderWorkspace(children: React.ReactNode) {
   await React.act(() =>
     root.render(
-      <layout.AdaptiveWorkspaceLayout pathname="/" workspaceRouteKey={undefined}>
+      <layout.AdaptiveWorkspaceLayout
+        pathname="/"
+        workspaceRouteKey={undefined}
+        workspaceRouteName={undefined}
+      >
         {children}
       </layout.AdaptiveWorkspaceLayout>,
     ),
@@ -252,5 +356,63 @@ describe("adaptive workspace inspector registration", () => {
 
     await renderWorkspace(null);
     expect(shownInspector).toBeNull();
+  });
+});
+
+describe("adaptive workspace tabs", () => {
+  afterEach(() => {
+    navigationState = undefined;
+    navigation.dispatch.mockClear();
+    workspaceTabNavigationState.mockClear();
+  });
+
+  it("opens a tab under open sheets unless the sheet's own link asks to close them", async () => {
+    let openWorkspaceTab: ReturnType<typeof layout.useAdaptiveWorkspaceLayout>["openWorkspaceTab"];
+    function TabReader() {
+      ({ openWorkspaceTab } = layout.useAdaptiveWorkspaceLayout());
+      return null;
+    }
+    await renderWorkspace(<TabReader />);
+    const sheet = { key: "connections", name: "Connections" };
+    navigationState = {
+      key: "root",
+      index: 1,
+      routes: [{ key: "home", name: "Home" }, sheet],
+    };
+    const overlaysOfCall = (call: number) =>
+      (
+        workspaceTabNavigationState.mock.calls[call] as unknown as [
+          unknown,
+          unknown,
+          unknown,
+          { readonly overlays: readonly unknown[] },
+        ]
+      )[3].overlays;
+
+    await React.act(async () => openWorkspaceTab!("settings"));
+    expect(overlaysOfCall(0)).toEqual([sheet]);
+
+    await React.act(async () => openWorkspaceTab!("settings", { closeSheets: true }));
+    expect(overlaysOfCall(1)).toEqual([]);
+    expect(navigation.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "RESET", target: "root" }),
+    );
+  });
+});
+
+describe("adaptive workspace content slot", () => {
+  beforeEach(() => {
+    animatedViewClassNames = [];
+  });
+
+  // Its animated width reaches layout a frame after React commits a workspace page, so the slot
+  // has to take the room the page frees by itself or the page first lays out at the old width.
+  it("lets the Android content slot grow into the room a workspace page frees", async () => {
+    await renderWorkspace(null);
+
+    const slot = animatedViewClassNames.findLast(
+      (className) => className.includes("overflow-hidden") && className.includes("bg-header"),
+    );
+    expect(slot?.split(" ")).toEqual(expect.arrayContaining(["max-w-full", "shrink-0", "grow"]));
   });
 });

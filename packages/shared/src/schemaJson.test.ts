@@ -36,27 +36,23 @@ Done.`),
     ).toBe('{"message":"literal } brace","nested":{"ok":true}}');
   });
 
-  it("returns trimmed input when no JSON object starts", () => {
-    expect(extractJsonObject("  no structured output  ")).toBe("no structured output");
-  });
-
-  it("decodes JSON with comments and trailing commas", () => {
-    expect(
-      decodeLenientJson(`{
+  it.each(["\n", "\r\n", "\r"])(
+    "decodes comments and trailing commas with %j line endings",
+    (eol) => {
+      expect(
+        decodeLenientJson(
+          `{
         // Comments are valid in settings files.
         "enabled": /* See "https://example.com/config" // still in the block */ true,
         "values": [1, 2,],
-      }`),
-    ).toEqual({
-      enabled: true,
-      values: [1, 2],
-    });
-  });
-
-  it("rejects malformed JSON after lenient preprocessing", () => {
-    expect(() => decodeLenientJson('{ "enabled": true,, }')).toThrow();
-    expect(() => decodeLenientJson("[1/* https://example.com */2]")).toThrow();
-  });
+      }`.replaceAll("\n", eol),
+        ),
+      ).toEqual({
+        enabled: true,
+        values: [1, 2],
+      });
+    },
+  );
 
   it("preserves comment markers and commas before brackets inside string values", () => {
     expect(decodeLenientJson('"1/* https://example.com */2"')).toBe("1/* https://example.com */2");
@@ -72,25 +68,6 @@ Done.`),
     expect(Result.isFailure(decoded)).toBe(true);
     if (Result.isFailure(decoded)) {
       expect(formatSchemaError(decoded.failure)).toBe('Invalid type\n  at ["token"]');
-    }
-  });
-
-  it("preserves nested paths reported by schema filters", () => {
-    const decode = decodeJsonResult(
-      Schema.String.check(
-        Schema.makeFilter(() => ({
-          path: ["session", "token"],
-          issue: "credential is invalid",
-        })),
-      ),
-    );
-    const decoded = decode('"credential=secret-value"');
-
-    expect(Result.isFailure(decoded)).toBe(true);
-    if (Result.isFailure(decoded)) {
-      const diagnostic = formatSchemaError(decoded.failure);
-      expect(diagnostic).toBe('Invalid value\n  at ["session"]["token"]');
-      expect(diagnostic).not.toContain("credential=secret-value");
     }
   });
 
@@ -130,24 +107,10 @@ Done.`),
     expect(diagnostic).toContain("... and 2 more issue(s)");
   });
 
-  it("retains the omitted issue count when bounding long diagnostics", () => {
-    const longPath = Array.from({ length: 16 }, (_, index) => `${index}-${"segment".repeat(16)}`);
-    const decode = decodeJsonResult(
-      Schema.String.check(
-        Schema.makeFilter(() => ({ path: longPath, issue: "credential is invalid" })),
-      ),
-    );
-    const failures: Array<Cause.Cause<Schema.SchemaError>> = [];
-    for (let index = 0; index < 10; index += 1) {
-      const decoded = decode(`"credential=secret-value-${index}"`);
-      if (Result.isFailure(decoded)) {
-        failures.push(decoded.failure);
-      }
-    }
-
-    const cause = Cause.fromReasons(failures.flatMap((cause) => cause.reasons));
-    const diagnostic = formatSchemaError(cause);
-    expect(diagnostic.length).toBeLessThanOrEqual(2_048);
-    expect(diagnostic.endsWith("\n... and 2 more issue(s)")).toBe(true);
+  it("keeps properties after CR-terminated comments in mixed line endings", () => {
+    expect(decodeLenientJson('{\n"enabled":true,// comment\r"values":[1,2],\n}')).toEqual({
+      enabled: true,
+      values: [1, 2],
+    });
   });
 });

@@ -1,15 +1,15 @@
-import { Toolbar } from "../../components/ui/Toolbar";
+import { AppBar } from "../../components/ui/AppBar";
+import { Button } from "../../components/ui/Button";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 
 import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { useAuth } from "@clerk/expo";
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useEffect, useState } from "react";
-import { Platform, Pressable, RefreshControl, View } from "react-native";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { useState } from "react";
+import { RefreshControl, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { reportAtomCommandResult, settlePromise } from "@lecturn/client-runtime/state/runtime";
-import { AndroidSheetHeader } from "../../components/ui/AndroidScreenHeader";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
@@ -20,24 +20,11 @@ import { TeamSelector } from "./TeamSelector";
 import { useConnectAccounts } from "./knownAccounts";
 import { hasCloudPublicConfig } from "./publicConfig";
 
+// Only reachable with cloud config: onboarding is requested after a Lecturn Connect
+// sign-in, and appLinking drops the deep link otherwise.
 export function ConnectOnboardingRouteScreen(
   props: StaticScreenProps<{ accountId?: string } | undefined>,
 ) {
-  const navigation = useNavigation();
-
-  // The route is deep-linkable; without cloud config the sheet would present
-  // empty with no chrome to dismiss it, so bail back out instead.
-  useEffect(() => {
-    if (hasCloudPublicConfig()) {
-      return;
-    }
-    if (navigation.canGoBack()) {
-      navigation.goBack();
-    } else {
-      navigation.dispatch(StackActions.replace("Home"));
-    }
-  }, [navigation]);
-
   return hasCloudPublicConfig() ? (
     <ConfiguredConnectOnboardingRouteScreen accountId={props.route.params?.accountId} />
   ) : null;
@@ -68,8 +55,7 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
     navigation.goBack();
   };
 
-  // Persist before dismissing so a quick sign-out/sign-in cannot race ahead
-  // of the preference write; the write is a local secure-store update.
+  // Persist before dismissing so quick sign-out/sign-in cannot outrun the write.
   const handleDontShowAgain = () => {
     void (async () => {
       if (userId) {
@@ -83,25 +69,15 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <ArcaneBackdrop />
-      {Platform.OS === "android" ? (
-        <AndroidSheetHeader
-          title="Set up Lecturn Connect"
-          actions={[
-            {
-              accessibilityLabel: "Refresh environments",
-              disabled: isRefreshing,
-              icon: "arrow.clockwise",
-              loading: isRefreshing,
-              onPress: handleRefresh,
-            },
-            { accessibilityLabel: "Close", icon: "xmark", onPress: handleClose },
-          ]}
-        />
-      ) : (
-        <Toolbar placement="right">
-          <Toolbar.Button icon="xmark" onPress={handleClose} separateBackground />
-        </Toolbar>
-      )}
+      <AppBar
+        title="Set up Lecturn Connect"
+        onClose={handleClose}
+        refresh={{
+          accessibilityLabel: "Refresh environments",
+          disabled: isRefreshing,
+          onPress: handleRefresh,
+        }}
+      />
       <ScrollView
         nestedScrollEnabled
         alwaysBounceVertical
@@ -114,11 +90,7 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
           paddingHorizontal: 20,
           paddingTop: 16,
         }}
-        refreshControl={
-          Platform.OS === "ios" ? (
-            <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />
-          ) : undefined
-        }
+        refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />}
       >
         <Text className="text-sm leading-normal text-foreground-muted">
           Managed Connect uses your account’s active subscription, trial, or complimentary access.
@@ -141,14 +113,7 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
         )}
 
         {userId ? (
-          <Pressable
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={handleDontShowAgain}
-            className="items-center py-1 active:opacity-70"
-          >
-            <Text className="text-xs text-foreground-muted">{"Don't show this again"}</Text>
-          </Pressable>
+          <Button label={"Don't show this again"} tone="text" onPress={handleDontShowAgain} />
         ) : null}
         <TeamSelector accountId={userId} />
       </ScrollView>

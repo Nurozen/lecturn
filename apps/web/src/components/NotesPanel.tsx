@@ -134,6 +134,7 @@ function SavedNotesPanel({
   const groups = groupThreadNotes(data.notes, threadRef.threadId, scope, filter, messageOrder);
   const rows = groups.flatMap((group) => group.notes);
   const activeId = active?.key === threadNoteScopeKey(threadRef) ? active.id : undefined;
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- scrolls the active note's DOM row into view when the active note changes
   useEffect(() => {
     if (activeId)
       container.current
@@ -274,9 +275,11 @@ function SavedNotesPanel({
                           e.preventDefault();
                           const next = nextNoteIndex(index, e.key, rows.length);
                           setFocused(next);
-                          container.current
-                            ?.querySelectorAll<HTMLButtonElement>("[data-note-id] > button")
-                            [next]?.focus();
+                          const buttons =
+                            container.current?.querySelectorAll<HTMLButtonElement>(
+                              "[data-note-id] > button",
+                            );
+                          buttons?.[next]?.focus();
                         } else if (e.key === "e" && !pending) {
                           e.preventDefault();
                           setEditing(note.id);
@@ -310,10 +313,13 @@ function SavedNotesPanel({
                       ) : null}
                     </button>
                     {editing === note.id ? (
-                      <div className="mt-3" inert={saving}>
+                      <div
+                        className="mt-3"
+                        inert={saving}
+                        ref={(node) => node?.querySelector("textarea")?.focus()}
+                      >
                         <AssistantCitationCommentEditor
-                          citation={{ comment: note.comment }}
-                          inputRef={(node) => node?.focus()}
+                          citation={threadNoteToCitation(note, threadRef.environmentId)}
                           onCancel={() => setEditing(null)}
                           onSubmit={(comment) => {
                             setSaving(true);

@@ -15,15 +15,16 @@ import {
   type ThreadLinkedPullRequest,
 } from "@lecturn/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import { GitManager, type GitBranchPullRequest } from "../git/GitManager.ts";
 import { RepositoryIdentityResolver } from "../project/RepositoryIdentityResolver.ts";
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
@@ -174,22 +175,22 @@ const run = Effect.fn("ThreadPullRequestService.stave.run")(function* (options: 
   const invalidations = yield* Ref.make<ReadonlyArray<string>>([]);
   const summaryCalls = yield* Ref.make(0);
   const reads = yield* Ref.make<ReadonlyArray<boolean | undefined>>([]);
+  const firstRead = yield* Deferred.make<void>();
   const { stave, ...plainShell } = options.project;
   const dependencies = Layer.mergeAll(
     Layer.mock(Orchestrator.OrchestratorV2)({
       streamDomainEvents: Stream.never,
-      getShellSnapshot: (input) =>
-        Ref.update(reads, (all) => [...all, input?.unsettledOnly]).pipe(
+      getPullRequestSnapshot: (input) =>
+        Ref.update(reads, (all) => [...all, input.unsettledOnly]).pipe(
+          Effect.andThen(Deferred.succeed(firstRead, undefined)),
           Effect.as({
-            schemaVersion: 2,
             snapshotSequence: 7,
-            threads: input?.unsettledOnly
+            threads: input.unsettledOnly
               ? options.threads.filter(
                   (candidate) =>
                     candidate.settledAt === null && candidate.settledOverride !== "settled",
                 )
               : options.threads,
-            archivedThreads: [],
           }),
         ),
       dispatch: (command) =>
@@ -200,7 +201,7 @@ const run = Effect.fn("ThreadPullRequestService.stave.run")(function* (options: 
     // The store knows nothing about Stave; the decorator attaches the manifest.
     Layer.mock(ProjectStore.ProjectStoreV2)({
       listShells: () => Effect.succeed([plainShell]),
-      getShell: () => Effect.succeed(Option.some(plainShell)),
+      getShell: () => Effect.succeedSome(plainShell),
     }),
     Layer.mock(StaveProjectShells)({
       decorate: (shells) =>
@@ -231,12 +232,12 @@ const run = Effect.fn("ThreadPullRequestService.stave.run")(function* (options: 
         ((root) => Effect.succeed({ ...identity, rootPath: root })),
     }),
     Layer.succeed(
-      Crypto.Crypto,
-      Crypto.make({
-        randomBytes: (size) => new Uint8Array(size).fill(1),
-        digest: (_algorithm, data) => Effect.succeed(data),
-      }),
+      SecureRandom.SecureRandom,
+      SecureRandom.make((size) => new Uint8Array(size).fill(1)),
     ),
+    Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+      shouldRunOpportunisticWork: Effect.succeed(true),
+    }),
     FileSystem.layerNoop({
       exists: (path) => Effect.succeed(options.existing.includes(path)),
     }),
@@ -245,7 +246,7 @@ const run = Effect.fn("ThreadPullRequestService.stave.run")(function* (options: 
     const service = yield* ThreadPullRequestService.make;
     yield* service.start();
     // The startup backfill is enqueued by a forked root; wait for its read.
-    while ((yield* Ref.get(reads)).length === 0) yield* Effect.yieldNow;
+    yield* Deferred.await(firstRead);
     yield* service.drain;
   }).pipe(Effect.provide(dependencies));
   return {

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "vp test run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
     "@clerk/backend": "catalog:"

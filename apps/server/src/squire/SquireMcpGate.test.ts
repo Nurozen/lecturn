@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off
+// @effect-diagnostics globalJsonInEffect:off
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -79,7 +79,7 @@ describe("SquireMcpGate on the bound /mcp", () => {
         // The registry the gate fences: thread writes, actsAsCaller, preview and device tools.
         for (const name of [
           "lecturn_thread_send",
-          "lecturn_pending_request_respond",
+          "lecturn_pending_request",
           "html_render",
           "delegate_task",
           "create_threads",
@@ -116,6 +116,21 @@ describe("SquireMcpGate on the bound /mcp", () => {
             assert.isTrue(isRefusal(answer), `${role} ${name}: ${JSON.stringify(answer)}`);
           }
         }
+      }),
+    ),
+  );
+
+  it.live("turning the switch off fences an open Squire session at its next request", () =>
+    withBound(true, (bound) =>
+      Effect.gen(function* () {
+        const config = yield* bound.issueSquire({ threadId: homeThreadId, squireId, role: "lead" });
+        const client = yield* promise(() => connectMcp(config));
+        assert.sameMembers(yield* promise(() => client.listToolNames()), [...HTML_TOOLS]);
+
+        yield* bound.setSquireEnabled(false);
+        assert.deepEqual(yield* promise(() => client.listToolNames()), []);
+        const { answer } = yield* promise(() => client.callTool("html_render", htmlRenderArgs));
+        assert.isTrue(isRefusal(answer), JSON.stringify(answer));
       }),
     ),
   );

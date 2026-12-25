@@ -13,19 +13,25 @@ const BILLING_REQUEST_TIMEOUT_MS = 15_000;
 const decodeBillingStatus = Schema.decodeUnknownSync(RelayBillingStatus);
 const decodeBillingRedirect = Schema.decodeUnknownSync(RelayBillingRedirect);
 
-export class BillingRequestError extends Error {
-  readonly reason: "unauthenticated" | "unavailable" | "rejected";
-  constructor(reason: "unauthenticated" | "unavailable" | "rejected") {
-    super(
-      reason === "unauthenticated"
-        ? "Sign in to view your subscription."
-        : reason === "unavailable"
-          ? "Billing is currently unavailable. Your subscription status could not be checked."
-          : "The billing request could not be completed. Refresh your status and try again.",
-    );
-    this.reason = reason;
-  }
-}
+type BillingRequestReason = "unauthenticated" | "unavailable" | "rejected";
+
+const BILLING_REQUEST_MESSAGES: Record<BillingRequestReason, string> = {
+  unauthenticated: "Sign in to view your subscription.",
+  unavailable: "Billing is currently unavailable. Your subscription status could not be checked.",
+  rejected: "The billing request could not be completed. Refresh your status and try again.",
+};
+
+export class BillingRequestError extends Schema.TaggedError<BillingRequestError>()(
+  "BillingRequestError",
+  {
+    reason: Schema.Literals(["unauthenticated", "unavailable", "rejected"]),
+    message: Schema.String,
+  },
+) {}
+
+const isBillingRequestError = Schema.is(BillingRequestError);
+const billingRequestError = (reason: BillingRequestReason) =>
+  new BillingRequestError({ reason, message: BILLING_REQUEST_MESSAGES[reason] });
 
 /** Account authentication is independent of any connected environment. Never infer unpaid from a failed request. */
 export function createBillingClient(options: {
@@ -36,12 +42,12 @@ export function createBillingClient(options: {
   const relayUrl = normalizeSecureRelayUrl(options.relayUrl);
   const fetcher = options.fetch ?? globalThis.fetch;
   async function request(path: string, body?: unknown): Promise<unknown> {
-    if (!relayUrl) throw new BillingRequestError("unavailable");
+    if (!relayUrl) throw billingRequestError("unavailable");
     // Bound token acquisition and body reads too. Never submit after a late token resolves.
     const execute = async (signal: AbortSignal) => {
       const token = await options.getToken();
-      if (signal.aborted) throw new BillingRequestError("unavailable");
-      if (!token) throw new BillingRequestError("unauthenticated");
+      if (signal.aborted) throw billingRequestError("unavailable");
+      if (!token) throw billingRequestError("unauthenticated");
       let response: Response;
       try {
         response = await fetcher(`${relayUrl}/v1/billing/${path}`, {
@@ -56,28 +62,28 @@ export function createBillingClient(options: {
           signal,
         });
       } catch {
-        throw new BillingRequestError("unavailable");
+        throw billingRequestError("unavailable");
       }
-      if (response.status === 401) throw new BillingRequestError("unauthenticated");
+      if (response.status === 401) throw billingRequestError("unauthenticated");
       if (response.status === 404 || response.status >= 500)
-        throw new BillingRequestError("unavailable");
-      if (!response.ok) throw new BillingRequestError("rejected");
+        throw billingRequestError("unavailable");
+      if (!response.ok) throw billingRequestError("rejected");
       try {
         return await response.json();
       } catch {
-        throw new BillingRequestError("unavailable");
+        throw billingRequestError("unavailable");
       }
     };
     const result = await Effect.runPromise(
       Effect.tryPromise({
         try: execute,
         catch: (error) =>
-          error instanceof BillingRequestError ? error : new BillingRequestError("unavailable"),
+          isBillingRequestError(error) ? error : billingRequestError("unavailable"),
       }).pipe(
         Effect.timeoutOption(BILLING_REQUEST_TIMEOUT_MS),
         Effect.flatMap(
           Option.match({
-            onNone: () => Effect.fail(new BillingRequestError("unavailable")),
+            onNone: () => Effect.fail(billingRequestError("unavailable")),
             onSome: Effect.succeed,
           }),
         ),
@@ -96,7 +102,7 @@ export function createBillingClient(options: {
     try {
       return decodeBillingStatus(raw);
     } catch {
-      throw new BillingRequestError("unavailable");
+      throw billingRequestError("unavailable");
     }
   }
   async function redirect(path: string, body: unknown) {
@@ -115,7 +121,7 @@ export function createBillingClient(options: {
         throw new Error("Invalid billing destination");
       return url;
     } catch {
-      throw new BillingRequestError("unavailable");
+      throw billingRequestError("unavailable");
     }
   }
   return {

@@ -21,6 +21,7 @@ import {
   squireLeadActionText,
   squireProviderOptions,
   squireScopeThreadChecked,
+  squireScopeThreadChoices,
   squireScopeToggleContainer,
   squireScopeToggleThread,
   squireScopeTree,
@@ -246,6 +247,47 @@ describe("companion palette", () => {
 describe("scope tree", () => {
   const project = [{ kind: "project" as const, targetId: projectId }];
   const inProject = [{ kind: "project" as const, targetId: projectId }];
+
+  it("offers only listed threads, newest first: no Squire threads, subagents or side chats", () => {
+    const shell = (id: string, updatedAt: string, extra: object = {}) => ({
+      id,
+      updatedAt,
+      squire: null as unknown,
+      lineage: { relationshipToParent: null } as {
+        relationshipToParent: "fork" | "subagent" | null;
+        sideChat?: boolean;
+      },
+      ...extra,
+    });
+    const shells = [
+      shell("old", "2026-10-25T00:00:00.000Z"),
+      shell("new", "2026-10-25T02:00:00.000Z"),
+      shell("squire", "2026-10-25T03:00:00.000Z", { squire: { role: "home" } }),
+      shell("subagent", "2026-10-25T03:00:00.000Z", {
+        lineage: { relationshipToParent: "subagent" },
+      }),
+      shell("side-chat", "2026-10-25T03:00:00.000Z", {
+        lineage: { relationshipToParent: "fork", sideChat: true },
+      }),
+    ];
+    expect(squireScopeThreadChoices(shells, 40).map((entry) => entry.id)).toEqual(["new", "old"]);
+    expect(squireScopeThreadChoices(shells, 1).map((entry) => entry.id)).toEqual(["new"]);
+  });
+
+  it("leaves out tag-hidden threads before taking the row limit", () => {
+    const shell = (id: string, updatedAt: string) => ({
+      id,
+      updatedAt,
+      squire: null,
+      lineage: { relationshipToParent: null },
+    });
+    const shells = [
+      shell("old", "2026-10-25T00:00:00.000Z"),
+      shell("tagged", "2026-10-25T02:00:00.000Z"),
+    ];
+    const hidden = (entry: { readonly id: string }) => entry.id === "tagged";
+    expect(squireScopeThreadChoices(shells, 1, hidden).map((entry) => entry.id)).toEqual(["old"]);
+  });
 
   it("records an exclusion when a thread inside a granted project is unchecked", () => {
     const excluded = squireScopeToggleThread(project, threadA, inProject);

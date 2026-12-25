@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
+import { planProjectRemoval } from "@lecturn/client-runtime/state/projects";
 
-import { EnvironmentId, ProjectId } from "@lecturn/contracts";
+import { EnvironmentId, ProjectId, SourceControlProviderKind, ThreadId } from "@lecturn/contracts";
 import type { Project } from "../../types";
-import {
-  buildSettingsProjectGroups,
-  projectGroupTitleNeedsUpdate,
-} from "./ProjectSettingsPanel.logic";
+import { buildSettingsProjectGroups } from "./ProjectSettingsPanel.logic";
 
 describe("settings project scopes", () => {
   const work = EnvironmentId.make("work");
@@ -25,7 +23,7 @@ describe("settings project scopes", () => {
     updatedAt: "2026-09-01T00:00:00.000Z",
     repositoryIdentity: {
       canonicalKey: "github.com/nurozen/lecturn",
-      provider: "github",
+      provider: SourceControlProviderKind.make("github"),
       owner: "nurozen",
       name: "lecturn",
       displayName: "Lecturn",
@@ -116,22 +114,82 @@ describe("settings project scopes", () => {
   });
 });
 
-describe("projectGroupTitleNeedsUpdate", () => {
-  it("updates divergent member titles even when the next title is the derived group label", () => {
-    expect(
-      projectGroupTitleNeedsUpdate(["local-title", "remote-title"], "Repository name", true),
-    ).toBe(true);
-  });
+describe("project removal confirmation", () => {
+  const local = {
+    id: ProjectId.make("shared-id"),
+    environmentId: EnvironmentId.make("local"),
+    title: "Repo",
+    workspaceRoot: "/work/repo",
+    environmentLabel: "Local",
+  };
+  const remote = {
+    ...local,
+    environmentId: EnvironmentId.make("remote"),
+    environmentLabel: "Remote",
+  };
 
-  it("skips an untouched blur when the derived label differs from member titles", () => {
-    expect(projectGroupTitleNeedsUpdate(["repo-slug", "repo-slug"], "Repository Name", false)).toBe(
-      false,
+  const parentId = ThreadId.make("parent");
+  const listed = { rootThreadId: parentId, parentThreadId: null, relationshipToParent: null };
+  const child = { rootThreadId: parentId, parentThreadId: parentId };
+
+  it("limits a checkout's thread count to its listed threads in that environment and project", () => {
+    const plan = planProjectRemoval({
+      members: [local],
+      groupMemberCount: 2,
+      hasOtherMembers: false,
+      displayName: "Repo",
+      threads: [
+        { environmentId: local.environmentId, projectId: local.id, lineage: listed },
+        {
+          environmentId: local.environmentId,
+          projectId: local.id,
+          lineage: { ...child, relationshipToParent: "subagent" },
+        },
+        {
+          environmentId: local.environmentId,
+          projectId: local.id,
+          lineage: { ...child, relationshipToParent: "fork", sideChat: true },
+        },
+        { environmentId: remote.environmentId, projectId: remote.id, lineage: listed },
+      ],
+    });
+    expect(plan.projectThreads).toHaveLength(3);
+    expect(plan.confirmationMessage).toBe(
+      'Remove checkout "Repo" and delete its 1 thread?\nPath: /work/repo\nEnvironment: Local\nThose threads and any archived threads are deleted from Lecturn. Provider sessions are kept.\nOther entries in this grouped project are unaffected.\nThis action cannot be undone.',
     );
   });
 
-  it("skips an update when every member already has the next title", () => {
-    expect(projectGroupTitleNeedsUpdate(["Shared name", "Shared name"], "Shared name", true)).toBe(
-      false,
+  it("keeps an environment-filtered group scoped to its selected checkout", () => {
+    const plan = planProjectRemoval({
+      members: [remote],
+      groupMemberCount: 1,
+      hasOtherMembers: true,
+      displayName: "Repo",
+      threads: [],
+    });
+    expect(plan.targetKind).toBe("checkout");
+    expect(plan.confirmationMessage).toContain("Environment: Remote");
+    expect(plan.confirmationMessage).toContain(
+      "Other entries in this grouped project are unaffected.",
+    );
+    expect(plan.confirmationMessage).toContain(
+      "Any archived threads are deleted from Lecturn. Provider sessions are kept.",
+    );
+  });
+
+  // regression: #21409 project-wide removal must count every checkout's threads and keep files
+  it("states the full group count and preserves files when removing a project everywhere", () => {
+    const plan = planProjectRemoval({
+      members: [local, remote],
+      groupMemberCount: 2,
+      hasOtherMembers: false,
+      displayName: "Repo",
+      threads: [],
+    });
+    expect(plan.targetKind).toBe("project");
+    expect(plan.confirmationMessage).toContain("This removes 2 grouped project entries.");
+    expect(plan.confirmationMessage).toContain(
+      "This removes only the project entries, not the files on disk.",
     );
   });
 });

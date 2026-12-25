@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -12,6 +13,8 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
+  ScheduledTaskId,
   SquireCreateInput,
   SquireId,
   ThreadId,
@@ -41,6 +44,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import { limitRecoveryCommand } from "../orchestration-v2/UsageLimitRecoveryWorker.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -76,12 +80,17 @@ const ALLOWED_FROM_ANY_CALLER: ReadonlySet<string> = new Set([
   "message.dispatch",
   "run.interrupt",
   "queue.resume",
+  "queued-run.start",
   "thread.visit",
   "thread.mark-unread",
   "runtime-request.respond",
   "thread.background-work.settle",
   "notification.delivery.accept",
   "thread.stop",
+  // Records that a user's `runtime-request.respond` could not reach the provider.
+  "runtime-request.delivery.fail",
+  // Records that a user's Stop went unconfirmed by the provider.
+  "thread.interrupt.unresponsive",
 ]);
 
 const CONTRACT_COMMAND_TYPES: ReadonlyArray<string> = [
@@ -180,7 +189,7 @@ const registryLayer = (
   );
 
 const squireRepositoryMock = Layer.mock(SquireRepository.SquireRepository)({
-  getSquire: () => Effect.succeed(Option.some({ name: "Release" } as SquireRepository.SquireRow)),
+  getSquire: () => Effect.succeedSome({ name: "Release" } as SquireRepository.SquireRow),
 });
 
 const outcome = (command: OrchestrationV2ServerCommand, origin = false) =>
@@ -293,6 +302,77 @@ describe("SquireCommandHook allowlist", () => {
       }),
     );
 
+    it.effect("refuses a fresh-context send, which releases the provider session", () =>
+      Effect.gen(function* () {
+        const refused = "Managed by Squire Release";
+        // Shaped like a scheduled task's fresh-session run bound to the thread (`sendToThread`).
+        const scheduledFresh = userMessage(homeThread, {
+          scheduledTaskId: ScheduledTaskId.make("scheduled-task:nightly"),
+          freshContext: true,
+        });
+        assert.equal(yield* outcome(userMessage(homeThread, { freshContext: true })), refused);
+        assert.equal(yield* outcome(scheduledFresh), refused);
+        assert.equal(
+          yield* outcome(
+            userMessage(homeThread, {
+              createdBy: "agent",
+              creationSource: "server",
+              usageLimitContinuationOfRunId: RunId.make("run:limited"),
+              dispatchMode: { type: "start_immediately" },
+              freshContext: true,
+            }),
+          ),
+          refused,
+        );
+        assert.equal(yield* outcome(userMessage(homeThread, { freshContext: false })), "passed");
+        assert.equal(yield* outcome(scheduledFresh, true), "passed");
+        assert.equal(yield* outcome(userMessage(userThread, { freshContext: true })), "passed");
+      }),
+    );
+
+    it.effect("allows the usage-limit auto-resume and no other agent message", () =>
+      Effect.gen(function* () {
+        const nowMs = Date.parse("2026-11-01T12:00:00.000Z");
+        const resetAt = "2026-11-01T11:00:00.000Z";
+        const failedAt = DateTime.makeUnsafe(nowMs - 2 * 60 * 60 * 1000);
+        const runId = RunId.make("run:limited");
+        const resume = limitRecoveryCommand(
+          {
+            id: homeThread,
+            status: "failed",
+            lastErrorClass: "usage_limit",
+            usageLimitResetAt: resetAt,
+            latestRunId: runId,
+            latestRunCompletedAt: failedAt,
+            updatedAt: failedAt,
+            archivedAt: null,
+            settledOverride: null,
+            pendingRuntimeRequest: null,
+            limitRecovery: { runId, resetAt, autoResume: true },
+            snoozedUntil: null,
+          },
+          true,
+          nowMs,
+        );
+        assert.equal(resume?.type, "message.dispatch");
+        assert.equal(yield* outcome(resume as OrchestrationV2ServerCommand), "passed");
+        const refused = "Managed by Squire Release";
+        assert.equal(yield* outcome(userMessage(homeThread, { createdBy: "agent" })), refused);
+        assert.equal(
+          yield* outcome(
+            userMessage(homeThread, {
+              createdBy: "agent",
+              creationSource: "server",
+              usageLimitContinuationOfRunId: runId,
+              dispatchMode: { type: "start_immediately" },
+              modelSelection: otherModel,
+            }),
+          ),
+          refused,
+        );
+      }),
+    );
+
     it.effect("refuses provider, worktree, and PR changes whatever the command id", () =>
       Effect.gen(function* () {
         const refused = "Managed by Squire Release";
@@ -339,6 +419,22 @@ describe("SquireCommandHook allowlist", () => {
           sourcePoint: { type: "latest_stable" },
         };
         assert.equal(yield* outcome(fork), "Managed by Squire Release");
+      }),
+    );
+
+    it.effect("refuses a side chat whose source is a home thread", () =>
+      Effect.gen(function* () {
+        const sideChat: OrchestrationV2ServerCommand = {
+          type: "thread.fork",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("cmd:side-chat-home"),
+          sourceThreadId: homeThread,
+          targetThreadId: ThreadId.make("thread:user-side-chat"),
+          sourcePoint: { type: "latest_stable" },
+          sideChat: true,
+        };
+        assert.equal(yield* outcome(sideChat), "Managed by Squire Release");
       }),
     );
 
@@ -470,12 +566,10 @@ const orchestratorLayer = (squireEnabled: boolean) =>
         createWorktree: () => Effect.succeed({} as never),
       }),
     ),
-    Layer.provide(
-      Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeed(Option.none()) }),
-    ),
+    Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
     Layer.provideMerge(
       Layer.merge(
-        NodeServices.layer,
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
           resolveLink: () => Effect.die("unused"),
         }),
@@ -589,6 +683,7 @@ for (const squireEnabled of [true, false]) {
               },
               userMessage(home, { modelSelection: otherModel }, `${home}:other-model`),
               userMessage(home, { dispatchMode: { type: "defer_start" } }, `${home}:defer`),
+              userMessage(home, { freshContext: true }, `${home}:fresh`),
               {
                 type: "thread.fork",
                 createdBy: "user",

@@ -1,6 +1,19 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { CommandId, EnvironmentId, MessageId, ThreadId } from "@lecturn/contracts";
-import { sendQuickSteerIntent, type SteerCommand } from "./useQuickSteer";
+import { sendQuickSteerIntent, useQuickSteer, type SteerCommand } from "./useQuickSteer";
+
+const mocks = vi.hoisted(() => ({ start: vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.start }));
+vi.mock("../../state/threads", () => ({ threadEnvironment: { startTurn: {} } }));
+// A thread left in plan mode before the removal.
+vi.mock("../../state/entities", () => ({
+  readThreadShell: () => ({
+    archivedAt: null,
+    runtimeMode: "approval-required",
+    interactionMode: "plan",
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+  }),
+}));
 
 function storage() {
   const values = new Map<string, string>();
@@ -174,5 +187,32 @@ describe("durable quick steering", () => {
     release();
     await Promise.all([first, second]);
     expect(sends).toBe(1);
+  });
+});
+
+describe("steering from the PR view", () => {
+  it("sends a thread left in plan mode in the default mode", async () => {
+    const values = storage();
+    vi.stubGlobal("window", { localStorage: values });
+    mocks.start.mockResolvedValue({ _tag: "Success" });
+    await useQuickSteer()(target.environmentId, target.threadId, "Please check CI");
+    expect(mocks.start.mock.calls[0]?.[0].input).toMatchObject({
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+    });
+
+    // A steer saved in plan mode before the removal goes out in the default mode too.
+    const key = `lecturn:quick-steer:v1:${JSON.stringify([target.environmentId, target.threadId])}`;
+    values.setItem(
+      key,
+      JSON.stringify({ ...command("Saved steer", "saved"), interactionMode: "plan" }),
+    );
+    await useQuickSteer()(target.environmentId, target.threadId, "Saved steer");
+    expect(mocks.start.mock.calls[1]?.[0].input).toMatchObject({
+      commandId: "saved",
+      message: { messageId: "saved", text: "Saved steer" },
+      interactionMode: "default",
+    });
+    vi.unstubAllGlobals();
   });
 });

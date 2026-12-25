@@ -15,7 +15,6 @@ import {
 } from "@lecturn/client-runtime/external-session-import";
 import { resolveProviderInstanceDisplayName } from "@lecturn/client-runtime/state/provider-instance-display";
 import {
-  DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   ProjectId,
   type EnvironmentId,
@@ -25,25 +24,21 @@ import {
   ProviderInstanceId,
 } from "@lecturn/contracts";
 import { LegendList } from "@legendapp/list/react-native";
-import {
-  CommonActions,
-  StackActions,
-  useNavigation,
-  usePreventRemove,
-  type NavigationAction,
-} from "@react-navigation/native";
+import { StackActions, useNavigation, usePreventRemove } from "@react-navigation/native";
+import { replaceNewTaskFlowWithThread } from "./replaceNewTaskFlowWithThread";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/time";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useProject } from "../../state/entities";
 import { externalSessionsEnvironment } from "../../state/externalSessions";
 import { environmentProjects } from "../../state/projects";
@@ -121,6 +116,7 @@ function useExternalSessionListing(environmentId: EnvironmentId | null, cwd: str
     readonly merged: ReturnType<typeof mergeExternalSessionResults>;
   } | null>(null);
 
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- lists provider sessions from the server for the request key and drops superseded replies
   useEffect(() => {
     if (requestKey === null || environmentId === null) return;
     let cancelled = false;
@@ -192,6 +188,25 @@ function ListState(props: {
         <Text className="text-center text-sm text-foreground-muted">{props.message}</Text>
       </View>
       <Notes notes={props.notes} />
+    </View>
+  );
+}
+
+/** The import pages' one bar; while importing, Back waits for the remove guard. */
+function ImportPage(props: {
+  readonly title: string;
+  readonly importing?: boolean;
+  readonly children: ReactNode;
+}) {
+  const navigation = useNavigation();
+  return (
+    <View className="flex-1 bg-sheet" collapsable={false}>
+      <AppBar
+        title={props.title}
+        onBack={() => navigation.goBack()}
+        guardBack={props.importing === true}
+      />
+      {props.children}
     </View>
   );
 }
@@ -385,44 +400,49 @@ export function AddProjectImportFoldersScreen(props: {
 
   if (rows.length === 0) {
     return (
-      <ListState
-        loading={availability.available && merged === null}
-        message={
-          !availability.available
-            ? THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason]
-            : merged === null
-              ? "Loading sessions…"
-              : "No sessions found."
-        }
-        notes={notes}
-      />
+      <ImportPage title="Choose folder">
+        <ListState
+          loading={availability.available && merged === null}
+          message={
+            !availability.available
+              ? THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason]
+              : merged === null
+                ? "Loading sessions…"
+                : "No sessions found."
+          }
+          notes={notes}
+        />
+      </ImportPage>
     );
   }
 
   return (
-    <LegendList
-      alwaysBounceVertical={false}
-      automaticallyAdjustsScrollIndicatorInsets
-      className="flex-1 bg-sheet"
-      contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{
-        paddingBottom: Math.max(insets.bottom, 16) + 16,
-        paddingHorizontal: 16,
-        paddingTop: 12,
-      }}
-      data={rows}
-      keyExtractor={(row: FolderRowModel) => row.key}
-      ListHeaderComponent={
-        error ? (
-          <View className="mb-3">
-            <ErrorBanner message={error} />
-          </View>
-        ) : null
-      }
-      ListFooterComponent={<Notes notes={notes} />}
-      renderItem={renderRow}
-      showsVerticalScrollIndicator={false}
-    />
+    <ImportPage title="Choose folder">
+      <LegendList
+        renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
+        alwaysBounceVertical={false}
+        automaticallyAdjustsScrollIndicatorInsets
+        className="flex-1 bg-sheet"
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{
+          paddingBottom: Math.max(insets.bottom, 16) + 16,
+          paddingHorizontal: 16,
+          paddingTop: 12,
+        }}
+        data={rows}
+        keyExtractor={(row: FolderRowModel) => row.key}
+        ListHeaderComponent={
+          error ? (
+            <View className="mb-3">
+              <ErrorBanner message={error} />
+            </View>
+          ) : null
+        }
+        ListFooterComponent={<Notes notes={notes} />}
+        renderItem={renderRow}
+        showsVerticalScrollIndicator={false}
+      />
+    </ImportPage>
   );
 }
 
@@ -581,21 +601,17 @@ export function AddProjectImportSessionsScreen(props: {
   const importing = progress !== null;
   // Leaving mid-import would strand the run, so the screen and its sheet stay
   // put until it settles; the finishing navigation waits for the guard to lift.
-  const [finishAction, setFinishAction] = useState<{
-    readonly action: NavigationAction;
-    readonly fromSheet: boolean;
-  } | null>(null);
+  const [finishThreadParams, setFinishThreadParams] = useState<object | null>(null);
   usePreventRemove(importing, () => undefined);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- replaces the new-task flow through the navigator a frame after the import's remove guard lifts
   useEffect(() => {
-    if (importing || finishAction === null) return;
+    if (importing || finishThreadParams === null) return;
     const frame = requestAnimationFrame(() => {
-      setFinishAction(null);
-      (finishAction.fromSheet ? (navigation.getParent() ?? navigation) : navigation).dispatch(
-        finishAction.action,
-      );
+      setFinishThreadParams(null);
+      replaceNewTaskFlowWithThread(navigation, finishThreadParams);
     });
     return () => cancelAnimationFrame(frame);
-  }, [finishAction, importing, navigation]);
+  }, [finishThreadParams, importing, navigation]);
 
   const toggle = useCallback(
     (key: string) => {
@@ -632,7 +648,6 @@ export function AddProjectImportSessionsScreen(props: {
             worktreePath: null,
             branch: null,
             runtimeMode: DEFAULT_RUNTIME_MODE,
-            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
           });
           return attempt.ok
             ? attempt
@@ -657,29 +672,17 @@ export function AddProjectImportSessionsScreen(props: {
       if (thread !== null) {
         // The Thread route renders its loading state until the imported
         // thread's shell arrives, matching the single-session picker.
-        setFinishAction({
-          fromSheet: true,
-          action: StackActions.replace("Thread", {
-            environmentId: String(thread.environmentId),
-            threadId: String(thread.threadId),
-          }),
+        setFinishThreadParams({
+          environmentId: String(thread.environmentId),
+          threadId: String(thread.threadId),
         });
       } else {
-        setFinishAction({
-          fromSheet: false,
-          action: CommonActions.reset({
-            index: 0,
-            routes: [
-              {
-                name: "NewTaskDraft",
-                params: {
-                  environmentId: project.environmentId,
-                  projectId: project.id,
-                  title: project.title,
-                },
-              },
-            ],
-          }),
+        setFinishThreadParams({
+          draft: {
+            environmentId: project.environmentId,
+            projectId: project.id,
+            title: project.title,
+          },
         });
       }
     })().finally(() => {
@@ -702,16 +705,9 @@ export function AddProjectImportSessionsScreen(props: {
     [importing, rows.length, selectedKeys, toggle],
   );
 
-  const screenOptions = (
-    <NativeStackScreenOptions
-      options={{ gestureEnabled: !importing, headerBackVisible: !importing }}
-    />
-  );
-
   if (rows.length === 0) {
     return (
-      <>
-        {screenOptions}
+      <ImportPage title="Import sessions" importing={importing}>
         <ListState
           loading={availability.available && merged === null}
           message={
@@ -723,14 +719,14 @@ export function AddProjectImportSessionsScreen(props: {
           }
           notes={notes}
         />
-      </>
+      </ImportPage>
     );
   }
 
   return (
-    <View className="flex-1 bg-sheet" collapsable={false}>
-      {screenOptions}
+    <ImportPage title="Import sessions" importing={importing}>
       <LegendList
+        renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
         alwaysBounceVertical={false}
         automaticallyAdjustsScrollIndicatorInsets
         className="flex-1"
@@ -768,6 +764,6 @@ export function AddProjectImportSessionsScreen(props: {
           onPress={() => void runImport()}
         />
       </View>
-    </View>
+    </ImportPage>
   );
 }

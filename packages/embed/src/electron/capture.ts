@@ -1,5 +1,5 @@
 // @effect-diagnostics globalTimers:off -- Plain-Promise public API for Electron hosts, which run no Effect runtime.
-import { EmbedViewError } from "./errors.ts";
+import { EmbedViewError, isEmbedViewError } from "./errors.ts";
 import type { EmbedBridge, EmbedDebuggerSession } from "./mountEmbedView.ts";
 
 export type CapturableEmbedView = Pick<
@@ -48,16 +48,19 @@ async function captureNow(view: CapturableEmbedView, options: CaptureEmbedViewOp
   const startGeneration = view.generation;
   const requireCurrentGuest = () => {
     if (view.webContents.isDestroyed()) {
-      throw new EmbedViewError("guest-gone", "The embed view was closed.");
+      throw new EmbedViewError({ reason: "guest-gone", message: "The embed view was closed." });
     }
     if (view.webContents.isCrashed()) {
-      throw new EmbedViewError("guest-gone", "The embed guest renderer is gone.");
+      throw new EmbedViewError({
+        reason: "guest-gone",
+        message: "The embed guest renderer is gone.",
+      });
     }
     if (view.generation !== startGeneration) {
-      throw new EmbedViewError(
-        "stale-capture",
-        "The embed guest changed while it was being captured; the capture was dropped.",
-      );
+      throw new EmbedViewError({
+        reason: "stale-capture",
+        message: "The embed guest changed while it was being captured; the capture was dropped.",
+      });
     }
   };
 
@@ -73,26 +76,27 @@ async function captureNow(view: CapturableEmbedView, options: CaptureEmbedViewOp
       requireCurrentGuest();
       return png;
     } catch (error) {
-      if (error instanceof EmbedViewError && error.reason !== "capture-failed") throw error;
+      if (isEmbedViewError(error) && error.reason !== "capture-failed") throw error;
       lastFailure = error;
     }
     if (attempt < attempts) await delay(retryDelayMs);
   }
   requireCurrentGuest();
-  throw new EmbedViewError(
-    "capture-failed",
-    `The embed guest capture failed after ${attempts} attempts.`,
-    {
-      cause: lastFailure,
-    },
-  );
+  throw new EmbedViewError({
+    reason: "capture-failed",
+    message: `The embed guest capture failed after ${attempts} attempts.`,
+    cause: lastFailure,
+  });
 }
 
 async function captureOnce(session: EmbedDebuggerSession): Promise<Buffer> {
   await session.send("Runtime.evaluate", { expression: BLUR_ACTIVE_ELEMENT });
   const { width, height } = readViewportSize(await session.send("Page.getLayoutMetrics"));
   if (width === 0 || height === 0) {
-    throw new EmbedViewError("capture-failed", "The embed guest has not laid out yet.");
+    throw new EmbedViewError({
+      reason: "capture-failed",
+      message: "The embed guest has not laid out yet.",
+    });
   }
   await session.send("Emulation.setDeviceMetricsOverride", {
     width,
@@ -107,7 +111,10 @@ async function captureOnce(session: EmbedDebuggerSession): Promise<Buffer> {
     });
     const data = isRecord(result) && typeof result["data"] === "string" ? result["data"] : "";
     if (data.length === 0) {
-      throw new EmbedViewError("capture-failed", "The embed guest returned an empty frame.");
+      throw new EmbedViewError({
+        reason: "capture-failed",
+        message: "The embed guest returned an empty frame.",
+      });
     }
     return Buffer.from(data, "base64");
   } finally {
@@ -135,10 +142,10 @@ function withTimeout<A>(promise: Promise<A>, timeoutMs: number): Promise<A> {
     const timer = setTimeout(
       () =>
         reject(
-          new EmbedViewError(
-            "capture-failed",
-            `A capture attempt timed out after ${timeoutMs} ms.`,
-          ),
+          new EmbedViewError({
+            reason: "capture-failed",
+            message: `A capture attempt timed out after ${timeoutMs} ms.`,
+          }),
         ),
       timeoutMs,
     );

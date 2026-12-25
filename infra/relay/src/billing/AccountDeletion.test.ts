@@ -4,6 +4,10 @@ import { describe, expect, it } from "@effect/vitest";
 import { Clock, Effect, Schema } from "effect";
 import { verifyAccountDeletion } from "./AccountDeletion.ts";
 
+class SignatureRejected extends Schema.TaggedError<SignatureRejected>()("SignatureRejected", {
+  cause: Schema.Defect(),
+}) {}
+
 const secret = "whsec_c2FuZGJveC1kZWxldGlvbi10ZXN0LXNlY3JldA==";
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const signedRequest = Effect.fn("test.signedRequest")(function* (type: string, key = secret) {
@@ -38,7 +42,10 @@ describe("Clerk account deletion verification", () => {
     Effect.gen(function* () {
       const request = yield* signedRequest("user.deleted");
       const result = yield* Effect.result(
-        Effect.tryPromise(() => verifyAccountDeletion(request, "whsec_YW5vdGhlci1zZWNyZXQ=")),
+        Effect.tryPromise({
+          try: () => verifyAccountDeletion(request, "whsec_YW5vdGhlci1zZWNyZXQ="),
+          catch: (cause) => new SignatureRejected({ cause }),
+        }),
       );
       expect(result._tag).toBe("Failure");
     }),

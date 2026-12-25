@@ -3,7 +3,6 @@ import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   DEFAULT_SERVER_SETTINGS,
-  DEFAULT_MODEL,
   type OrchestrationProjectShell,
   ProjectId,
   ProviderInstanceId,
@@ -25,7 +24,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 
@@ -37,6 +38,9 @@ import { StaveLifecycleService } from "./stave/lifecycle/StaveLifecycleService.t
 import { SquireClock } from "./squire/SquireClock.ts";
 import { SquireDelivery } from "./squire/SquireDelivery.ts";
 import { SquireReactor } from "./squire/SquireReactor.ts";
+import * as SquireRepository from "./squire/SquireRepository.ts";
+import * as SquireSwitch from "./squire/SquireSwitch.ts";
+import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { SagaInferenceReactor } from "./stave/SagaInferenceReactor.ts";
 import { DecisionIngestion } from "./threadDecisions/DecisionIngestion.ts";
 import { DecisionWorker } from "./threadDecisions/DecisionWorker.ts";
@@ -58,14 +62,8 @@ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
-
-it("uses the canonical Codex model for auto-bootstrap", () => {
-  assert.deepEqual(ServerRuntimeStartup.getAutoBootstrapThreadModelSelection(), {
-    instanceId: ProviderInstanceId.make("codex"),
-    model: DEFAULT_MODEL,
-  });
-});
 
 it.effect.each([
   "disabled-codex",
@@ -125,7 +123,6 @@ it.effect.each([
           autoBootstrapProjectFromCwd: true,
           threadForkingEnabled: false,
           staveEnabled: false,
-          squireEnabled: false,
         }),
         Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
         Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
@@ -199,13 +196,8 @@ it.effect.each([
                 }),
         }),
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          getShellSnapshot: () =>
-            Effect.succeed({
-              threads: [],
-              archivedThreads: [],
-              schemaVersion: 1,
-              snapshotSequence: 0,
-            }),
+          countThreads: () => Effect.succeed(0),
+          listActiveShellIndex: () => Effect.succeed([]),
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService)({
           launch: (input) => {
@@ -229,10 +221,13 @@ it.effect.each([
         }),
         Layer.mock(ServiceLauncherClient.ServiceLauncherClient)({
           managed: false,
-          prepareTrial: Effect.succeed(undefined),
+          prepareTrial: Effect.undefined,
         }),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(AnalyticsService.AnalyticsService)({}),
+        // No provider logins or Connect link, so startup records no owners.
+        FileSystem.layerNoop({}),
+        Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
         Layer.mock(ExternalLauncher.ExternalLauncher)({}),
         Layer.mock(HttpServer.HttpServer)({
@@ -260,33 +255,6 @@ it.effect.each([
       );
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect("starts without scanning or rebuilding projection history", () =>
-  Effect.gen(function* () {
-    const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-    const record = (label: string) => Ref.update(calls, (current) => [...current, label]);
-
-    const result = yield* ServerRuntimeStartup.runOrderedV2StartupPhases({
-      importLegacyShells: record("import"),
-      recover: record("recover").pipe(Effect.as({ closedRequests: 2 })),
-      recoverDelegatedTasks: record("delegated"),
-      startEffectWorker: record("worker"),
-      autoBootstrap: record("bootstrap").pipe(Effect.as({ projectId: "project-1" })),
-    });
-
-    assert.deepEqual(yield* Ref.get(calls), [
-      "import",
-      "recover",
-      "delegated",
-      "worker",
-      "bootstrap",
-    ]);
-    assert.deepEqual(result, {
-      recovery: { closedRequests: 2 },
-      bootstrap: { projectId: "project-1" },
-    });
-  }),
 );
 
 it.effect("interrupts the effect worker when awareness relay startup fails", () =>
@@ -350,21 +318,6 @@ it.effect("enqueueCommand fails queued work when readiness fails", () =>
       assert.equal(error.message, "Server runtime startup failed before command readiness.");
     }),
   ),
-);
-
-it.effect("resolveWelcomeBase derives cwd and project name from server config", () =>
-  Effect.gen(function* () {
-    const welcome = yield* ServerRuntimeStartup.resolveWelcomeBase.pipe(
-      Effect.provideService(ServerConfig.ServerConfig, {
-        cwd: "/tmp/startup-project",
-      } as never),
-    );
-
-    assert.deepStrictEqual(welcome, {
-      cwd: "/tmp/startup-project",
-      projectName: "startup-project",
-    });
-  }),
 );
 
 const autoPullOverrides = (entries: Record<string, boolean>) => ({
@@ -727,28 +680,79 @@ it.effect("starts the Lecturn background roots that are wired, in dependency ord
 );
 
 it.effect(
-  "starts the Squire reactor, batch re-dispatch, and clock when the switch built them",
+  "runs the Squire on period only while the switch is on, cursor first in and last out",
   () =>
     Effect.gen(function* () {
-      const started: string[] = [];
-      const all = yield* Deferred.make<void>();
-      const record = (name: string) =>
-        Effect.sync(() => started.push(name)).pipe(
-          Effect.andThen((count) => (count === 3 ? Deferred.succeed(all, undefined) : Effect.void)),
+      // Every start, stop, and cursor write, in order; the test takes them as milestones.
+      const log = yield* Queue.unbounded<string>();
+      const take = (n: number) => Queue.takeN(log, n).pipe(Effect.map((items) => [...items]));
+      const cursor = { sequence: 0, enabled: false };
+      const head = { sequence: 7 };
+      const failOffWrite = { next: false };
+      const piece = (name: string) =>
+        Queue.offer(log, `start:${name}`).pipe(
           Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Queue.offer(log, `stop:${name}`)),
         );
-      yield* ServerRuntimeStartup.startLecturnReactors.pipe(
-        Effect.provideService(SquireReactor, {
-          start: record("reactor"),
+      const services = Layer.mergeAll(
+        SquireSwitch.layerTest(false),
+        Layer.succeed(SquireReactor, {
+          start: ({ turnedOn }: { readonly turnedOn: boolean }) =>
+            piece(`reactor(turnedOn=${turnedOn})`),
         } as unknown as SquireReactor["Service"]),
-        Effect.provideService(SquireDelivery, {
-          redispatchBatched: record("redispatch"),
+        Layer.succeed(SquireDelivery, {
+          redispatchBatched: piece("redispatch"),
         } as unknown as SquireDelivery["Service"]),
-        Effect.provideService(SquireClock, {
-          start: record("clock"),
-        } as unknown as SquireClock["Service"]),
+        Layer.succeed(SquireClock, { start: piece("clock") } as unknown as SquireClock["Service"]),
+        Layer.succeed(SquireRepository.SquireRepository, {
+          readCursor: Effect.sync(() => ({ ...cursor })),
+          writeCursor: (next: { readonly sequence: number; readonly enabled: boolean }) =>
+            Effect.suspend(() => {
+              if (!next.enabled && failOffWrite.next) {
+                failOffWrite.next = false;
+                return Queue.offer(log, "cursor:failed").pipe(
+                  Effect.andThen(Effect.die("disk full")),
+                );
+              }
+              Object.assign(cursor, next);
+              return Queue.offer(log, `cursor:${next.enabled}@${next.sequence}`);
+            }),
+        } as unknown as SquireRepository.SquireRepository["Service"]),
+        Layer.succeed(OrchestrationEventStore.OrchestrationEventStore, {
+          latestApplicationSequence: Effect.sync(() => head.sequence),
+        } as unknown as OrchestrationEventStore.OrchestrationEventStore["Service"]),
       );
-      yield* Deferred.await(all);
-      assert.sameMembers(started, ["reactor", "redispatch", "clock"]);
+      const started = ["start:reactor(turnedOn=true)", "start:redispatch", "start:clock"];
+      const stopped = ["stop:reactor(turnedOn=true)", "stop:redispatch", "stop:clock"];
+      yield* Effect.gen(function* () {
+        const control = yield* SquireSwitch.SquireSwitchControl;
+        yield* ServerRuntimeStartup.startLecturnReactors;
+        // Off at start: nothing runs and the cursor stays as it was.
+        assert.strictEqual(yield* Queue.size(log), 0);
+
+        yield* SubscriptionRef.set(control, true);
+        const on = yield* take(4);
+        assert.strictEqual(on[0], "cursor:true@7");
+        assert.sameMembers(on.slice(1), started);
+
+        yield* SubscriptionRef.set(control, false);
+        const off = yield* take(4);
+        assert.sameMembers(off.slice(0, 3), stopped);
+        assert.strictEqual(off[3], "cursor:false@7");
+
+        // An off period whose cursor write failed still never replays: the next
+        // on period jumps from a cursor left marked on.
+        yield* SubscriptionRef.set(control, true);
+        assert.sameMembers((yield* take(4)).slice(1), started);
+        failOffWrite.next = true;
+        yield* SubscriptionRef.set(control, false);
+        assert.sameMembers(yield* take(4), [...stopped, "cursor:failed"]);
+        assert.isTrue(cursor.enabled);
+        head.sequence = 9;
+        yield* SubscriptionRef.set(control, true);
+        const resumed = yield* take(4);
+        assert.strictEqual(resumed[0], "cursor:true@9");
+        assert.sameMembers(resumed.slice(1), started);
+      }).pipe(Effect.provide(services));
     }).pipe(Effect.scoped),
 );

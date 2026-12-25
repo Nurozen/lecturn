@@ -256,13 +256,14 @@ describe("buildAppsSidebarApps", () => {
       projects: [hopper],
       threads: [
         makeThread("working", hopper, { runtime: running }),
+        makeThread("setting-up", hopper, { runtime: { ...running, status: "preparing" } }),
         makeThread("approval", hopper, { hasPendingApprovals: true }),
         makeThread("idle", hopper),
         makeThread("archived", hopper, { runtime: running, archivedAt: NOW }),
       ],
     });
 
-    expect(apps[0]!.workingCount).toBe(2);
+    expect(apps[0]!.workingCount).toBe(3);
     expect(apps[0]!.workspaces[0]!.status?.label).toBe("Pending Approval");
     expect(titles(apps[0]!.workspaces[0]!.sections.active)).not.toContain("archived");
   });

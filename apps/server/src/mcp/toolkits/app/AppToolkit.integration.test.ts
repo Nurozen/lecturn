@@ -1,11 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - A real loopback HTTP server stands in for the app's live endpoint.
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - A real loopback HTTP server stands in for the app's live endpoint.
 /**
- * One app tool call through the whole stack a provider reaches: a real MCP
- * SDK client on `/mcp`, the interceptor, the toolkit with its real gate,
- * approval step and card envelope, then the real headless host over the
- * fixture app or the real live client over a loopback endpoint. Only the
- * registry, the calling thread's projection and the user's answer to an
- * approval are faked; AppToolApprovalService has its own tests.
+ * One app tool call through the whole stack a provider reaches: a real MCP SDK client on `/mcp`,
+ * the interceptor, the toolkit with its real gate, approval and card envelope, then the real
+ * headless host or live client. Only the registry, the thread's projection and the approval answer
+ * are faked.
  */
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -13,6 +11,7 @@ import type * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -77,6 +76,7 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as RuntimePolicy from "../../../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstanceRegistry from "../../../provider/ProviderInstanceRegistry.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -242,6 +242,7 @@ const startLiveApp = Effect.acquireRelease(
 /** The real runtime policy over a provider that supports every mode. */
 const layerRuntimePolicy = (workspaceRoot: string) =>
   RuntimePolicy.layerFromProjectStore.pipe(
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
         getInstance: () =>
@@ -270,6 +271,8 @@ const layerRuntimePolicy = (workspaceRoot: string) =>
             createdAt: "2026-10-25T12:00:00.000Z",
             updatedAt: "2026-10-25T12:00:00.000Z",
             deletedAt: null,
+            pinnedAt: null,
+            archivedAt: null,
           }),
       }),
     ),
@@ -406,13 +409,15 @@ const withStack = <A, E>(body: (stack: Stack) => Effect.Effect<A, E>) =>
         providerInstanceId,
         app: { appId, projectId },
       });
-      const serverLayer = McpHttpServer.toolkitRegistration(
-        ProbeToolkit,
-        McpToolAccess.toLayer(ProbeToolkit, {
-          probe: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
-        }),
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            probe: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+          }),
+        ),
       ).pipe(
-        Layer.provideMerge(McpHttpServer.layerMcpTransport),
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
         Layer.provide(Layer.succeedContext(apps)),
       );
@@ -455,7 +460,7 @@ const withStack = <A, E>(body: (stack: Stack) => Effect.Effect<A, E>) =>
         attachmentsDir: Context.get(apps, ServerConfig.ServerConfig).attachmentsDir,
       });
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest));
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer)));
 
 /** The card reference a client renders, after checking its captured document is on disk. */
 const cardOf = (stack: Stack, result: CallResult) => {

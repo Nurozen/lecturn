@@ -1,5 +1,6 @@
 // Lecturn-only CloudLink behavior: managed endpoint origin sync, the device
 // relay reservation, and manual linking over an authenticated client socket.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfigModule from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as AgentAwarenessRelay from "../relay/AgentAwarenessRelay.ts";
 import { CLOUD_CLI_DESIRED_LINK_SECRET } from "./CliState.ts";
 import * as CliTokenManager from "./CliTokenManager.ts";
@@ -35,6 +37,8 @@ import {
   setDeviceRelayConflict,
   setDeviceRelayPublicationActive,
 } from "./DeviceRelayReservation.ts";
+import * as ConnectReachability from "./ConnectReachability.ts";
+import * as EnvironmentKeys from "./environmentKeys.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 
 const unused = () => Effect.die("unused operation");
@@ -80,7 +84,7 @@ const provideHarness =
   (harness: Harness) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
-      Effect.provide(CloudLink.layer),
+      Effect.provide(CloudLink.layer.pipe(Layer.provideMerge(EnvironmentKeys.layer))),
       Effect.provideService(
         HttpServer.HttpServer,
         HttpServer.HttpServer.of({
@@ -118,7 +122,17 @@ const provideHarness =
           recoveryRequests: Stream.empty,
           requestRecovery: () => Effect.void,
           tunnelConnected: Stream.empty,
+          inspectConnector: Effect.succeed(null),
+          readinessChanged: Stream.empty,
+          restartConnector: () => Effect.succeed(false),
           withLinkStateLock: (effect) => effect,
+        }),
+      ),
+      Effect.provideService(
+        ConnectReachability.ConnectReachability,
+        ConnectReachability.ConnectReachability.of({
+          check: Effect.die("unused"),
+          latest: Effect.succeedNone,
         }),
       ),
       Effect.provideService(
@@ -148,8 +162,11 @@ const provideHarness =
         ),
       ),
       Effect.provide(
-        ServerConfigModule.layerTest("/", { prefix: "lecturn-cloud-link-fork-test-" }).pipe(
-          Layer.provideMerge(NodeServices.layer),
+        Layer.merge(
+          ServerConfigModule.layerTest("/", { prefix: "lecturn-cloud-link-fork-test-" }).pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+          ManagedPolicy.layerTest(),
         ),
       ),
       Effect.scoped,

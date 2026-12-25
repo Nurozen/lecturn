@@ -4,17 +4,16 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import * as ServerConfig from "../../../config.ts";
+import * as SquireSwitch from "../../../squire/SquireSwitch.ts";
 import { SQUIRE_TOOL_NAMES } from "../../../squire/squireToolNames.ts";
 import type * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { readMessages, writeMessages } from "../app/AppToolInterceptor.ts";
 
 /**
- * The tools each role may list and call on `/mcp` while Squires are on: the
- * role tools `SquireToolInterceptor` serves, and nothing else. Those include
- * `html_render` and `html_preview` in their locked mode (`SquireHtmlTools`):
- * the ordinary tools inline any local image a page names, and its scripts
- * can send it on.
+ * The tools each role may list and call on `/mcp` while Squires are on: only the role tools
+ * `SquireToolInterceptor` serves. `html_render` and `html_preview` come in locked mode
+ * (`SquireHtmlTools`): the ordinary tools inline any local image a page names, and its scripts can
+ * send it on.
  */
 const SQUIRE_ROLE_TOOLS: Readonly<Record<SquireRole, ReadonlyArray<string>>> = {
   lead: SQUIRE_TOOL_NAMES.lead,
@@ -60,17 +59,17 @@ const keepAllowedTools = (allowed: ReadonlySet<string>) => (message: unknown) =>
 };
 
 /**
- * The shared `/mcp` registry is flat and `actsAsCaller` tools check no
- * capability, so a capability alone cannot fence a Squire's home thread.
- * This runs before dispatch for every credential with a Squire scope:
- * `tools/list` answers only the role allowlist, any other tool call is
- * refused without reaching the transport, and so is every method that is
- * neither a tool request nor protocol plumbing. Other credentials pass
- * untouched. A missing `ServerConfig` reads as the switch off.
+ * `actsAsCaller` tools check no capability on the flat `/mcp` registry, so this fences a Squire
+ * credential before dispatch: `tools/list` answers only the role allowlist, and any other tool call
+ * or non-protocol method is refused; other credentials pass. The switch is read per request (no
+ * `SquireSwitch` reads as off), so turning it off fences a running Squire at once.
  */
 export const make = Effect.gen(function* () {
-  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
-  const squireEnabled = Option.isSome(config) && config.value.squireEnabled;
+  const squireSwitch = yield* Effect.serviceOption(SquireSwitch.SquireSwitch);
+  const squireEnabled = Option.match(squireSwitch, {
+    onNone: () => Effect.succeed(false),
+    onSome: (service) => service.isOn,
+  });
   return <E, R>(
     invocation: McpInvocationContext.McpInvocationScope,
     httpEffect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
@@ -82,8 +81,8 @@ export const make = Effect.gen(function* () {
     if (invocation.squire === undefined && !invocation.capabilities.has("squire")) {
       return httpEffect;
     }
-    const allowed = squireToolAllowlist(invocation.squire?.role, squireEnabled);
     return Effect.gen(function* () {
+      const allowed = squireToolAllowlist(invocation.squire?.role, yield* squireEnabled);
       const request = yield* HttpServerRequest.HttpServerRequest;
       // GET opens the server's event stream and DELETE ends the session; neither runs a tool.
       if (request.method !== "POST") return yield* httpEffect;

@@ -1,19 +1,7 @@
 /**
- * StaveSettlement - Stave evidence for V2 automatic thread settlement.
- *
- * Re-homed from the V1 ThreadSettlementReactor Stave branches so the V2
- * `ThreadSettlementService` only needs a few calls:
- * - `decorateProjects`: project shells with their Stave fields, so the sweep
- *   knows which projects are spaces;
- * - `sagaMergedProjects`: spaces whose saga merged (settle-on-saga-merge);
- * - `spacePullRequest`: one aggregate pull request decision for a thread in a
- *   live space, read from every editable checkout plus the thread's explicit
- *   link. Any open member keeps the whole space active; missing evidence
- *   decides nothing; terminal members settle at the latest terminal time.
- * Pure helpers (`aggregateSpacePullRequests`, `linkedHostMatchesMerge`) carry
- * the decisions that do not need I/O.
- *
- * @module StaveSettlement
+ * Stave evidence for V2 automatic thread settlement. A space's pull request decision reads every
+ * editable checkout plus the thread's explicit link: any open member keeps the whole space active,
+ * missing evidence decides nothing, and terminal members settle at the latest terminal time.
  */
 import type {
   GitManagerServiceError,
@@ -116,48 +104,48 @@ export const make = Effect.gen(function* () {
   const shells = yield* Effect.serviceOption(StaveProjectShells);
   const mergeSignal = yield* Effect.serviceOption(StaveMergeSignal);
 
-  const spacePullRequest: StaveSettlementShape["spacePullRequest"] = ({
-    project,
-    linkedPullRequest,
-  }) =>
-    Effect.gen(function* () {
-      const stave = project.stave;
-      if (stave == null || stave.state !== "live") return null;
-      const repos = stave.repos.filter((repo) => repo.mode === "edit");
-      if (repos.length === 0) return null;
-      const members: Array<StaveMemberPullRequest | null> = yield* Effect.forEach(
-        repos,
-        (repo) =>
-          Effect.gen(function* () {
-            const cwd = repo.resolvedPath ?? path.resolve(project.workspaceRoot, repo.path);
-            const status = yield* git.localStatus({ cwd });
-            if (!status.isRepo || !status.refName) return null;
-            return yield* git.branchPullRequest({ cwd, branch: status.refName });
-          }),
-        { concurrency: 4 },
-      );
-      // An explicitly linked PR may outlive the checkout branch it was opened from.
-      // Its completion remains required even when all current checkout PRs have finished.
-      if (linkedPullRequest != null) {
-        const linked = yield* pullRequests.summary(linkedPullRequest, {
-          recoverTransientFailure: false,
-        });
-        members.push({
-          state: linked.state,
-          closedAt: linked.closedAt ?? null,
-          mergedAt: linked.mergedAt ?? null,
-        });
-      }
-      return aggregateSpacePullRequests(members);
-    });
+  const spacePullRequest: StaveSettlementShape["spacePullRequest"] = Effect.fn(
+    "StaveSettlement.spacePullRequest",
+  )(function* ({ project, linkedPullRequest }) {
+    const stave = project.stave;
+    if (stave == null || stave.state !== "live") return null;
+    const repos = stave.repos.filter((repo) => repo.mode === "edit");
+    if (repos.length === 0) return null;
+    const members: Array<StaveMemberPullRequest | null> = yield* Effect.forEach(
+      repos,
+      (repo) =>
+        Effect.gen(function* () {
+          const cwd = repo.resolvedPath ?? path.resolve(project.workspaceRoot, repo.path);
+          const status = yield* git.localStatus({ cwd });
+          if (!status.isRepo || !status.refName) return null;
+          return yield* git.branchPullRequest({ cwd, branch: status.refName });
+        }),
+      { concurrency: 4 },
+    );
+    // An explicitly linked PR may outlive the checkout branch it was opened from.
+    // Its completion remains required even when all current checkout PRs have finished.
+    if (linkedPullRequest != null) {
+      const linked = yield* pullRequests.summary(linkedPullRequest, {
+        recoverTransientFailure: false,
+      });
+      members.push({
+        state: linked.state,
+        closedAt: linked.closedAt ?? null,
+        mergedAt: linked.mergedAt ?? null,
+      });
+    }
+    return aggregateSpacePullRequests(members);
+  });
 
   return StaveSettlement.of({
-    decorateProjects: (projects) =>
-      Option.isSome(shells) ? shells.value.decorate(projects) : Effect.succeed(projects),
-    sagaMergedProjects: (projects) =>
-      Option.isSome(mergeSignal)
+    decorateProjects: Effect.fn("StaveSettlement.decorateProjects")(function (projects) {
+      return Option.isSome(shells) ? shells.value.decorate(projects) : Effect.succeed(projects);
+    }),
+    sagaMergedProjects: Effect.fn("StaveSettlement.sagaMergedProjects")(function (projects) {
+      return Option.isSome(mergeSignal)
         ? mergeSignal.value.candidates(projects)
-        : Effect.succeed(new Set<ProjectId>()),
+        : Effect.succeed(new Set<ProjectId>());
+    }),
     spacePullRequest,
   });
 });

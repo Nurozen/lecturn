@@ -24,6 +24,7 @@ export type LecturnMcpToolSummaryAction =
   | "thread-wait"
   | "thread-interrupt"
   | "workflow-stop"
+  | "background-wait"
   | "thread-configuration"
   | "thread-configure"
   | "thread-fork"
@@ -52,6 +53,9 @@ export type LecturnMcpToolSummaryAction =
   | "project-delete"
   | "project-clone"
   | "environment-read"
+  | "environment-links"
+  | "environment-link"
+  | "environment-unlink"
   | "environment-update"
   | "attachment-prepare"
   | "attachment-discard"
@@ -84,7 +88,8 @@ function tool(
   return { displayName, labels, icon, summaryAction };
 }
 
-const LECTURN_MCP_SERVER_ALIASES = new Set(["lecturn"]);
+// Codex registers "lecturn-direct" for Lecturn tools kept out of Code Mode.
+const LECTURN_MCP_SERVER_ALIASES = new Set(["lecturn", "lecturn-direct", "lecturn_direct"]);
 
 const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
   link_pull_request: tool(
@@ -92,8 +97,18 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
     "link-pr",
     "pull-request",
   ),
+  link_pull_requests: tool(
+    ["Link", "Linking", "Linked", "pull requests"],
+    "link-pr",
+    "pull-request",
+  ),
   unlink_pull_request: tool(
     ["Unlink", "Unlinking", "Unlinked", "a pull request"],
+    "unlink-pr",
+    "pull-request",
+  ),
+  unlink_pull_requests: tool(
+    ["Unlink", "Unlinking", "Unlinked", "pull requests by state"],
     "unlink-pr",
     "pull-request",
   ),
@@ -108,12 +123,12 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
     "pull-request",
   ),
   unwatch_pull_request: tool(
-    ["Stop watching", "Stopping watching", "Stopped watching", "a pull request"],
+    ["Stop watching", "Unwatching", "Stopped watching", "a pull request"],
     "unwatch-pr",
     "pull-request",
   ),
   write_pull_request_guides: tool(
-    ["Write", "Writing", "Started", "review guides"],
+    ["Write", "Writing", "Started writing", "review guides"],
     "write-pr-guides",
     "pull-request",
   ),
@@ -129,13 +144,10 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
   task_status: tool(["Get", "Getting", "Got", "delegated task status"], "task-status"),
   task_cancel: tool(
-    ["Cancel", "Canceling", "Requested cancellation of", "delegated task"],
+    ["Cancel", "Canceling", "Requested cancellation of", "a delegated task"],
     "task-cancel",
   ),
-  schedule_task: tool(
-    ["Schedule", "Scheduling", "Scheduled", "a recurring task"],
-    "schedule-create",
-  ),
+  schedule_task: tool(["Schedule", "Scheduling", "Scheduled", "a task"], "schedule-create"),
   list_scheduled_tasks: tool(["List", "Listing", "Listed", "scheduled tasks"], "schedule-list"),
   update_scheduled_task: tool(
     ["Update", "Updating", "Updated", "a scheduled task"],
@@ -155,6 +167,10 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
   lecturn_workflow_stop: tool(
     ["Stop", "Stopping", "Requested a stop for", "a workflow"],
     "workflow-stop",
+  ),
+  lecturn_background_wait: tool(
+    ["Update", "Updating", "Updated", "background waits"],
+    "background-wait",
   ),
   lecturn_thread_interrupt: tool(
     ["Interrupt", "Interrupting", "Requested an interrupt of", "a Lecturn thread"],
@@ -190,6 +206,7 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
     "browser",
     "Snapshot the preview page",
   ),
+  preview_act: tool(["Use", "Using", "Used", "the preview browser"], "browser", "browser"),
   preview_click: tool(
     ["Click", "Clicking", "Clicked", "in the preview browser"],
     "browser",
@@ -272,6 +289,11 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
     ["Run", "Running", "Requested a run of", "a scheduled task"],
     "schedule-run",
   ),
+  lecturn_queue: tool(["Manage", "Managing", "Managed", "queued messages"], "queue-edit"),
+  lecturn_pending_request: tool(
+    ["Handle", "Handling", "Handled", "pending questions"],
+    "question-respond",
+  ),
   lecturn_queue_list: tool(["List", "Listing", "Listed", "queued messages"], "queue-list"),
   lecturn_queue_read: tool(["Read", "Reading", "Read", "a queued message"], "queue-read"),
   lecturn_queue_edit: tool(["Edit", "Editing", "Edited", "a queued message"], "queue-edit"),
@@ -303,7 +325,11 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
     ["Read", "Reading", "Read", "thread configuration"],
     "thread-configuration",
   ),
-  lecturn_thread_configure: tool(["Set", "Setting", "Set", "thread model"], "thread-configure"),
+  lecturn_thread_configure: tool(
+    ["Use", "Using", "Used", "thread model settings"],
+    "thread-configure",
+  ),
+  lecturn_thread_transfer: tool(["Use", "Using", "Used", "thread transfers"], "thread-fork"),
   lecturn_thread_fork: tool(
     ["Fork", "Forking", "Requested a fork of", "this thread"],
     "thread-fork",
@@ -338,6 +364,18 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
   lecturn_environment_read: tool(
     ["Read", "Reading", "Read", "environment preferences"],
     "environment-read",
+  ),
+  lecturn_environment_links: tool(
+    ["List", "Listing", "Listed", "linked environments"],
+    "environment-links",
+  ),
+  lecturn_environment_link: tool(
+    ["Ask to link", "Asking to link", "Asked to link", "an environment"],
+    "environment-link",
+  ),
+  lecturn_environment_unlink: tool(
+    ["Forget", "Forgetting", "Forgot", "a linked environment"],
+    "environment-unlink",
   ),
   lecturn_environment_preferences_update: tool(
     ["Update", "Updating", "Updated", "environment preferences"],
@@ -378,17 +416,28 @@ function normalizeLecturnMcpToolLabel(value: string): string {
   return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
 }
 
-/**
- * ACP agents disagree on how the injected Lecturn server prefixes its tools:
- * `mcp__lecturn__x` (Claude/Cursor), `lecturn.x` (Codex), plus single
- * underscore, colon, slash, dash, and space separators seen from registry
- * agents. The prefix match is deliberately loose because the display-name
- * inventory is the real gate; unknown tools stay on the generic renderer.
- */
+// Timelines resolve every work row's tool name on each update; names repeat across updates.
+// ACP titles can carry whole commands, so long labels are parsed but not kept.
+const toolNameCache = new Map<string, string | null>();
+const TOOL_NAME_CACHE_LIMIT = 10_000;
+const TOOL_NAME_CACHE_MAX_KEY_LENGTH = 256;
+
 function resolveLecturnMcpToolName(value: string): string | null {
   const label = normalizeLecturnMcpToolLabel(value);
   // A registered app's `rw_task_status` ends in a Lecturn tool's name but is still the app's.
+  // Apps register at runtime, so this check stays outside the cache.
   if (resolveAppToolPresentation({ toolName: label }) !== null) return null;
+  if (label.length > TOOL_NAME_CACHE_MAX_KEY_LENGTH) return parseLecturnMcpToolName(label);
+  const cached = toolNameCache.get(label);
+  if (cached !== undefined) return cached;
+  const name = parseLecturnMcpToolName(label);
+  if (toolNameCache.size >= TOOL_NAME_CACHE_LIMIT) toolNameCache.clear();
+  toolNameCache.set(label, name);
+  return name;
+}
+
+// ACP tool prefixes vary; match loosely but require a known display-name entry.
+function parseLecturnMcpToolName(label: string): string | null {
   const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/i.exec(label);
   if (mcpMatch?.groups) {
     const { server, tool } = mcpMatch.groups;
@@ -399,7 +448,9 @@ function resolveLecturnMcpToolName(value: string): string | null {
       : null;
   }
 
-  const namespaceMatch = /^(?<server>lecturn)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(label);
+  const namespaceMatch = /^(?<server>lecturn[-_]direct|lecturn)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
+    label,
+  );
   if (namespaceMatch?.groups) {
     return namespaceMatch.groups.tool ?? null;
   }
@@ -410,9 +461,7 @@ function resolveLecturnMcpToolName(value: string): string | null {
   const prefixed = /^(?:mcp[-_]{1,2})?lecturn(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(label);
   const candidate = prefixed?.groups?.tool ?? label;
   if (Object.hasOwn(LECTURN_MCP_TOOLS, candidate)) return candidate;
-  // OpenCode 2 registers one server per thread, `lecturn-<thread>`, and joins
-  // it to the tool with `_`. Thread ids can hold `_` too, so take the longest
-  // known tool name that ends the label.
+  // OpenCode 2 thread prefixes can contain underscores; choose the longest known tool-name suffix.
   if (!/^lecturn-/i.test(label)) return null;
   let longest: string | null = null;
   for (const tool of Object.keys(LECTURN_MCP_TOOLS)) {
@@ -426,22 +475,63 @@ export function resolveLecturnMcpToolId(toolName: string | null | undefined): st
   return name !== null && Object.hasOwn(LECTURN_MCP_TOOLS, name) ? name : null;
 }
 
+type SummaryInput = Readonly<Record<string, unknown>>;
+
+const asSummaryInput = (input: unknown): SummaryInput | undefined =>
+  typeof input === "object" && input !== null ? (input as SummaryInput) : undefined;
+
+/** Action tools present each call as the single-purpose tool its action replaced. */
+const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
+  preview_act: (action) => `preview_${action}`,
+  lecturn_queue: (action) => `lecturn_queue_${action}`,
+  lecturn_pending_request: (action) => `lecturn_pending_request_${action}`,
+  lecturn_thread_transfer: (action) =>
+    ({
+      fork: "lecturn_thread_fork",
+      merge_back: "lecturn_thread_merge_back",
+      status: "lecturn_thread_transfers",
+    })[action],
+};
+
+/** Pass the call's input so an action tool resolves to the labels and summary of its action. */
 export function resolveLecturnMcpToolDefinition(
   toolName: string | null | undefined,
+  input?: unknown,
 ): LecturnMcpToolDefinition | null {
   const name = toolName == null ? null : resolveLecturnMcpToolName(toolName);
-  return name !== null && Object.hasOwn(LECTURN_MCP_TOOLS, name) ? LECTURN_MCP_TOOLS[name]! : null;
+  if (name === null || !Object.hasOwn(LECTURN_MCP_TOOLS, name)) return null;
+  const action = asSummaryInput(input)?.action;
+  const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
+  return actionTool !== undefined && Object.hasOwn(LECTURN_MCP_TOOLS, actionTool)
+    ? LECTURN_MCP_TOOLS[actionTool]!
+    : LECTURN_MCP_TOOLS[name]!;
+}
+
+/** Tools whose summary depends on which fields a call sets. */
+const ACTION_SUMMARIES: Readonly<
+  Record<string, (input: SummaryInput) => LecturnMcpToolSummaryAction | undefined>
+> = {
+  lecturn_thread_configure: ({ modelSelection }) =>
+    modelSelection === undefined ? "thread-configuration" : "thread-configure",
+  schedule_task: ({ scheduledTaskId }) =>
+    scheduledTaskId === undefined ? "schedule-create" : "schedule-update",
+};
+
+export function resolveLecturnMcpSummaryAction(
+  toolName: string | null | undefined,
+  input: unknown,
+): LecturnMcpToolSummaryAction | null {
+  const definition = resolveLecturnMcpToolDefinition(toolName, input);
+  if (definition === null) return null;
+  const summarize = ACTION_SUMMARIES[resolveLecturnMcpToolName(toolName!) ?? ""];
+  const fields = asSummaryInput(input);
+  return (fields && summarize?.(fields)) ?? definition.summaryAction;
 }
 
 export function resolveLecturnMcpToolPresentation(
   toolName: string | null | undefined,
+  input?: unknown,
 ): LecturnMcpToolPresentation | null {
-  const definition = resolveLecturnMcpToolDefinition(toolName);
+  const definition = resolveLecturnMcpToolDefinition(toolName, input);
   return definition === null ? null : { displayName: definition.displayName, logo: "lecturn" };
-}
-
-export function resolveLecturnMcpToolSummaryAction(
-  toolName: string | null | undefined,
-): LecturnMcpToolSummaryAction | null {
-  return resolveLecturnMcpToolDefinition(toolName)?.summaryAction ?? null;
 }

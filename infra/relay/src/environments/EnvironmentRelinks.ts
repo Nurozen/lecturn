@@ -99,10 +99,7 @@ export const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.timeout("25 seconds"),
-        Effect.catchTag("SqlError", (cause) =>
-          Effect.fail(new EnvironmentRelinkError({ environmentId, cause })),
-        ),
-        Effect.catchTag("TimeoutError", (cause) =>
+        Effect.catchTag(["SqlError", "TimeoutError"], (cause) =>
           Effect.fail(new EnvironmentRelinkError({ environmentId, cause })),
         ),
         Effect.tap(() =>

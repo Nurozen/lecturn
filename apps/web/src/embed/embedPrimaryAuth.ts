@@ -4,6 +4,7 @@ import { ClientCapabilities } from "@lecturn/client-runtime/platform";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary/target";
@@ -28,6 +29,11 @@ const REFRESH_LEAD_MS = 30_000;
 const REFRESH_RETRY_MS = 5_000;
 
 let refresher: EmbedTokenRefresher | null = null;
+
+class EmbedTokenRenewalError extends Schema.TaggedError<EmbedTokenRenewalError>()(
+  "EmbedTokenRenewalError",
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
 
 /** The embed bridge registers how to ask its host for a new token. */
 export function setEmbedTokenRefresher(next: EmbedTokenRefresher | null): void {
@@ -55,7 +61,11 @@ export const embedPrimaryAuth = ClientCapabilities.PrimaryEnvironmentAuth.of({
 });
 
 const learnExpiry = Effect.fn("web.embed.learnTokenExpiry")(function* (token: string) {
-  const httpBaseUrl = yield* Effect.try(() => resolvePrimaryEnvironmentHttpUrl("/"));
+  const httpBaseUrl = yield* Effect.try({
+    try: () => resolvePrimaryEnvironmentHttpUrl("/"),
+    catch: (cause) =>
+      new EmbedTokenRenewalError({ message: "The embed's server address is unknown.", cause }),
+  });
   const session = yield* fetchRemoteSessionState({
     httpBaseUrl,
     bearerToken: token,
@@ -75,7 +85,11 @@ function refreshDelayMs(expiresAtMs: number, nowMs: number): number {
 const requestRefresh = Effect.fn("web.embed.refreshToken")(function* () {
   const refresh = refresher;
   if (refresh === null) return false;
-  const grant = yield* Effect.tryPromise(refresh);
+  const grant = yield* Effect.tryPromise({
+    try: refresh,
+    catch: (cause) =>
+      new EmbedTokenRenewalError({ message: "The embed's host did not renew its token.", cause }),
+  });
   const expiresAtMs = Date.parse(grant.expiresAt);
   setEmbedToken(grant.token, Number.isNaN(expiresAtMs) ? null : expiresAtMs);
   return true;

@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -83,7 +84,7 @@ const workspaceLayer = (baseDir: string) =>
   SquireWorkspace.layer.pipe(
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
     Layer.provide(VcsProcess.layer),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
 const scriptedRegistry = ProviderAdapterRegistry.layerFromAdaptersEffect(
@@ -92,12 +93,14 @@ const scriptedRegistry = ProviderAdapterRegistry.layerFromAdaptersEffect(
   }),
 ).pipe(
   Layer.provide(Layer.mergeAll(IdAllocator.layer, TestProviderHost.layer())),
-  Layer.provide(NodeServices.layer),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 /** One server over the Lecturn home's database; a second call is a restart. */
 const serverLayer = (dbPath: string, options: { readonly restart: boolean }) => {
-  const database = SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer));
+  const database = SqlitePersistence.layerFromPath(dbPath).pipe(
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
   return Layer.mergeAll(
     database,
     ProjectionStore.layer.pipe(Layer.provide(database)),
@@ -365,7 +368,7 @@ describe("SquireWorkspace", () => {
               serverLayer(config.dbPath, { restart: true }),
               GitVcsDriver.layer.pipe(
                 Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
-                Layer.provide(NodeServices.layer),
+                Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
               ),
             ).pipe(Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir))),
           ),
@@ -411,6 +414,6 @@ describe("SquireWorkspace", () => {
       );
       assert.equal(refused.message, "This folder belongs to a Squire.");
       yield* SquireWorkspace.refuseSquireWorkspacePath(stateDir, project);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

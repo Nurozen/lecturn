@@ -20,7 +20,7 @@ import {
   followConnectionMode,
 } from "../target.ts";
 import { isExternalLink } from "../embedUrl.ts";
-import { EmbedViewError } from "./errors.ts";
+import { EmbedViewError, isEmbedViewError } from "./errors.ts";
 import { freezeClockScript } from "./freezeClock.ts";
 import {
   assertHostContextFits,
@@ -210,17 +210,21 @@ export function mountEmbedView(
   });
 
   const attach = async () => {
-    if (isGone()) throw new EmbedViewError("guest-gone", "The embed view was destroyed.");
+    if (isGone())
+      throw new EmbedViewError({ reason: "guest-gone", message: "The embed view was destroyed." });
     if (webContents.debugger.isAttached()) {
-      throw new EmbedViewError(
-        "debugger-unavailable",
-        "Another CDP client is attached to the embed guest. Use bridge.debuggerSession; Electron allows one debugger client per webContents.",
-      );
+      throw new EmbedViewError({
+        reason: "debugger-unavailable",
+        message:
+          "Another CDP client is attached to the embed guest. Use bridge.debuggerSession; Electron allows one debugger client per webContents.",
+      });
     }
     try {
       webContents.debugger.attach(CDP_PROTOCOL_VERSION);
     } catch (cause) {
-      throw new EmbedViewError("debugger-unavailable", "Could not attach to the embed guest.", {
+      throw new EmbedViewError({
+        reason: "debugger-unavailable",
+        message: "Could not attach to the embed guest.",
         cause,
       });
     }
@@ -239,7 +243,9 @@ export function mountEmbedView(
     } catch (cause) {
       if (webContents.debugger.isAttached()) webContents.debugger.detach();
       attached = false;
-      throw new EmbedViewError("debugger-unavailable", "Could not install the frozen clock.", {
+      throw new EmbedViewError({
+        reason: "debugger-unavailable",
+        message: "Could not install the frozen clock.",
         cause,
       });
     }
@@ -291,9 +297,11 @@ export function mountEmbedView(
       );
     } catch (cause) {
       if (!isCurrent()) return;
-      throw cause instanceof EmbedViewError
+      throw isEmbedViewError(cause)
         ? cause
-        : new EmbedViewError("load-failed", "The embed view could not load its target.", {
+        : new EmbedViewError({
+            reason: "load-failed",
+            message: "The embed view could not load its target.",
             cause,
           });
     }
@@ -308,7 +316,10 @@ export function mountEmbedView(
     generation += 1;
     session.resetDocument();
     emitError(
-      new EmbedViewError("renderer-gone", `The embed guest renderer exited (${details.reason}).`),
+      new EmbedViewError({
+        reason: "renderer-gone",
+        message: `The embed guest renderer exited (${details.reason}).`,
+      }),
     );
   });
   webContents.debugger.on("detach", () => {
@@ -352,9 +363,11 @@ export function mountEmbedView(
       session.notifyUnknown(message);
     } catch (error) {
       emitError(
-        error instanceof EmbedViewError
+        isEmbedViewError(error)
           ? error
-          : new EmbedViewError("bridge-message-rejected", "The bridge message was rejected.", {
+          : new EmbedViewError({
+              reason: "bridge-message-rejected",
+              message: "The bridge message was rejected.",
               cause: error,
             }),
       );
@@ -412,7 +425,8 @@ export function mountEmbedView(
   navigate(options.projectId, options.threadId).catch((error: EmbedViewError) => emitError(error));
 
   const requireLive = () => {
-    if (isGone()) throw new EmbedViewError("guest-gone", "The embed view was destroyed.");
+    if (isGone())
+      throw new EmbedViewError({ reason: "guest-gone", message: "The embed view was destroyed." });
   };
 
   return {
@@ -460,7 +474,9 @@ export function mountEmbedView(
     setVisible: (visible) => view.setVisible(visible),
     retarget: (nextProjectId, nextThreadId) => {
       if (isGone()) {
-        return Promise.reject(new EmbedViewError("guest-gone", "The embed view was destroyed."));
+        return Promise.reject(
+          new EmbedViewError({ reason: "guest-gone", message: "The embed view was destroyed." }),
+        );
       }
       return navigate(nextProjectId, nextThreadId);
     },

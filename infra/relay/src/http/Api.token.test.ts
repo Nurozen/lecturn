@@ -1,11 +1,12 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
+import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import { createClerkClient, verifyToken } from "@clerk/backend";
 import { describe, expect, it } from "@effect/vitest";
 import { afterEach, vi } from "vite-plus/test";
-import { DateTime, Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 import * as Etag from "effect/http/Etag";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -21,6 +22,7 @@ import {
   RelayJwtSubjectTokenType,
 } from "@lecturn/contracts/relay";
 import * as RelayConfiguration from "../Config.ts";
+import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
 import { layerTokenApi } from "./Api.ts";
@@ -51,7 +53,11 @@ const config = RelayConfiguration.RelayConfiguration.of({
   managedEndpointNamespace: undefined,
 });
 const configLayer = RelayConfiguration.layer(config);
-const tokensLayer = RelayTokens.layer.pipe(Layer.provide(configLayer));
+const tokensLayer = RelayTokens.layer.pipe(
+  Layer.provide(CloudMintSigner.layer),
+  Layer.provide(configLayer),
+  Layer.provide(NodeCryptoLayer.layer),
+);
 const decodeResponse = Schema.decodeUnknownEffect(RelayDpopAccessTokenResponse);
 const exchangeUrl = `${config.relayIssuer}/v1/client/dpop-token`;
 
@@ -99,6 +105,7 @@ function fixture(failure?: DpopProofs.DpopProofFailureCode) {
         configLayer,
         tokensLayer,
         NodeServices.layer,
+        NodeCryptoLayer.layer,
         NodeHttpPlatform.layer,
         Etag.layerWeak,
         Layer.succeed(DpopProofs.DpopProofReplay, {
@@ -140,13 +147,7 @@ const verifyIssuedToken = Effect.fn("test.verifyIssuedToken")(function* (
     scope: "environment:connect environment:status",
   });
   const tokens = yield* RelayTokens.RelayTokens;
-  const now = yield* DateTime.now;
-  expect(
-    yield* tokens.verifyDpopAccessToken({
-      token: body.access_token,
-      nowEpochSeconds: Math.floor(now.epochMilliseconds / 1_000),
-    }),
-  ).toMatchObject({
+  expect(yield* tokens.verifyDpopAccessToken({ token: body.access_token })).toMatchObject({
     sub: userId,
     iss: config.relayIssuer,
     aud: config.relayIssuer,

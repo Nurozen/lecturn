@@ -157,8 +157,9 @@ export const makeProviderMaintenanceCommandCoordinator = Effect.fn(
     while (true) {
       const acquired = yield* fileSystem.writeFileString(lockPath, owner, { flag: "wx" }).pipe(
         Effect.as(true),
-        Effect.catch((error) =>
-          error.reason._tag === "AlreadyExists" ? Effect.succeed(false) : Effect.fail(error),
+        Effect.catchIf(
+          (error) => error.reason._tag === "AlreadyExists",
+          () => Effect.succeed(false),
         ),
       );
       if (acquired) {
@@ -192,7 +193,7 @@ export const makeProviderMaintenanceCommandCoordinator = Effect.fn(
         // An unusable lock directory must not block updates; fall back to the
         // in-process lock alone.
         const lock = yield* acquireFileLock(lockKey, restore).pipe(
-          Effect.map(Option.some),
+          Effect.asSome,
           Effect.catch((error) =>
             Effect.logWarning("Provider maintenance file lock unavailable", {
               lockKey,
@@ -209,13 +210,13 @@ export const makeProviderMaintenanceCommandCoordinator = Effect.fn(
       }),
     );
 
-  const withCommandLock: ProviderMaintenanceCommandCoordinatorShape<E>["withCommandLock"] = ({
-    targetKey,
-    lockKey,
-    onQueued,
-    run,
-  }) =>
-    Effect.gen(function* () {
+  const withCommandLock: ProviderMaintenanceCommandCoordinatorShape<E>["withCommandLock"] =
+    Effect.fn("providerMaintenanceCommandCoordinator.withCommandLock")(function* ({
+      targetKey,
+      lockKey,
+      onQueued,
+      run,
+    }) {
       const acquired = yield* acquireTarget(targetKey);
       if (!acquired) {
         return yield* Effect.fail(input.makeAlreadyRunningError(targetKey));

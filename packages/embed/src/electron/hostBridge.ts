@@ -86,10 +86,11 @@ export function hostContextFor(
     ...(composerPlaceholder === null ? {} : { composerPlaceholder }),
   });
   if (decoded._tag === "None") {
-    throw new EmbedViewError(
-      "bridge-message-rejected",
-      "The embed theme or composer placeholder is not a valid host context (EmbedHostContext).",
-    );
+    throw new EmbedViewError({
+      reason: "bridge-message-rejected",
+      message:
+        "The embed theme or composer placeholder is not a valid host context (EmbedHostContext).",
+    });
   }
   return decoded.value;
 }
@@ -101,7 +102,8 @@ export function assertHostContextFits(context: EmbedHostContext): void {
     id: 0,
     result: embedInitializeResult(context),
   });
-  if (!check.fits) throw new EmbedViewError("message-too-large", check.message);
+  if (!check.fits)
+    throw new EmbedViewError({ reason: "message-too-large", message: check.message });
 }
 
 /** The host's names for its references, by reference; a reference left out shows as itself. */
@@ -182,7 +184,9 @@ export function createEmbedHostSession(
           return reply(epoch, id, { token: refreshed.token, expiresAt: refreshed.expiresAt });
         } catch (cause) {
           deps.emitError(
-            new EmbedViewError("token-refresh-failed", "Could not refresh the embed token.", {
+            new EmbedViewError({
+              reason: "token-refresh-failed",
+              message: "Could not refresh the embed token.",
               cause,
             }),
           );
@@ -248,14 +252,15 @@ export function createEmbedHostSession(
   ): void => {
     const decoder = hostNotificationDecoders[method];
     if (decoder === undefined || decoder(params)._tag === "None") {
-      throw new EmbedViewError(
-        "bridge-message-rejected",
-        `Invalid params for ${method} (see EMBED_HOST_NOTIFICATIONS).`,
-      );
+      throw new EmbedViewError({
+        reason: "bridge-message-rejected",
+        message: `Invalid params for ${method} (see EMBED_HOST_NOTIFICATIONS).`,
+      });
     }
     const message = { jsonrpc: "2.0", method, params };
     const size = checkEmbedMessageSize(message);
-    if (!size.fits) throw new EmbedViewError("message-too-large", size.message);
+    if (!size.fits)
+      throw new EmbedViewError({ reason: "message-too-large", message: size.message });
     deliver(message);
   };
 
@@ -285,14 +290,17 @@ export function createEmbedHostSession(
     /** Raw host input (the renderer's `sendBridge`), validated like `notify`. */
     notifyUnknown(message: unknown): void {
       if (typeof message !== "object" || message === null || !("method" in message)) {
-        throw new EmbedViewError("bridge-message-rejected", "A bridge message needs a method.");
+        throw new EmbedViewError({
+          reason: "bridge-message-rejected",
+          message: "A bridge message needs a method.",
+        });
       }
       const { method, params } = message as { method: unknown; params?: unknown };
       if (typeof method !== "string" || !(method in EMBED_HOST_NOTIFICATIONS)) {
-        throw new EmbedViewError(
-          "bridge-message-rejected",
-          `${String(method)} is not a host notification.`,
-        );
+        throw new EmbedViewError({
+          reason: "bridge-message-rejected",
+          message: `${String(method)} is not a host notification.`,
+        });
       }
       notify(method as EmbedHostNotificationMethod, (params ?? {}) as never);
     },

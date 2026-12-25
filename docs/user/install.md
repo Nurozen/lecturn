@@ -39,10 +39,12 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/Nurozen/lecturn/main/scripts/install.ps1 | iex
 ```
 
-The script downloads the executable from a Lecturn release and is unavailable
-until Lecturn publishes standalone CLI release archives. It puts `lecturn` in
-`~/.local/bin`. If your shell reports `command not found` afterwards, that
-directory is not on your `PATH` yet; the installer prints the line to add. Set
+The script downloads the executable from a Lecturn release. It puts `lecturn` in
+`~/.local/bin`. If that folder is not on your `PATH` yet, the installer says so
+and, for zsh, bash on Linux, and fish, prints a command to add it. On Windows,
+`lecturn` works in the same PowerShell window right away; add the folder to your
+`PATH` for new windows. If a `lecturn` that the installer or the desktop app did
+not create is already there, it leaves that one alone and stops. Set
 `LECTURN_CHANNEL=nightly` to install the nightly train, or `LECTURN_VERSION` to
 pin an exact version. The executable is built for Apple Silicon Macs, Linux x64,
 and Windows x64; on other platforms the script tells you to use `npx lecturn`
@@ -52,6 +54,7 @@ instead.
 | ------------------------------------------------ | ---------------------------------------------------------------------------- |
 | Start the server and open the web app            | `lecturn`                                                                    |
 | Start the server without a browser               | `lecturn serve`                                                              |
+| Use it from your other devices                   | `lecturn up` ([details](./remote-access.md))                                 |
 | Keep it running in the background (macOS, Linux) | `lecturn service install` ([details](./background-service.md))               |
 | Move to the newest release                       | `lecturn update`                                                             |
 | Reclaim database space                           | `lecturn doctor` ([details](./background-service.md#reclaim-database-space)) |
@@ -65,15 +68,17 @@ If `lecturn` or `lecturn start` reports an already running server, connect to
 that server instead. Stop it before starting a replacement, or use a different
 `--base-dir` for an independent server.
 
-With `npx`, run the same commands as `npx lecturn@latest <command>`. Service
-installation and `lecturn update` stay unavailable until a Lecturn runtime is
-published; see [Running in the background](./background-service.md).
+With `npx`, run the same commands as `npx lecturn@latest <command>`. `npx lecturn`
+always runs the version npm picked, even when a `lecturn` is installed. Service
+installation, `lecturn update`, and installing the `lecturn` command from `npx`
+stay unavailable until a Lecturn runtime is published; see
+[Running in the background](./background-service.md).
 
 ### Intel Macs
 
 There is no `lecturn` executable for Intel Macs (the desktop app is available)
 because Node cannot produce a single executable there. Use `npx lecturn`, or
-build a server from source with Node.js 24 and `vp` (see
+build a server from source with `vp`, which provides the Node version it needs (see
 [Vite+](https://viteplus.dev/guide/)):
 
 ```bash
@@ -89,6 +94,16 @@ way; update it with `git pull` and a rebuild.
 
 Download a Lecturn installer from [GitHub Releases](https://github.com/Nurozen/lecturn/releases).
 
+### Linux
+
+Linux downloads are built for x86_64. To launch an AppImage, open a terminal in its download
+folder. Replace `Lecturn.AppImage` below with the exact filename you downloaded:
+
+```bash
+chmod +x ./Lecturn.AppImage
+./Lecturn.AppImage
+```
+
 On Debian or Ubuntu, install the `.deb` with `sudo apt install ./Lecturn-*.deb`. The `.deb`
 updates itself like the other desktop builds. It asks for your password to install each update. If
 your desktop has no password prompt, the update fails. Download the new `.deb` and install it the
@@ -96,16 +111,18 @@ same way.
 
 ### The `lecturn` command
 
-The desktop app includes the `lecturn` command-line tool. To run it from any
-terminal, open **Settings → General → About** and choose **Install** next to
-**lecturn command**. On macOS and Linux it adds a `lecturn` link to a folder on your
-`PATH`; on Windows it adds the app's command folder to your `PATH`. Open a new
-terminal afterwards. **Remove** takes it off again. If you already have `lecturn`
-from npm, it stays as it is.
+The desktop app includes the `lecturn` command-line tool. A new install sets it up
+on first launch; after an update, or any time, choose **Install** next to
+**lecturn command** in **Settings → About**. On macOS and Linux it adds a `lecturn` link
+in `~/.local/bin` (or `~/bin`); on Windows it adds the app's command folder to
+your `PATH`. Open a new terminal afterwards. If the folder is not on your
+`PATH`, **Add to PATH** on the Welcome page or in **Settings → About** adds one
+line to your shell's startup file. **Remove** takes it off, and the app does not
+add it again. If you already have another `lecturn`, it stays as it is.
 
 ### Windows Subsystem for Linux
 
-Choose a WSL distro in **Settings → Connections** to run agents and projects
+Choose a WSL distro in **Settings → Sharing & access** to run agents and projects
 there. Install the provider CLIs inside that distro. Lecturn installs its own
 server runtime there automatically; the first launch after an app update can
 take longer.
@@ -149,10 +166,12 @@ computer.
 | Cursor         | Install [Cursor CLI](https://cursor.com/cli), then run `agent login`.                                                                                     |
 | Grok Build     | Install [Grok Build CLI](https://x.ai/cli), then run `grok login`.                                                                                        |
 | GitHub Copilot | Install [GitHub Copilot CLI](https://github.com/features/copilot/cli), then run `copilot login`.                                                          |
+| Kiro           | Install [Kiro CLI](https://kiro.dev/docs/cli/), then run `kiro-cli login`.                                                                                |
 | OpenCode       | Install [OpenCode](https://opencode.ai), then run `opencode auth login`.                                                                                  |
 | Antigravity    | Install and sign in with Google from Lecturn's provider settings.                                                                                         |
 | Pi             | Install [Pi](./providers-pi.md#set-up-pi) with Node.js 22.19 or newer, then run `pi` and `/login`.                                                        |
 | Muse Code      | Install [Muse Code](https://dev.meta.ai/docs/muse-code) on the server, run `muse login`, then enable it in Settings → Providers.                          |
+| fx             | Install [fx](https://fx.sh) with `curl -fsSL https://fx.sh/setup.sh \| bash`, then run `fx login`.                                                        |
 
 Provider CLIs must be on the server's `PATH`. If Lecturn cannot find one, set its
 **Binary path** in provider settings, especially when using a version manager.
@@ -186,11 +205,14 @@ on the environment's machine. An unlisted version is unverified.
 
 When a provider CLI is behind its latest release, its provider card shows the
 available version. **Update now** runs the installer that owns the CLI
-(Homebrew, or a global npm, pnpm, Yarn, Bun, Volta, or Vite+ install), or the
-CLI's own update command when Lecturn cannot tell. Update a CLI installed with
-mise through mise. Cursor and Antigravity update with Lecturn. Homebrew installs
-compare against the version Homebrew offers, which can trail the npm release by
-a few hours.
+(Homebrew, mise, or a global npm, pnpm, Yarn, Bun, Volta, or Vite+ install), or
+the CLI's own update command when Lecturn cannot tell. Lecturn runs `mise upgrade`
+only for a tool your mise config requests as `latest` when the provider's binary
+path is a mise shim or under the tool's `installs/<tool>/latest` link; update a
+pinned version, or a path into one version's directory, through mise yourself.
+Cursor and Antigravity update with Lecturn. Homebrew and Chocolatey installs
+compare against the version their package manager offers, which can trail the
+npm release; update Claude installed with Chocolatey through Chocolatey.
 
 Add another provider instance for a separate account or configuration. Each
 instance can have its own environment variables, such as API keys or a custom
@@ -200,7 +222,8 @@ their original values.
 For provider-specific setup and accounts, see [Codex](./providers-codex.md),
 [Claude](./providers-claude.md), [OpenCode](./providers-opencode.md),
 [GitHub Copilot](./providers-copilot.md), [Antigravity](./providers-antigravity.md),
-[Pi](./providers-pi.md), and [Muse Code](./providers-muse.md).
+[Kiro](./providers-kiro.md), [Pi](./providers-pi.md), [Muse Code](./providers-muse.md), and
+[fx](./providers-fx.md).
 
 ## Next steps
 
@@ -209,3 +232,4 @@ For provider-specific setup and accounts, see [Codex](./providers-codex.md),
 - [Remote access](./remote-access.md): connect from another device.
 - [Running in the background](./background-service.md): keep a Linux or macOS host available.
 - [Updating Lecturn](./updating.md): update the app and connected servers.
+- [Managed policy](./managed-policy.md): configure Lecturn for everyone on a machine.

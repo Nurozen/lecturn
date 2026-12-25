@@ -1,13 +1,8 @@
 /**
- * Runs each granted app's headless tool command, one process per app project.
- * A process starts on the first call or empty-cache listing and stays
- * up between calls; the idle reaper (headlessReaper.ts) closes it later,
- * armed by the onRunTerminal hook and by every release that leaves the
- * process idle. The process table is the shared AppRuntimeState one, so that
- * hook sees what this host runs.
- *
+ * One headless tool process per granted app project, started on the first call or empty-cache
+ * listing and kept up between calls. The idle reaper closes it, armed by onRunTerminal and by any
+ * release that leaves it idle; the process table is AppRuntimeState's so that hook sees it.
  * `inFlightCalls` counts every holder: calls, listings and `acquire` scopes.
- * The reaper only needs to know that someone is still using the process.
  */
 import type { AppId, ProjectId } from "@lecturn/contracts";
 import { AppsError } from "@lecturn/contracts";
@@ -73,20 +68,28 @@ const make = Effect.gen(function* () {
     });
 
   /** Drops the slot only if it is still the one the caller saw. */
-  const forget = (key: HeadlessProcessKey, slot: Slot) =>
-    Effect.gen(function* () {
-      if (slots.get(key) !== slot) return false;
-      slots.delete(key);
-      yield* Ref.update(headlessProcesses, (entries) => {
-        const next = new Map(entries);
-        next.delete(key);
-        return next;
-      });
-      return true;
+  const forget = Effect.fn("HeadlessToolHost.forget")(function* (
+    key: HeadlessProcessKey,
+    slot: Slot,
+  ) {
+    if (slots.get(key) !== slot) return false;
+    slots.delete(key);
+    yield* Ref.update(headlessProcesses, (entries) => {
+      const next = new Map(entries);
+      next.delete(key);
+      return next;
     });
+    return true;
+  });
 
+  // Signal first, not stdin EOF: closing the scope ends stdin before the spawner's
+  // SIGTERM. The connection's kill escalates to SIGKILL after its grace, so one
+  // process that traps SIGTERM cannot hold up revokes that follow.
   const kill = (key: HeadlessProcessKey, slot: Slot) =>
-    forget(key, slot).pipe(Effect.andThen(Scope.close(slot.scope, Exit.void)));
+    forget(key, slot).pipe(
+      Effect.andThen(slot.connection.kill),
+      Effect.andThen(Scope.close(slot.scope, Exit.void)),
+    );
 
   /** Under the key lock, so a call that started meanwhile keeps its process. */
   const closeIfIdle = (key: HeadlessProcessKey, slot: Slot) =>
@@ -102,25 +105,24 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.flatMap((closing) =>
           closing
-            ? slot.connection.closeStdin.pipe(Effect.andThen(Scope.close(slot.scope, Exit.void)))
+            ? slot.connection.close.pipe(Effect.andThen(Scope.close(slot.scope, Exit.void)))
             : Effect.void,
         ),
       );
 
-  const requireHeadless = (appId: AppId) =>
-    Effect.gen(function* () {
-      const record = yield* registry.get(appId);
-      if (Option.isNone(record) || record.value.status.state !== "granted") {
-        return yield* new AppsError({
-          code: "forbidden",
-          message: `${appId} is not a granted connected app.`,
-        });
-      }
-      return {
-        name: record.value.registration.name,
-        headless: record.value.registration.headlessTools,
-      };
-    });
+  const requireHeadless = Effect.fn("HeadlessToolHost.requireHeadless")(function* (appId: AppId) {
+    const record = yield* registry.get(appId);
+    if (Option.isNone(record) || record.value.status.state !== "granted") {
+      return yield* new AppsError({
+        code: "forbidden",
+        message: `${appId} is not a granted connected app.`,
+      });
+    }
+    return {
+      name: record.value.registration.name,
+      headless: record.value.registration.headlessTools,
+    };
+  });
 
   const requireWorkspaceRoot = (projectId: ProjectId) =>
     projects.resolveAppForProject(projectId).pipe(
@@ -136,58 +138,64 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const specFor = (appId: AppId, projectId: ProjectId, mode: "call" | "list") =>
-    Effect.gen(function* () {
-      const { name, headless } = yield* requireHeadless(appId);
-      if (headless === undefined) return Option.none();
-      const args = mode === "call" ? headless.args : headless.listArgs;
-      if (args === undefined) return Option.none();
-      const workspaceRoot = yield* requireWorkspaceRoot(projectId);
-      return Option.some({
-        name,
-        spec: resolveHeadlessSpec({ headless, workspaceRoot, hostEnv, args }),
-      });
+  const specFor = Effect.fn("HeadlessToolHost.specFor")(function* (
+    appId: AppId,
+    projectId: ProjectId,
+    mode: "call" | "list",
+  ) {
+    const { name, headless } = yield* requireHeadless(appId);
+    if (headless === undefined) return Option.none();
+    const args = mode === "call" ? headless.args : headless.listArgs;
+    if (args === undefined) return Option.none();
+    const workspaceRoot = yield* requireWorkspaceRoot(projectId);
+    return Option.some({
+      name,
+      spec: resolveHeadlessSpec({ headless, workspaceRoot, hostEnv, args }),
     });
+  });
 
-  const spawn = (appId: AppId, projectId: ProjectId, key: HeadlessProcessKey) =>
-    Effect.gen(function* () {
-      const resolved = yield* specFor(appId, projectId, "call");
-      if (Option.isNone(resolved)) {
-        return yield* new AppsError({
-          code: "not-found",
-          message: `${appId} has no headless tools.`,
-        });
-      }
-      const scope = yield* Scope.fork(layerScope);
-      const connection = yield* connect(resolved.value.spec).pipe(
-        Scope.provide(scope),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
-      );
-      const slot: Slot = { connection, scope };
-      slots.set(key, slot);
-      yield* Ref.update(headlessProcesses, (entries) =>
-        new Map(entries).set(key, {
-          appId,
-          projectId,
-          inFlightCalls: 0,
-          lastCallEndedAt: null,
-          close: closeIfIdle(key, slot),
-          kill: kill(key, slot),
-        }),
-      );
-      // stopApp found no entry for a revoke that landed during the handshake.
-      // The registry commits before it publishes, so a revoke this check
-      // misses is one whose stopApp will find the entry above.
-      yield* requireHeadless(appId).pipe(Effect.onError(() => kill(key, slot)));
-      // A process that exits on its own is replaced on the next call.
-      yield* connection.exited.pipe(
-        Effect.andThen(forget(key, slot)),
-        Effect.andThen(Scope.close(scope, Exit.void)),
-        Effect.forkIn(layerScope),
-      );
-      return slot;
-    });
+  const spawn = Effect.fn("HeadlessToolHost.spawn")(function* (
+    appId: AppId,
+    projectId: ProjectId,
+    key: HeadlessProcessKey,
+  ) {
+    const resolved = yield* specFor(appId, projectId, "call");
+    if (Option.isNone(resolved)) {
+      return yield* new AppsError({
+        code: "not-found",
+        message: `${appId} has no headless tools.`,
+      });
+    }
+    const scope = yield* Scope.fork(layerScope);
+    const connection = yield* connect(resolved.value.spec).pipe(
+      Scope.provide(scope),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
+    );
+    const slot: Slot = { connection, scope };
+    slots.set(key, slot);
+    yield* Ref.update(headlessProcesses, (entries) =>
+      new Map(entries).set(key, {
+        appId,
+        projectId,
+        inFlightCalls: 0,
+        lastCallEndedAt: null,
+        close: closeIfIdle(key, slot),
+        kill: kill(key, slot),
+      }),
+    );
+    // stopApp found no entry for a revoke that landed during the handshake.
+    // The registry commits before it publishes, so a revoke this check
+    // misses is one whose stopApp will find the entry above.
+    yield* requireHeadless(appId).pipe(Effect.onError(() => kill(key, slot)));
+    // A process that exits on its own is replaced on the next call.
+    yield* connection.exited.pipe(
+      Effect.andThen(forget(key, slot)),
+      Effect.andThen(Scope.close(scope, Exit.void)),
+      Effect.forkIn(layerScope),
+    );
+    return slot;
+  });
 
   const hold = (appId: AppId, projectId: ProjectId) => {
     const key = headlessProcessKey(appId, projectId);
@@ -201,20 +209,22 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const release = (appId: AppId, projectId: ProjectId) =>
-    Effect.gen(function* () {
-      const key = headlessProcessKey(appId, projectId);
-      const now = yield* DateTime.now;
-      yield* updateEntry(key, (entry) => ({
-        ...entry,
-        inFlightCalls: Math.max(0, entry.inFlightCalls - 1),
-        lastCallEndedAt: now,
-      }));
-      // A card's call outside any run has no run end to arm the reaper.
-      if ((yield* Ref.get(headlessProcesses)).get(key)?.inFlightCalls !== 0) return;
-      const watchIdle = yield* Ref.get(headlessIdleWatch);
-      if (Option.isSome(watchIdle)) yield* watchIdle.value(key);
-    });
+  const release = Effect.fn("HeadlessToolHost.release")(function* (
+    appId: AppId,
+    projectId: ProjectId,
+  ) {
+    const key = headlessProcessKey(appId, projectId);
+    const now = yield* DateTime.now;
+    yield* updateEntry(key, (entry) => ({
+      ...entry,
+      inFlightCalls: Math.max(0, entry.inFlightCalls - 1),
+      lastCallEndedAt: now,
+    }));
+    // A card's call outside any run has no run end to arm the reaper.
+    if ((yield* Ref.get(headlessProcesses)).get(key)?.inFlightCalls !== 0) return;
+    const watchIdle = yield* Ref.get(headlessIdleWatch);
+    if (Option.isSome(watchIdle)) yield* watchIdle.value(key);
+  });
 
   const withProcess = <A, E>(
     appId: AppId,
@@ -251,7 +261,7 @@ const make = Effect.gen(function* () {
         Effect.forEach(
           [...entries.values()].filter((entry) => entry.appId === appId),
           (entry) => entry.kill,
-          { discard: true },
+          { concurrency: "unbounded", discard: true },
         ),
       ),
     );
@@ -280,49 +290,44 @@ const make = Effect.gen(function* () {
   );
 
   return HeadlessToolHost.of({
-    acquire: (appId, projectId) =>
-      Effect.acquireRelease(hold(appId, projectId), () => release(appId, projectId)).pipe(
-        Effect.asVoid,
-      ),
+    acquire: Effect.fn("HeadlessToolHost.acquire")(function* (appId, projectId) {
+      yield* Effect.acquireRelease(hold(appId, projectId), () => release(appId, projectId));
+    }),
     listTools: listFromProcess,
-    call: (appId, projectId, request) =>
-      withProcess(appId, projectId, (connection) =>
+    call: Effect.fn("HeadlessToolHost.call")(function* (appId, projectId, request) {
+      const result = yield* withProcess(appId, projectId, (connection) =>
         connection.request("tools/call", {
           name: request.name,
           arguments: request.arguments,
           _meta: request.meta,
         }),
-      ).pipe(
-        Effect.flatMap((result) =>
-          decodeCallResult(result).pipe(
-            Effect.mapError(
-              () =>
-                new AppsError({
-                  code: "unavailable",
-                  message: `The app answered ${request.name} with a result Lecturn cannot read.`,
-                }),
-            ),
-          ),
+      );
+      return yield* decodeCallResult(result).pipe(
+        Effect.mapError(
+          () =>
+            new AppsError({
+              code: "unavailable",
+              message: `The app answered ${request.name} with a result Lecturn cannot read.`,
+            }),
         ),
-      ),
-    readResource: (appId, projectId, uri) =>
-      withProcess(appId, projectId, (connection) =>
+      );
+    }),
+    readResource: Effect.fn("HeadlessToolHost.readResource")(function* (appId, projectId, uri) {
+      const result = yield* withProcess(appId, projectId, (connection) =>
         connection.request("resources/read", { uri }),
-      ).pipe(
-        Effect.flatMap((result) =>
-          decodeReadResult(result).pipe(
-            Effect.mapError(
-              () =>
-                new AppsError({
-                  code: "unavailable",
-                  message: `The app answered ${uri} with a resource Lecturn cannot read.`,
-                }),
-            ),
-          ),
+      );
+      return yield* decodeReadResult(result).pipe(
+        Effect.mapError(
+          () =>
+            new AppsError({
+              code: "unavailable",
+              message: `The app answered ${uri} with a resource Lecturn cannot read.`,
+            }),
         ),
-      ),
-    refreshDefinitions: (appId, projectId) =>
-      Effect.gen(function* () {
+      );
+    }),
+    refreshDefinitions: Effect.fn("HeadlessToolHost.refreshDefinitions")(
+      function* (appId, projectId) {
         const listed = yield* listFromCommand(appId, projectId);
         if (Option.isSome(listed)) {
           yield* cache(appId, listed.value);
@@ -333,9 +338,10 @@ const make = Effect.gen(function* () {
         if (slots.has(headlessProcessKey(appId, projectId))) {
           yield* cache(appId, yield* listFromProcess(appId, projectId));
         }
-      }),
-    listForEmptyCache: (appId, projectId) =>
-      Effect.gen(function* () {
+      },
+    ),
+    listForEmptyCache: Effect.fn("HeadlessToolHost.listForEmptyCache")(
+      function* (appId, projectId) {
         const { headless } = yield* requireHeadless(appId);
         if (headless === undefined) return [];
         const listed = yield* listFromCommand(appId, projectId).pipe(
@@ -348,7 +354,8 @@ const make = Effect.gen(function* () {
         );
         if (Option.isSome(listed)) return yield* cache(appId, listed.value);
         return yield* cache(appId, yield* listFromProcess(appId, projectId));
-      }),
+      },
+    ),
     stopApp,
   });
 });

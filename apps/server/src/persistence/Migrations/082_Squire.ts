@@ -1,13 +1,10 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-// Enum-like columns carry no CHECK: their value sets grow across Squire phases,
-// and SQLite can only widen a CHECK by rebuilding the table.
-// No foreign keys, within Squire or across domains: the Squire reactor runs the
-// cascades, so a deleted thread, project, or Squire is cleaned up in steps that
-// resume at startup.
-// Idempotent because Migrations.ts re-runs it whenever another build's ledger
-// holds a different migration at this id.
+// No CHECK on enum-like columns: their value sets grow across Squire phases and SQLite widens a
+// CHECK only by rebuilding. No foreign keys: the Squire reactor runs cascades in steps that resume
+// at startup. Idempotent because Migrations.ts re-runs it whenever another build's ledger holds a
+// different migration at this id.
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
@@ -64,7 +61,8 @@ export default Effect.gen(function* () {
     title TEXT NOT NULL, why TEXT NOT NULL, payload_json TEXT NOT NULL,
     evidence_json TEXT NOT NULL, trigger_json TEXT NOT NULL, intent_json TEXT,
     origin TEXT NOT NULL, steer_kind TEXT, routed_task_id TEXT, rule_id TEXT, finding_key TEXT,
-    escalate_at TEXT, opened_at TEXT, executes_at TEXT, attempt INTEGER NOT NULL DEFAULT 0,
+    escalate_at TEXT, opened_at TEXT, executes_at TEXT, expires_at TEXT,
+    attempt INTEGER NOT NULL DEFAULT 0,
     command_id TEXT, execution_key TEXT UNIQUE, dedupe_key TEXT,
     replaced_count INTEGER NOT NULL DEFAULT 0, ask_json TEXT, resolution TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL

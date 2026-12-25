@@ -6,7 +6,7 @@
  */
 // Foreign JSON-RPC lines are decoded only as far as routing needs; results
 // pass through to callers that decode them with their own schemas.
-// @effect-diagnostics preferSchemaOverJson:off
+// @effect-diagnostics globalJsonInEffect:off
 import {
   APP_WORKSPACE_ROOT_PLACEHOLDER,
   type AppHeadlessTools,
@@ -16,6 +16,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -131,9 +132,9 @@ export interface HeadlessMcpConnection {
   readonly pid: number;
   /** Fails with `AppsError` on a JSON-RPC error or when the process goes away. */
   readonly request: (method: string, params: unknown) => Effect.Effect<unknown, AppsError>;
-  /** Ends stdin and waits for the process to exit on its own. */
-  readonly closeStdin: Effect.Effect<void>;
-  /** SIGTERM to the process group; revoke and shutdown only. */
+  /** Ends stdin and gives the process `KILL_GRACE` to exit on its own, then kills it. */
+  readonly close: Effect.Effect<void>;
+  /** SIGTERM to the process group, SIGKILL after `KILL_GRACE`; bounded even if trapped. */
   readonly kill: Effect.Effect<void>;
   /** Resolves once the process's stdout has ended. */
   readonly exited: Effect.Effect<void>;
@@ -170,36 +171,35 @@ export const connect = Effect.fn("headlessMcpProcess.connect")(function* (
   const write = (message: JsonRpcMessage) =>
     Queue.offer(input, encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`));
 
-  const settleAll = (error: AppsError) =>
-    Effect.gen(function* () {
-      gone = error;
-      for (const deferred of pending.values()) yield* Deferred.fail(deferred, error);
-      pending.clear();
-      yield* Deferred.succeed(exited, undefined);
-    });
+  const settleAll = Effect.fn("headlessMcpProcess.settleAll")(function* (error: AppsError) {
+    gone = error;
+    for (const deferred of pending.values()) yield* Deferred.fail(deferred, error);
+    pending.clear();
+    yield* Deferred.succeed(exited, undefined);
+  });
 
-  const onMessage = (message: JsonRpcMessage) =>
-    Effect.gen(function* () {
-      if (typeof message.method === "string") {
-        // Server-to-client requests (roots, sampling, elicitation) are not offered.
-        if (message.id !== undefined) {
-          yield* write({
-            id: message.id,
-            error: { code: -32601, message: `Lecturn does not support ${message.method}.` },
-          });
-        }
-        return;
+  // Runs per JSON-RPC message from the app process.
+  const onMessage = Effect.fnUntraced(function* (message: JsonRpcMessage) {
+    if (typeof message.method === "string") {
+      // Server-to-client requests (roots, sampling, elicitation) are not offered.
+      if (message.id !== undefined) {
+        yield* write({
+          id: message.id,
+          error: { code: -32601, message: `Lecturn does not support ${message.method}.` },
+        });
       }
-      if (typeof message.id !== "number") return;
-      const deferred = pending.get(message.id);
-      if (deferred === undefined) return;
-      pending.delete(message.id);
-      if (message.error !== undefined) {
-        yield* Deferred.fail(deferred, failure(rpcErrorMessage(message.error)));
-      } else {
-        yield* Deferred.succeed(deferred, message.result);
-      }
-    });
+      return;
+    }
+    if (typeof message.id !== "number") return;
+    const deferred = pending.get(message.id);
+    if (deferred === undefined) return;
+    pending.delete(message.id);
+    if (message.error !== undefined) {
+      yield* Deferred.fail(deferred, failure(rpcErrorMessage(message.error)));
+    } else {
+      yield* Deferred.succeed(deferred, message.result);
+    }
+  });
 
   yield* Effect.forkScoped(stderr.drain);
   yield* handle.stdout.pipe(
@@ -239,11 +239,16 @@ export const connect = Effect.fn("headlessMcpProcess.connect")(function* (
       );
     });
 
+  // Without forceKillAfter the handle's kill waits for the exit with no limit.
+  const kill = handle.kill({ forceKillAfter: KILL_GRACE }).pipe(Effect.ignore);
   const connection: HeadlessMcpConnection = {
     pid: handle.pid,
     request,
-    closeStdin: Queue.end(input).pipe(Effect.andThen(Deferred.await(exited))),
-    kill: handle.kill().pipe(Effect.ignore),
+    close: Queue.end(input).pipe(
+      Effect.andThen(Effect.timeoutOption(Deferred.await(exited), KILL_GRACE)),
+      Effect.flatMap((ended) => (Option.isSome(ended) ? Effect.void : kill)),
+    ),
+    kill,
     exited: Deferred.await(exited),
   };
 
@@ -269,8 +274,8 @@ const decodeToolList = (value: unknown, source: string) =>
   );
 
 /** Follows `nextCursor` so a paged server lists every tool. */
-export const listTools = (connection: HeadlessMcpConnection) =>
-  Effect.gen(function* () {
+export const listTools = Effect.fn("headlessMcpProcess.listTools")(
+  function* (connection: HeadlessMcpConnection) {
     const tools: Array<McpSchema.Tool> = [];
     let cursor: string | undefined;
     do {
@@ -279,12 +284,12 @@ export const listTools = (connection: HeadlessMcpConnection) =>
       cursor = isRecord(page) && typeof page.nextCursor === "string" ? page.nextCursor : undefined;
     } while (cursor !== undefined);
     return tools;
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: LIST_TIMEOUT,
-      orElse: () => Effect.fail(failure("The app's tool server did not list its tools.")),
-    }),
-  );
+  },
+  Effect.timeoutOrElse({
+    duration: LIST_TIMEOUT,
+    orElse: () => Effect.fail(failure("The app's tool server did not list its tools.")),
+  }),
+);
 
 /**
  * Runs the registration's lock-free listing command: it prints the tool

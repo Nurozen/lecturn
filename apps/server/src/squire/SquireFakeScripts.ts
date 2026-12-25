@@ -1,13 +1,7 @@
 /**
- * `squireFake`: the scripted provider plus a per-thread script registry.
- * The fixture route writes a Squire home thread's scripts keyed by event kind;
- * each turn on that thread runs the script for the kind it was woken by.
- *
- * Test-only. The server provides `layerServer`, which is empty unless
- * `LECTURN_TEST_PROVIDERS=1` and the Squire switch are both on, in the
- * context the provider registry builds instances in: the scripted adapter
- * resolves `ScriptedScriptSource` once, when the instance is made.
- *
+ * Test-only: `layerServer` is empty unless `LECTURN_TEST_PROVIDERS=1` and the Squire switch are both on.
+ * It is provided where the provider registry builds instances, since the scripted adapter resolves
+ * `ScriptedScriptSource` once, when the instance is made.
  * @module squire/SquireFakeScripts
  */
 import type { ThreadId } from "@lecturn/contracts";
@@ -18,7 +12,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
-import * as ServerConfig from "../config.ts";
 import { ScriptedScriptSource } from "../orchestration-v2/Adapters/ScriptedAdapterV2.ts";
 import type { ScriptedScript } from "../orchestration-v2/Adapters/scriptedScript.ts";
 
@@ -96,28 +89,29 @@ interface Entry {
 const make = Effect.gen(function* () {
   const byThread = yield* Ref.make(new Map<ThreadId, Entry>());
   return SquireFakeScripts.of({
-    set: (threadId, scripts, fill) =>
-      Ref.update(byThread, (current) =>
+    set: Effect.fn("SquireFakeScripts.set")(function (threadId, scripts, fill) {
+      return Ref.update(byThread, (current) =>
         new Map(current).set(threadId, { scripts, fillScript: fill }),
-      ),
-    clear: (threadId) =>
-      Ref.update(byThread, (current) => {
+      );
+    }),
+    clear: Effect.fn("SquireFakeScripts.clear")(function (threadId) {
+      return Ref.update(byThread, (current) => {
         if (threadId === undefined) return new Map();
         const next = new Map(current);
         next.delete(threadId);
         return next;
-      }),
-    scriptFor: (threadId, message) =>
-      Effect.gen(function* () {
-        const entry = (yield* Ref.get(byThread)).get(threadId);
-        if (entry === undefined) return undefined;
-        const kind = pickSquireFakeKind(entry.scripts, squireFakeEventKinds(message));
-        if (kind === undefined) return undefined;
-        const script = entry.scripts[kind]!;
-        return entry.fillScript === undefined
-          ? script
-          : yield* entry.fillScript({ kind, script, message });
-      }),
+      });
+    }),
+    scriptFor: Effect.fn("SquireFakeScripts.scriptFor")(function* (threadId, message) {
+      const entry = (yield* Ref.get(byThread)).get(threadId);
+      if (entry === undefined) return undefined;
+      const kind = pickSquireFakeKind(entry.scripts, squireFakeEventKinds(message));
+      if (kind === undefined) return undefined;
+      const script = entry.scripts[kind]!;
+      return entry.fillScript === undefined
+        ? script
+        : yield* entry.fillScript({ kind, script, message });
+    }),
   });
 });
 
@@ -126,7 +120,9 @@ const layerScriptSource = Layer.effect(
   Effect.gen(function* () {
     const fakes = yield* SquireFakeScripts;
     return ScriptedScriptSource.of({
-      scriptFor: (input) => fakes.scriptFor(input.threadId, input.message),
+      scriptFor: Effect.fn("ScriptedScriptSource.scriptFor")(function (input) {
+        return fakes.scriptFor(input.threadId, input.message);
+      }),
     });
   }),
 );
@@ -137,14 +133,14 @@ export const layer = layerScriptSource.pipe(
 );
 
 /**
- * `layer` with both gates on, else nothing. Promises no service, so
+ * `layer` with test providers on, else nothing. Promises no service, so
  * the scripted adapter and the fixture seam reach it with `serviceOption`.
+ * Not gated on the Squires switch, which can turn on after the server built it.
  */
 export const layerServer = Layer.unwrap(
   Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
     const environment = yield* HostProcess.Environment;
     const on: Layer.Layer<never> = layer;
-    return config.squireEnabled && environment.LECTURN_TEST_PROVIDERS === "1" ? on : Layer.empty;
+    return environment.LECTURN_TEST_PROVIDERS === "1" ? on : Layer.empty;
   }),
 );

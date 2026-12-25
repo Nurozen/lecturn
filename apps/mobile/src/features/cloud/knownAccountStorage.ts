@@ -1,9 +1,20 @@
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { runtime } from "../../lib/runtime";
 import { MobilePreferencesStore } from "../../persistence/mobile-preferences";
 import { getComposerCloudAccountId } from "../../state/use-composer-drafts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { knownConnectAccountsAtom, connectAccountRemovalRevisionAtom } from "./knownAccounts";
+
+export class KnownAccountLegacyReadError extends Schema.TaggedError<KnownAccountLegacyReadError>()(
+  "KnownAccountLegacyReadError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Could not read the legacy Connect account.";
+  }
+}
+
 const removing = new Set<string>();
 let hydration: Promise<void> | null = null;
 export function loadKnownConnectAccounts(): Promise<void> {
@@ -14,7 +25,10 @@ export function loadKnownConnectAccounts(): Promise<void> {
         const preferences = yield* store.load;
         const legacyAccount =
           preferences.connectAccounts === undefined
-            ? yield* Effect.tryPromise({ try: getComposerCloudAccountId, catch: (cause) => cause })
+            ? yield* Effect.tryPromise({
+                try: getComposerCloudAccountId,
+                catch: (cause) => new KnownAccountLegacyReadError({ cause }),
+              })
             : null;
         const accounts =
           preferences.connectAccounts ??

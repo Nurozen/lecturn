@@ -1,17 +1,7 @@
 /**
- * StaveWorkspaceReader - Effect service that projects a Stave space manifest
- * (`<workspace root>/.stave.yaml`) into the `StaveProjectInfo` read model.
- *
- * Loading is best-effort and never fails: a missing, unreadable, or invalid
- * manifest resolves to `Option.none` (logged at debug level) so a project that
- * is not a Stave space costs one stat per cache miss. Only the root itself is
- * consulted — there is no walk-up — so a project nested inside a space is not
- * mistaken for the space.
- *
- * Results are cached per root with separate positive/negative TTLs; Stave
- * lifecycle operations call `invalidate(root)` after mutating a space.
- *
- * @module StaveWorkspaceReader
+ * Loading never fails: a missing, unreadable or invalid manifest is `Option.none`. Only the root
+ * itself is consulted, with no walk-up, so a project nested inside a space is not mistaken for it.
+ * Stave lifecycle operations call `invalidate(root)` after mutating a space.
  */
 import type {
   RepositoryIdentity,
@@ -22,7 +12,6 @@ import type {
 } from "@lecturn/contracts";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -30,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import type * as PlatformError from "effect/PlatformError";
 import { parse as parseYamlDocument } from "yaml";
 
@@ -89,13 +79,9 @@ export interface MapManifestInput {
 }
 
 /**
- * Pure projection of a decoded manifest onto the read model, minus the
- * primary repository identity (resolved by the caller afterwards).
- *
- * Returns `null` when the manifest cannot describe a space (no usable `id`).
- * Repo entries with an unknown `mode` are dropped rather than failing the
- * whole manifest; optional keys are omitted (never set to `undefined`) so the
- * result decodes against `StaveProjectInfo`.
+ * Returns `null` without a usable `id`. Repo entries with an unknown `mode` are dropped rather than
+ * failing the manifest; optional keys are omitted, never `undefined`, so the result decodes
+ * against `StaveProjectInfo`. The caller resolves the primary repository identity.
  */
 export function mapManifestToProjectInfo(
   input: MapManifestInput,
@@ -196,9 +182,10 @@ function withPrimaryRepositoryIdentity(
   return primaryRepositoryIdentity === null ? info : { ...info, primaryRepositoryIdentity };
 }
 
-class InvalidStaveManifestError extends Data.TaggedError("InvalidStaveManifestError")<{
-  readonly detail: string;
-}> {}
+class InvalidStaveManifestError extends Schema.TaggedError<InvalidStaveManifestError>()(
+  "InvalidStaveManifestError",
+  { detail: Schema.String },
+) {}
 
 /** Ownership checks must distinguish an absent manifest from one they cannot inspect. */
 export const readManifestStrict = Effect.fn("StaveWorkspaceReader.readManifestStrict")(function* (
@@ -213,7 +200,7 @@ export const readManifestStrict = Effect.fn("StaveWorkspaceReader.readManifestSt
   const raw = yield* fileSystem
     .readFileString(path.join(workspaceRoot, STAVE_MANIFEST_FILE_NAME))
     .pipe(
-      Effect.map(Option.some),
+      Effect.asSome,
       Effect.catchTags({
         PlatformError: (error) =>
           error.reason._tag === "NotFound"
@@ -234,7 +221,7 @@ export const readManifestStrict = Effect.fn("StaveWorkspaceReader.readManifestSt
     return yield* new InvalidStaveManifestError({ detail: "manifest is not a mapping" });
   }
   return yield* decodeStaveManifest(parsed).pipe(
-    Effect.map(Option.some),
+    Effect.asSome,
     Effect.catchTags({
       SchemaError: (error) =>
         Effect.fail(
@@ -346,9 +333,15 @@ export const make = Effect.fn("StaveWorkspaceReader.make")(function* (
   });
 
   return StaveWorkspaceReader.of({
-    load: (workspaceRoot) => Cache.get(cache, workspaceRoot),
-    invalidate: (workspaceRoot) => Cache.invalidate(cache, workspaceRoot),
-    invalidateAll: () => Cache.invalidateAll(cache),
+    load: Effect.fn("StaveWorkspaceReader.load")(function (workspaceRoot) {
+      return Cache.get(cache, workspaceRoot);
+    }),
+    invalidate: Effect.fn("StaveWorkspaceReader.invalidate")(function (workspaceRoot) {
+      return Cache.invalidate(cache, workspaceRoot);
+    }),
+    invalidateAll: Effect.fn("StaveWorkspaceReader.invalidateAll")(function () {
+      return Cache.invalidateAll(cache);
+    }),
   });
 });
 
@@ -358,8 +351,14 @@ export const layer = Layer.effect(StaveWorkspaceReader, make());
 export const layerNoop = Layer.succeed(
   StaveWorkspaceReader,
   StaveWorkspaceReader.of({
-    load: () => Effect.succeed(Option.none()),
-    invalidate: () => Effect.void,
-    invalidateAll: () => Effect.void,
+    load: Effect.fn("StaveWorkspaceReader.load")(function () {
+      return Effect.succeedNone;
+    }),
+    invalidate: Effect.fn("StaveWorkspaceReader.invalidate")(function () {
+      return Effect.void;
+    }),
+    invalidateAll: Effect.fn("StaveWorkspaceReader.invalidateAll")(function () {
+      return Effect.void;
+    }),
   }),
 );

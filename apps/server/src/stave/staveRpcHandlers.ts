@@ -6,32 +6,10 @@ import { StaveExecution } from "./StaveExecution.ts";
 import { sameManifestIncarnation } from "./StaveOperations.ts";
 import { StaveMemoryWiring, noop as noopMemoryWiring } from "./StaveMemoryWiring.ts";
 /**
- * staveRpcHandlers - the `stave.*` RPCs served over the WebSocket group.
- *
- * `stave.getStatus` is the LIVE counterpart of the static `capabilities.stave`
- * descriptor (deviation 5): it answers "is a binary runnable, does the config
- * exist, where are the roots, is marmot around, what failed last" without
- * ever running a mutating Stave verb (deviation 21). `stave.spaceStatus` runs
- * `stave space status <id>` for the space whose manifest sits at a workspace
- * root, cached server-wide for 15 seconds per root.
- *
- * The list reads (`listRepos|listSpaces|listSagas|memoryProviders`) run one
- * `--json` read verb each; `dryRun` asks `StaveOperations` for a plan; the
- * two stream RPCs (`runOperation`, `observeOperation`) hand the request to the
- * application-lifetime `StaveOperations` registry, so an operation outlives
- * the socket that started it.
- *
- * Gating: every RPC refuses with `StaveUnavailableError{reason:
- * "disabled_by_server"}` when `LECTURN_STAVE` is off; all but `getStatus`
- * further require `settings.stave.enabled` and a runnable binary. The status
- * RPC deliberately works without those so clients can show what is missing.
- *
- * `StaveRpcRuntime` holds the server-lifetime pieces (last failure, the
- * space-status cache); `makeStaveRpcHandlers` builds one handler record per
- * connection. `RpcInstrumentation` traces them and `RpcScopeAuthorization` checks their scopes in the
- * group middleware, so the handlers carry no wrappers of their own.
- *
- * @module staveRpcHandlers
+ * Every RPC refuses with `disabled_by_server` when `LECTURN_STAVE` is off; all but `getStatus` also
+ * need `settings.stave.enabled` and a runnable binary, so clients can show what is missing.
+ * `getStatus` never runs a mutating Stave verb. Operations run in the application-lifetime
+ * `StaveOperations` registry so they outlive the socket that started them.
  */
 import {
   type StaveDryRunInput,
@@ -455,22 +433,21 @@ export const makeRuntime = Effect.fn("StaveRpcRuntime.make")(function* (
       timeToLive: Exit.match({ onSuccess: () => ttl, onFailure: () => Duration.zero }),
     },
   );
-  const cacheKey = (root: string) =>
-    Effect.gen(function* () {
-      const captured = yield* StaveExecutionContext;
-      const identity =
-        captured === undefined
-          ? Option.isSome(settings)
-            ? stableStringify(
-                yield* settings.value.getSettings.pipe(
-                  Effect.map((current) => current.stave),
-                  Effect.orElseSucceed(() => null),
-                ),
-              )
-            : ""
-          : (captured.configurationIdentity ?? stableStringify(captured));
-      return `${identity}\0${root}`;
-    });
+  const cacheKey = Effect.fn("staveRpcHandlers.cacheKey")(function* (root: string) {
+    const captured = yield* StaveExecutionContext;
+    const identity =
+      captured === undefined
+        ? Option.isSome(settings)
+          ? stableStringify(
+              yield* settings.value.getSettings.pipe(
+                Effect.map((current) => current.stave),
+                Effect.orElseSucceed(() => null),
+              ),
+            )
+          : ""
+        : (captured.configurationIdentity ?? stableStringify(captured));
+    return `${identity}\0${root}`;
+  });
   const refreshGeneration = Effect.gen(function* () {
     const generation = Option.isSome(invalidation) ? yield* invalidation.value.generation : -1;
     if (generation === seenGeneration) return;
@@ -480,13 +457,14 @@ export const makeRuntime = Effect.fn("StaveRpcRuntime.make")(function* (
   });
 
   return StaveRpcRuntime.of({
-    sagaStatus: (sagaRoot) =>
-      inExecution(
+    sagaStatus: Effect.fn("StaveRpcRuntime.sagaStatus")(function (sagaRoot) {
+      return inExecution(
         refreshGeneration.pipe(
           Effect.andThen(cacheKey(sagaRoot)),
           Effect.flatMap((key) => Cache.get(sagaCache, key)),
         ),
-      ),
+      );
+    }),
     lastFailure: Effect.gen(function* () {
       const local = yield* Ref.get(lastFailureRef);
       const invocation =
@@ -497,8 +475,8 @@ export const makeRuntime = Effect.fn("StaveRpcRuntime.make")(function* (
         : local;
     }),
     recordFailure,
-    spaceStatus: (workspaceRoot) =>
-      inExecution(
+    spaceStatus: Effect.fn("StaveRpcRuntime.spaceStatus")(function (workspaceRoot) {
+      return inExecution(
         Effect.gen(function* () {
           yield* refreshGeneration;
           const status = yield* Cache.get(cache, yield* cacheKey(workspaceRoot));
@@ -509,7 +487,8 @@ export const makeRuntime = Effect.fn("StaveRpcRuntime.make")(function* (
             )),
           };
         }),
-      ),
+      );
+    }),
   });
 });
 
@@ -660,24 +639,25 @@ export const makeStaveRpcHandlers = Effect.fn("makeStaveRpcHandlers")(function* 
   const listRepos = gatedRead(Effect.suspend(() => cli.reposList).pipe(Effect.map(toRepoRows)));
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
   /** Archived rows gain when they were archived and, for sagas, the roster a restore brings back. */
-  const describeArchive = (row: StaveSpaceListRow) =>
-    Effect.gen(function* () {
-      if (!row.archived || row.error !== undefined || Option.isNone(fileSystem)) return row;
-      const fs = fileSystem.value;
-      const info = yield* fs.stat(row.path).pipe(Effect.option);
-      const mtime = Option.isSome(info) ? Option.getOrUndefined(info.value.mtime) : undefined;
-      const manifest = row.isSaga
-        ? yield* fs
-            .readFileString(`${row.path}/${STAVE_MANIFEST_FILE_NAME}`)
-            .pipe(Effect.option, Effect.map(Option.getOrUndefined))
-        : undefined;
-      const sagaMembers = manifest === undefined ? undefined : sagaRosterFromManifest(manifest);
-      return {
-        ...row,
-        ...(mtime === undefined ? {} : { archivedAt: mtime.toISOString() }),
-        ...(sagaMembers === undefined ? {} : { sagaMembers }),
-      };
-    });
+  const describeArchive = Effect.fn("staveRpcHandlers.describeArchive")(function* (
+    row: StaveSpaceListRow,
+  ) {
+    if (!row.archived || row.error !== undefined || Option.isNone(fileSystem)) return row;
+    const fs = fileSystem.value;
+    const info = yield* fs.stat(row.path).pipe(Effect.option);
+    const mtime = Option.isSome(info) ? Option.getOrUndefined(info.value.mtime) : undefined;
+    const manifest = row.isSaga
+      ? yield* fs
+          .readFileString(`${row.path}/${STAVE_MANIFEST_FILE_NAME}`)
+          .pipe(Effect.option, Effect.map(Option.getOrUndefined))
+      : undefined;
+    const sagaMembers = manifest === undefined ? undefined : sagaRosterFromManifest(manifest);
+    return {
+      ...row,
+      ...(mtime === undefined ? {} : { archivedAt: mtime.toISOString() }),
+      ...(sagaMembers === undefined ? {} : { sagaMembers }),
+    };
+  });
   const listSpaces = (input: StaveListSpacesInput) =>
     gatedRead(
       Effect.gen(function* () {

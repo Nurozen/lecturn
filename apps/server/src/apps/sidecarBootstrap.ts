@@ -1,10 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off -- the parent pipe is a raw inherited descriptor.
 /**
- * The connected-app sidecar: an app starts its own Lecturn server and
- * hands it an `app-sidecar` envelope on `--bootstrap-fd`. The server stays in
- * web mode, grants the app without a prompt, and seeds an in-memory grant
- * that the helper exchanges at `/api/auth/token` for its `app:<appId>`
- * session.
+ * The connected-app sidecar: an app starts its own Lecturn server with an `app-sidecar` envelope on
+ * `--bootstrap-fd`. The server stays in web mode, grants the app without a prompt, and seeds an
+ * in-memory grant the helper exchanges at `/api/auth/token` for its `app:<appId>` session.
  */
 import {
   type AppSidecarBootstrap,
@@ -45,27 +43,26 @@ const SEED_TTL_DAYS = 30;
  * not a pairing code (it cannot approve MCP clients) and a re-exchange
  * replaces the helper's previous session instead of piling them up.
  */
-export const appSidecarSeedGrants = (
+export const appSidecarSeedGrants = Effect.fn("sidecarBootstrap.appSidecarSeedGrants")(function* (
   config: Pick<ServerConfig.ServerConfig["Service"], "appSidecar">,
-) =>
-  Effect.gen(function* () {
-    const sidecar = config.appSidecar;
-    if (sidecar === undefined) return [];
-    const now = yield* DateTime.now;
-    return [
-      [
-        sidecar.appSeedToken,
-        {
-          method: "desktop-bootstrap" as const,
-          scopes: [AuthAppHostScope],
-          subject: formatAppSubject(sidecar.registration.appId),
-          label: sidecar.registration.name,
-          expiresAt: DateTime.add(now, { days: SEED_TTL_DAYS }),
-          remainingUses: "unbounded" as const,
-        },
-      ] as const,
-    ];
-  });
+) {
+  const sidecar = config.appSidecar;
+  if (sidecar === undefined) return [];
+  const now = yield* DateTime.now;
+  return [
+    [
+      sidecar.appSeedToken,
+      {
+        method: "desktop-bootstrap" as const,
+        scopes: [AuthAppHostScope],
+        subject: formatAppSubject(sidecar.registration.appId),
+        label: sidecar.registration.name,
+        expiresAt: DateTime.add(now, { days: SEED_TTL_DAYS }),
+        remainingUses: "unbounded" as const,
+      },
+    ] as const,
+  ];
+});
 
 export class AppSidecarParentExitedError extends Schema.TaggedError<AppSidecarParentExitedError>()(
   "AppSidecarParentExitedError",
