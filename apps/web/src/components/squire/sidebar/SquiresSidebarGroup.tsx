@@ -186,6 +186,10 @@ function NewSquireMenu(props: { readonly environmentId: EnvironmentId }) {
   const { environmentId } = props;
   const canCreate = useAtomValue(squireEnvironment.create.permissionAtom(environmentId));
   const canCreateRoom = useAtomValue(squireEnvironment.roomCreate.permissionAtom(environmentId));
+  const { isMobile, setOpenMobile } = useSidebar();
+  const closeMobileSidebar = () => {
+    if (isMobile) setOpenMobile(false);
+  };
   return (
     <Menu>
       <MenuTrigger
@@ -203,11 +207,20 @@ function NewSquireMenu(props: { readonly environmentId: EnvironmentId }) {
       <MenuPopup align="end">
         <MenuItem
           disabled={!canCreate}
-          onClick={() => openSquireSetup({ kind: "create", environmentId })}
+          onClick={() => {
+            closeMobileSidebar();
+            openSquireSetup({ kind: "create", environmentId });
+          }}
         >
           New Squire
         </MenuItem>
-        <MenuItem disabled={!canCreateRoom} onClick={() => openSquireRoomCreate({ environmentId })}>
+        <MenuItem
+          disabled={!canCreateRoom}
+          onClick={() => {
+            closeMobileSidebar();
+            openSquireRoomCreate({ environmentId });
+          }}
+        >
           New room
         </MenuItem>
       </MenuPopup>
