@@ -523,13 +523,18 @@ describe("MessagesTimeline messages", () => {
     await act(() => {
       void props.listRef.current!.scrollToIndex({ index: 0, animated: false });
     });
-    await vi.waitFor(async () => {
-      await act(() => {
-        viewport.scrollTop = 0;
-        viewport.dispatchEvent(new Event("scroll"));
-      });
-      expect(screen.text().includes("Reply 0")).toBe(true);
-      expect(props.listRef.current!.getState().sizeAtIndex(0)).toBeGreaterThan(0);
+    // act() can run the whole measuring chain, so it stays outside the timed wait.
+    await act(() => {
+      viewport.scrollTop = 0;
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    // Settled: the measured rows fill the window. Row 0 alone is measured many commits earlier.
+    await vi.waitFor(() => {
+      expect(screen.text()).toContain("Reply 0");
+      const { end, scrollLength, sizeAtIndex } = props.listRef.current!.getState();
+      const sizes = Array.from({ length: end + 1 }, (_, index) => sizeAtIndex(index));
+      expect(sizes).not.toContain(undefined);
+      expect(sizes.reduce((sum, size) => sum! + size!, 0)).toBeGreaterThanOrEqual(scrollLength);
     });
     // One row mounts per nested commit, so without the list patch's cap the count follows the window
     // height and React unmounts the list at 50.
