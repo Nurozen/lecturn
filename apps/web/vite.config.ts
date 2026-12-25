@@ -104,8 +104,22 @@ const unitTestProject = {
 // Hash checkout paths to ports 61000-64999; Vitest's fixed port collides under inherited strictPort.
 const browserTestApiPort = 61_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
 
+// Each test file loads its modules again in a long-lived page. Chromium 156 keeps 2 MiB of shared
+// memory per 304 answer until a major GC, and at 32 GiB it closes the page's sockets, which ends
+// the run. Check if this is still needed on Vitest 5.1.1 or later (vitest-dev/vitest#12024).
+const answerBrowserTestsWithout304 = {
+  name: "lecturn:browser-tests-without-304",
+  configureServer(server) {
+    server.middlewares.use((request, _response, next) => {
+      delete request.headers["if-none-match"];
+      next();
+    });
+  },
+} satisfies Plugin;
+
 const browserTestProject = {
   extends: true,
+  plugins: [answerBrowserTestsWithout304],
   // Pre-bundle lazy browser and worker dependencies (and late test imports such as
   // userEvent and @effect/vitest) to avoid mid-run reloads.
   optimizeDeps: {
