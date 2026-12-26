@@ -305,6 +305,9 @@ describe("app server settings filter", () => {
     projectAgentBrowserAccessOverrides: { [normalProject]: true },
     deviceHosts: [{ id: "lab", label: "Lab Mac", target: "me@lab.example" }],
     textGenerators: { router: { kind: "openaiCompatible", baseUrl: "http://10.0.0.8:8000/v1" } },
+    worktreesDirectory: "/work/worktrees",
+    previousWorktreesDirectories: ["/work/old-worktrees"],
+    addProjectBaseDirectory: "/work/projects",
   });
 
   it("shows an embed only its own project's settings and no saved SSH hosts", () => {
@@ -317,6 +320,7 @@ describe("app server settings filter", () => {
     expect(forEmbed.projectAgentBrowserAccessOverrides).toEqual({});
     expect(forEmbed.deviceHosts).toEqual([]);
     expect(forEmbed.textGenerators).toEqual({});
+    expect(JSON.stringify(forEmbed)).not.toContain("/work/");
     // The embed's chat view resolves its project exactly as before.
     expect(resolveProjectSettings(forEmbed, rocketProject).overrides).toEqual(
       resolveProjectSettings(hostSettings, rocketProject).overrides,

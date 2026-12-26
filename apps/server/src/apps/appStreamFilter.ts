@@ -14,6 +14,8 @@ import type {
   OrchestrationV2ThreadStreamItem,
   ProjectId,
   ProjectSnapshot,
+  ServerConfig,
+  ServerLifecycleStreamEvent,
   ServerSettings,
 } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
@@ -188,8 +190,8 @@ export const filterProjectSnapshotForSubject =
 
 /**
  * Settings are host-wide, but the embed's chat view reads only its own project's overrides.
- * Other projects' overrides and scripts, the saved SSH device hosts, and the text generators'
- * API addresses stay on the host.
+ * Other projects' overrides and scripts, the host's project and worktree folders, the saved SSH
+ * device hosts, and the text generators' API addresses stay on the host.
  */
 export const filterServerSettingsForSubject = (subject: string) => {
   const app = parseAppSubject(subject);
@@ -204,7 +206,44 @@ export const filterServerSettingsForSubject = (subject: string) => {
     projectScriptOverrides: ownEntry(settings.projectScriptOverrides),
     projectAutoPullOverrides: ownEntry(settings.projectAutoPullOverrides),
     projectAgentBrowserAccessOverrides: ownEntry(settings.projectAgentBrowserAccessOverrides),
+    worktreesDirectory: "",
+    previousWorktreesDirectories: [],
+    addProjectBaseDirectory: "",
     deviceHosts: [],
     textGenerators: {},
   });
 };
+
+/** For fields clients require but an app or embed session never reads. */
+const WITHHELD = "withheld";
+
+/** The host's folders stay on the host; an embed knows its project's own from the shell. */
+export const filterServerConfigForSubject =
+  (subject: string) =>
+  (config: ServerConfig): ServerConfig => {
+    if (parseAppSubject(subject) === null) return config;
+    const { scratchWorkspaceRoot: _scratch, newProjectsRoot: _projects, ...rest } = config;
+    return {
+      ...rest,
+      cwd: WITHHELD,
+      keybindingsConfigPath: WITHHELD,
+      observability: { ...config.observability, logsDirectoryPath: WITHHELD },
+    };
+  };
+
+/** The welcome event describes the project the server was started in, whoever owns it. */
+export const filterLifecycleEventForSubject =
+  (subject: string) =>
+  (event: ServerLifecycleStreamEvent): ServerLifecycleStreamEvent => {
+    if (event.type !== "welcome" || parseAppSubject(subject) === null) return event;
+    const { environment, bootstrapStatus } = event.payload;
+    return {
+      ...event,
+      payload: {
+        environment,
+        cwd: WITHHELD,
+        projectName: WITHHELD,
+        ...(bootstrapStatus === undefined ? {} : { bootstrapStatus }),
+      },
+    };
+  };

@@ -49,6 +49,8 @@ import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
+import * as AppAuthorization from "./apps/appAuthorization.ts";
+import * as AppRpcAuthorization from "./apps/appRpcAuthorization.ts";
 import * as AppServices from "./apps/services.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
@@ -1270,6 +1272,203 @@ it.effect("advertises thread families only to sessions that may read them", () =
         Layer.mock(ServerBrowser.ServerBrowser)({}),
       ),
     ),
+  ),
+);
+
+it.effect("scopes an embed session's config, refresh and welcome to its own project", () =>
+  Effect.gen(function* () {
+    const appId = AppId.make("dev.example.app");
+    const projectId = ProjectId.make("project");
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const snapshotFor = (cwd: string) => ({
+      cwd,
+      checkedAt: "2026-12-25T00:00:00.000Z",
+      slashCommands: [],
+      skills: [],
+    });
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-25T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+      workspaceSnapshots: [snapshotFor("/work/rocket"), snapshotFor("/work/other")],
+    };
+    const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
+    const pulled = yield* Queue.unbounded<void>();
+    const environment = {
+      environmentId: EnvironmentId.make("config-test"),
+      label: "Config test",
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "0.0.0",
+      capabilities: { repositoryIdentity: false },
+    } as const;
+    const refreshedFolders: Array<string> = [];
+    const responses = yield* Queue.unbounded<any>();
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([provider]),
+        subscribeChanges: Effect.succeed(
+          Stream.fromQueue(providerChanges).pipe(Stream.tap(() => Queue.offer(pulled, undefined))),
+        ),
+        refresh: () => Effect.succeed([provider]),
+        refreshWorkspaceSnapshot: ({ cwd }) =>
+          Effect.sync(() => {
+            refreshedFolders.push(cwd);
+            return [provider];
+          }),
+      }),
+      Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        listInstances: Effect.succeed([]),
+      }),
+      Layer.mock(ProjectService.ProjectService)({
+        workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+      }),
+      Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
+        stream: Stream.never,
+        snapshot: Effect.succeed({
+          sequence: 1,
+          events: [
+            {
+              version: 1,
+              sequence: 1,
+              type: "welcome",
+              payload: {
+                environment,
+                cwd: "/work/other",
+                projectName: "other",
+                bootstrapStatus: "complete",
+                bootstrapProjectId: ProjectId.make("other-project"),
+                bootstrapThreadId: ThreadId.make("other-thread"),
+              },
+            },
+          ],
+        }),
+      }),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({
+        current: Effect.succeed([]),
+        refresh: Effect.void,
+        streamChanges: Stream.make([]),
+      }),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({ resolveTargets: () => Effect.succeed([]) }),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({
+        resolve: () => Effect.succeed([]),
+        resolveAvailable: () => Effect.succeed([]),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        scratchRoot: Effect.succeedSome("/work/scratch"),
+        namedProjectsRoot: "/work/named",
+      }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed(environment),
+      }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+        getDescriptor: () =>
+          Effect.succeed({
+            policy: "loopback-browser",
+            bootstrapMethods: [],
+            sessionMethods: ["browser-session-cookie"],
+            sessionCookieName: "config-test-session",
+          }),
+      }),
+    );
+    const session = {
+      sessionId: AuthSessionId.make("embed-session"),
+      subject: formatEmbedSubject(appId, projectId),
+      method: "bearer-access-token" as const,
+      scopes: AppAuthorization.EMBED_TOKEN_SCOPES,
+    };
+    const authorization = AppAuthorization.makeWith({
+      resolveAppForProject: () => Effect.succeedSome({ appId, workspaceRoot: "/work/rocket" }),
+      workspaceRootForProject: () => Effect.succeedSome("/work/rocket"),
+      projectHasWorktree: () => Effect.succeed(false),
+    } as unknown as AppAuthorization.AppAuthorizationDeps);
+    const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) => Queue.offer(responses, response),
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(session, {}, yield* ServerBrowser.ServerBrowser, () => Effect.void, {
+          secretReferences: true,
+        }).pipe(
+          Layer.provide(services),
+          Layer.merge(
+            AppRpcAuthorization.layer(session).pipe(
+              Layer.provide(Layer.succeed(AppServices.AppAuthorization, authorization)),
+            ),
+          ),
+        ),
+      ),
+    );
+    const call = Effect.fnUntraced(function* (tag: string, payload: object) {
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId(`${tag}:${JSON.stringify(payload)}`),
+        tag: tag as never,
+        payload,
+        headers: Headers.empty,
+      });
+      return yield* Queue.take(responses);
+    });
+
+    const got = yield* call(WS_METHODS.serverGetConfig, {});
+    assert.notInclude(JSON.stringify(got.exit.value), "/work/");
+    assert.notEqual(got.exit.value.cwd, process.cwd());
+
+    // Neither an absent cwd nor an absent on-demand flag widens the reply.
+    const all = yield* call(WS_METHODS.serverRefreshProviders, {});
+    assert.lengthOf(all.exit.value.providers, 1);
+    assert.notInclude(JSON.stringify(all.exit.value), "/work/");
+    const own = yield* call(WS_METHODS.serverRefreshProviders, {
+      instanceId,
+      cwd: "/work/rocket",
+    });
+    assert.deepEqual(own.exit.value.providers[0].workspaceSnapshots, [snapshotFor("/work/rocket")]);
+    const other = yield* call(WS_METHODS.serverRefreshProviders, {
+      instanceId,
+      cwd: "/work/other",
+      workspaceSnapshotsOnDemand: true,
+    });
+    assert.equal(other.exit._tag, "Failure");
+    assert.deepEqual(refreshedFolders, ["/work/rocket"]);
+
+    const welcome = yield* call(WS_METHODS.subscribeServerLifecycle, {});
+    assert.equal(welcome.values[0].type, "welcome");
+    assert.equal(welcome.values[0].payload.bootstrapStatus, "complete");
+    assert.notMatch(JSON.stringify(welcome.values), /other/);
+
+    const first = yield* call(WS_METHODS.subscribeServerConfig, {});
+    assert.equal(first.values[0].type, "snapshot");
+    assert.notInclude(JSON.stringify(first.values), "/work/");
+    yield* server.write(0, { _tag: "Ack", requestId: first.requestId });
+    yield* Queue.offer(providerChanges, [{ ...provider, version: "1.0.1" }]);
+    yield* Queue.take(pulled);
+    yield* TestClock.adjust("1 second");
+    const update = yield* Queue.take(responses);
+    assert.equal(update.values[0].type, "providerStatuses");
+    assert.equal(update.values[0].payload.providers[0].version, "1.0.1");
+    assert.notInclude(JSON.stringify(update.values), "/work/");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+    Effect.scoped,
   ),
 );
 

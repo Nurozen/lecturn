@@ -2064,6 +2064,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       ),
     );
 
+  // Workspace snapshots name every folder a provider scanned, so these sessions get one only
+  // for the folder they ask about, which app authorization has checked.
+  const isAppSession = parseAppSubject(currentSession.subject) !== null;
+
   const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (options: {
     readonly usageLimitsCommand: boolean;
     readonly workspaceSnapshotsOnDemand: boolean;
@@ -2075,9 +2079,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     const commandProviders = options.usageLimitsCommand
       ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
       : currentProviders;
-    const providers = options.workspaceSnapshotsOnDemand
-      ? withoutWorkspaceSnapshots(commandProviders, options.catalogsPerCwd)
-      : commandProviders;
+    const providers =
+      options.workspaceSnapshotsOnDemand || isAppSession
+        ? withoutWorkspaceSnapshots(commandProviders, options.catalogsPerCwd)
+        : commandProviders;
     const settings = AppStreamFilter.filterServerSettingsForSubject(currentSession.subject)(
       ServerSettings.redactServerSettingsForClient(
         yield* serverSettings.getSettings,
@@ -2099,7 +2104,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         : directEndpoints.resolve(),
     });
 
-    return {
+    return AppStreamFilter.filterServerConfigForSubject(currentSession.subject)({
       environment,
       auth,
       cwd: config.cwd,
@@ -2138,14 +2143,13 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       },
       settings,
       // Lecturn: connected apps and embeds get no administrator policy document.
-      ...(serverSettings.managedPolicy === undefined ||
-      parseAppSubject(currentSession.subject) !== null
+      ...(serverSettings.managedPolicy === undefined || isAppSession
         ? {}
         : { managedPolicy: serverSettings.managedPolicy }),
       shellResumeCompletionMarker: true,
       // Lecturn: app and embed sessions cannot call getThreadFamily or getOlderSettledThreads,
       // so their shells stay whole.
-      ...(parseAppSubject(currentSession.subject) === null
+      ...(!isAppSession
         ? { shellThreadFamilies: true, threadLinkMetadata: true, shellOlderSettled: true }
         : {}),
       threadResumeCompletionMarker: true,
@@ -2161,7 +2165,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       }),
       newProjectsRoot: managedFolders.namedProjectsRoot,
       ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
-    };
+    });
   });
 
   const refreshGitStatus = (cwd: string) =>
@@ -2860,7 +2864,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
             providers = yield* providerRegistry.refreshInstance(instance.instanceId);
           }
         }
-        if (input.workspaceSnapshotsOnDemand !== true) return { providers };
+        if (input.workspaceSnapshotsOnDemand !== true && !isAppSession) return { providers };
         const commandProviders =
           input.usageLimitsCommand === true
             ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
@@ -3623,7 +3627,8 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       Stream.unwrap(
         Effect.gen(function* () {
           const usageLimitsCommand = input.usageLimitsCommand === true;
-          const workspaceSnapshotsOnDemand = input.workspaceSnapshotsOnDemand === true;
+          const workspaceSnapshotsOnDemand =
+            input.workspaceSnapshotsOnDemand === true || isAppSession;
           // Only providers that can scan a cwd answer the client's on-demand catalog fetch.
           // Read per update, since a replaced instance can change that.
           const currentCatalogsPerCwd =
@@ -3796,7 +3801,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
           );
           return Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
         }),
-      ),
+      ).pipe(Stream.map(AppStreamFilter.filterLifecycleEventForSubject(currentSession.subject))),
     [WS_METHODS.subscribeAuthAccess]: (_input) =>
       Stream.unwrap(
         Effect.gen(function* () {
