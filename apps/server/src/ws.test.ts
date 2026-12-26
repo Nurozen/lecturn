@@ -1314,6 +1314,7 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
       capabilities: { repositoryIdentity: false },
     } as const;
     const refreshedFolders: Array<string> = [];
+    const scannedFor: Array<ProjectId | undefined> = [];
     const responses = yield* Queue.unbounded<any>();
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
@@ -1337,7 +1338,11 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
         listInstances: Effect.succeed([]),
       }),
       Layer.mock(ProjectService.ProjectService)({
-        workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+        workspaceScanDirectory: (cwd, forProject) =>
+          Effect.sync(() => {
+            scannedFor.push(forProject);
+            return cwd;
+          }),
       }),
       Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
         stream: Stream.never,
@@ -1453,6 +1458,7 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
     });
     assert.equal(other.exit._tag, "Failure");
     assert.deepEqual(refreshedFolders, ["/work/rocket"]);
+    assert.deepEqual(scannedFor, [projectId]);
 
     const welcome = yield* call(WS_METHODS.subscribeServerLifecycle, {});
     assert.equal(welcome.values[0].type, "welcome");

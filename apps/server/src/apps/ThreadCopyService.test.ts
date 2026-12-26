@@ -1984,3 +1984,74 @@ describe("copied card assets", () => {
     }),
   );
 });
+
+describe("embed provider refresh", () => {
+  it.effect("reaches a removed worktree only through the embed's own project", () =>
+    Effect.gen(function* () {
+      const user = yield* startEnvironment("user");
+      yield* user.run(
+        Effect.gen(function* () {
+          const { worktreesDir } = yield* ServerConfig.ServerConfig;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projects = yield* ProjectService.ProjectService;
+          const { projectId: rocket } = yield* createSourceThread("/work/rocket", "Rocket");
+          const { projectId: glider } = yield* createSourceThread("/work/glider", "Glider");
+          const start = Effect.fn(function* (projectId: ProjectId, folder: string) {
+            const threadId = ThreadId.make(`thread:${projectId}:${folder}`);
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`${threadId}:create`),
+              threadId,
+              projectId,
+              title: folder,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: folder,
+              worktreePath: NodePath.join(worktreesDir, "repo", folder),
+            });
+            return threadId;
+          });
+          const archived = yield* start(rocket, "archived");
+          yield* orchestrator.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make("archive"),
+            threadId: archived,
+          });
+          yield* start(glider, "gliders-own");
+          // One folder that threads of both projects ran in.
+          yield* start(rocket, "shared");
+          yield* start(glider, "shared");
+
+          const authorization = yield* AppAuthorization;
+          const mayRefresh = (projectId: ProjectId, folder: string) =>
+            authorization
+              .authorizeRpc(
+                sessionFor(formatEmbedSubject(app, projectId)),
+                WS_METHODS.serverRefreshProviders,
+                { instanceId, cwd: NodePath.join(worktreesDir, "repo", folder) },
+              )
+              .pipe(
+                Effect.as(true),
+                Effect.catchTags({ EnvironmentAuthorizationError: () => Effect.succeed(false) }),
+              );
+          assert.isTrue(yield* mayRefresh(rocket, "archived"));
+          assert.isFalse(yield* mayRefresh(rocket, "gliders-own"));
+          assert.isFalse(yield* mayRefresh(glider, "archived"));
+
+          const shared = NodePath.join(worktreesDir, "repo", "shared");
+          assert.strictEqual(
+            yield* projects.workspaceScanDirectory(shared, rocket),
+            "/work/rocket",
+          );
+          assert.strictEqual(
+            yield* projects.workspaceScanDirectory(shared, glider),
+            "/work/glider",
+          );
+        }).pipe(Effect.provide(authorizationLayer)),
+      );
+    }),
+  );
+});

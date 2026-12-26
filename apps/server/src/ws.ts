@@ -2067,7 +2067,8 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
 
   // Workspace snapshots name every folder a provider scanned, so these sessions get one only
   // for the folder they ask about, which app authorization has checked.
-  const isAppSession = parseAppSubject(currentSession.subject) !== null;
+  const appSubject = parseAppSubject(currentSession.subject);
+  const isAppSession = appSubject !== null;
 
   const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (options: {
     readonly usageLimitsCommand: boolean;
@@ -2835,7 +2836,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
           ? providerRegistry.refreshWorkspaceSnapshot({
               instanceId: input.instanceId,
               cwd: input.cwd,
-              scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
+              scanCwd: yield* projectService.workspaceScanDirectory(
+                input.cwd,
+                appSubject?.kind === "embed" ? appSubject.projectId : undefined,
+              ),
               fresh: input.fresh === true,
             })
           : input.reloadSecrets === true
