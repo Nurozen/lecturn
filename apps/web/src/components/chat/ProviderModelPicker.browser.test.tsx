@@ -1,5 +1,7 @@
 import {
   DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ModelSelection,
@@ -12,6 +14,7 @@ import "~/index.css";
 
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
@@ -292,3 +295,108 @@ it("opens on the active provider when every favorite belongs to a disabled provi
   await screen.getByRole("button", { name: "Choose model" }).click();
   await expect.element(page.getByRole("option", { name: /Codex model/ })).toBeVisible();
 });
+
+it.each([false, true])(
+  "names a needed provider update and links to its settings only in the app, embedded: %s",
+  async (embedded) => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const entries = deriveProviderInstanceEntries([
+      {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [],
+        updateRequiredModels: [{ slug: "newest", name: "Newest model", minVersion: "9.0.0" }],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+    const picker = (
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={instanceId}
+        model="first"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={new Map([[instanceId, [{ slug: "first", name: "First model" }]]])}
+        triggerAriaLabel="Choose model"
+        onInstanceModelChange={() => {}}
+      />
+    );
+    const projectRef = {
+      environmentId: EnvironmentId.make("environment-local"),
+      projectId: ProjectId.make("project-1"),
+    };
+    await using screen = await render(
+      embedded ? (
+        <EmbedPresentationContext value={{ projectRef }}>{picker}</EmbedPresentationContext>
+      ) : (
+        picker
+      ),
+    );
+    await screen.getByRole("button", { name: "Choose model" }).click();
+    await page.getByPlaceholder("Search models...").fill("newest");
+    await expect.element(page.getByText(/or newer to use Newest model/)).toBeVisible();
+    expect(page.getByRole("button", { name: "Provider settings" }).elements()).toHaveLength(
+      embedded ? 0 : 1,
+    );
+  },
+);
+
+it.each([false, true])(
+  "offers a provider's setup only where it can open, embedded: %s",
+  async (embedded) => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const entries = deriveProviderInstanceEntries([
+      {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: false,
+        version: null,
+        status: "error",
+        auth: { status: "unauthenticated" },
+        setup: { canAuthenticate: true, canInstall: true },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+    const picker = (
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={instanceId}
+        model="first"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={new Map([[instanceId, []]])}
+        triggerAriaLabel="Choose model"
+        onInstanceModelChange={() => {}}
+        onOpenProviderSetup={() => {}}
+      />
+    );
+    const projectRef = {
+      environmentId: EnvironmentId.make("environment-local"),
+      projectId: ProjectId.make("project-1"),
+    };
+    await using screen = await render(
+      embedded ? (
+        <EmbedPresentationContext value={{ projectRef }}>{picker}</EmbedPresentationContext>
+      ) : (
+        picker
+      ),
+    );
+    await screen.getByRole("button", { name: "Choose model" }).click();
+    await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
+    const setup = page.getByRole("button", { name: "Open provider setup" });
+    if (embedded) await expect.element(page.getByText("No models found")).toBeVisible();
+    else await expect.element(setup).toBeVisible();
+    expect(setup.elements()).toHaveLength(embedded ? 0 : 1);
+  },
+);

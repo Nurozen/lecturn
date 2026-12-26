@@ -1496,6 +1496,15 @@ describe("AssetAccess", () => {
 
       expect(result.sourcePath).toBe(externalPath);
       expect(result.relativeUrl).toMatch(/\/v[0-9a-f]{64}-custom\.png$/);
+      // Sealed, so the address stays opaque.
+      const claims = Buffer.from(suffix.split(".")[0]!, "base64url").toString("utf8");
+      expect(claims).toContain("project-favicon-external");
+      expect(claims).not.toContain(path.basename(pictures));
+      const again = yield* issueAssetUrl({
+        resource: { _tag: "project-favicon", cwd: root },
+        projectFaviconPath: externalPath,
+      });
+      expect(again.relativeUrl).toBe(result.relativeUrl);
       expect(
         yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
       ).toEqual({ kind: "file", path: canonicalPath });

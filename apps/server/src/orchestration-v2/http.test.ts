@@ -80,8 +80,8 @@ const thread = Schema.decodeSync(OrchestrationV2AppThread)({
   lastVisitedAt: null,
   deletedAt: null,
 });
-const decodeItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
-const items = Schema.decodeUnknownSync(Schema.Array(OrchestrationV2TurnItem))(
+const decodeItems = Schema.decodeUnknownSync(Schema.Array(OrchestrationV2TurnItem));
+const items = decodeItems(
   Array.from({ length: 200 }, (_, position) => ({
     id: `item-${position}`,
     threadId: "source-thread",
@@ -225,28 +225,55 @@ it.effect("keeps palette picks out of an embed session's thread snapshots", () =
   }),
 );
 
-it.effect("keeps other machines' threads out of an embed session's transcript and history", () =>
+it.effect("keeps linked machines out of an embed session's thread reads", () =>
   Effect.gen(function* () {
     let subject = formatEmbedSubject(AppId.make("dev.example.app"), thread.projectId);
     const { eventSink, handler } = yield* makeThreadRoutes(() => ({
       subject,
       scopes: new Set<AuthEnvironmentScope>(["orchestration:read"]),
     }));
-    const linkedSender = { environmentId: "vps", threadId: "vps-thread", title: "Private" };
-    const sent = decodeItem({
-      ...items[0],
-      type: "user_message",
-      createdBy: "agent",
-      creationSource: "mcp",
-      messageId: "message:sent",
-      inputIntent: "turn_start",
-      text: "Hi",
-      attachments: [],
-      linkedSender,
-    });
-    const last = { ...items[1]!, runId: null };
+    const { input: _input, output: _output, ...base } = items[0] as Record<string, unknown>;
+    const written = decodeItems([
+      {
+        ...base,
+        id: "link",
+        type: "link_request",
+        url: "https://vps.example",
+        reason: "Deploy there",
+        hint: "vps",
+        linkStatus: "pending",
+      },
+      {
+        ...base,
+        id: "task",
+        type: "subagent",
+        ordinal: 1,
+        subagentId: "node:task",
+        origin: "app_owned",
+        driver: "codex",
+        providerInstanceId: "codex",
+        childThreadId: null,
+        remoteChild: { environmentId: "vps", threadId: "vps-thread", label: "vps" },
+        prompt: "Check the health endpoint",
+        result: null,
+      },
+      {
+        ...base,
+        id: "sent",
+        type: "user_message",
+        ordinal: 2,
+        createdBy: "agent",
+        creationSource: "mcp",
+        messageId: "message:sent",
+        inputIntent: "turn_start",
+        text: "Hi",
+        attachments: [],
+        linkedSender: { environmentId: "vps", threadId: "vps-thread", title: "Private" },
+      },
+      { ...items[2], runId: null },
+    ]);
     yield* eventSink.write({
-      events: [sent, last].map((item) => ({
+      events: written.map((item) => ({
         id: EventId.make(`create-${item.id}`),
         type: "turn-item.updated" as const,
         threadId: thread.id,
@@ -255,12 +282,12 @@ it.effect("keeps other machines' threads out of an embed session's transcript an
       })),
     });
     const cursor = encodeThreadHistoryCursor({
-      snapshotSequence: 3,
+      snapshotSequence: 5,
       sourceThreadId: thread.id,
-      sourceItemId: last.id,
-      position: 1,
+      sourceItemId: written[3]!.id,
+      position: 3,
     });
-    const readSender = (suffix: string) =>
+    const read = (suffix: string) =>
       Effect.promise(async () => {
         const response = await handler(
           new Request(`http://localhost/api/orchestration/threads/${thread.id}${suffix}`, {
@@ -268,17 +295,20 @@ it.effect("keeps other machines' threads out of an embed session's transcript an
           }),
         );
         expect(response.status).toBe(200);
-        const body = (await response.json()) as {
-          readonly items: ReadonlyArray<{ readonly item: { readonly linkedSender?: unknown } }>;
-        };
-        expect(body.items[0]?.item).toMatchObject({ text: "Hi" });
-        return body.items[0]?.item.linkedSender;
+        return response.text();
       });
-
-    const reads = ["/transcript", `/history?cursor=${cursor}`];
-    for (const suffix of reads) expect(yield* readSender(suffix)).toBeUndefined();
+    const reads = ["", "/bounded", "/transcript", `/history?cursor=${cursor}`];
+    for (const suffix of reads) {
+      const body = yield* read(suffix);
+      expect(body).toContain("Check the health endpoint");
+      expect(body).not.toMatch(/vps|Private/);
+    }
     subject = "owner";
-    for (const suffix of reads) expect(yield* readSender(suffix)).toEqual(linkedSender);
+    for (const suffix of reads) {
+      const body = yield* read(suffix);
+      expect(body).toContain("https://vps.example");
+      expect(body).toContain("Private");
+    }
   }),
 );
 

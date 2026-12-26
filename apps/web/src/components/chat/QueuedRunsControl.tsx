@@ -28,6 +28,7 @@ import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref 
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
+import { useAppPagesLinkable, useThreadLocation } from "../../embed/appLinks";
 import { useQuietThreadShell, useThreadProjection } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -418,6 +419,7 @@ function QueuedMessage(props: {
   const presentation = props.message ? resolveUserMessagePresentation(props.message) : null;
   const attribution = presentation?.attribution ?? null;
   const scheduledTaskId = presentation?.scheduledTaskId;
+  const appPagesLinkable = useAppPagesLinkable();
   const senderThreadId = props.message?.senderThreadId;
   // A linked environment's agent sent it from a thread there.
   const senderRef =
@@ -429,6 +431,13 @@ function QueuedMessage(props: {
   const linkedSenderEnvironment = useEnvironment(
     props.message?.linkedSender?.environmentId ?? null,
   );
+  const threadLocation = useThreadLocation();
+  const senderOpens =
+    attribution === "agent" &&
+    senderRef !== null &&
+    // Only an environment this client is connected to can open the sender's thread there.
+    (props.message?.linkedSender === undefined || linkedSenderEnvironment !== null) &&
+    threadLocation(senderRef, senderShell?.projectId ?? null) !== null;
   const fold =
     attribution === "automation"
       ? {
@@ -513,10 +522,7 @@ function QueuedMessage(props: {
       <div className="flex items-center gap-0.5 pe-1 text-xs text-muted-foreground">
         {props.message ? (
           <span className="me-1 flex items-center gap-2 px-1 opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100">
-            {attribution === "agent" &&
-            senderRef &&
-            // Only an environment this client is connected to can open the sender's thread there.
-            (props.message?.linkedSender === undefined || linkedSenderEnvironment !== null) ? (
+            {senderOpens && senderRef ? (
               <InlineButton
                 tone="muted"
                 onClick={() => props.onOpenThread(senderRef.threadId, senderRef.environmentId)}
@@ -524,7 +530,7 @@ function QueuedMessage(props: {
                 Open thread
               </InlineButton>
             ) : null}
-            {scheduledTaskId ? (
+            {scheduledTaskId && appPagesLinkable ? (
               <InlineButton
                 tone="muted"
                 render={

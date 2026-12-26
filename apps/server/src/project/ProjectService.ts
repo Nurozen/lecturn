@@ -165,8 +165,9 @@ export class ProjectService extends Context.Service<
     /**
      * Where to scan `cwd`'s workspace inventory. A thread's removed managed worktree scans its
      * project, which turn start recreates the worktree from; anything else, or a failure, is `cwd`.
+     * With a `projectId`, only that project's threads count.
      */
-    readonly workspaceScanDirectory: (cwd: string) => Effect.Effect<string>;
+    readonly workspaceScanDirectory: (cwd: string, projectId?: ProjectId) => Effect.Effect<string>;
     readonly snapshot: Effect.Effect<ProjectSnapshot, ProjectOperationError>;
     /**
      * A page of active projects in creation order, each with its repository
@@ -376,11 +377,14 @@ export const make = Effect.gen(function* () {
   );
 
   const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(
-    function* (cwd: string) {
+    function* (cwd: string, projectId?: ProjectId) {
       if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
       if (!(yield* isManagedWorktreePath(cwd))) return cwd;
       const snapshot = yield* Effect.flatten(
-        threadProjections.readShellSnapshot({ worktreePath: cwd }),
+        threadProjections.readShellSnapshot({
+          worktreePath: cwd,
+          ...(projectId === undefined ? {} : { projectId }),
+        }),
       );
       const thread = [...snapshot.threads, ...snapshot.archivedThreads].find(
         (candidate) => candidate.branch !== null,

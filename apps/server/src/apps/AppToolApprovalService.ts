@@ -6,7 +6,6 @@
  */
 import {
   type AppId,
-  AppsError,
   type AppStatus,
   CommandId,
   type ConnectedAppToolApprovalInfo,
@@ -33,6 +32,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import { AppToolApprovalRegistry, outcomeFromDecision } from "./AppToolApprovalRegistry.ts";
 import { ceilingRefusesApprovals } from "./AppToolGate.ts";
+import { unavailable } from "./appsErrors.ts";
 import {
   type AppToolApprovalAnswer,
   type AppToolApprovalContext,
@@ -91,12 +91,6 @@ export const approvalPrompt = (info: ConnectedAppToolApprovalInfo) =>
     : `${appToolApprovalLabel(info)} · ${info.reason.trim()}`;
 
 const NOT_RAISED: AppToolApprovalAnswer = { outcome: "cancelled", requestId: null };
-
-const unavailable = (message: string) => (cause: unknown) =>
-  new AppsError({
-    code: "unavailable",
-    message: `${message}: ${cause instanceof Error ? cause.message : String(cause)}`,
-  });
 
 const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;

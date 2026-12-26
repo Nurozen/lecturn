@@ -1,33 +1,75 @@
+// @effect-diagnostics nodeBuiltinImport:off
 /**
  * Server-side filtering of shell data and settings for `app:` and `embed:` sessions, so a
  * connected app never learns about projects it does not own. Every entry
  * point returns its input untouched for other sessions: their payloads stay
  * byte-identical and pay no per-item work.
  */
-import type {
-  OrchestrationProjectShell,
-  OrchestrationV2DomainEvent,
-  OrchestrationV2GetTurnItemResult,
-  OrchestrationV2ShellSnapshot,
-  OrchestrationV2ShellStreamItem,
-  OrchestrationV2ThreadOpens,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ThreadStreamItem,
-  OrchestrationV2TurnItem,
-  ProjectId,
-  ProjectSnapshot,
-  ServerSettings,
+import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
+
+import {
+  applyServerProviderDeltas,
+  type AssetCreateUrlResult,
+  type ContextualStatusResult,
+  DEFAULT_SERVER_SETTINGS,
+  type EnvironmentId,
+  type OrchestrationProjectShell,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2GetTurnItemResult,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadOpens,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
+  type Project,
+  type ProjectId,
+  type ProjectSnapshot,
+  type ProviderInstallState,
+  type ProviderInstanceConfig,
+  type RepositoryIdentity,
+  type ServerConfig,
+  type ServerConfigStreamEvent,
+  type ServerLifecycleStreamEvent,
+  type ServerProvider,
+  type ServerProviderDelta,
+  type ServerProviderSkill,
+  type ServerProviderUsageLimits,
+  type ServerSettings,
+  type VcsStatusStreamEvent,
+  UsageLimitSourceId,
+  type UsageLimitSourceSnapshots,
 } from "@lecturn/contracts";
+import { withoutNativeAccounts } from "@lecturn/shared/usageLimits";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
+  WITHHELD,
   outsideMessage,
+  outsideProviderSession,
+  outsideProviderThread,
+  outsideRows,
+  outsideRun,
+  outsideSubagent,
+  outsideThread,
   outsideThreadProjection,
   outsideTurnItem,
+  plainAddress,
+  withPayload,
+  withPlainAddresses,
+  withoutFields,
+  withoutFolder,
 } from "../orchestration-v2/outsideView.ts";
+import { isWrittenByServer } from "../orchestration-v2/UserFacingErrors.ts";
+import { messageForApps } from "./appsErrors.ts";
 import { AppAuthorization } from "./services.ts";
 import { type AppSubject, parseAppSubject } from "./subjects.ts";
 
@@ -50,21 +92,131 @@ const withoutPalettePicks = <
 ): Thread =>
   thread.opens?.picks.length ? { ...thread, opens: { ...thread.opens, picks: [] } } : thread;
 
+const filterThreadRecord = <Thread extends object>(
+  thread: Thread & { readonly opens?: OrchestrationV2ThreadOpens | null | undefined },
+): Thread => withoutPalettePicks(outsideThread(thread));
+
+/**
+ * Threads of several projects can share the provider session whose failure a shell repeats. One
+ * without a class is not known to be from the thread's own run.
+ */
+const filterThreadShell = (thread: OrchestrationV2ThreadShell): OrchestrationV2ThreadShell => ({
+  ...filterThreadRecord(thread),
+  ...(thread.lastError && !thread.lastErrorClass && { lastError: null }),
+});
+
+type RemoteFields = Partial<
+  Pick<RepositoryIdentity, "displayName" | "name" | "owner" | "webUrl"> & { remoteUrl: string }
+>;
+const REMOTE_FIELDS = ["displayName", "name", "owner", "webUrl", "remoteUrl"] as const;
+
+/** Its names are parts of the address, so they are shown together or not at all. */
+const filterRemote = <Remote extends RemoteFields & { readonly canonicalKey: string }>(
+  remote: Remote,
+  address = remote.remoteUrl,
+): Remote => {
+  const shown = Object.fromEntries(
+    ["canonicalKey" as const, ...REMOTE_FIELDS].flatMap((field) => {
+      const value = remote[field];
+      return value ? [[field, plainAddress(value)]] : [];
+    }),
+  );
+  if (![...Object.values(shown), address && plainAddress(address)].includes(WITHHELD)) {
+    return { ...remote, ...shown };
+  }
+  return {
+    ...withoutFields(remote, REMOTE_FIELDS),
+    canonicalKey: WITHHELD,
+    ...(remote.remoteUrl && { remoteUrl: WITHHELD }),
+  };
+};
+
+const filterRepository = (repository: RepositoryIdentity): RepositoryIdentity => {
+  const { locator, origin } = repository;
+  return {
+    ...filterRemote(repository, locator.remoteUrl),
+    locator: { ...locator, remoteUrl: plainAddress(locator.remoteUrl) },
+    ...(origin && { origin: filterRemote(origin) }),
+  };
+};
+
+const isOutside = (root: string, path: string): boolean => {
+  const relative = NodePath.relative(root, NodePath.resolve(root, path));
+  return relative.split(NodePath.sep)[0] === ".." || NodePath.isAbsolute(relative);
+};
+
+/** Clients only compare an icon's path, so one from outside the project keeps its file type. */
+const filterProject = <
+  Row extends Pick<Project, "faviconPath" | "repositoryIdentity" | "scripts" | "workspaceRoot">,
+>(
+  project: Row,
+): Row => {
+  const { faviconPath, repositoryIdentity, scripts, workspaceRoot } = project;
+  return {
+    ...project,
+    ...(scripts && { scripts: withPlainAddresses(scripts) }),
+    ...(repositoryIdentity && { repositoryIdentity: filterRepository(repositoryIdentity) }),
+    ...(faviconPath &&
+      isOutside(workspaceRoot, faviconPath) && {
+        faviconPath: `${WITHHELD}-${opaque(faviconPath).slice(0, 12)}${NodePath.extname(faviconPath)}`,
+      }),
+  };
+};
+
+/**
+ * A Stave space can check its repositories out beyond the project's folder. Its notice is for the
+ * sidebar and the settings page, which an embed does not have.
+ */
+const filterProjectShell = (whole: OrchestrationProjectShell): OrchestrationProjectShell => {
+  const project = filterProject(withoutFields(whole, ["notice"]));
+  const { stave, workspaceRoot } = project;
+  if (!stave) return project;
+  const isAway = (path: string | undefined) => path !== undefined && isOutside(workspaceRoot, path);
+  const filterIdentity = (identity: RepositoryIdentity) =>
+    filterRepository(isAway(identity.rootPath) ? withoutFields(identity, ["rootPath"]) : identity);
+  const { primaryRepoPath, primaryRepositoryIdentity, repos, ...space } = stave;
+  return {
+    ...project,
+    stave: {
+      ...space,
+      repos: repos.map(({ bareRepoPath: _bare, resolvedPath, repositoryIdentity, ...repo }) => ({
+        ...repo,
+        path: isAway(repo.path) ? WITHHELD : repo.path,
+        ...(resolvedPath && !isAway(resolvedPath) && { resolvedPath }),
+        ...(repositoryIdentity && { repositoryIdentity: filterIdentity(repositoryIdentity) }),
+      })),
+      ...(primaryRepoPath && !isAway(primaryRepoPath) && { primaryRepoPath }),
+      ...(primaryRepositoryIdentity && {
+        primaryRepositoryIdentity: filterIdentity(primaryRepositoryIdentity),
+      }),
+    },
+  };
+};
+
 const filterShellSnapshot = (
   subject: AppSubject,
   snapshot: OrchestrationV2ShellSnapshot,
 ): OrchestrationV2ShellSnapshot => {
-  const projects = snapshot.projects.filter((project) => ownsProjectShell(subject, project));
+  const projects = snapshot.projects
+    .filter((project) => ownsProjectShell(subject, project))
+    .map(filterProjectShell);
   const visible = new Set<ProjectId>(projects.map((project) => project.id));
+  const { olderSettled } = snapshot;
   return {
     ...snapshot,
+    ...(olderSettled && {
+      olderSettled: {
+        ...olderSettled,
+        counts: olderSettled.counts.filter((row) => visible.has(row.projectId)),
+      },
+    }),
     projects,
     threads: snapshot.threads
       .filter((thread) => visible.has(thread.projectId))
-      .map(withoutPalettePicks),
+      .map(filterThreadShell),
     archivedThreads: snapshot.archivedThreads
       .filter((thread) => visible.has(thread.projectId))
-      .map(withoutPalettePicks),
+      .map(filterThreadShell),
   };
 };
 
@@ -79,14 +231,27 @@ export const filterShellItem = <E, R>(
   ownsProject: (projectId: ProjectId) => Effect.Effect<boolean, E, R>,
 ): Effect.Effect<Option.Option<OrchestrationV2ShellStreamItem>, E, R> => {
   switch (item.kind) {
-    case "snapshot":
-      return Effect.succeedSome({ ...item, snapshot: filterShellSnapshot(subject, item.snapshot) });
+    case "snapshot": {
+      const snapshot = filterShellSnapshot(subject, item.snapshot);
+      const roots = item.resolvedRepositoryIdentityRoots;
+      const ownRoots = new Set(snapshot.projects.map((project) => project.workspaceRoot));
+      return Effect.succeedSome({
+        ...item,
+        snapshot,
+        // Absent and empty differ to clients, so an empty list stays.
+        ...(roots && {
+          resolvedRepositoryIdentityRoots: roots.filter((root) => ownRoots.has(root)),
+        }),
+      });
+    }
     case "project.updated":
       return Effect.succeed(
-        ownsProjectShell(subject, item.project) ? Option.some(item) : Option.none(),
+        ownsProjectShell(subject, item.project)
+          ? Option.some({ ...item, project: filterProjectShell(item.project) })
+          : Option.none(),
       );
     case "thread.updated": {
-      const update = { ...item, thread: withoutPalettePicks(item.thread) };
+      const update = { ...item, thread: filterThreadShell(item.thread) };
       if (subject.kind === "embed") {
         // Embed tokens are minted only for a project bound to their app.
         return Effect.succeed(
@@ -126,66 +291,94 @@ export const filterShellStream =
 
 const filterThreadProjection = <Projection extends OrchestrationV2ThreadProjection>(
   projection: Projection,
-): Projection => ({
-  ...outsideThreadProjection(projection, outsideTurnItem),
-  thread: withoutPalettePicks(projection.thread),
-});
+  ownEnvironmentId: EnvironmentId,
+): Projection => {
+  const outside = outsideThreadProjection(projection, {
+    message: (message) => outsideMessage(message, ownEnvironmentId),
+    item: (item) => outsideTurnItem(item, ownEnvironmentId),
+  });
+  return { ...outside, thread: withoutPalettePicks(outside.thread) };
+};
 
-const filterThreadEvent = (event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent => {
-  if (event.type === "message.updated") {
-    return { ...event, payload: outsideMessage(event.payload) };
+/** Null withholds the event. */
+const filterThreadEvent = (
+  event: OrchestrationV2DomainEvent,
+  ownEnvironmentId: EnvironmentId,
+): OrchestrationV2DomainEvent | null => {
+  switch (event.type) {
+    case "message.updated":
+      return withPayload(event, outsideMessage(event.payload, ownEnvironmentId));
+    case "turn-item.updated": {
+      const item = outsideTurnItem(event.payload, ownEnvironmentId);
+      return item === null ? null : withPayload(event, item);
+    }
+    case "subagent.updated":
+      return withPayload(event, outsideSubagent(event.payload));
+    case "provider-thread.updated":
+      return withPayload(event, outsideProviderThread(event.payload));
+    case "run.created":
+    case "run.updated":
+      return withPayload(event, outsideRun(event.payload));
+    case "provider-session.attached":
+    case "provider-session.updated":
+      return withPayload(event, outsideProviderSession(event.payload));
+    case "thread.pull-request-link-updated":
+      return withPayload(event, withPlainAddresses(event.payload));
+    case "checkpoint-scope.created":
+      return withPayload(event, withoutFolder(event.payload));
+    // Thread events carry the whole thread as their payload; no other payload has its fields.
+    default:
+      return withPayload(event, filterThreadRecord(event.payload));
   }
-  if (event.type === "turn-item.updated") {
-    return { ...event, payload: outsideTurnItem(event.payload) };
-  }
-  // Thread events carry the whole thread as their payload, so a visit would ship the picks.
-  return "opens" in event.payload
-    ? ({
-        ...event,
-        payload: withoutPalettePicks(event.payload),
-      } as OrchestrationV2DomainEvent)
-    : event;
 };
 
 const filterThreadStreamItem = (
   item: OrchestrationV2ThreadStreamItem,
-): OrchestrationV2ThreadStreamItem => {
+  ownEnvironmentId: EnvironmentId,
+): OrchestrationV2ThreadStreamItem | null => {
   switch (item.kind) {
     case "snapshot":
-      return { ...item, projection: filterThreadProjection(item.projection) };
-    case "event":
-      return { ...item, event: filterThreadEvent(item.event) };
+      return { ...item, projection: filterThreadProjection(item.projection, ownEnvironmentId) };
+    case "event": {
+      const event = filterThreadEvent(item.event, ownEnvironmentId);
+      return event === null ? null : { ...item, event };
+    }
     default:
       return item;
   }
 };
 
 export const filterThreadStream =
-  (session: AuthenticatedSession) =>
+  (session: AuthenticatedSession, ownEnvironmentId: EnvironmentId) =>
   <E, R>(
     stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
   ): Stream.Stream<OrchestrationV2ThreadStreamItem, E, R> =>
     parseAppSubject(session.subject) === null
       ? stream
-      : stream.pipe(Stream.map(filterThreadStreamItem));
+      : stream.pipe(
+          Stream.map((item) => filterThreadStreamItem(item, ownEnvironmentId)),
+          Stream.filter(Predicate.isNotNull),
+        );
 
 /** For a thread projection returned whole, by RPC or the HTTP thread routes. */
 export const filterThreadProjectionForSubject =
-  (subject: string) =>
+  (subject: string, ownEnvironmentId: EnvironmentId) =>
   <Projection extends OrchestrationV2ThreadProjection>(projection: Projection): Projection =>
-    parseAppSubject(subject) === null ? projection : filterThreadProjection(projection);
+    parseAppSubject(subject) === null
+      ? projection
+      : filterThreadProjection(projection, ownEnvironmentId);
 
 /** For one turn item, read by id. */
 export const filterTurnItemForSubject =
-  (subject: string) =>
+  (subject: string, ownEnvironmentId: EnvironmentId) =>
   (result: OrchestrationV2GetTurnItemResult): OrchestrationV2GetTurnItemResult =>
     result.item === null || parseAppSubject(subject) === null
       ? result
-      : { ...result, item: outsideTurnItem(result.item) };
+      : { ...result, item: outsideTurnItem(result.item, ownEnvironmentId) };
 
 /** For a transcript or a page of older history. */
 export const filterTimelineForSubject =
-  (subject: string) =>
+  (subject: string, ownEnvironmentId: EnvironmentId) =>
   <
     Row extends { readonly item: OrchestrationV2TurnItem },
     Timeline extends { readonly items: ReadonlyArray<Row> },
@@ -196,7 +389,7 @@ export const filterTimelineForSubject =
       ? timeline
       : {
           ...timeline,
-          items: timeline.items.map((row) => ({ ...row, item: outsideTurnItem(row.item) })),
+          items: outsideRows(timeline.items, (item) => outsideTurnItem(item, ownEnvironmentId)),
         };
 
 /** For the HTTP shell snapshot, which has the subject but no apps services in reach. */
@@ -220,30 +413,426 @@ export const filterProjectSnapshotForSubject =
       ...snapshot,
       projects:
         app.kind === "embed"
-          ? snapshot.projects.filter((project) => project.id === app.projectId)
+          ? snapshot.projects.filter((project) => project.id === app.projectId).map(filterProject)
           : [],
     };
   };
 
 /**
- * Settings are host-wide, but the embed's chat view reads only its own project's overrides.
- * Other projects' overrides and scripts, the saved SSH device hosts, and the text generators'
- * API addresses stay on the host.
+ * Settings an embed's page never reads: the host's folders and addresses, and what only the
+ * settings pages, voice input, scripts and usage reports use, all closed to connected apps.
  */
-export const filterServerSettingsForSubject = (subject: string) => {
-  const app = parseAppSubject(subject);
-  if (app === null) return (settings: ServerSettings) => settings;
+const HOST_ONLY_SETTINGS = [
+  "worktreesDirectory",
+  "previousWorktreesDirectories",
+  "addProjectBaseDirectory",
+  "deviceHosts",
+  "easDeviceHosts",
+  "simlockDeviceHosts",
+  "textGenerators",
+  "usageLimitSources",
+  "secretProviders",
+  "observability",
+  "defaultProjectScripts",
+  "speechProjectCustomWords",
+  "threadTitleInstructions",
+  "branchNameInstructions",
+  "reviewGuideInstructions",
+  "sourceControlWritingStyle",
+  "usagePriceOverrides",
+  "usageModelAliases",
+  "sourceControlHosts",
+  "offeredSourceControlProviders",
+  "cloudSpeechCredentials",
+  "branchNamePrefix",
+] as const satisfies ReadonlyArray<keyof ServerSettings>;
+
+/** The parts of a provider's config that the page reads for its models and icon. */
+export const SHOWN_PROVIDER_CONFIG = [
+  "enabled",
+  "customModels",
+  "source",
+  "agentId",
+  "registryIconUrl",
+];
+
+/** Without the instance's variables, binary and home folders. */
+const filterProviderInstance = ({
+  environment: _environment,
+  config,
+  ...instance
+}: ProviderInstanceConfig): ProviderInstanceConfig =>
+  Predicate.isObject(config)
+    ? {
+        ...instance,
+        config: withPlainAddresses(
+          Object.fromEntries(
+            Object.entries(config).filter(([key]) => SHOWN_PROVIDER_CONFIG.includes(key)),
+          ),
+        ),
+      }
+    : instance;
+
+/** Settings are host-wide, but the embed's chat view reads only its own project's overrides. */
+const filterServerSettings = (
+  app: AppSubject,
+  { usageModelFilter: _filter, ...settings }: ServerSettings,
+): ServerSettings => {
   const ownEntry = <V>(byProject: Readonly<Record<ProjectId, V>>): Record<ProjectId, V> =>
     app.kind === "embed" && Object.hasOwn(byProject, app.projectId)
-      ? ({ [app.projectId]: byProject[app.projectId] } as Record<ProjectId, V>)
+      ? ({ [app.projectId]: withPlainAddresses(byProject[app.projectId]) } as Record<ProjectId, V>)
       : {};
-  return (settings: ServerSettings): ServerSettings => ({
+  return {
     ...settings,
+    ...Struct.pick(DEFAULT_SERVER_SETTINGS, HOST_ONLY_SETTINGS),
     projectSettingsOverrides: ownEntry(settings.projectSettingsOverrides),
     projectScriptOverrides: ownEntry(settings.projectScriptOverrides),
     projectAutoPullOverrides: ownEntry(settings.projectAutoPullOverrides),
     projectAgentBrowserAccessOverrides: ownEntry(settings.projectAgentBrowserAccessOverrides),
-    deviceHosts: [],
-    textGenerators: {},
-  });
+    providerInstances: Record.map(settings.providerInstances, filterProviderInstance),
+    stave: { ...settings.stave, binaryPath: "", configPath: "" },
+  };
+};
+
+const OPAQUE_KEY = NodeCrypto.randomBytes(32);
+
+/** Equal for equal values while the server runs, which is all a page compares them for. */
+const opaque = (value: string) =>
+  NodeCrypto.createHmac("sha256", OPAQUE_KEY).update(value).digest("hex");
+
+/** A banked reset is spent by its id, which only the owner's sessions may do. */
+const filterUsageLimits = ({
+  checkedAt,
+  windows,
+  externalUsage,
+  resetCredits,
+  unavailable,
+}: ServerProviderUsageLimits): ServerProviderUsageLimits => ({
+  checkedAt,
+  windows,
+  ...(externalUsage && { externalUsage }),
+  ...(resetCredits && {
+    resetCredits: {
+      availableCount: resetCredits.availableCount,
+      ...(resetCredits.nextExpiresAt && { nextExpiresAt: resetCredits.nextExpiresAt }),
+    },
+  }),
+  ...(unavailable && { unavailable: { reason: unavailable.reason } }),
+});
+
+const PLUGIN_FOLDER = /\/\.(?:codex|agents)\/plugins\//;
+
+/**
+ * A skill's path names a home folder. Clients read from it only whether a plugin brought the
+ * skill, and send the skill by its name.
+ */
+const filterSkill = (skill: ServerProviderSkill): ServerProviderSkill => {
+  const [plugins = "/"] = PLUGIN_FOLDER.exec(skill.path.replaceAll("\\", "/")) ?? [];
+  return { ...skill, path: `${WITHHELD}${plugins}${opaque(skill.path).slice(0, 12)}` };
+};
+
+/** What the page says about a provider; the host's own message can quote its folders. */
+const providerMessage = ({ installed, auth, status }: ServerProviderDelta): string | undefined => {
+  // The page names a provider that is not installed and says how to go on.
+  if (status === "ready" || status === "disabled" || !installed) return undefined;
+  if (auth.status === "unauthenticated") {
+    return "Sign in on this environment's computer, then check again.";
+  }
+  return status === "error"
+    ? "This provider is unavailable. Check it on this environment's computer."
+    : "This provider has limited availability.";
+};
+
+/**
+ * A continuation group is named after a home folder, and only the settings page shows how to
+ * update a provider or sign it in. The account keeps its email, not the ids the host matches it
+ * by.
+ */
+const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): Provider => {
+  const {
+    runtimePaths: _paths,
+    unavailableReason: _reason,
+    versionAdvisory: _advisory,
+    auth,
+    continuation,
+    discovery,
+    message,
+    skills,
+    workspaceSnapshots,
+    usageLimits,
+    updateState,
+    ...provider
+  }: ServerProviderDelta = whole;
+  const shownMessage = message && providerMessage(whole);
+  const shown: ServerProviderDelta = {
+    ...provider,
+    auth: Struct.omit(auth, ["action", "profileId", "workspaceId"]),
+    ...(skills && { skills: skills.map(filterSkill) }),
+    ...(workspaceSnapshots && {
+      workspaceSnapshots: workspaceSnapshots.map((snapshot) => ({
+        ...snapshot,
+        skills: snapshot.skills.map(filterSkill),
+      })),
+    }),
+    ...(shownMessage && { message: shownMessage }),
+    ...(continuation && { continuation: { groupKey: opaque(continuation.groupKey) } }),
+    ...(discovery && { discovery: { status: discovery.status, phase: discovery.phase } }),
+    ...(usageLimits && { usageLimits: filterUsageLimits(usageLimits) }),
+    ...(updateState && { updateState: { ...updateState, message: null, output: null } }),
+  };
+  return shown as Provider;
+};
+
+/**
+ * The numbers the usage panel shows. Accounts and hubs lose their names, so what the panel would
+ * have matched to a signed-in provider by email is left out here instead.
+ */
+const filterUsageLimitSources = (
+  providers: ReadonlyArray<ServerProvider>,
+  sources: UsageLimitSourceSnapshots,
+): UsageLimitSourceSnapshots =>
+  withoutNativeAccounts(providers, sources).map(({ kind, checkedAt, accounts, error }, index) => ({
+    id: UsageLimitSourceId.make(`hub-${index + 1}`),
+    kind,
+    label: `Usage hub ${index + 1}`,
+    checkedAt,
+    accounts: accounts.map(
+      ({ id, driver, plan, usageLimits: { externalUsage: _, ...limits } }) => ({
+        id: `Account ${opaque(id).slice(0, 6)}`,
+        driver,
+        ...(plan && { plan }),
+        usageLimits: filterUsageLimits(limits),
+      }),
+    ),
+    ...(error && { error: "Usage could not be read." }),
+  }));
+
+/** For the answer to a provider refresh. */
+export const filterProvidersForSubject =
+  (subject: string) =>
+  (providers: ReadonlyArray<ServerProvider>): ReadonlyArray<ServerProvider> =>
+    parseAppSubject(subject) === null ? providers : providers.map(filterProvider);
+
+/** Reads well where the page shows the host's name: "Collection on this host". */
+const UNNAMED_HOST = "this host";
+
+/** For an asset's address. No client reads where the file is. */
+export const filterAssetForSubject =
+  (subject: string) =>
+  (asset: AssetCreateUrlResult): AssetCreateUrlResult =>
+    parseAppSubject(subject) === null ? asset : Struct.omit(asset, ["sourcePath"]);
+
+/** For the project's version control status, which names its host and pull request. */
+export const filterVcsStatusForSubject =
+  (subject: string) =>
+  (status: VcsStatusStreamEvent): VcsStatusStreamEvent =>
+    parseAppSubject(subject) === null ? status : withPlainAddresses(status);
+
+/** For a thread's Contextual status, which names the host and that of each source. */
+export const filterContextualStatusForSubject =
+  (subject: string) =>
+  (status: ContextualStatusResult): ContextualStatusResult =>
+    parseAppSubject(subject) === null
+      ? status
+      : {
+          ...status,
+          hostName: UNNAMED_HOST,
+          ...(status.permittedSources && {
+            permittedSources: status.permittedSources.map((source) => ({
+              ...source,
+              hostName: UNNAMED_HOST,
+            })),
+          }),
+        };
+
+/** For a provider's install progress, without where it is installed or what the installer said. */
+export const filterProviderInstallForSubject =
+  (subject: string) =>
+  (state: ProviderInstallState): ProviderInstallState =>
+    parseAppSubject(subject) === null
+      ? state
+      : { ...Struct.omit(state, ["executablePath"]), message: null };
+
+/** The folder the server is installed in is for the command that updates it by hand. */
+const filterEnvironment = (
+  environment: ServerConfig["environment"],
+): ServerConfig["environment"] => ({
+  ...environment,
+  capabilities: Struct.omit(environment.capabilities, ["serverInstallation"]),
+});
+
+/** The host's folders and addresses stay on the host; an embed knows its project's own folder. */
+const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig => {
+  const {
+    scratchWorkspaceRoot: _scratch,
+    newProjectsRoot: _projects,
+    remoteOpenTargets: _ssh,
+    directEndpoints: _endpoints,
+    managedPolicy: _policy,
+    // Sent as an event of its own, never in a snapshot.
+    usageLimitSources: _sources,
+    ...rest
+  } = config;
+  const { localTracingEnabled, otlpTracesEnabled, otlpMetricsEnabled, otlpLogsEnabled } =
+    config.observability;
+  return {
+    ...rest,
+    environment: filterEnvironment(config.environment),
+    cwd: WITHHELD,
+    keybindingsConfigPath: WITHHELD,
+    // An issue quotes the owner's keybindings file, which only the owner can mend.
+    issues: [],
+    providers: config.providers.map(filterProvider),
+    observability: {
+      logsDirectoryPath: WITHHELD,
+      localTracingEnabled,
+      otlpTracesEnabled,
+      otlpMetricsEnabled,
+      otlpLogsEnabled,
+    },
+    settings: filterServerSettings(app, config.settings),
+  };
+};
+
+export const filterServerConfigForSubject =
+  (subject: string) =>
+  (config: ServerConfig): ServerConfig => {
+    const app = parseAppSubject(subject);
+    return app === null ? config : filterServerConfig(app, config);
+  };
+
+/** For the config stream, whose later snapshots add what the server found out meanwhile. */
+export const filterServerConfigEventForSubject = (subject: string) => {
+  const app = parseAppSubject(subject);
+  // The stream opens with a snapshot, so these are known before any usage arrives.
+  let providers: ReadonlyArray<ServerProvider> = [];
+  return (event: ServerConfigStreamEvent): ServerConfigStreamEvent => {
+    if (app === null) return event;
+    switch (event.type) {
+      case "snapshot":
+        providers = event.config.providers;
+        return { ...event, config: filterServerConfig(app, event.config) };
+      case "settingsUpdated":
+        return {
+          ...event,
+          payload: { settings: filterServerSettings(app, event.payload.settings) },
+        };
+      case "keybindingsUpdated":
+        return { ...event, payload: { ...event.payload, issues: [] } };
+      case "providerStatuses":
+        providers = event.payload.providers;
+        return { ...event, payload: { providers: providers.map(filterProvider) } };
+      case "providerStatusDeltas":
+        providers = applyServerProviderDeltas(providers, event.payload.providers);
+        return { ...event, payload: { providers: event.payload.providers.map(filterProvider) } };
+      case "usageLimitSourcesUpdated":
+        return {
+          ...event,
+          payload: { sources: filterUsageLimitSources(providers, event.payload.sources) },
+        };
+      // The palettes the page can be drawn in.
+      case "environmentThemesUpdated":
+        return event;
+    }
+  };
+};
+
+/**
+ * The config stream as the subject may read it. A page cannot match a hub's nameless accounts to
+ * a provider, so the hubs go out again when a provider's own usage changes which are left.
+ */
+export const filterServerConfigStreamForSubject =
+  (subject: string) =>
+  <E, R>(
+    stream: Stream.Stream<ServerConfigStreamEvent, E, R>,
+  ): Stream.Stream<ServerConfigStreamEvent, E, R> => {
+    if (parseAppSubject(subject) === null) return stream;
+    return stream.pipe(
+      Stream.mapAccum(
+        () => ({
+          filter: filterServerConfigEventForSubject(subject),
+          hubs: undefined as ServerConfigStreamEvent | undefined,
+          sent: "",
+        }),
+        (state, event) => {
+          const { filter, hubs } = state;
+          const shown = filter(event);
+          if (event.type === "usageLimitSourcesUpdated") {
+            return [{ filter, hubs: event, sent: JSON.stringify(shown) }, [shown]];
+          }
+          if (
+            hubs === undefined ||
+            !["providerStatuses", "providerStatusDeltas", "snapshot"].includes(event.type)
+          ) {
+            return [state, [shown]];
+          }
+          const matched = filter(hubs);
+          const sent = JSON.stringify(matched);
+          return [{ filter, hubs, sent }, sent === state.sent ? [shown] : [shown, matched]];
+        },
+      ),
+    );
+  };
+
+/** The welcome event names the project the server was started in; `ready` tells of its update. */
+export const filterLifecycleEventForSubject =
+  (subject: string) =>
+  (event: ServerLifecycleStreamEvent): ServerLifecycleStreamEvent => {
+    if (parseAppSubject(subject) === null) return event;
+    switch (event.type) {
+      case "welcome": {
+        const { environment, bootstrapStatus } = event.payload;
+        return {
+          ...event,
+          payload: {
+            environment: filterEnvironment(environment),
+            cwd: WITHHELD,
+            projectName: WITHHELD,
+            ...(bootstrapStatus === undefined ? {} : { bootstrapStatus }),
+          },
+        };
+      }
+      case "ready":
+        return {
+          ...event,
+          payload: {
+            ...Struct.omit(event.payload, ["updateOutcome"]),
+            environment: filterEnvironment(event.payload.environment),
+          },
+        };
+      case "legacyThreadMigration":
+        return event;
+    }
+  };
+
+/** Error fields that name a folder or a program of the host. */
+const ERROR_PLACES = ["command", "configPath", "cwd", "normalizedCwd", "settingsPath"];
+
+const HOST_DETAIL = "The host keeps the details.";
+
+/** What an error says to the app. One of ours is written for it; what the host met is not. */
+const callErrorMessage = (error: object & { readonly message?: unknown }) => {
+  const isDispatch = Predicate.isTagged(error, "OrchestrationV2DispatchCommandError");
+  const cause = Predicate.hasProperty(error, "cause") ? error.cause : undefined;
+  if (isDispatch && !isWrittenByServer(cause)) return "The server could not do this.";
+  return messageForApps(error) ?? error.message;
+};
+
+/**
+ * A failed call's error for a connected app: what failed, without where on the host, by whose
+ * policy or what caused it.
+ */
+export const filterCallError = <E>(error: E): E => {
+  if (!Predicate.hasProperty(error, "_tag")) return error;
+  const hasMessage = Object.hasOwn(error, "message");
+  const fields: Record<string, unknown> = {
+    ...withoutFields(error, ["checkedPath", "environmentVariable", "managedBy", "managedSetting"]),
+    // An error keeps these two out of what a spread copies, and some do not encode without a cause.
+    ...(hasMessage && { message: callErrorMessage(error) }),
+    ...(Object.hasOwn(error, "cause") && { cause: new Error(HOST_DETAIL) }),
+  };
+  for (const place of ERROR_PLACES) if (fields[place] !== undefined) fields[place] = WITHHELD;
+  if (hasMessage) delete fields.detail;
+  else if (fields.detail !== undefined) fields.detail = HOST_DETAIL;
+  return new (error.constructor as new (fields: object) => E & object)(fields);
 };

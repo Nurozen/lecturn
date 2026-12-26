@@ -1,64 +1,409 @@
+// @effect-diagnostics nodeBuiltinImport:off
 /**
  * Lecturn: thread content as a reader outside the owner's own sessions gets it: a guest, a
  * connected app or its embed. One place, so the readers cannot drift apart. Each function returns
  * its input when there is nothing to drop.
  */
-import type { OrchestrationV2ThreadProjection, OrchestrationV2TurnItem } from "@lecturn/contracts";
+import * as NodeCrypto from "node:crypto";
 
-interface MessageRecord {
-  readonly linkedSender?: unknown;
-  readonly context?: unknown;
+import type {
+  EnvironmentId,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@lecturn/contracts";
+import * as Predicate from "effect/Predicate";
+
+/** Stands in for an id or folder that clients require but an outside reader never uses. */
+export const WITHHELD = "withheld";
+
+/** Starts the id of the message that tells the agent how a link request ended. */
+export const LINK_ANSWER_MESSAGE_ID = "message:link-request:";
+const LINK_ANSWER_ITEM_ID = `turn-item:message:${encodeURIComponent(LINK_ANSWER_MESSAGE_ID)}`;
+
+type ContextRecord = {
+  readonly kind?: unknown;
+  readonly contextId?: unknown;
+  readonly environmentId?: unknown;
+  readonly citation?: { readonly environmentId?: unknown };
+};
+type NotificationRecord = {
+  readonly source: object;
+  readonly outcome: string;
+  readonly summary: string;
+};
+/** A message, or the turn item that shows it. */
+export interface MessageRecord {
+  readonly id?: unknown;
+  readonly messageId?: unknown;
+  readonly role?: unknown;
+  readonly text?: unknown;
+  readonly context?: { readonly records: ReadonlyArray<ContextRecord> } | undefined;
+  readonly notification?: NotificationRecord | undefined;
 }
-type MessageContext = { readonly records: ReadonlyArray<object> };
 
-/** Drops `linkedSender`: it names a thread on another of the owner's machines. */
-function withoutLinkedSender<Value extends MessageRecord>(record: Value): Value {
-  if (!Object.hasOwn(record, "linkedSender")) return record;
-  const { linkedSender: _linkedSender, ...rest } = record;
-  return rest as Value;
+export function withoutFields<Value extends object>(
+  record: Value,
+  fields: ReadonlyArray<string>,
+): Value {
+  if (!fields.some((field) => Object.hasOwn(record, field))) return record;
+  return Object.fromEntries(
+    Object.entries(record).filter(([field]) => !fields.includes(field)),
+  ) as Value;
 }
 
-/** Drops a reply's `subagents`: they name other threads, some on a linked machine. */
-function withoutResponseSubagents<Value extends MessageRecord>(record: Value): Value {
-  const context = record.context as MessageContext | undefined;
-  if (!context?.records.some((entry) => Object.hasOwn(entry, "subagents"))) return record;
-  const records = context.records.map((entry) => {
-    if (!Object.hasOwn(entry, "subagents")) return entry;
-    const { subagents: _subagents, ...rest } = entry as { readonly subagents?: unknown };
-    return rest;
+const ADDRESS_START = /^((?:[a-z0-9-]+::)?[a-z][a-z0-9+.-]*:\/\/|\/+)?/i;
+/** A path part such as `/@scope`, which a page's address may have. */
+const SCOPE = /\/(?:@|%40)[\w-]+(?=\/|$)/gi;
+
+/**
+ * An address in its plain form: scheme, host and path. `loaded` is for a page or picture, which
+ * can need its query and fragment too. An address without such a form is withheld.
+ */
+export const plainAddress = (address: string, loaded = false): string => {
+  const [start = ""] = ADDRESS_START.exec(address) ?? [];
+  const named = start + address.slice(start.length).replace(/^[^\s/?#]+@/, "");
+  const [plain = ""] = named.split(loaded ? /[?#]/ : /[?#;]/, 1);
+  const [host = ""] = named.slice(start.length).split("/", 1);
+  const checked = loaded ? host + plain.replace(SCOPE, "") : named;
+  const isUnclear =
+    plain === "" || /@|%40/i.test(checked) || (plain.includes("://") && !URL.canParse(plain));
+  return isUnclear ? WITHHELD : loaded ? named : plain;
+};
+
+const plainHost = (host: string): string => {
+  const address = plainAddress(`https://${host}`);
+  return address === WITHHELD ? address : address.slice("https://".length);
+};
+const loadedAddress = (address: string) => address && plainAddress(address, true);
+
+/** The address fields of the records an outside reader gets, by name. */
+const ADDRESS_FIELDS: Readonly<Record<string, (address: string) => string>> = {
+  avatarUrl: loadedAddress,
+  baseUrl: plainAddress,
+  host: plainHost,
+  pageUrl: loadedAddress,
+  previewUrl: plainAddress,
+  registryIconUrl: loadedAddress,
+  repositoryWebUrl: plainAddress,
+  url: plainAddress,
+};
+
+/** The record with its address fields as an outside reader gets them; other text stays as it is. */
+export function withPlainAddresses<Value>(value: Value): Value;
+export function withPlainAddresses(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    const shown = value.map((entry: unknown) => withPlainAddresses(entry));
+    return shown.some((entry, index) => entry !== value[index]) ? shown : value;
+  }
+  if (!Predicate.isObject(value) || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  let shown: Record<string, unknown> | undefined;
+  for (const [field, entry] of Object.entries(value)) {
+    const plain = Object.hasOwn(ADDRESS_FIELDS, field) ? ADDRESS_FIELDS[field] : undefined;
+    const next = plain && typeof entry === "string" ? plain(entry) : withPlainAddresses(entry);
+    if (next !== entry) (shown ??= { ...value })[field] = next;
+  }
+  return shown ?? value;
+}
+
+/** Where a message's text places a chip; clients build the chip's id from what it mentions. */
+const MENTION_LINK = /(t3-context:\/\/v1\/(?:thread|environment|response)\/)([a-z0-9_-]+)/gi;
+
+/** The same for a mention wherever it is shown, so `withMentionIds` can find it again. */
+const withheldChipId = (contextId: unknown): string => {
+  const chipId = String(contextId);
+  if (chipId.startsWith(WITHHELD)) return chipId;
+  const digest = NodeCrypto.createHash("sha256").update(chipId).digest("hex");
+  return `${WITHHELD}-${digest.slice(0, 32)}`;
+};
+
+const withChipIds = (text: string, chipIdFor: (chipId: string) => string): string =>
+  text.replace(
+    MENTION_LINK,
+    (_link, start: string, chipId: string) => `${start}${chipIdFor(chipId)}`,
+  );
+
+/**
+ * Withholds the ids of mentioned machines and of threads and replies not on `ownEnvironmentId`,
+ * and shows the address of a page or pull request as `ADDRESS_FIELDS` says.
+ */
+function withoutMentionIds<Value extends MessageRecord>(
+  message: Value,
+  ownEnvironmentId: EnvironmentId | null,
+): Value {
+  // Only a person's message has chips; a reply is shown as the agent wrote it.
+  const hasChips = message.role === undefined || message.role === "user";
+  const whole = message.context?.records ?? [];
+  if (!hasChips && whole.length === 0) return message;
+  const records = withPlainAddresses(whole);
+  const isWithheld = (record: ContextRecord) =>
+    record.kind === "environment" ||
+    (record.kind === "thread" && record.environmentId !== ownEnvironmentId) ||
+    (record.kind === "response" && record.citation?.environmentId !== ownEnvironmentId);
+  // A reply's `subagents` name other threads, some on a linked machine.
+  const isCut = (record: ContextRecord) => isWithheld(record) || "subagents" in record;
+  const shownIds = new Set(records.flatMap((record) => (isCut(record) ? [] : [record.contextId])));
+  const text =
+    hasChips && typeof message.text === "string"
+      ? withChipIds(message.text, (chipId) =>
+          shownIds.has(chipId) ? chipId : withheldChipId(chipId),
+        )
+      : message.text;
+  if (text === message.text && records === whole && !records.some(isCut)) return message;
+  const shown = records.map((record) => {
+    if (!isCut(record)) return record;
+    // The id marks the record as cut, so `withMentionIds` knows to put the rest back.
+    const contextId = withheldChipId(record.contextId);
+    const kept = { ...withoutFields(record, ["subagents"]), contextId };
+    if (!isWithheld(record)) return kept;
+    const source = { environmentId: WITHHELD, threadId: WITHHELD };
+    if (record.kind === "response") {
+      const citation = { ...record.citation, ...source, messageId: WITHHELD };
+      return { ...kept, itemId: WITHHELD, citation };
+    }
+    return {
+      ...kept,
+      environmentId: WITHHELD,
+      ...("threadId" in record ? { threadId: WITHHELD } : {}),
+    };
   });
-  return { ...record, context: { ...context, records } };
+  return {
+    ...message,
+    text,
+    ...(message.context && { context: { ...message.context, records: shown } }),
+  };
 }
 
-export function outsideMessage<Value extends MessageRecord>(message: Value): Value {
-  return withoutResponseSubagents(withoutLinkedSender(message));
+const isWithheldChip = (record: ContextRecord) => String(record.contextId).startsWith(WITHHELD);
+
+/** A reply on this machine that lost only its `subagents`: it still names what it cites. */
+const isReadableReply = (record: ContextRecord) =>
+  record.kind === "response" && record.citation?.environmentId !== WITHHELD;
+
+/** Whether an outside reader sent back a mention that `outsideMessage` had cut. */
+export const hasWithheldMention = (message: MessageRecord): boolean =>
+  (message.context?.records ?? []).some(isWithheldChip) ||
+  (typeof message.text === "string" && message.text.includes(`/${WITHHELD}`));
+
+/**
+ * Undoes `outsideMessage` on a message sent back, from the `stored` ones it was copied from. A
+ * mention found in none loses its record: the agent then reads it as unavailable, not as an id.
+ */
+export function withMentionIds<Value extends MessageRecord>(
+  message: Value,
+  stored: ReadonlyArray<object>,
+): Value {
+  if (!hasWithheldMention(message)) return message;
+  const chipIds = new Map<string, string>();
+  const storedRecords = new Map<string, ContextRecord>();
+  for (const { text, context } of stored as ReadonlyArray<MessageRecord>) {
+    for (const [, , chipId = ""] of String(text ?? "").matchAll(MENTION_LINK)) {
+      chipIds.set(withheldChipId(chipId), chipId);
+    }
+    for (const record of context?.records ?? []) {
+      chipIds.set(withheldChipId(record.contextId), String(record.contextId));
+      storedRecords.set(withheldChipId(record.contextId), record);
+    }
+  }
+  const records = message.context?.records.flatMap((record) => {
+    if (!isWithheldChip(record)) return record;
+    const storedRecord = storedRecords.get(String(record.contextId));
+    return storedRecord ?? (isReadableReply(record) ? record : []);
+  });
+  return {
+    ...message,
+    ...(typeof message.text === "string" && {
+      text: withChipIds(message.text, (chipId) => chipIds.get(chipId) ?? chipId),
+    }),
+    ...(records && {
+      // A context with two records of one id does not decode.
+      context: {
+        ...message.context,
+        records: [...new Map(records.map((record) => [record.contextId, record])).values()],
+      },
+    }),
+  };
 }
 
-/** Only a `user_message` item carries message fields. */
-export function outsideTurnItem<Item extends { readonly type: string } & MessageRecord>(
-  item: Item,
-): Item {
-  return item.type === "user_message" ? outsideMessage(item) : item;
+/** How a link request ended, without the machine, its id or its address. */
+function linkAnswerText(outcome: unknown): string {
+  switch (outcome) {
+    case "completed":
+      return "Linked another environment";
+    case "failed":
+      return "Could not link another environment";
+    case "cancelled":
+      return "Declined to link another environment";
+    default:
+      return "Answered a link request";
+  }
 }
 
-/** The projection with `view` applied to its items (null withholds one) and its messages cleaned. */
+/** A wake names the pull requests it is about. */
+const withPlainSource = <Value extends { readonly source?: unknown }>(record: Value): Value => {
+  const source = withPlainAddresses(record.source);
+  return source === record.source ? record : { ...record, source };
+};
+
+/** A chip keeps the label the person typed. A null `ownEnvironmentId` withholds every thread id. */
+export function outsideMessage<Value extends MessageRecord>(
+  message: Value,
+  ownEnvironmentId: EnvironmentId | null,
+): Value {
+  // `linkedSender` names a thread on another of the owner's machines.
+  let shown = withoutMentionIds(withoutFields(message, ["linkedSender"]), ownEnvironmentId);
+  const wake = shown.notification && withPlainSource(shown.notification);
+  if (wake !== shown.notification) shown = { ...shown, notification: wake };
+  if (!String(message.messageId ?? message.id).startsWith(LINK_ANSWER_MESSAGE_ID)) return shown;
+  const { notification } = shown;
+  const text = linkAnswerText(notification?.outcome);
+  if (notification === undefined) return { ...shown, text };
+  return {
+    ...shown,
+    text,
+    notification: { ...withoutFields(notification, ["detail"]), summary: text },
+  };
+}
+
+type ThreadRecord = {
+  readonly importedFrom?: object | null | undefined;
+  readonly guestShare?: object | null | undefined;
+  readonly branchPullRequest?: unknown;
+  readonly linkedPullRequest?: unknown;
+  readonly pullRequests?: unknown;
+};
+const PULL_REQUEST_FIELDS = ["branchPullRequest", "linkedPullRequest", "pullRequests"] as const;
+
+/**
+ * Drops where a delegated thread came from: both fields name another of the owner's machines. An
+ * import keeps its provider and time, not the session it was made from, and a share its guest,
+ * not the address it is served at.
+ */
+export function outsideThread<Thread extends object>(thread: Thread & ThreadRecord): Thread {
+  const { importedFrom, guestShare } = thread;
+  const shown = withoutFields<Thread>(thread, ["delegatedFrom", "linkOrigin"]);
+  const links = PULL_REQUEST_FIELDS.filter((field) => Object.hasOwn(thread, field));
+  if (!importedFrom && !guestShare && links.length === 0) return shown;
+  return {
+    ...shown,
+    ...Object.fromEntries(links.map((field) => [field, withPlainAddresses(thread[field])])),
+    ...(importedFrom && {
+      importedFrom: { ...importedFrom, cwd: WITHHELD, sessionId: WITHHELD, title: "" },
+    }),
+    ...(guestShare && { guestShare: { ...guestShare, host: WITHHELD } }),
+  };
+}
+
+/** A checkpoint scope can fall back to the folder the server runs in. No client reads it. */
+export const withoutFolder = <Value extends { readonly cwd: string }>(record: Value): Value => ({
+  ...record,
+  cwd: WITHHELD,
+});
+
+/**
+ * Threads of several projects can share a provider session, so its folder and its failure can be
+ * another thread's. Without the failure clients read that of the thread's own run.
+ */
+export const outsideProviderSession = (
+  session: OrchestrationV2ProviderSession,
+): OrchestrationV2ProviderSession => ({ ...session, cwd: WITHHELD, lastError: null });
+
+/** Clients read how a run's workspace was prepared, not the checkout it was given. */
+export function outsideRun(run: OrchestrationV2Run): OrchestrationV2Run {
+  const { workspacePreparation } = run;
+  if (workspacePreparation?.type !== "existing_worktree") return run;
+  return { ...run, workspacePreparation: { ...workspacePreparation, worktreePath: WITHHELD } };
+}
+
+/** Drops the linked machine a task runs on and the workflow's folders on the host. */
+export function outsideSubagent<
+  Subagent extends { readonly workflow?: object | undefined; readonly remoteChild?: unknown },
+>(subagent: Subagent): Subagent {
+  const local = withoutFields(subagent, ["remoteChild"]);
+  const workflow = local.workflow && withoutFields(local.workflow, ["runHandles"]);
+  return workflow === local.workflow ? local : { ...local, workflow };
+}
+
+/** Drops the folder a provider keeps the session under, which only the provider reads. */
+export function outsideProviderThread<
+  Thread extends { readonly nativeMetadata?: object | null | undefined },
+>(thread: Thread): Thread {
+  const nativeMetadata =
+    thread.nativeMetadata && withoutFields(thread.nativeMetadata, ["cursorStoreCwd"]);
+  return nativeMetadata === thread.nativeMetadata ? thread : { ...thread, nativeMetadata };
+}
+
+/** Null for a link request, which names the owner's other machines and their addresses. */
+export function outsideTurnItem<
+  Item extends {
+    readonly type: string;
+    readonly remoteChild?: unknown;
+    readonly outcome?: unknown;
+    readonly source?: unknown;
+  } & MessageRecord,
+>(item: Item, ownEnvironmentId: EnvironmentId | null): Item | null {
+  switch (item.type) {
+    case "link_request":
+      return null;
+    case "subagent":
+      return withoutFields(item, ["remoteChild"]);
+    case "user_message":
+      return outsideMessage(item, ownEnvironmentId);
+    case "notification":
+      return String(item.id).startsWith(LINK_ANSWER_ITEM_ID)
+        ? { ...withoutFields(item, ["detail"]), summary: linkAnswerText(item.outcome) }
+        : withPlainSource(item);
+    default:
+      return item;
+  }
+}
+
+/** Keeps an unchanged event itself, so the wire caches keyed by it still hit. */
+export const withPayload = <Event extends OrchestrationV2DomainEvent>(
+  event: Event,
+  payload: Event["payload"],
+): Event => (payload === event.payload ? event : { ...event, payload });
+
+/** Timeline rows with `view` applied to their items; null withholds the row. */
+export function outsideRows<Row extends { readonly item: OrchestrationV2TurnItem }>(
+  rows: ReadonlyArray<Row>,
+  view: (item: OrchestrationV2TurnItem) => OrchestrationV2TurnItem | null,
+): ReadonlyArray<Row> {
+  return rows.flatMap((row) => {
+    const item = view(row.item);
+    return item === null ? [] : [item === row.item ? row : { ...row, item }];
+  });
+}
+
+/** The projection with `view` applied (null withholds an item) and its other records cleaned. */
 export function outsideThreadProjection<Projection extends OrchestrationV2ThreadProjection>(
   projection: Projection,
-  view: (item: OrchestrationV2TurnItem) => OrchestrationV2TurnItem | null,
+  view: {
+    readonly message: (
+      message: OrchestrationV2ConversationMessage,
+    ) => OrchestrationV2ConversationMessage;
+    readonly item: (item: OrchestrationV2TurnItem) => OrchestrationV2TurnItem | null;
+  },
 ): Projection {
   // One result per item, so a visible row and its turn item stay the same object.
   const shared = new Map<OrchestrationV2TurnItem, OrchestrationV2TurnItem | null>();
   const share = (item: OrchestrationV2TurnItem) => {
-    if (!shared.has(item)) shared.set(item, view(item));
+    if (!shared.has(item)) shared.set(item, view.item(item));
     return shared.get(item) ?? null;
   };
   return {
     ...projection,
-    messages: projection.messages.map(outsideMessage),
+    thread: outsideThread(projection.thread),
+    messages: projection.messages.map(view.message),
+    runs: projection.runs.map(outsideRun),
+    providerSessions: projection.providerSessions.map(outsideProviderSession),
+    checkpointScopes: projection.checkpointScopes.map(withoutFolder),
+    subagents: projection.subagents.map(outsideSubagent),
+    providerThreads: projection.providerThreads.map(outsideProviderThread),
     turnItems: projection.turnItems.flatMap((item) => share(item) ?? []),
-    visibleTurnItems: projection.visibleTurnItems.flatMap((row) => {
-      const item = share(row.item);
-      return item === null ? [] : [item === row.item ? row : { ...row, item }];
-    }),
+    visibleTurnItems: outsideRows(projection.visibleTurnItems, share),
   };
 }

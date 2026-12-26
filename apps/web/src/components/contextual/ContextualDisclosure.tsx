@@ -9,6 +9,8 @@ import type {
   ContextualDisclosure as Disclosure,
   EnvironmentId,
   MessageId,
+  ProjectId,
+  ScopedThreadRef,
   ThreadId,
 } from "@lecturn/contracts";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
@@ -18,6 +20,7 @@ import {
   useContextualAccess,
   useContextualAvailable,
 } from "../../state/contextual";
+import { useAppPagesLinkable, useThreadLocation } from "../../embed/appLinks";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -139,16 +142,7 @@ export function ContextualDisclosureCard({
                     · {e.availability}
                   </p>
                   {e.locator.sourceKind === "lecturn-decision" ? (
-                    <Link
-                      className="inline-block py-1 underline underline-offset-4"
-                      to="/$environmentId/$threadId"
-                      params={{
-                        environmentId: e.locator.environmentId,
-                        threadId: e.locator.threadId,
-                      }}
-                    >
-                      Open source thread
-                    </Link>
+                    <SourceThreadLink locator={e.locator} />
                   ) : null}
                   {e.sourceUrl && e.sourceUrl.startsWith("https://") ? (
                     <a
@@ -199,6 +193,16 @@ export function ContextualDisclosureCard({
     </details>
   );
 }
+function SourceThreadLink({ locator }: { locator: ScopedThreadRef & { projectId: ProjectId } }) {
+  const location = useThreadLocation()(locator, locator.projectId);
+  if (location === null) return null;
+  return (
+    <Link className="inline-block py-1 underline underline-offset-4" {...location}>
+      Open source thread
+    </Link>
+  );
+}
+
 export function ContextualMessageDisclosure({
   environmentId,
   threadId,
@@ -208,6 +212,7 @@ export function ContextualMessageDisclosure({
   threadId: ThreadId;
   messageId: MessageId;
 }) {
+  const appPagesLinkable = useAppPagesLinkable();
   const available = useContextualAvailable(environmentId);
   const query = useEnvironmentQuery(
     available
@@ -245,13 +250,15 @@ export function ContextualMessageDisclosure({
       {outcome ? (
         <p className="text-xs leading-relaxed text-muted-foreground" role="status">
           {outcome}{" "}
-          <Link
-            to="/contextual/$environmentId"
-            params={{ environmentId }}
-            className="font-medium text-primary underline underline-offset-2"
-          >
-            Review Contextual settings
-          </Link>
+          {appPagesLinkable ? (
+            <Link
+              to="/contextual/$environmentId"
+              params={{ environmentId }}
+              className="font-medium text-primary underline underline-offset-2"
+            >
+              Review Contextual settings
+            </Link>
+          ) : null}
         </p>
       ) : null}
       {items.map((d) => (

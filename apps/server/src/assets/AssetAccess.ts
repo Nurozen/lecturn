@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
 import type { AssetResource } from "@lecturn/contracts";
 import {
   AssetAttachmentNotFoundError,
@@ -146,7 +149,8 @@ const AssetClaimsSchema = Schema.Union([
   Schema.Struct({
     version: Schema.Literal(1),
     kind: Schema.Literal("project-favicon-external"),
-    filePath: Schema.String,
+    /** Sealed, so the address stays opaque. */
+    sealedPath: Schema.String,
     expiresAt: Schema.Number,
   }),
   Schema.Struct({
@@ -178,6 +182,32 @@ type AssetClaims = typeof AssetClaimsSchema.Type;
 const AssetClaimsJson = Schema.fromJsonString(AssetClaimsSchema);
 const decodeAssetClaims = Schema.decodeUnknownOption(AssetClaimsJson);
 const encodeAssetClaims = Schema.encodeSync(AssetClaimsJson);
+
+const pathCipherKey = AssetSigner.AssetSigner.pipe(
+  Effect.flatMap((signer) => signer.sign("external-favicon-path:key")),
+  Effect.map((secret) => Buffer.from(secret, "base64url")),
+);
+
+/** The same path always seals to the same text, so an icon keeps its address and stays cached. */
+const sealPath = Effect.fn("AssetAccess.sealPath")(function* (path: string) {
+  const key = yield* pathCipherKey;
+  const signer = yield* AssetSigner.AssetSigner;
+  const nonce = yield* signer.sign(`external-favicon-path:nonce:${path}`);
+  const iv = Buffer.from(nonce, "base64url").subarray(0, 16);
+  const cipher = NodeCrypto.createCipheriv("aes-256-ctr", key, iv);
+  return Buffer.concat([iv, cipher.update(path, "utf8"), cipher.final()]).toString("base64url");
+});
+
+/** The claims are signed as a whole, so what was sealed needs no check of its own. */
+const openPath = Effect.fn("AssetAccess.openPath")(function* (sealed: string) {
+  const bytes = Buffer.from(sealed, "base64url");
+  const decipher = NodeCrypto.createDecipheriv(
+    "aes-256-ctr",
+    yield* pathCipherKey,
+    bytes.subarray(0, 16),
+  );
+  return Buffer.concat([decipher.update(bytes.subarray(16)), decipher.final()]).toString("utf8");
+});
 
 export type ResolvedAsset =
   | {
@@ -751,7 +781,11 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           ? {
               version: 1,
               kind: "project-favicon-external",
-              filePath: canonicalFaviconPath,
+              sealedPath: yield* sealPath(canonicalFaviconPath).pipe(
+                Effect.mapError(
+                  (cause) => new AssetSigningKeyLoadError({ resource: input.resource, cause }),
+                ),
+              ),
               expiresAt,
             }
           : {
@@ -934,16 +968,15 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   }
 
   if (claims.kind === "project-favicon-external") {
-    const faviconPath = yield* resolveCanonicalFile(claims.filePath).pipe(
+    const filePath = yield* openPath(claims.sealedPath).pipe(Effect.orElseSucceed(() => null));
+    if (filePath === null) return null;
+    const faviconPath = yield* resolveCanonicalFile(filePath).pipe(
       Effect.tapError((cause) =>
-        Effect.logError("Failed to resolve canonical asset path.", {
-          filePath: claims.filePath,
-          cause,
-        }),
+        Effect.logError("Failed to resolve canonical asset path.", { filePath, cause }),
       ),
       Effect.orElseSucceed(() => null),
     );
-    return faviconPath === claims.filePath ? yield* projectFaviconAsset(faviconPath) : null;
+    return faviconPath === filePath ? yield* projectFaviconAsset(faviconPath) : null;
   }
 
   if (claims.kind === SOURCE_CONTROL_MEDIA_ASSET) {

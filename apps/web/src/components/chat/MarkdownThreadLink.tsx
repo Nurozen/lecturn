@@ -7,6 +7,7 @@ import {
   unknownThreadLinkLabel,
 } from "@lecturn/shared/threadLinks";
 
+import { useAppPagesLinkable } from "../../embed/appLinks";
 import { configuredHostedAppUrl } from "../../hostedPairing";
 import { useThreadRefs, useThreadShell } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
@@ -24,12 +25,14 @@ export function MarkdownThreadLink(props: {
   const candidates = threadLinkCandidates(props.link, props.environmentId);
   const writtenRef = candidates[0]!;
   const written = useThreadShell(writtenRef);
-  // A linked machine's threads are reachable only through its server, not from this client.
+  // Embeds and guests may read no thread beyond the shells they have, and a linked machine's
+  // threads are reachable only through its server, not from this client.
+  const mayLookUp = useAppPagesLinkable();
   const reachable = useEnvironmentIdentities().some(
     (environment) => environment.environmentId === writtenRef.environmentId,
   );
   const lookup = useEnvironmentQuery(
-    written === null && reachable
+    mayLookUp && written === null && reachable
       ? orchestrationEnvironment.threadLinkMetadata({
           environmentId: writtenRef.environmentId,
           input: { threadIds: candidates.map((ref) => ref.threadId) },
