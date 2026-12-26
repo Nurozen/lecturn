@@ -81,7 +81,7 @@ function Main({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-/** The row under the card (environment, worktree, branch): a drawer, or a plain row in the new design. */
+/** The row under the card (environment, worktree, branch): a drawer, or a glass row in the new design. */
 function ContextStrip({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
@@ -92,8 +92,8 @@ function ContextStrip({ className, ...props }: ComponentProps<"div">) {
         "dark:before:border-white/7 dark:before:bg-composer-seam-below dark:before:shadow-composer-dark",
         "group-has-data-[composer-banner-surface=attached]/composer-surface:before:bg-(--chat-composer-glass-surface)/(--glass-opacity) group-has-data-[composer-banner-surface=attached]/composer-surface:before:backdrop-blur-(--glass-blur) group-has-data-[composer-banner-surface=attached]/composer-surface:before:backdrop-saturate-(--glass-saturation)",
         "not-supports-[clip-path:shape(from_0_0,line_to_1px_1px)]:before:bg-(--chat-composer-glass-surface)/(--glass-opacity) not-supports-[clip-path:shape(from_0_0,line_to_1px_1px)]:before:backdrop-blur-(--glass-blur) not-supports-[clip-path:shape(from_0_0,line_to_1px_1px)]:before:backdrop-saturate-(--glass-saturation)",
-        // The new design: a plain row under the card with no surface of its own.
-        "redesign:mt-0 redesign:w-full redesign:pt-2 redesign:pb-0 redesign:text-muted-foreground redesign:before:hidden",
+        // The new design: a glass row under the card that hides the timeline scrolling behind it.
+        "redesign:surface-glass redesign:mt-0 redesign:w-full redesign:pt-2 redesign:pb-0 redesign:text-muted-foreground redesign:before:hidden",
         className,
       )}
       {...props}

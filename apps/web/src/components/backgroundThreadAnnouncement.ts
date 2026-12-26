@@ -8,7 +8,10 @@ import {
 import type { EnvironmentId, OrchestrationV2RunStatus, RunId } from "@lecturn/contracts";
 
 import type { SidebarThreadSummary } from "../types";
-import { runOutcomeText, THREAD_STATUS_TEXT } from "./chat/threadActivityAnnouncement";
+import {
+  runOutcomeText,
+  THREAD_STATUS_TEXT,
+} from "@lecturn/client-runtime/state/thread-activity-announcement";
 
 export interface BackgroundThreadSnapshot {
   readonly key: string;

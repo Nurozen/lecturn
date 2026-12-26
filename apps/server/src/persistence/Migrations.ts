@@ -139,6 +139,13 @@ import Migration0098 from "./Migrations/079_DelegatedRecoveryIndexes.ts";
 // Upstream published this as 80, which Lecturn's ledger already used
 // (ProjectionProjectsAppBinding), so it runs here as 99.
 import Migration0099 from "./Migrations/080_ScheduledTaskThreadMode.ts";
+// Upstream published these as 81 to 85, which Lecturn's ledger already used
+// (CanonicalizeThreadPullRequestLinks through WebhookDedupe), so they run here as 100 to 104.
+import Migration0100 from "./Migrations/081_ProjectionMessageSearchText.ts";
+import Migration0101 from "./Migrations/082_TurnItemConversationIndex.ts";
+import Migration0102 from "./Migrations/083_CommandReadIndexes.ts";
+import Migration0103 from "./Migrations/084_LastExecutedRunIndex.ts";
+import Migration0104 from "./Migrations/085_TurnItemCounts.ts";
 
 // Upstream published a different migration 49. Its ledger skips Lecturn's
 // lifecycle schema, which must exist before pending migration 50 can run.
@@ -222,27 +229,6 @@ const ThreadMessageSearchCompatibility = Effect.gen(function* () {
   yield* Migration0087;
 });
 
-// Upstream 71 adds a column without IF NOT EXISTS. A database that already ran
-// it under upstream's id keeps that column, so only add it when missing.
-const PeerLinkFenceCompatibility = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(peer_environment_links)`;
-  if (columns.some((column) => column.name === "fenced")) return;
-  yield* Migration0089;
-});
-
-// Upstream 72 creates its index without IF NOT EXISTS. A database that already
-// ran it under upstream's id keeps that index, so only create it when missing.
-const WaitingLinkRequestIndexCompatibility = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const indexes = yield* sql`
-    SELECT name FROM sqlite_master
-    WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_waiting_link_idx'
-  `;
-  if (indexes.length > 0) return;
-  yield* Migration0090;
-});
-
 // Upstream 73 creates its indexes without IF NOT EXISTS. A database that already
 // ran it under upstream's id keeps them, so only create them when missing.
 const ActiveTurnItemIndexesCompatibility = Effect.gen(function* () {
@@ -294,6 +280,29 @@ const ScheduledTaskThreadModeCompatibility = Effect.gen(function* () {
   const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(scheduled_tasks)`;
   if (columns.some((column) => column.name === "thread_mode")) return;
   yield* Migration0099;
+});
+
+// Upstream 81 adds a column without IF NOT EXISTS. A database that already ran
+// it under upstream's id keeps that column and its backfill, so only run it when missing.
+const ProjectionMessageSearchTextCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{
+    readonly name: string;
+  }>`PRAGMA table_info(orchestration_v2_projection_messages)`;
+  if (columns.some((column) => column.name === "search_text")) return;
+  yield* Migration0100;
+});
+
+// Upstream 85 creates its table and triggers without IF NOT EXISTS. A database that
+// already ran it under upstream's id has exact counts, so only run it when missing.
+const TurnItemCountsCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table' AND name = 'orchestration_v2_projection_turn_item_counts'
+  `;
+  if (tables.length > 0) return;
+  yield* Migration0104;
 });
 
 /**
@@ -419,10 +428,11 @@ const migrationEntries = [
   [86, "ShellStopRequestIndex", ShellStopRequestIndexCompatibility],
   // Upstream 69.
   [87, "ThreadMessageSearch", ThreadMessageSearchCompatibility],
-  // Upstream 70 to 72. PeerLinks creates its table only if missing.
+  // Upstream 70 to 72. Each adds only what is missing, so a database that
+  // already ran them under upstream's ids is safe to run again here.
   [88, "PeerLinks", Migration0088],
-  [89, "PeerLinkFence", PeerLinkFenceCompatibility],
-  [90, "WaitingLinkRequestIndex", WaitingLinkRequestIndexCompatibility],
+  [89, "PeerLinkFence", Migration0089],
+  [90, "WaitingLinkRequestIndex", Migration0090],
   [91, "SquireChatFirst", Migration0091],
   // Upstream 73.
   [92, "ActiveTurnItemIndexes", ActiveTurnItemIndexesCompatibility],
@@ -440,6 +450,13 @@ const migrationEntries = [
   [98, "DelegatedRecoveryIndexes", DelegatedRecoveryIndexesCompatibility],
   // Upstream 80.
   [99, "ScheduledTaskThreadMode", ScheduledTaskThreadModeCompatibility],
+  // Upstream 81 to 85. 82 to 84 only add missing indexes, so a database that
+  // already ran them under upstream's ids is safe to run again here.
+  [100, "ProjectionMessageSearchText", ProjectionMessageSearchTextCompatibility],
+  [101, "TurnItemConversationIndex", Migration0101],
+  [102, "CommandReadIndexes", Migration0102],
+  [103, "LastExecutedRunIndex", Migration0103],
+  [104, "TurnItemCounts", TurnItemCountsCompatibility],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -457,6 +474,25 @@ const makeMigrationLoader = (throughId?: number) =>
 // them from 55, which Lecturn's ledger already used for its own migrations).
 const FIRST_V2_MIGRATION_ID = 70;
 
+export function skippedV2Migrations(
+  recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
+  throughId?: number,
+): string[] {
+  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
+  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
+  return migrationManifest.flatMap(([id, name]) => {
+    if (
+      id < FIRST_V2_MIGRATION_ID ||
+      id > latestRecordedId ||
+      selfRepairingMigrationIds.has(id) ||
+      (throughId !== undefined && id > throughId)
+    )
+      return [];
+    const recordedName = recordedNames.get(id);
+    return recordedName === name ? [] : [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
+  });
+}
+
 // Migrators skip ids up to the highest recorded; reject collisions that would skip V2 schema.
 const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function* (
   throughId?: number,
@@ -470,25 +506,35 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
     readonly migration_id: number;
     readonly name: string;
   }>`SELECT migration_id, name FROM effect_sql_migrations`;
+  const skipped = skippedV2Migrations(
+    recorded.map((row) => ({ id: row.migration_id, name: row.name })),
+    throughId,
+  );
   const latestRecordedId = Math.max(0, ...recorded.map((row) => row.migration_id));
-  const recordedNames = new Map(recorded.map((row) => [row.migration_id, row.name]));
-  const skipped = migrationEntries.flatMap(([id, name]) => {
-    if (
-      id < FIRST_V2_MIGRATION_ID ||
-      id > latestRecordedId ||
-      selfRepairingMigrationIds.has(id) ||
-      (throughId !== undefined && id > throughId)
-    )
-      return [];
-    const recordedName = recordedNames.get(id);
-    if (recordedName === name) return [];
-    return [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
-  });
   if (skipped.length === 0) return;
   return yield* new Migrator.MigrationError({
     kind: "BadState",
     message: `This database's migration history would skip required schema migrations: ${skipped.join(", ")}. The migrator skips every id up to the highest recorded id (${latestRecordedId}), regardless of name. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
   });
+});
+
+const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
+
+// Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
+export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return true;
+  const rows = yield* sql<{ readonly latestId: number | null; readonly previewRows: number }>`
+    SELECT
+      MAX(migration_id) AS latestId,
+      SUM(name = 'OrchestrationV2' AND migration_id IN (53, 54)) AS previewRows
+    FROM effect_sql_migrations
+  `;
+  const row = rows[0];
+  return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
 });
 
 const run = Migrator.make({});

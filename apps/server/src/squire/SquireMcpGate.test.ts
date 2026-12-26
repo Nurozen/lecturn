@@ -164,11 +164,15 @@ describe("SquireMcpGate on the bound /mcp", () => {
           const config = yield* bound.issueSquire({ threadId: homeThreadId, squireId, role });
           const client = yield* promise(() => connectMcp(config));
           // Arguments the tool does not declare cannot switch the lock off.
-          for (const [name, extra] of [
-            ["html_render", { locked: false }],
-            ["html_preview", { locked: false, mode: "standard" }],
+          for (const [name, declared, undeclared] of [
+            ["html_render", args, { locked: false }],
+            ["html_preview", { html: args.html }, { locked: false, mode: "standard" }],
           ] as const) {
-            const { answer } = yield* promise(() => client.callTool(name, { ...args, ...extra }));
+            const refused = yield* promise(() =>
+              client.callTool(name, { ...declared, ...undeclared }),
+            );
+            assert.include(JSON.stringify(refused.answer), "Unknown argument", `${role} ${name}`);
+            const { answer } = yield* promise(() => client.callTool(name, declared));
             const result = answer?.result as ToolResult | undefined;
             assert.isTrue(result?.isError, `${role} ${name}: ${JSON.stringify(answer)}`);
             assert.include(result?.content?.[0]?.text, privatePath);

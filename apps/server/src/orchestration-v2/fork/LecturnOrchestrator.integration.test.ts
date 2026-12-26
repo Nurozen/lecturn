@@ -61,6 +61,7 @@ import * as ProjectStore from "../ProjectStore.ts";
 import { OrchestrationEffectRequestV2 } from "../EffectOutbox.ts";
 import * as ResourceCleanupService from "../ResourceCleanupService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import * as DeviceService from "../../device/DeviceService.ts";
 import { threadHasQueuedTurnStart } from "../ThreadSettlementService.ts";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import * as RuntimeLayer from "../runtimeLayer.ts";
@@ -935,6 +936,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
           ),
           Layer.provide(Layer.mock(TerminalManager.TerminalManager)({})),
           Layer.provide(Layer.mock(PreviewManager.PreviewManager)({})),
+          Layer.provide(Layer.mock(DeviceService.DeviceService)({})),
           Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
         ),
       ),
@@ -947,6 +949,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
       const sql = yield* SqlClient.SqlClient;
       const fileSystem = yield* FileSystem.FileSystem;
       const cleanup = yield* ResourceCleanupService.ResourceCleanupService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
       const { attachmentsDir } = yield* ServerConfig.ServerConfig;
       const projectId = ProjectId.make("project:native-fork-attachments");
       yield* seedProject(projectId, "/repo/native-fork-attachments");
@@ -1010,8 +1013,10 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
         );
       assert.deepEqual(shownImages(grandchild), [sourceImage, childImage]);
 
-      const deleteAndClean = (threadId: ThreadId) =>
+      const deleteAndClean = (threadId: ThreadId, planned: ReadonlyArray<string>) =>
         Effect.gen(function* () {
+          // Everything the thread shows, which app copies read as "still in use".
+          const shown = yield* projections.getThreadAttachmentIds(threadId);
           yield* orchestrator.dispatch({
             type: "thread.delete",
             commandId: CommandId.make(`${threadId}:delete`),
@@ -1020,15 +1025,23 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
           const rows = yield* sql<{ readonly payload_json: string }>`
             SELECT payload_json FROM orchestration_v2_effect_outbox
             WHERE thread_id = ${threadId} AND effect_type = 'attachment.cleanup'`;
-          assert.lengthOf(rows, 1);
-          const request = yield* decodeEffectRequest(rows[0]!.payload_json);
-          assert(request.type === "attachment.cleanup");
-          yield* cleanup.cleanupAttachments(request.attachmentIds, threadId);
+          const requests = yield* Effect.forEach(rows, (row) =>
+            decodeEffectRequest(row.payload_json),
+          );
+          assert.deepEqual(
+            requests.flatMap((request) =>
+              request.type === "attachment.cleanup" ? request.attachmentIds : [],
+            ),
+            planned,
+          );
+          // The cleanup keeps shared files by itself, whatever the plan listed.
+          yield* cleanup.cleanupAttachments(shown, threadId);
+          return shown;
         });
       // Deleting the child, then the source (reached only through the deleted
       // child), keeps what the live grandchild shows.
-      yield* deleteAndClean(childThreadId);
-      yield* deleteAndClean(sourceThreadId);
+      assert.deepEqual(yield* deleteAndClean(childThreadId, []), [childImage]);
+      assert.deepEqual(yield* deleteAndClean(sourceThreadId, [sourceImage]), [sourceImage]);
       assert.isTrue(yield* exists(sourceImage));
       assert.isTrue(yield* exists(childImage));
       // The grandchild still renders the deleted threads' history.
@@ -1052,6 +1065,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
           ),
           Layer.provide(Layer.mock(TerminalManager.TerminalManager)({})),
           Layer.provide(Layer.mock(PreviewManager.PreviewManager)({})),
+          Layer.provide(Layer.mock(DeviceService.DeviceService)({})),
           Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
         ),
       ),

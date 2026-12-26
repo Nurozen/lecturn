@@ -1,6 +1,10 @@
 import type { ProjectIconOverride } from "@lecturn/contracts";
 
-import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
+import {
+  buildSidebarProjectSnapshots,
+  type SidebarProjectGroupMember,
+  type SidebarProjectSnapshot,
+} from "../../sidebarProjectGrouping";
 import type { Project } from "../../types";
 import {
   namedSnapshotsPerAccount,
@@ -28,6 +32,17 @@ export function buildSettingsProjectGroups(options: {
       ? namedSnapshotsPerAccount(options.segmentation, buildSidebarProjectSnapshots)
       : buildSidebarProjectSnapshots;
   return build(options.input).sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
+export function scopeProjectSettingsGroup(
+  group: SidebarProjectSnapshot,
+  members: readonly SidebarProjectGroupMember[],
+): SidebarProjectSnapshot {
+  const representative =
+    members.find(
+      (member) => member.environmentId === group.environmentId && member.id === group.id,
+    ) ?? members[0]!;
+  return { ...group, ...representative, memberProjects: members };
 }
 
 export function projectGroupTitleNeedsUpdate(

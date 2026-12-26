@@ -263,7 +263,11 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
         const selectedAgent = inference
           ? undefined
           : getModelSelectionStringOptionValue(input.modelSelection, "agent");
-        const selectedVariant = getModelSelectionStringOptionValue(input.modelSelection, "variant");
+        const selectedVariant = yield* OpenCodeRuntime.resolveOpenCodeVariant(
+          client,
+          parsedModel,
+          getModelSelectionStringOptionValue(input.modelSelection, "variant"),
+        );
         const promptContext = {
           operation: input.operation,
           cwd: input.cwd,

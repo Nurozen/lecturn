@@ -889,6 +889,12 @@ describe("draft ownership through the mobile hierarchy", () => {
       ]),
     );
     const tasks = buildPendingNewTasks({
+      sendGate: {
+        connectedEnvironmentIds: new Set(),
+        operableEnvironmentIds: new Set(),
+        shellStatuses: new Map(),
+        retryingMessageIds: {},
+      },
       drafts,
       queuedMessages: [
         {

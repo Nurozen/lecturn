@@ -1,5 +1,7 @@
 import {
+  ASSISTANT_CITATION_CONTEXT_LENGTH,
   ASSISTANT_CITATION_MAX_COMMENT_LENGTH,
+  ASSISTANT_CITATION_MAX_ID_LENGTH,
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   AssistantCitation,
 } from "@lecturn/contracts";
@@ -13,9 +15,14 @@ const CITATION_HREF_PREFIX = `${CITATION_PROTOCOL}//v1/`;
 const CITATION_PROTOCOL_PATTERN = "[a-z][a-z0-9+.-]*-citation:";
 const CITATION_HREF_PATTERN = new RegExp(`^${CITATION_PROTOCOL_PATTERN}//v1/`, "i");
 const CITATION_PROTOCOL_MATCH = new RegExp(`^${CITATION_PROTOCOL_PATTERN}$`, "i");
-// Percent encoding needs up to nine characters per UTF-16 code unit; 16k covers selectors.
+// Percent encoding needs up to nine characters per UTF-16 code unit; 1k covers keys and offsets.
 const MAX_CITATION_HREF_LENGTH =
-  9 * (ASSISTANT_CITATION_MAX_TEXT_LENGTH + ASSISTANT_CITATION_MAX_COMMENT_LENGTH) + 16_000;
+  9 *
+    (ASSISTANT_CITATION_MAX_TEXT_LENGTH +
+      ASSISTANT_CITATION_MAX_COMMENT_LENGTH +
+      3 * ASSISTANT_CITATION_MAX_ID_LENGTH +
+      2 * ASSISTANT_CITATION_CONTEXT_LENGTH) +
+  1_000;
 const CITATION_LINK = new RegExp(
   String.raw`\[Assistant quote\]\((${CITATION_PROTOCOL_PATTERN}//v1/[^\s)]{1,${MAX_CITATION_HREF_LENGTH}})\)`,
   "gi",
