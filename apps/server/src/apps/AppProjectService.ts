@@ -45,6 +45,7 @@ import {
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { unavailable } from "./appsErrors.ts";
 import { AppProjectService } from "./services.ts";
 import { readHistoryRevisions } from "./threadHistoryRevision.ts";
 
@@ -56,12 +57,6 @@ const FALLBACK_MODEL_SELECTION = {
   instanceId: ProviderInstanceId.make("codex"),
   model: DEFAULT_MODEL,
 };
-
-const unavailable = (message: string) => (cause: unknown) =>
-  new AppsError({
-    code: "unavailable",
-    message: `${message}: ${cause instanceof Error ? cause.message : String(cause)}`,
-  });
 
 export const RUNNING_STATUSES: ReadonlySet<OrchestrationV2ThreadShell["status"]> = new Set([
   "preparing",
@@ -300,15 +295,9 @@ const make = Effect.gen(function* () {
     random.uuidV4().pipe(Effect.map((id) => CommandId.make(`apps:${operation}:${id}`)));
 
   const dispatch = (command: OrchestrationV2ServerCommand) =>
-    threadManagement.dispatch(command).pipe(
-      Effect.mapError(
-        (cause) =>
-          new AppsError({
-            code: "unavailable",
-            message: `Could not update the thread: ${cause.message}`,
-          }),
-      ),
-    );
+    threadManagement
+      .dispatch(command)
+      .pipe(Effect.mapError(unavailable("Could not update the thread")));
 
   /**
    * Only the app bound to a thread's project writes its app fields.

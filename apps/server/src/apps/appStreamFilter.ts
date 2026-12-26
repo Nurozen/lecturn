@@ -20,12 +20,15 @@ import {
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadOpens,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
+  type Project,
   type ProjectId,
   type ProjectSnapshot,
   type ProviderInstallState,
   type ProviderInstanceConfig,
+  type RepositoryIdentity,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
@@ -33,6 +36,7 @@ import {
   type ServerProviderSkill,
   type ServerProviderUsageLimits,
   type ServerSettings,
+  type VcsStatusStreamEvent,
   UsageLimitSourceId,
   type UsageLimitSourceSnapshots,
 } from "@lecturn/contracts";
@@ -48,6 +52,7 @@ import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
   WITHHELD,
   outsideMessage,
+  outsideProviderSession,
   outsideRows,
   outsideRun,
   outsideSubagent,
@@ -55,9 +60,12 @@ import {
   outsideThreadProjection,
   outsideTurnItem,
   withPayload,
+  withoutAddressUsers,
   withoutFields,
   withoutFolder,
 } from "../orchestration-v2/outsideView.ts";
+import { isWrittenByServer } from "../orchestration-v2/UserFacingErrors.ts";
+import { messageForApps } from "./appsErrors.ts";
 import { AppAuthorization } from "./services.ts";
 import { type AppSubject, parseAppSubject } from "./subjects.ts";
 
@@ -84,24 +92,80 @@ const filterThreadRecord = <Thread extends object>(
   thread: Thread & { readonly opens?: OrchestrationV2ThreadOpens | null | undefined },
 ): Thread => withoutPalettePicks(outsideThread(thread));
 
+/**
+ * Threads of several projects can share the provider session whose failure a shell repeats. One
+ * without a class is not known to be from the thread's own run.
+ */
+const filterThreadShell = (thread: OrchestrationV2ThreadShell): OrchestrationV2ThreadShell => ({
+  ...filterThreadRecord(thread),
+  ...(thread.lastError && !thread.lastErrorClass && { lastError: null }),
+});
+
+/** A clone address in its plain form: scheme, host and path. One without such a form is withheld. */
+const plainAddress = (address: string): string => {
+  const named = address.replace(/^([a-z][a-z0-9+.-]*:\/\/|\/+)?[^\s/?#]+@/i, "$1");
+  const plain = named.replace(/[?#;].*$/s, "");
+  const isUnclear =
+    plain === "" || /@|%40/i.test(named) || (plain.includes("://") && !URL.canParse(plain));
+  return isUnclear ? WITHHELD : plain;
+};
+
+type RemoteFields = Partial<
+  Pick<RepositoryIdentity, "displayName" | "name" | "owner" | "webUrl"> & { remoteUrl: string }
+>;
+const REMOTE_FIELDS = ["displayName", "name", "owner", "webUrl", "remoteUrl"] as const;
+
+/** Its names are parts of the address, so they are shown together or not at all. */
+const filterRemote = <Remote extends RemoteFields & { readonly canonicalKey: string }>(
+  remote: Remote,
+  address = remote.remoteUrl,
+): Remote => {
+  const shown = Object.fromEntries(
+    ["canonicalKey" as const, ...REMOTE_FIELDS].flatMap((field) => {
+      const value = remote[field];
+      return value ? [[field, plainAddress(value)]] : [];
+    }),
+  );
+  if (![...Object.values(shown), address && plainAddress(address)].includes(WITHHELD)) {
+    return { ...remote, ...shown };
+  }
+  return {
+    ...withoutFields(remote, REMOTE_FIELDS),
+    canonicalKey: WITHHELD,
+    ...(remote.remoteUrl && { remoteUrl: WITHHELD }),
+  };
+};
+
+const filterRepository = (repository: RepositoryIdentity): RepositoryIdentity => {
+  const { locator, origin } = repository;
+  return {
+    ...filterRemote(repository, locator.remoteUrl),
+    locator: { ...locator, remoteUrl: plainAddress(locator.remoteUrl) },
+    ...(origin && { origin: filterRemote(origin) }),
+  };
+};
+
 const isOutside = (root: string, path: string): boolean => {
   const relative = NodePath.relative(root, NodePath.resolve(root, path));
   return relative.split(NodePath.sep)[0] === ".." || NodePath.isAbsolute(relative);
 };
 
 /** Clients only compare an icon's path, so one from outside the project keeps its file type. */
-const filterProjectIcon = <
-  Project extends {
-    readonly workspaceRoot: string;
-    readonly faviconPath?: string | null | undefined;
-  },
+const filterProject = <
+  Row extends Pick<Project, "faviconPath" | "repositoryIdentity" | "workspaceRoot">,
 >(
-  project: Project,
-): Project => {
-  const { faviconPath, workspaceRoot } = project;
-  if (!faviconPath || !isOutside(workspaceRoot, faviconPath)) return project;
-  const name = `${WITHHELD}-${opaque(faviconPath).slice(0, 12)}`;
-  return { ...project, faviconPath: `${name}${NodePath.extname(faviconPath)}` };
+  whole: Row,
+): Row => {
+  const project = withoutAddressUsers(whole);
+  const { faviconPath, repositoryIdentity, workspaceRoot } = project;
+  return {
+    ...project,
+    ...(repositoryIdentity && { repositoryIdentity: filterRepository(repositoryIdentity) }),
+    ...(faviconPath &&
+      isOutside(workspaceRoot, faviconPath) && {
+        faviconPath: `${WITHHELD}-${opaque(faviconPath).slice(0, 12)}${NodePath.extname(faviconPath)}`,
+      }),
+  };
 };
 
 /**
@@ -109,12 +173,12 @@ const filterProjectIcon = <
  * sidebar and the settings page, which an embed does not have.
  */
 const filterProjectShell = (whole: OrchestrationProjectShell): OrchestrationProjectShell => {
-  const project = filterProjectIcon(withoutFields(whole, ["notice"]));
+  const project = filterProject(withoutFields(whole, ["notice"]));
   const { stave, workspaceRoot } = project;
   if (!stave) return project;
   const isAway = (path: string | undefined) => path !== undefined && isOutside(workspaceRoot, path);
-  const filterIdentity = <Identity extends { readonly rootPath?: string }>(identity: Identity) =>
-    isAway(identity.rootPath) ? withoutFields(identity, ["rootPath"]) : identity;
+  const filterIdentity = (identity: RepositoryIdentity) =>
+    filterRepository(isAway(identity.rootPath) ? withoutFields(identity, ["rootPath"]) : identity);
   const { primaryRepoPath, primaryRepositoryIdentity, repos, ...space } = stave;
   return {
     ...project,
@@ -154,10 +218,10 @@ const filterShellSnapshot = (
     projects,
     threads: snapshot.threads
       .filter((thread) => visible.has(thread.projectId))
-      .map(filterThreadRecord),
+      .map(filterThreadShell),
     archivedThreads: snapshot.archivedThreads
       .filter((thread) => visible.has(thread.projectId))
-      .map(filterThreadRecord),
+      .map(filterThreadShell),
   };
 };
 
@@ -192,7 +256,7 @@ export const filterShellItem = <E, R>(
           : Option.none(),
       );
     case "thread.updated": {
-      const update = { ...item, thread: filterThreadRecord(item.thread) };
+      const update = { ...item, thread: filterThreadShell(item.thread) };
       if (subject.kind === "embed") {
         // Embed tokens are minted only for a project bound to their app.
         return Effect.succeed(
@@ -260,6 +324,9 @@ const filterThreadEvent = (
       return withPayload(event, outsideRun(event.payload));
     case "provider-session.attached":
     case "provider-session.updated":
+      return withPayload(event, outsideProviderSession(event.payload));
+    case "thread.pull-request-link-updated":
+      return withPayload(event, withoutAddressUsers(event.payload));
     case "checkpoint-scope.created":
       return withPayload(event, withoutFolder(event.payload));
     // Thread events carry the whole thread as their payload; no other payload has its fields.
@@ -349,9 +416,7 @@ export const filterProjectSnapshotForSubject =
       ...snapshot,
       projects:
         app.kind === "embed"
-          ? snapshot.projects
-              .filter((project) => project.id === app.projectId)
-              .map(filterProjectIcon)
+          ? snapshot.projects.filter((project) => project.id === app.projectId).map(filterProject)
           : [],
     };
   };
@@ -411,7 +476,8 @@ const filterServerSettings = (
     app.kind === "embed" && Object.hasOwn(byProject, app.projectId)
       ? ({ [app.projectId]: byProject[app.projectId] } as Record<ProjectId, V>)
       : {};
-  return {
+  // A project script can name a preview address.
+  return withoutAddressUsers({
     ...settings,
     ...Struct.pick(DEFAULT_SERVER_SETTINGS, HOST_ONLY_SETTINGS),
     projectSettingsOverrides: ownEntry(settings.projectSettingsOverrides),
@@ -420,7 +486,7 @@ const filterServerSettings = (
     projectAgentBrowserAccessOverrides: ownEntry(settings.projectAgentBrowserAccessOverrides),
     providerInstances: Record.map(settings.providerInstances, filterProviderInstance),
     stave: { ...settings.stave, binaryPath: "", configPath: "" },
-  };
+  });
 };
 
 const OPAQUE_KEY = NodeCrypto.randomBytes(32);
@@ -463,7 +529,8 @@ const filterSkill = (skill: ServerProviderSkill): ServerProviderSkill => {
 /** What the page says about a provider; the host's own message can quote its folders. */
 const providerMessage = ({ installed, auth, status }: ServerProvider): string | undefined => {
   if (status === "ready" || status === "disabled") return undefined;
-  if (!installed) return "Install it on this environment's computer, then check again.";
+  if (!installed)
+    return "Install it, or correct its path in Settings, on this environment's computer, then check again.";
   if (auth.status === "unauthenticated") {
     return "Sign in on this environment's computer, then check again.";
   }
@@ -474,15 +541,15 @@ const providerMessage = ({ installed, auth, status }: ServerProvider): string | 
 
 /**
  * A continuation group is named after a home folder, and only the settings page shows how to
- * update a provider and what that printed. The account keeps its email, not the ids the host
- * matches it by.
+ * update a provider or sign it in. The account keeps its email, not the ids the host matches it
+ * by.
  */
 const filterProvider = (whole: ServerProvider): ServerProvider => {
   const {
     runtimePaths: _paths,
     unavailableReason: _reason,
     versionAdvisory: _advisory,
-    auth: { profileId: _profile, workspaceId: _workspace, ...auth },
+    auth: { action: _signIn, profileId: _profile, workspaceId: _workspace, ...auth },
     continuation,
     discovery,
     message,
@@ -549,6 +616,12 @@ export const filterAssetForSubject =
   (subject: string) =>
   (asset: AssetCreateUrlResult): AssetCreateUrlResult =>
     parseAppSubject(subject) === null ? asset : Struct.omit(asset, ["sourcePath"]);
+
+/** For the project's version control status, which names its host and pull request. */
+export const filterVcsStatusForSubject =
+  (subject: string) =>
+  (status: VcsStatusStreamEvent): VcsStatusStreamEvent =>
+    parseAppSubject(subject) === null ? status : withoutAddressUsers(status);
 
 /** For a thread's Contextual status, which names the host and that of each source. */
 export const filterContextualStatusForSubject =
@@ -722,28 +795,29 @@ export const filterLifecycleEventForSubject =
   };
 
 /** Error fields that name a folder or a program of the host. */
-const ERROR_PLACES = [
-  "checkedPath",
-  "command",
-  "configPath",
-  "cwd",
-  "normalizedCwd",
-  "settingsPath",
-];
+const ERROR_PLACES = ["command", "configPath", "cwd", "normalizedCwd", "settingsPath"];
 
 const HOST_DETAIL = "The host keeps the details.";
 
+/** What an error says to the app. One of ours is written for it; what the host met is not. */
+const callErrorMessage = (error: object & { readonly message?: unknown }) => {
+  const isDispatch = Predicate.isTagged(error, "OrchestrationV2DispatchCommandError");
+  const cause = Predicate.hasProperty(error, "cause") ? error.cause : undefined;
+  if (isDispatch && !isWrittenByServer(cause)) return "The server could not do this.";
+  return messageForApps(error) ?? error.message;
+};
+
 /**
  * A failed call's error for a connected app: what failed, without where on the host, by whose
- * policy or what caused it. `message` is written for whoever made the call, so it stays.
+ * policy or what caused it.
  */
 export const filterCallError = <E>(error: E): E => {
   if (!Predicate.hasProperty(error, "_tag")) return error;
   const hasMessage = Object.hasOwn(error, "message");
   const fields: Record<string, unknown> = {
-    ...withoutFields(error, ["environmentVariable", "managedBy", "managedSetting"]),
+    ...withoutFields(error, ["checkedPath", "environmentVariable", "managedBy", "managedSetting"]),
     // An error keeps these two out of what a spread copies, and some do not encode without a cause.
-    ...(hasMessage && { message: (error as { readonly message?: unknown }).message }),
+    ...(hasMessage && { message: callErrorMessage(error) }),
     ...(Object.hasOwn(error, "cause") && { cause: new Error(HOST_DETAIL) }),
   };
   for (const place of ERROR_PLACES) if (fields[place] !== undefined) fields[place] = WITHHELD;

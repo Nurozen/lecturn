@@ -1,4 +1,6 @@
 import {
+  AppsError,
+  AssetWorkspaceAssetNotFoundError,
   AuthOrchestrationReadScope,
   AuthSessionId,
   type AuthEnvironmentScope,
@@ -6,6 +8,7 @@ import {
   KeybindingsConfigError,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2SearchThreadError,
+  ThreadId,
   WS_METHODS,
   WsRpcGroup,
 } from "@lecturn/contracts";
@@ -21,6 +24,7 @@ import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { RPC_REQUIRED_SCOPES } from "../auth/RpcAuthorization.ts";
 import * as AppAuthorizationLayer from "./appAuthorization.ts";
 import * as AppRpcAuthorization from "./appRpcAuthorization.ts";
+import { unavailable } from "./appsErrors.ts";
 import { filterCallError } from "./appStreamFilter.ts";
 import { AppAuthorization } from "./services.ts";
 
@@ -182,12 +186,16 @@ describe("app RPC authorization", () => {
   );
 
   it("keeps the message an app's own call gets back", () => {
+    const refusal = {
+      _tag: "OrchestratorCommandRejectedError",
+      cause: { _tag: "ThreadManagementThreadArchivedError" },
+    };
     const refused = new OrchestrationV2DispatchCommandError({
       commandId: CommandId.make("command-1"),
       commandType: "message.dispatch",
       message: "This thread is archived.",
       detail: "This thread is archived.",
-      cause: new Error("/work/state.sqlite"),
+      cause: refusal,
     });
     const shown = filterCallError(refused);
     expect(shown).toBeInstanceOf(OrchestrationV2DispatchCommandError);
@@ -198,6 +206,37 @@ describe("app RPC authorization", () => {
     for (const error of [shown, filterCallError(search)]) {
       expect(error.cause).toEqual(new Error("The host keeps the details."));
     }
+  });
+
+  it("words a failure of the host itself", () => {
+    const failed = new OrchestrationV2DispatchCommandError({
+      commandId: CommandId.make("command-1"),
+      commandType: "message.dispatch",
+      message: "Could not open /work/other",
+      cause: { _tag: "OrchestratorDispatchError", cause: new Error("Could not open /work/other") },
+    });
+    expect(filterCallError(failed).message).toBe("The server could not do this.");
+    const unread = unavailable("Could not read the project")(new Error("/work/other is missing"));
+    expect(unread.message).toBe("Could not read the project: /work/other is missing");
+    expect(filterCallError(unread)).toEqual(
+      new AppsError({ code: "unavailable", message: "Could not read the project." }),
+    );
+    const own = new AppsError({ code: "invalid", message: "Name a tool prefix." });
+    expect(filterCallError(own)).toEqual(own);
+  });
+
+  it("says a file is missing without where it was looked for", () => {
+    const resource = {
+      _tag: "workspace-file" as const,
+      threadId: ThreadId.make("thread-1"),
+      path: "notes.md",
+    };
+    const missing = new AssetWorkspaceAssetNotFoundError({
+      resource,
+      checkedPath: "/work/other/notes.md",
+    });
+    expect(filterCallError(missing)).not.toHaveProperty("checkedPath");
+    expect(filterCallError(missing)).toMatchObject({ resource });
   });
 
   it.effect("runs the call once app authorization allows it", () =>

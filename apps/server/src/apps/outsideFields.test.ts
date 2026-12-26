@@ -1,16 +1,21 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
- * Every text field a connected app, its embed or a guest can be sent, filled with a marker and put
- * through the server's filters. What comes through must be what `fixtures/outsideFields.json`
- * declares. A new field fails here: decide who may read it, then withhold it or declare it. A
- * folder also needs a reason under `folders`: without one it counts as another project's.
+ * Every text a connected app, its embed or a guest can be sent, put through the server's filters.
+ * A new field fails here: decide who may read it, then withhold it in the filter, or declare it
+ * with `vp test run src/apps/outsideFields.test.ts -u` and read what that changed.
  */
 import * as NodeFS from "node:fs";
+import * as NodeURL from "node:url";
 
 import {
-  GuestShareView,
-  GuestThreadModel,
+  GuestStreamEvent,
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadBoundedSnapshot,
+  OrchestrationV2ThreadDetailSnapshot,
+  OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2ThreadTranscript,
   OrchestrationV2TurnItem,
+  ProjectSnapshot,
   WsRpcGroup,
 } from "@lecturn/contracts";
 import { expect, it } from "@effect/vitest";
@@ -25,7 +30,9 @@ import { APP_RPC_RULES } from "./appAuthorization.ts";
 import * as Filter from "./appStreamFilter.ts";
 import { formatEmbedSubject, parseAppSubject } from "./subjects.ts";
 
-const DECLARED = new URL("./fixtures/outsideFields.json", import.meta.url);
+const fixture = (name: string) =>
+  NodeURL.fileURLToPath(new URL(`./fixtures/${name}.json`, import.meta.url));
+const OWN_PROJECT = "project-1";
 const structNames = new Map<AST.AST, string>();
 
 const tagOf = (ast: AST.AST) =>
@@ -37,7 +44,10 @@ const tagOf = (ast: AST.AST) =>
         )[0]
     : "";
 
-/** One value per variant of a schema; a text reads `<<struct.field>>`. */
+const ADDRESS_FIELD =
+  /(?:url|uri|href|link|remote|origin|host|hostname|endpoint|address)s?(?:\[\])?$/i;
+
+/** One value per variant of a schema; a text reads `<<struct.field>>`, an address gets a user part. */
 const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Array<any> => {
   switch (ast._tag) {
     case "String":
@@ -45,7 +55,7 @@ const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Ar
     case "Unknown":
     case "Any":
     case "ObjectKeyword":
-      return [`<<${path}>>`];
+      return [ADDRESS_FIELD.test(path) ? `https://user@host/<<${path}>>` : `<<${path}>>`];
     case "Number":
     case "Boolean":
       return [1];
@@ -71,12 +81,16 @@ const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Ar
         );
         return [field, values.length > 0 ? values : [null]] as const;
       });
-      const keyed = ast.indexSignatures.map(({ type }) => fill(type, `${name}.*`, seen)[0]);
-      const count = Math.max(1, ...fields.map(([, values]) => values.length));
-      return Array.from({ length: count }, (_, index) => ({
-        ...Object.fromEntries(fields.map(([key, values]) => [key, values[index % values.length]])),
-        ...Object.fromEntries(keyed.map((value) => [`<<${name}.*>>`, value])),
-      }));
+      // An entry of another project, and one of the embed's own.
+      const keyed = ast.indexSignatures.flatMap(({ type }) => {
+        const values = fill(type, `${name}.*`, seen);
+        return values.length > 0 ? [`<<${name}.*>>`, OWN_PROJECT].map((key) => [key, values]) : [];
+      }) as Array<readonly [string, Array<any>]>;
+      const entries = [...keyed, ...fields];
+      const count = Math.max(1, ...entries.map(([, values]) => values.length));
+      return Array.from({ length: count }, (_, index) =>
+        Object.fromEntries(entries.map(([key, values]) => [key, values[index % values.length]])),
+      );
     }
     default:
       return [];
@@ -99,19 +113,27 @@ const shownFields = (values: ReadonlyArray<unknown>) => {
   );
 };
 
-/** The fields that name a place on the host. */
+/**
+ * `outsideReasons.json` is written by hand. A folder without a reason there counts as another
+ * project's, and an address without one is not checked to be plain.
+ */
 const FOLDER_FIELD = /(?:cwd|path|root|dir|directory|folder)s?(?:\[\])?$/i;
-const folderFields = (shown: Readonly<Record<string, string>>) =>
-  Object.entries(shown).flatMap(([struct, fields]) =>
-    fields.split(" ").flatMap((field) => (FOLDER_FIELD.test(field) ? [`${struct}.${field}`] : [])),
-  );
+const fieldsLike = (name: RegExp, ...shown: ReadonlyArray<Readonly<Record<string, string>>>) => {
+  const all = shown
+    .flatMap(Object.entries<string>)
+    .flatMap(([struct, fields]) =>
+      fields.split(" ").flatMap((field) => (name.test(field) ? [`${struct}.${field}`] : [])),
+    );
+  return [...new Set(all)].toSorted();
+};
 
-const embed = formatEmbedSubject("dev.example.app" as never, "project-1" as never);
+const embed = formatEmbedSubject("dev.example.app" as never, OWN_PROJECT as never);
 const own = "own-environment" as never;
 const projection = Filter.filterThreadProjectionForSubject(embed, own);
 /** The filters as `ws.ts` applies them; a method that is not here sends what it has. */
 const FILTERS: Readonly<Record<string, (value: any) => unknown>> = {
-  "apps.exportThreads": ({ projects }) =>
+  "apps.exportThreads": ({ projects, ...rest }) => [
+    rest,
     projects.map(({ threads, ...project }: any) => [
       project,
       threads.map(({ messages, turnItems, ...thread }: any) => [
@@ -120,16 +142,21 @@ const FILTERS: Readonly<Record<string, (value: any) => unknown>> = {
         turnItems.map((item: any) => outsideTurnItem(item, own)),
       ]),
     ]),
+  ],
   "orchestration.getThreadProjection": projection,
   "orchestration.launchThread": (r) => ({ ...r, projection: projection(r.projection) }),
   "orchestration.getTurnItem": Filter.filterTurnItemForSubject(embed, own),
   "assets.createUrl": Filter.filterAssetForSubject(embed),
   "contextual.status": Filter.filterContextualStatusForSubject(embed),
   "server.getConfig": Filter.filterServerConfigForSubject(embed),
-  "server.refreshProviders": ({ providers }) => Filter.filterProvidersForSubject(embed)(providers),
+  "server.refreshProviders": ({ providers, ...rest }) => [
+    rest,
+    Filter.filterProvidersForSubject(embed)(providers),
+  ],
   "provider.install.subscribe": Filter.filterProviderInstallForSubject(embed),
   subscribeServerConfig: Filter.filterServerConfigEventForSubject(embed),
   subscribeServerLifecycle: Filter.filterLifecycleEventForSubject(embed),
+  subscribeVcsStatus: Filter.filterVcsStatusForSubject(embed),
 };
 const STREAM_FILTERS: Readonly<Record<string, (items: Array<any>) => Effect.Effect<unknown>>> = {
   "orchestration.subscribeThread": (items) =>
@@ -142,21 +169,48 @@ const STREAM_FILTERS: Readonly<Record<string, (items: Array<any>) => Effect.Effe
       Filter.filterShellItem(parseAppSubject(embed)!, item, () => Effect.succeed(true)),
     ),
 };
+const timeline = Filter.filterTimelineForSubject(embed, own);
+/** The HTTP routes an embed reads, with the filters `http.ts` applies. */
+const ROUTES: ReadonlyArray<readonly [string, Schema.Top, (value: any) => unknown]> = [
+  [
+    "projects",
+    ProjectSnapshot,
+    (r) => Filter.filterProjectSnapshotForSubject(embed)(inOwnProject(r)),
+  ],
+  [
+    "shell",
+    OrchestrationV2ShellSnapshot,
+    (r) => Filter.filterShellSnapshotForSubject(embed)(inOwnProject(r)),
+  ],
+  [
+    "thread",
+    OrchestrationV2ThreadDetailSnapshot,
+    (r) => ({ ...r, projection: projection(r.projection) }),
+  ],
+  [
+    "bounded",
+    OrchestrationV2ThreadBoundedSnapshot,
+    (r) => ({ ...r, projection: projection(r.projection) }),
+  ],
+  ["transcript", OrchestrationV2ThreadTranscript, timeline],
+  ["history", OrchestrationV2ThreadHistoryPage, timeline],
+];
+
 /** Shell rows as rows of the embed's project, which are the ones it is sent. */
 const inOwnProject = (value: any): any => {
   if (Array.isArray(value)) return value.map(inOwnProject);
   if (value === null || typeof value !== "object") return value;
   const row = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, inOwnProject(v)]));
-  if ("projectId" in row) row.projectId = "project-1";
+  if ("projectId" in row) row.projectId = OWN_PROJECT;
   if (!("workspaceRoot" in row && "id" in row)) return row;
-  return { ...row, id: "project-1", appBinding: { ...row.appBinding, appId: "dev.example.app" } };
+  return { ...row, id: OWN_PROJECT, appBinding: { ...row.appBinding, appId: "dev.example.app" } };
 };
 
 it.effect("sends outside readers the declared fields and no others", () =>
   Effect.gen(function* () {
     const { requests } = WsRpcGroup as unknown as { requests: ReadonlyMap<string, any> };
     const app: Array<unknown> = [];
-    for (const method of Object.keys(APP_RPC_RULES)) {
+    for (const method of Object.keys(APP_RPC_RULES).toSorted()) {
       const { successSchema, errorSchema } = requests.get(method)!;
       for (const schema of [successSchema.error, errorSchema]) {
         if (schema) app.push(filled(schema, "error").map(Filter.filterCallError));
@@ -167,21 +221,35 @@ it.effect("sends outside readers the declared fields and no others", () =>
         filterStream ? yield* filterStream(results) : results.map(FILTERS[method] ?? ((v) => v)),
       );
     }
-    const thread = requests.get("orchestration.subscribeThread").successSchema.success;
+    for (const [name, schema, filter] of ROUTES) app.push(filled(schema, name).map(filter));
     const guest = [
-      ...filled(thread, "").map(({ projection: whole, event }) =>
-        whole ? GuestView.guestThreadProjection(whole) : event && GuestView.guestDomainEvent(event),
-      ),
-      ...filled(OrchestrationV2TurnItem, "item").map((i) => GuestView.guestTurnItem(i, own)),
-      ...filled(GuestShareView, "GuestShareView"),
-      ...filled(GuestThreadModel, "GuestThreadModel"),
+      filled(GuestStreamEvent, "guest").map(({ item, ...rest }) => [
+        rest,
+        item?.projection && GuestView.guestThreadProjection(item.projection),
+        item?.event && GuestView.guestDomainEvent(item.event),
+      ]),
+      filled(OrchestrationV2TurnItem, "item").map((item) => GuestView.guestTurnItem(item, own)),
+      filled(OrchestrationV2ThreadHistoryPage, "history").map(({ items, ...page }) => [
+        page,
+        items.map((row: any) => ({ ...row, item: GuestView.guestTurnItem(row.item, own) })),
+      ]),
     ];
     const shown = { app: shownFields(app), guest: shownFields(guest) };
-    const { folders, ...declared } = JSON.parse(NodeFS.readFileSync(DECLARED, "utf8"));
-    expect(shown).toEqual(declared);
-    const shownFolders = [...folderFields(shown.app), ...folderFields(shown.guest)];
-    expect([...new Set(shownFolders)].toSorted()).toEqual(
-      Object.values<Array<string>>(folders).flat().toSorted(),
+    const declared = `${JSON.stringify(shown, null, 2)}\n`;
+    yield* Effect.promise(() => expect(declared).toMatchFileSnapshot(fixture("outsideFields")));
+
+    const { folders, addresses } = JSON.parse(
+      NodeFS.readFileSync(fixture("outsideReasons"), "utf8"),
+    );
+    const named = (reasons: object) => Object.values(reasons).flat().toSorted();
+    expect(fieldsLike(FOLDER_FIELD, shown.app, shown.guest)).toEqual(named(folders));
+    expect(fieldsLike(ADDRESS_FIELD, shown.app, shown.guest)).toEqual(named(addresses));
+    const withUser = [...JSON.stringify([app, guest]).matchAll(/user@host\/<<(.*?)>>/g)];
+    expect([...new Set(withUser.map(([, field]) => field!))].toSorted()).toEqual(
+      named({
+        ...addresses,
+        "the user part is removed; a page keeps the query it was attached with": [],
+      }),
     );
   }),
 );

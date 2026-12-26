@@ -137,6 +137,25 @@ function collectErrorMessages(value: unknown, seen: Set<unknown>): ReadonlyArray
   return message === undefined ? nested : [message, ...nested];
 }
 
+/** Errors whose text this server writes itself, from ids and states only. */
+const OWN_ERRORS = new RegExp(
+  "^(?:Orchestrator|CommandPolicy|RuntimePolicy|ThreadManagement|ProjectionStoreThreadNotFound|" +
+    "AttachmentClaim|LecturnHookRejected|StaveWorktreeForbidden|StaveArchivedProject|StaveSpaceTransitioning|" +
+    "StaveProjectIncarnationMismatch|StaveRuntimeFenced)",
+);
+
+/**
+ * Whether the whole cause chain is ours, so its text is written for the caller. An earlier
+ * rejection is stored as text alone, so what caused it is no longer known.
+ */
+export function isWrittenByServer(cause: unknown): boolean {
+  if (cause === undefined || cause === null || typeof cause === "string") return true;
+  if (userFacingDatabaseErrorMessage(cause) !== undefined) return true;
+  if (!Predicate.isObject(cause) || typeof cause._tag !== "string") return false;
+  if (!OWN_ERRORS.test(cause._tag) || cause._tag.includes("PreviouslyRejected")) return false;
+  return isWrittenByServer(cause.cause);
+}
+
 export function userFacingDispatchErrorMessage(cause: unknown): string | undefined {
   const messages = collectErrorMessages(cause, new Set()).filter(
     (message, index, allMessages) =>

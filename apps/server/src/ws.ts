@@ -3500,7 +3500,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     [WS_METHODS.subscribeVcsBranch]: (input) => vcsStatusBroadcaster.streamBranchStatus(input),
     [WS_METHODS.vcsRefreshBranch]: (input) =>
       vcsStatusBroadcaster.refreshBranchStatus(input).pipe(Effect.asVoid),
-    [WS_METHODS.subscribeVcsStatus]: (input) => vcsStatusBroadcaster.streamStatus(input),
+    [WS_METHODS.subscribeVcsStatus]: (input) =>
+      vcsStatusBroadcaster
+        .streamStatus(input)
+        .pipe(Stream.map(AppStreamFilter.filterVcsStatusForSubject(currentSession.subject))),
     [WS_METHODS.subscribeWorktreeSetup]: (input) => worktreeSetupTracker.stream(input.threadId),
     [WS_METHODS.worktreeSetupCancel]: (input) =>
       worktreeSetupTracker.cancel(input.threadId).pipe(Effect.map((cancelled) => ({ cancelled }))),

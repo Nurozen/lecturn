@@ -14,10 +14,13 @@ import type {
 
 import {
   outsideMessage,
+  outsideProviderSession,
   outsideSubagent,
+  outsideThread,
   outsideThreadProjection,
   outsideTurnItem,
   withPayload,
+  withoutAddressUsers,
   withoutFields,
   withoutFolder,
   type MessageRecord,
@@ -80,7 +83,7 @@ export function guestThread(thread: OrchestrationV2AppThread): OrchestrationV2Ap
     if (Object.hasOwn(thread, field)) allowed[field] = thread[field];
   }
   return {
-    ...(allowed as OrchestrationV2AppThread),
+    ...outsideThread(allowed as OrchestrationV2AppThread),
     worktreePath: null,
     forkedFrom: null,
     lineage: { ...thread.lineage, parentThreadId: null, rootThreadId: thread.id },
@@ -281,7 +284,9 @@ export function guestDomainEvent(
       return withPayload(event, guestProviderThread(event.payload, event.threadId));
     case "provider-session.attached":
     case "provider-session.updated":
-      return withPayload(event, withoutFolder(event.payload));
+      return withPayload(event, outsideProviderSession(event.payload));
+    case "thread.pull-request-link-updated":
+      return withPayload(event, withoutAddressUsers(event.payload));
     case "checkpoint-scope.created":
       return withPayload(event, withoutFolder(event.payload));
     // They tie threads together for the owner's context view, which a guest does not have.

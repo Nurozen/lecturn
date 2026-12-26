@@ -29,6 +29,7 @@ import {
   ServerProviderAuth,
   ServerProviderUsageLimits,
   ServerSettings,
+  type VcsStatusStreamEvent,
 } from "@lecturn/contracts";
 import { derive } from "@lecturn/provider-core/server/IdAllocator";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
@@ -55,6 +56,7 @@ import {
   filterTimelineForSubject,
   filterTurnItemForSubject,
   filterShellStream,
+  filterVcsStatusForSubject,
 } from "./appStreamFilter.ts";
 import { outsideMessage, withMentionIds } from "../orchestration-v2/outsideView.ts";
 import { AppAuthorization } from "./services.ts";
@@ -76,6 +78,11 @@ const project = (id: ProjectId, appId?: AppId) =>
     workspaceRoot: `/work/${id}`,
     ...(appId === undefined ? {} : { appBinding: { appId, workspaceRoot: `/work/${id}` } }),
   }) as unknown as OrchestrationProjectShell;
+
+const remote = (canonicalKey: string, remoteUrl = `https://${canonicalKey}`) => ({
+  canonicalKey,
+  locator: { source: "git-remote", remoteName: "origin", remoteUrl },
+});
 
 const thread = (id: string, projectId: ProjectId) =>
   ({ id: ThreadId.make(id), projectId, title: id }) as unknown as OrchestrationV2ThreadShell;
@@ -250,7 +257,7 @@ describe("app shell filter", () => {
       const stave = {
         spaceId: "rocket",
         primaryRepoPath: "/elsewhere/web",
-        primaryRepositoryIdentity: { canonicalKey: "web", rootPath: "/elsewhere/web" },
+        primaryRepositoryIdentity: { ...remote("web"), rootPath: "/elsewhere/web" },
         repos: [
           { name: "api", ...inside, bareRepoPath: "/elsewhere/bare/api.git" },
           { name: "web", path: "../../elsewhere/web", resolvedPath: "/elsewhere/web" },
@@ -267,7 +274,7 @@ describe("app shell filter", () => {
         ...project(rocketProject, rocketwright),
         stave: {
           spaceId: "rocket",
-          primaryRepositoryIdentity: { canonicalKey: "web" },
+          primaryRepositoryIdentity: remote("web"),
           repos: [
             { name: "api", ...inside },
             { name: "web", path: "withheld" },
@@ -298,6 +305,130 @@ describe("app shell filter", () => {
     expect(shownIcon("/elsewhere/icon.svg")).toMatch(/^withheld-[0-9a-f]{12}\.svg$/);
     expect(shownIcon("/elsewhere/icon.svg")).toBe(shownIcon("/elsewhere/icon.svg"));
     expect(shownIcon("/elsewhere/icon.svg")).not.toBe(shownIcon("/elsewhere/other.svg"));
+  });
+
+  it.each([
+    ["https://a:b@git.example/team/app.git", "https://git.example/team/app.git"],
+    ["https://a@git.example/team/app.git?c=d", "https://git.example/team/app.git"],
+    ["https://git.example/team/app.git#c=d", "https://git.example/team/app.git"],
+    ["https://git.example/team/app.git;c=d", "https://git.example/team/app.git"],
+    ["ssh://a@git.example:22/team/app.git", "ssh://git.example:22/team/app.git"],
+    ["a@git.example:team/app.git", "git.example:team/app.git"],
+    ["https://git.example/team/app.git", "https://git.example/team/app.git"],
+    ["/work/bare/app.git", "/work/bare/app.git"],
+  ])("shows the address %s in its plain form", (remoteUrl, shown) => {
+    const identity = (url: string) => ({
+      ...remote("git.example/team/app", url),
+      displayName: "team/app",
+      origin: { canonicalKey: "git.example/team/app", remoteUrl: url },
+    });
+    const row = (url: string) => ({
+      ...project(rocketProject, rocketwright),
+      repositoryIdentity: identity(url),
+      stave: {
+        spaceId: "rocket",
+        primaryRepositoryIdentity: identity(url),
+        repos: [{ name: "app", path: "app", repositoryIdentity: identity(url) }],
+      },
+    });
+    const own = row(remoteUrl) as unknown as OrchestrationProjectShell;
+    const embed = formatEmbedSubject(rocketwright, rocketProject);
+    const shell = filterShellSnapshotForSubject(embed)({ ...snapshot, projects: [own] });
+    expect(shell.projects).toEqual([row(shown)]);
+    const listed = filterProjectSnapshotForSubject(embed)({
+      projects: [own],
+      updatedAt: "now",
+    } as unknown as ProjectSnapshot);
+    expect(listed.projects[0]?.repositoryIdentity).toEqual(identity(shown));
+  });
+
+  it("names a repository in its plain form", () => {
+    const names = {
+      canonicalKey: "https://a:b@git.example/app",
+      displayName: "https://a:b@git.example/app",
+      owner: "https://a:b@git.example",
+      name: "app",
+    };
+    const repositoryIdentity = { ...remote("app"), ...names, origin: names };
+    const own = {
+      ...project(rocketProject, rocketwright),
+      repositoryIdentity,
+    } as unknown as OrchestrationProjectShell;
+    const { projects } = filterShellSnapshotForSubject(
+      formatEmbedSubject(rocketwright, rocketProject),
+    )({ ...snapshot, projects: [own] });
+    const shown = {
+      canonicalKey: "https://git.example/app",
+      displayName: "https://git.example/app",
+      owner: "https://git.example",
+      name: "app",
+    };
+    expect(projects[0]?.repositoryIdentity).toMatchObject({ ...shown, origin: shown });
+  });
+
+  it.each([
+    "https://a:b/c@git.example/team/app",
+    "https:/a:b@git.example/team/app",
+    "https://a:b?c@git.example/team/app",
+    "https://a:b:git.example/team/app",
+    "https://a%3Ab%40git.example/team/app",
+    "mirror.example/https:/a:b@git.example/team/app",
+  ])("withholds %s, which has no plain form", (address) => {
+    const names = { canonicalKey: address, displayName: "b/c", owner: "a:b", name: "app" };
+    const repositoryIdentity = {
+      ...remote("app", address),
+      ...names,
+      origin: { ...names, remoteUrl: address },
+    };
+    const own = {
+      ...project(rocketProject, rocketwright),
+      repositoryIdentity,
+    } as unknown as OrchestrationProjectShell;
+    const { projects } = filterShellSnapshotForSubject(
+      formatEmbedSubject(rocketwright, rocketProject),
+    )({ ...snapshot, projects: [own] });
+    expect(projects[0]?.repositoryIdentity).toEqual({
+      ...remote("withheld", "withheld"),
+      origin: { canonicalKey: "withheld", remoteUrl: "withheld" },
+    });
+  });
+
+  it("shows pull request links and the project's host in plain form", () => {
+    const embed = formatEmbedSubject(rocketwright, rocketProject);
+    const link = (user: string) => ({ url: `https://${user}git.example/team/app/pull/1` });
+    const linked = (user: string) => ({
+      ...thread("rocket-thread", rocketProject),
+      pullRequests: [link(user)],
+      linkedPullRequest: link(user),
+      branchPullRequest: link(user),
+    });
+    const { threads } = filterShellSnapshotForSubject(embed)({
+      ...snapshot,
+      threads: [linked("a:b@") as unknown as OrchestrationV2ThreadShell],
+    });
+    expect(threads).toEqual([linked("")]);
+    const status = (user: string) =>
+      ({
+        _tag: "remoteUpdated",
+        remote: { sourceControlProvider: { baseUrl: `https://${user}git.example` } },
+      }) as unknown as VcsStatusStreamEvent;
+    expect(filterVcsStatusForSubject(embed)(status("a:b@"))).toEqual(status(""));
+    const whole = status("a:b@");
+    expect(filterVcsStatusForSubject("owner")(whole)).toBe(whole);
+  });
+
+  it("shows a thread's failure when it is known to be from its own run", () => {
+    const failed = (fields: object) =>
+      ({
+        ...thread("rocket-thread", rocketProject),
+        ...fields,
+      }) as unknown as OrchestrationV2ThreadShell;
+    const limited = failed({ lastError: "Limit reached", lastErrorClass: "usage_limit" });
+    const shared = failed({ lastError: "The session ended", lastErrorClass: null });
+    const { threads } = filterShellSnapshotForSubject(
+      formatEmbedSubject(rocketwright, rocketProject),
+    )({ ...snapshot, threads: [limited, shared] });
+    expect(threads).toEqual([limited, { ...shared, lastError: null }]);
   });
 
   it("leaves ordinary sessions' shell data untouched", () => {
@@ -950,7 +1081,6 @@ const SHOWN_PROVIDER: ReadonlyArray<string> = [
   "workspaceSnapshots",
 ];
 const SHOWN_PROVIDER_AUTH: ReadonlyArray<string> = [
-  "action",
   "canLogout",
   "email",
   "label",
@@ -1009,7 +1139,7 @@ describe("providers and usage in an embed", () => {
         ...every(ServerProvider),
         skills: [],
         workspaceSnapshots: [],
-        auth: every(ServerProviderAuth),
+        auth: { ...every(ServerProviderAuth), action: { url: "https://sign-in.example" } },
         usageLimits: every(ServerProviderUsageLimits),
         continuation: { groupKey: "codex:home:/work/.codex" },
         updateState: { status: "failed", message: "Update failed", output: "/work/bin/codex" },
@@ -1025,7 +1155,7 @@ describe("providers and usage in an embed", () => {
       "versionAdvisory",
     ]);
     expect(Object.keys(auth).toSorted()).toEqual(SHOWN_PROVIDER_AUTH);
-    expect(missing(ServerProviderAuth, auth)).toEqual(["profileId", "workspaceId"]);
+    expect(missing(ServerProviderAuth, auth)).toEqual(["action", "profileId", "workspaceId"]);
     expect(Object.keys(usageLimits!).toSorted()).toEqual(SHOWN_PROVIDER_USAGE);
     expect(missing(ServerProviderUsageLimits, usageLimits!)).toEqual(["credentialFingerprint"]);
     expect(updateState).toEqual({ status: "failed", message: null, output: null });
@@ -1042,7 +1172,7 @@ describe("providers and usage in an embed", () => {
     ].map((state) => provider("codex", "codex", { ...state, message: "/work/bin/codex failed" }));
     const messages = filterProvidersForSubject(embed)(states).map(({ message }) => message);
     expect(messages).toEqual([
-      "Install it on this environment's computer, then check again.",
+      "Install it, or correct its path in Settings, on this environment's computer, then check again.",
       "Sign in on this environment's computer, then check again.",
       "This provider is unavailable. Check it on this environment's computer.",
       "This provider has limited availability.",
