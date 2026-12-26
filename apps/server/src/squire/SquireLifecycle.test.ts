@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  MessageId,
   ModelSelection,
   ProjectId,
   SquireCreateInput,
@@ -15,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -29,6 +31,7 @@ import {
   isOwnRepository,
   markedThreads,
   scripted,
+  scriptedBModel,
   scriptedModel,
   seedProject,
   serverLayer,
@@ -226,6 +229,51 @@ describe("SquireLifecycle", () => {
           );
         }),
       ),
+  );
+
+  it.live("a later start asks again for a switch refused as busy; the title does not wait", () =>
+    withHome(({ server }) =>
+      Effect.gen(function* () {
+        const homeThread = (id: ThreadId) =>
+          Effect.flatMap(ProjectionStore.ProjectionStoreV2, (store) => store.getThreadShell(id));
+        const homeThreadId = yield* Effect.gen(function* () {
+          const service = yield* SquireService.SquireService;
+          const repository = yield* SquireRepository.SquireRepository;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const created = yield* service.create(createInput("busy"));
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("busy:send"),
+            messageId: MessageId.make("busy:message"),
+            threadId: created.homeThreadId!,
+            text: "Watch the build",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* repository.updateSquire({
+            id: created.id,
+            patch: { name: "Shipping", model_selection_json: encodeModel(scriptedBModel) },
+            updatedAt: DateTime.formatIso(yield* DateTime.now),
+          });
+          return created.homeThreadId!;
+        }).pipe(Effect.provide(server));
+
+        const refused = yield* restartAndReconcile(server, homeThread(homeThreadId));
+        assert.equal(refused?.title, "Squire · Shipping");
+        assert.deepEqual(refused?.modelSelection, scriptedModel);
+
+        yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`UPDATE orchestration_v2_projection_runs SET status = 'completed',
+            payload_json = json_set(payload_json, '$.status', 'completed')
+            WHERE thread_id = ${homeThreadId}`,
+        ).pipe(Effect.provide(server));
+        const switched = yield* restartAndReconcile(server, homeThread(homeThreadId));
+        assert.deepEqual(switched?.modelSelection, scriptedBModel);
+      }),
+    ),
   );
 
   it.live("re-homes to the most recently active project when the home project goes", () =>

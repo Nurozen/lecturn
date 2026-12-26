@@ -376,7 +376,8 @@ export const listen: Effect.Effect<
           return;
         }
         if (startup._tag === "Updating") {
-          yield* Ref.set(failureRef, Option.none());
+          // Each retry of an update that fails starts it again; the failure stays until Ready.
+          if (Option.isSome(yield* Ref.get(failureRef))) return;
           yield* showDataUpdate.pipe(Effect.delay(DATA_UPDATE_WINDOW_DELAY), Effect.forkIn(scope));
           return;
         }

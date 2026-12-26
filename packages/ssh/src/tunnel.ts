@@ -626,6 +626,16 @@ const REMOTE_SERVER_STARTED_LINE = "Lecturn SSH launch";
 const REMOTE_UPDATING_MESSAGE =
   "Lecturn on this host is updating its data. This can take several minutes. It keeps running; connect again when it is done.";
 
+// The server logs a line before and after it updates existing data. Look at the last line since the
+// server was started, for the PID and log file given.
+const REMOTE_SERVER_LOGGED_UPDATE_SCRIPT = `server_logged_update() {
+  managed_server_running "$1" || return 1
+  case "$(grep -e '${REMOTE_SERVER_STARTED_LINE}' -e '${SERVER_DATA_UPDATE_STARTED}' -e '${SERVER_DATA_UPDATE_FINISHED}' "$2" 2>/dev/null | tail -n 1)" in
+    *'${SERVER_DATA_UPDATE_STARTED}'*) return 0 ;;
+  esac
+  return 1
+}`;
+
 const REMOTE_LAUNCH_SCRIPT = `set -eu
 @@LECTURN_NODE_ENV_SCRIPT@@
 STATE_KEY="$1"
@@ -751,15 +761,13 @@ server_running() {
   esac
 }
 @@LECTURN_MANAGED_SERVER_RUNNING_SCRIPT@@
-# The server logs a line before and after it updates existing data, which can
-# take minutes and starts again if the server is stopped. Look at the last line
-# since the server was started, for the PID and log file given.
+@@LECTURN_SERVER_LOGGED_UPDATE_SCRIPT@@
+# An update can take minutes and starts again if the server is stopped. A server
+# answers on REMOTE_PORT only after its update, so one that does was started
+# without a line of its own, by an older app.
 server_updating_data() {
-  managed_server_running "$1" || return 1
-  case "$(grep -e '@@LECTURN_STARTED_LINE@@' -e '@@LECTURN_UPDATE_STARTED@@' -e '@@LECTURN_UPDATE_FINISHED@@' "$2" 2>/dev/null | tail -n 1)" in
-    *'@@LECTURN_UPDATE_STARTED@@'*) return 0 ;;
-  esac
-  return 1
+  server_logged_update "$1" "$2" || return 1
+  [ -z "$REMOTE_PORT" ] || ! wait_ready "@@LECTURN_REUSE_READY_TIMEOUT_MS@@"
 }
 exit_while_updating_data() {
   printf '%s\\n' '@@LECTURN_UPDATING_MESSAGE@@' >&2
@@ -876,8 +884,8 @@ if [ -z "$REMOTE_PORT" ] && [ -z "$DEFAULT_RUNTIME_INFO" ]; then
     [ "$SIBLING_DIR" != "$STATE_DIR" ] && [ "$(cat "$SIBLING_DIR/managed" 2>/dev/null || true)" = "managed" ] || continue
     SIBLING_PID="$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)"
     managed_server_running "$SIBLING_PID" || continue
-    if server_updating_data "$SIBLING_PID" "$SIBLING_DIR/server.log"; then exit_while_updating_data; fi
     REMOTE_PORT="$(cat "$SIBLING_DIR/port" 2>/dev/null || true)"
+    if server_updating_data "$SIBLING_PID" "$SIBLING_DIR/server.log"; then exit_while_updating_data; fi
     if [ -n "$REMOTE_PORT" ] && wait_ready "@@LECTURN_REUSE_READY_TIMEOUT_MS@@"; then
       REMOTE_MANAGED="external"
       rm -f "$PID_FILE"
@@ -951,6 +959,7 @@ MANAGED_FILE="$STATE_DIR/managed"
 REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
 REMOTE_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
 @@LECTURN_MANAGED_SERVER_RUNNING_SCRIPT@@
+@@LECTURN_SERVER_LOGGED_UPDATE_SCRIPT@@
 if [ "$REMOTE_MANAGED" != "external" ] && managed_server_running "$REMOTE_PID"; then
   kill "$REMOTE_PID" 2>/dev/null || true
   WAIT_COUNT=0
@@ -958,6 +967,11 @@ if [ "$REMOTE_MANAGED" != "external" ] && managed_server_running "$REMOTE_PID"; 
     WAIT_COUNT=$((WAIT_COUNT + 1))
     sleep 0.1
   done
+  # It stops by itself after the update. Its files stay, so a launch finds it until then.
+  if server_logged_update "$REMOTE_PID" "$STATE_DIR/server.log"; then
+    printf '{"stopped":false}\\n'
+    exit 0
+  fi
   if kill -0 "$REMOTE_PID" 2>/dev/null; then
     printf 'Remote Lecturn server with PID %s did not stop within 2 seconds. Its ownership files were kept.\\n' "$REMOTE_PID" >&2
     exit 1
@@ -1054,9 +1068,8 @@ export function buildRemoteLaunchScript(input?: RemoteLecturnRunnerOptions): str
     LECTURN_MANAGED_SERVER_RUNNING_SCRIPT: REMOTE_MANAGED_SERVER_RUNNING_SCRIPT,
     LECTURN_DEFAULT_REMOTE_PORT: String(DEFAULT_REMOTE_PORT),
     LECTURN_REMOTE_PORT_SCAN_WINDOW: String(REMOTE_PORT_SCAN_WINDOW),
+    LECTURN_SERVER_LOGGED_UPDATE_SCRIPT: REMOTE_SERVER_LOGGED_UPDATE_SCRIPT,
     LECTURN_STARTED_LINE: REMOTE_SERVER_STARTED_LINE,
-    LECTURN_UPDATE_STARTED: SERVER_DATA_UPDATE_STARTED,
-    LECTURN_UPDATE_FINISHED: SERVER_DATA_UPDATE_FINISHED,
     LECTURN_UPDATING_MESSAGE: REMOTE_UPDATING_MESSAGE,
     LECTURN_READY_TIMEOUT_MS: String(REMOTE_READY_TIMEOUT_MS),
     LECTURN_REUSE_READY_TIMEOUT_MS: String(REMOTE_REUSE_READY_TIMEOUT_MS),
@@ -1078,6 +1091,7 @@ function buildRemoteStopScript(stateKey: string): string {
   return applyScriptPlaceholders(REMOTE_STOP_SCRIPT, {
     LECTURN_STATE_KEY: stateKey,
     LECTURN_MANAGED_SERVER_RUNNING_SCRIPT: REMOTE_MANAGED_SERVER_RUNNING_SCRIPT,
+    LECTURN_SERVER_LOGGED_UPDATE_SCRIPT: REMOTE_SERVER_LOGGED_UPDATE_SCRIPT,
   });
 }
 
@@ -1218,13 +1232,20 @@ const stopRemoteServer = Effect.fn("ssh/tunnel.stopRemoteServer")(function* (
     ...sshTargetLogFields(target),
     stateKey,
   });
-  yield* runSshCommand(target, {
+  const result = yield* runSshCommand(target, {
     remoteCommandArgs: ["sh", "-s"],
     stdin: buildRemoteStopScript(stateKey),
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
     ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
   });
+  if (result.stdout.includes('"stopped":false')) {
+    yield* Effect.logInfo(
+      "Lecturn on this host is still updating its data. It stops when the update is done.",
+      { ...sshTargetLogFields(target), stateKey },
+    );
+    return;
+  }
   yield* Effect.logInfo("ssh.remoteServer.stop.succeeded", {
     ...sshTargetLogFields(target),
     stateKey,

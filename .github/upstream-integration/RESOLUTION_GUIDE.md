@@ -2270,7 +2270,7 @@ pull requests, launcher protocol 4.
   migration transaction before it obeys the first stop signal; the second stops at once. Keep it:
   released SSH launchers send SIGTERM after 60 s at every launch. The log lines
   `SERVER_DATA_UPDATE_STARTED` and `SERVER_DATA_UPDATE_FINISHED` (contracts) are read by the SSH
-  launch script, which then leaves the server running, and by `DesktopBackendManager.ts`, which
+  launch and stop scripts, which then let the server finish, and by `DesktopBackendManager.ts`, which
   then shows "Updating your data" and not "Lecturn could not start".
 - **Interface language (D113, #31313).** The default is English; "system" is a choice. A catalog
   key is a hash of the English text, so re-key after every identity sweep and for each string the
