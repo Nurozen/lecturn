@@ -32,11 +32,9 @@ vi.mock(import("~/state/entities"), async (original) => {
     sibling: thread("sibling", "project-1", "Sibling thread"),
     elsewhere: thread("elsewhere", "project-2", "Elsewhere thread"),
   };
-  return {
-    ...(await original()),
-    useThreadShell: ((ref: { threadId: string } | null) =>
-      (ref && shells[ref.threadId]) ?? null) as never,
-  };
+  const shellOf = ((ref: { threadId: string } | null) =>
+    (ref && shells[ref.threadId]) ?? null) as never;
+  return { ...(await original()), useThreadShell: shellOf, useQuietThreadShell: shellOf };
 });
 
 import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
@@ -104,7 +102,7 @@ const entries = [
 ];
 
 // Each view gets its own thread, since the timeline remembers which folds a thread has open.
-const timeline = (threadId: string) => (
+const timeline = (threadId: string, timelineEntries = entries) => (
   <MessagesTimeline
     isWorking={false}
     emptyPlaceholderInset={0}
@@ -129,7 +127,7 @@ const timeline = (threadId: string) => (
     contentInsetEndAdjustment={0}
     liveFollowEnabled
     onIsAtEndChange={() => {}}
-    timelineEntries={entries}
+    timelineEntries={timelineEntries}
   />
 );
 
@@ -177,13 +175,49 @@ it("keeps the timeline's links inside the embedded project", async () => {
   expect(text.match(/Elsewhere thread/g)).toHaveLength(2);
 });
 
-it("shows the timeline's threads as plain text to a guest", async () => {
+function visitGuestPage() {
   const previous = `${window.location.pathname}${window.location.search}`;
   window.history.replaceState(window.history.state, "", "/guest?share=share-1");
-  using _page = {
+  return {
     [Symbol.dispose]: () => window.history.replaceState(window.history.state, "", previous),
   };
+}
+
+it("shows the timeline's threads as plain text to a guest", async () => {
+  using _page = visitGuestPage();
   const { links, text } = await linksIn(timeline("for-guest"));
   expect(links).toEqual([]);
   expect(text.match(/(Sibling|Elsewhere) thread/g)).toHaveLength(4);
+});
+
+/** How many of two agents' messages, from a thread in the project and one outside, offer it. */
+async function openThreadButtons(view: string, wrap = (ui: ReactNode) => ui) {
+  const sent = ["sibling", "elsewhere"].map((sender, index) =>
+    message(`from-${sender}`, index, {
+      role: "user",
+      text: `Report\nFrom ${sender}.`,
+      createdBy: "agent",
+      senderThreadId: ThreadId.make(sender),
+    }),
+  );
+  const container = document.createElement("div");
+  container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
+  await using _screen = await render(wrap(timeline(view, sent)), { container });
+  await page.getByRole("button", { name: /Sibling thread/ }).click();
+  await page.getByRole("button", { name: /Elsewhere thread/ }).click();
+  await expect.element(page.getByText(/From sibling/)).toBeVisible();
+  await expect.element(page.getByText(/From elsewhere/)).toBeVisible();
+  return page.getByRole("button", { name: "Open thread" }).elements().length;
+}
+
+it("offers to open a message's sender only where that thread opens", async () => {
+  const projectRef = scopeProjectRef(environmentId, ProjectId.make("project-1"));
+  expect(await openThreadButtons("senders-app")).toBe(2);
+  expect(
+    await openThreadButtons("senders-embed", (ui) => (
+      <EmbedPresentationContext value={{ projectRef }}>{ui}</EmbedPresentationContext>
+    )),
+  ).toBe(1);
+  using _page = visitGuestPage();
+  expect(await openThreadButtons("senders-guest")).toBe(0);
 });

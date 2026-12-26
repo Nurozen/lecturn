@@ -498,7 +498,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const lockedProvider = props.lockedProvider;
   const lockedContinuationGroupKey = props.lockedContinuationGroupKey;
   const lockedInstanceId = props.lockedInstanceId;
-  const canOpenProviderSetup = onOpenProviderSetup !== undefined;
+  // Provider setup is a settings page, which the embed's composer cannot open.
+  const appPagesLinkable = useAppPagesLinkable();
+  const canOpenProviderSetup = onOpenProviderSetup !== undefined && appPagesLinkable;
 
   const entryByInstanceId = new Map(instanceEntries.map((entry) => [entry.instanceId, entry]));
   const matchesLockedProvider = (

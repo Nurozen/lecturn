@@ -16,7 +16,7 @@ import {
 } from "@lecturn/contracts";
 import { resolveUserMessagePresentation } from "@lecturn/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
-import { useAppPagesLinkable } from "../../embed/appLinks";
+import { useAppPagesLinkable, useThreadLocation } from "../../embed/appLinks";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -476,11 +476,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     setOpenedCitationKey(citationKey);
     if (citationKey !== null) setExpanded(true);
   }
-  const senderShell = useQuietThreadShell(
+  const senderRef =
     folded && senderThreadId
       ? { environmentId: ctx.activeThreadEnvironmentId, threadId: senderThreadId }
-      : null,
-  );
+      : null;
+  const senderShell = useQuietThreadShell(senderRef);
+  const threadLocation = useThreadLocation();
+  const senderOpens =
+    senderRef !== null && threadLocation(senderRef, senderShell?.projectId ?? null) !== null;
   const senderLabel = senderShell?.title.trim() || "Agent";
   const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
   const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
@@ -803,7 +806,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         floatActions ? "flex-wrap" : "shrink-0",
       )}
     >
-      {folded && senderThreadId ? (
+      {senderOpens && senderThreadId ? (
         <InlineButton onClick={() => ctx.onOpenThread(senderThreadId)} tone="muted">
           Open thread
         </InlineButton>

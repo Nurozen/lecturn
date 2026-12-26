@@ -3,7 +3,7 @@ import type { ThreadContextRecord, ProjectId } from "@lecturn/contracts";
 import { Link } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 
-import { useThreadLocation } from "~/embed/appLinks";
+import { useAppPagesLinkable, useThreadLocation } from "~/embed/appLinks";
 import { useProject, useThreadShell } from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
@@ -19,8 +19,10 @@ export function ThreadContextChip(props: {
 }) {
   const { environmentId, threadId } = props.record;
   const shell = useThreadShell({ environmentId, threadId });
+  // Embeds and guests may read no thread beyond the shells they have.
+  const mayLookUp = useAppPagesLinkable();
   const lookup = useEnvironmentQuery(
-    shell === null && props.projectId === undefined
+    mayLookUp && shell === null && props.projectId === undefined
       ? orchestrationEnvironment.threadLinkMetadata({
           environmentId,
           input: { threadIds: [threadId] },
