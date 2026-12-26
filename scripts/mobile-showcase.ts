@@ -2096,6 +2096,7 @@ async function captureIos(
         const beside = step.detail ? found.filter((n) => (n.frame as IosFrame).x + (n.frame as IosFrame).width / 2 > screen.width * 0.45) : [];
         const hit = iosPick(beside.length > 0 ? beside : found, step.last);
         NodeProcess.stdout.write(`STEP ios ${iosShot} ${JSON.stringify({ ...step, pattern: String(pattern ?? step.field ?? "") })} hit=${JSON.stringify(hit?.frame ?? null)}\n`);
+        if (step.wait) await delay(step.wait);
         if (step.type !== undefined) await runAxe(simulator.udid, ["type", step.type]).catch(() => undefined);
         else if (step.swipe) {
           const [x1, y1, x2, y2] = step.swipe;
@@ -2908,6 +2909,7 @@ async function captureAndroid(
         }
       }
       NodeProcess.stdout.write(`STEP ${shot} ${capture.device.id} ${JSON.stringify({ ...step, pattern: pattern ? String(pattern) : undefined })} at=${JSON.stringify(at ?? null)}\n`);
+      if (step.wait) await delay(step.wait);
       if (step.back) await runAdb(serial, ["shell", "input", "keyevent", "4"]);
       else if (step.doubleTap) {
         const point = `${Math.round(viewport.width * step.doubleTap[0])} ${Math.round(viewport.height * step.doubleTap[1])}`;
@@ -3018,6 +3020,8 @@ type CaptureStep = {
   readonly dy?: number;
   /** Android back key; with the keyboard up it only hides the keyboard. */
   readonly back?: boolean;
+  /** Milliseconds to wait before the step's action. */
+  readonly wait?: number;
   /** Android: drags the matched row left by 45% of its width. */
   readonly drag?: RegExp;
   /** Drags the matched handle up onto the Pinned heading. */
@@ -3087,6 +3091,8 @@ Object.assign(CAPTURE_STEPS, {
   // Capture-only (batch-e41a7c).
   "lang-es-page": { steps: [{ tap: /^Español$/ }] },
   "lang-en": { steps: [{ tap: /^English$/ }] },
+  "lang-en-wait": { steps: [{ tap: /^English$/ }, { wait: 45_000 }] },
+  "shelf-snoozed": { steps: [{ tap: /^Snoozed\b/ }] },
   "accounts-working": { steps: [{ tap: /^Working\b/ }] },
   "compact-kept": { steps: [{ tap: /^Keep the full history$/ }] },
   "question-preview-end": { steps: [{ swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
