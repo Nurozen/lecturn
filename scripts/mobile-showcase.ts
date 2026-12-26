@@ -721,6 +721,12 @@ export async function startShowcaseEnvironments(
         database
           .prepare("UPDATE orchestration_v2_projection_threads SET default_provider = 'claudeAgent', active_provider_thread_id = 'capture-claude-thread', payload_json = json_set(payload_json, '$.modelSelection', json(?), '$.providerInstanceId', 'claudeAgent', '$.activeProviderThreadId', 'capture-claude-thread') WHERE thread_id = ?")
           .run(JSON.stringify(selection), item.thread_id);
+        // Runs by another provider would make the next send a handoff, which never compacts first.
+        database
+          .prepare("UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json, '$.modelSelection', json(?), '$.providerInstanceId', 'claudeAgent') WHERE thread_id = ?")
+          .run(JSON.stringify(selection), item.thread_id);
+        const runs = database.prepare("SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?").all(item.thread_id) as Array<{ payload_json: string }>;
+        NodeProcess.stdout.write(`CLAUDE-THREAD runs=${runs.map((run) => run.payload_json.slice(0, 600)).join(" | ")}\n`);
       });
       running = start();
       track(running);
@@ -2099,7 +2105,9 @@ async function captureIos(
           const f = hit.frame as IosFrame;
           const x = String(Math.round(f.x + f.width / 2));
           const y = Math.round(f.y + f.height / 2);
-          await runAxe(simulator.udid, ["swipe", "--start-x", x, "--start-y", String(y), "--end-x", x, "--end-y", String(y + Math.round(screen.height * 0.15)), "--duration", "1.5"]).catch(() => undefined);
+          const pinned = iosPick(await iosLabelled(/^Pinned/), false)?.frame as IosFrame | undefined;
+          const pinnedY = pinned ? Math.round(pinned.y + pinned.height / 2 + 8) : y;
+          await runAxe(simulator.udid, ["swipe", "--start-x", x, "--start-y", String(y), "--end-x", x, "--end-y", String(pinnedY), "--duration", "2"]).catch(() => undefined);
         } else if (hit && step.press) {
           const f = hit.frame as IosFrame;
           await iosTouch(f.x + f.width / 2, f.y + f.height / 2);
@@ -2906,7 +2914,7 @@ async function captureAndroid(
         const [x1, y1, x2, y2] = step.swipe;
         await runAdb(serial, ["shell", "input", "swipe", String(Math.round(viewport.width * x1)), String(Math.round(viewport.height * y1)), String(Math.round(viewport.width * x2)), String(Math.round(viewport.height * y2)), "500"]);
       } else if (at && step.reorder) {
-        await runAdb(serial, ["shell", "input", "draganddrop", String(at.x), String(at.y), String(at.x), String(at.y + Math.round(viewport.height * 0.15)), "1500"]);
+        await runAdb(serial, ["shell", "input", "draganddrop", String(at.x), String(at.y), String(at.x), String((androidPick(await androidHits(/^Pinned/, false), false)?.y ?? at.y) + 24), "2000"]);
       } else if (at && step.drag) {
         const right = (at.right ?? at.x) - 16;
         const to = Math.round(right - (right - (at.left ?? 0)) * 0.45);
@@ -3002,7 +3010,7 @@ type CaptureStep = {
   readonly back?: boolean;
   /** Android: drags the matched row left by 45% of its width. */
   readonly drag?: RegExp;
-  /** Drags the matched handle down by this part of the screen height. */
+  /** Drags the matched handle up onto the Pinned heading. */
   readonly reorder?: RegExp;
 };
 const CAPTURE_THREAD_ROW = /^Make remote coding feel local/;
@@ -3075,7 +3083,7 @@ Object.assign(CAPTURE_STEPS, {
   "search-empty": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
-  "command-palette-end": { steps: [{ swipe: [0.5, 0.5, 0.5, 0.25] }, { swipe: [0.5, 0.5, 0.5, 0.25] }] },
+  "command-palette-end": { steps: [{ swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }] },
   "arrange-drag": { steps: [{ reorder: /^Reorder / }] },
   "pr-review-end": { steps: [{ swipe: [0.6, 0.75, 0.6, 0.3] }, { swipe: [0.6, 0.75, 0.6, 0.3] }] },
   "add-project-stave": { steps: [{ swipe: [0.7, 0.75, 0.7, 0.25] }, { swipe: [0.7, 0.75, 0.7, 0.25] }, { swipe: [0.7, 0.75, 0.7, 0.25] }] },
