@@ -3072,7 +3072,7 @@ Object.assign(CAPTURE_STEPS, {
   "compact-kept": { steps: [{ tap: /^Keep the full history$/ }] },
   "question-preview-end": { steps: [{ swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
   "terminal-long-up": { steps: Array.from({ length: 10 }, () => ({ swipe: [0.6, 0.3, 0.6, 0.75] as const })) },
-  "search-empty": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "zzqqxx" }], close: /^Close search$/ },
+  "search-empty": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "command-palette-end": { steps: [{ swipe: [0.5, 0.5, 0.5, 0.25] }, { swipe: [0.5, 0.5, 0.5, 0.25] }] },
