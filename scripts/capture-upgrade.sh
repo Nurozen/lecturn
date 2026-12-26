@@ -82,7 +82,7 @@ ios_build() { # old|new, sha
   echo "G1 $1 XCFramework switches: $(grep -oE '\[Expo\] Switch [A-Za-z0-9_]+ XCFramework' apps/mobile/ios/Pods/Pods.xcodeproj/project.pbxproj | sort -u | awk '{print $3}' | tr '\n' ' ')" | tee -a "$OUT/ios-info.txt"
   SECONDS=0
   (cd apps/mobile && NODE_ENV=production xcodebuild -workspace ios/Lecturn.xcworkspace -scheme Lecturn -configuration Release -sdk iphonesimulator \
-    -derivedDataPath "$dd" -quiet ARCHS=arm64 ONLY_ACTIVE_ARCH=YES build)
+    -derivedDataPath "$dd" -quiet ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES build)
   echo "G1 $1 release xcodebuild ${SECONDS}s" | tee -a "$OUT/ios-info.txt"
   mkdir -p "$RUNNER_TEMP/upgrade-apps/$1"
   cp -R "$dd/Build/Products/Release-iphonesimulator/Lecturn.app" "$RUNNER_TEMP/upgrade-apps/$1/"
