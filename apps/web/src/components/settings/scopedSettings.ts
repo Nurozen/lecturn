@@ -40,6 +40,14 @@ interface ScopedSettingsEnvironment {
 const SERVER_KEYS = new Set<string>(Object.keys(ServerSettings.fields));
 const CLIENT_KEYS = new Set<string>(Object.keys(ClientSettingsSchema.fields));
 const PROJECT_SCOPED_KEYS = new Set<string>(PROJECT_SCOPED_SERVER_SETTING_KEYS);
+// Lecturn: these Labs switches change this app's look. They sit on a page with a scope
+// picker, and save for this device whichever project it shows.
+const DEVICE_KEYS_ON_SCOPED_PAGES = new Set<string>([
+  "redesignEnabled",
+  "boringSidebarEnabled",
+  "boringSidebarMultilineRows",
+  "legacySidebarEnabled",
+]);
 
 export function isProjectScopedSettingKey(key: string): key is ProjectScopedServerSettingKey {
   return PROJECT_SCOPED_KEYS.has(key);
@@ -224,7 +232,8 @@ export function planScopedSettingsPatch(
   options?: { readonly deviceOnly?: boolean },
 ) {
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
-  const refusesClientKeys = isProjectScope && options?.deviceOnly !== true;
+  const refusesClientKey = (key: string) =>
+    isProjectScope && options?.deviceOnly !== true && !DEVICE_KEYS_ON_SCOPED_PAGES.has(key);
   const clientKeys = Object.keys(patch).filter(
     (key) => CLIENT_KEYS.has(key) && !SERVER_KEYS.has(key),
   );
@@ -236,12 +245,12 @@ export function planScopedSettingsPatch(
   // Client settings are stored per device, so a project has nowhere to keep an override.
   const unscopableKeys = isProjectScope
     ? [
-        ...(refusesClientKeys ? clientKeys : []),
+        ...clientKeys.filter(refusesClientKey),
         ...serverKeys.filter((key) => !isProjectScopedSettingKey(key)),
       ]
     : [];
   const clientPatch = Object.fromEntries(
-    refusesClientKeys ? [] : Object.entries(patch).filter(([key]) => clientKeys.includes(key)),
+    Object.entries(patch).filter(([key]) => clientKeys.includes(key) && !refusesClientKey(key)),
   ) as ClientSettingsPatch;
   const serverWrites: ScopedServerWrite[] =
     serverKeys.length === 0

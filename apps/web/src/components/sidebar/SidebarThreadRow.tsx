@@ -693,10 +693,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     const stopReveal = revealRef?.(node, threadKey);
     const releaseLease = rowRef(node);
     setBorderRow(node);
+    // The row keeps its element, so clearing the state here would only cost a render.
     return () => {
       stopReveal?.();
       releaseLease?.();
-      setBorderRow(null);
     };
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;

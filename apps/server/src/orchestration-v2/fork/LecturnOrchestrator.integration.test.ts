@@ -949,6 +949,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
       const sql = yield* SqlClient.SqlClient;
       const fileSystem = yield* FileSystem.FileSystem;
       const cleanup = yield* ResourceCleanupService.ResourceCleanupService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
       const { attachmentsDir } = yield* ServerConfig.ServerConfig;
       const projectId = ProjectId.make("project:native-fork-attachments");
       yield* seedProject(projectId, "/repo/native-fork-attachments");
@@ -1012,8 +1013,10 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
         );
       assert.deepEqual(shownImages(grandchild), [sourceImage, childImage]);
 
-      const deleteAndClean = (threadId: ThreadId) =>
+      const deleteAndClean = (threadId: ThreadId, planned: ReadonlyArray<string>) =>
         Effect.gen(function* () {
+          // Everything the thread shows, which app copies read as "still in use".
+          const shown = yield* projections.getThreadAttachmentIds(threadId);
           yield* orchestrator.dispatch({
             type: "thread.delete",
             commandId: CommandId.make(`${threadId}:delete`),
@@ -1022,15 +1025,23 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
           const rows = yield* sql<{ readonly payload_json: string }>`
             SELECT payload_json FROM orchestration_v2_effect_outbox
             WHERE thread_id = ${threadId} AND effect_type = 'attachment.cleanup'`;
-          assert.lengthOf(rows, 1);
-          const request = yield* decodeEffectRequest(rows[0]!.payload_json);
-          assert(request.type === "attachment.cleanup");
-          yield* cleanup.cleanupAttachments(request.attachmentIds, threadId);
+          const requests = yield* Effect.forEach(rows, (row) =>
+            decodeEffectRequest(row.payload_json),
+          );
+          assert.deepEqual(
+            requests.flatMap((request) =>
+              request.type === "attachment.cleanup" ? request.attachmentIds : [],
+            ),
+            planned,
+          );
+          // The cleanup keeps shared files by itself, whatever the plan listed.
+          yield* cleanup.cleanupAttachments(shown, threadId);
+          return shown;
         });
       // Deleting the child, then the source (reached only through the deleted
       // child), keeps what the live grandchild shows.
-      yield* deleteAndClean(childThreadId);
-      yield* deleteAndClean(sourceThreadId);
+      assert.deepEqual(yield* deleteAndClean(childThreadId, []), [childImage]);
+      assert.deepEqual(yield* deleteAndClean(sourceThreadId, [sourceImage]), [sourceImage]);
       assert.isTrue(yield* exists(sourceImage));
       assert.isTrue(yield* exists(childImage));
       // The grandchild still renders the deleted threads' history.
@@ -1221,6 +1232,45 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
       // The same command id succeeds once the space is free.
       yield* createThread(threadId, ProjectId.make("project:admission"));
       assert.isNotNull(yield* orchestrator.getThreadShell(threadId));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("answers a resent message from its receipt while a fork lock is busy", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const hooks = yield* LecturnOrchestrationHooks;
+      let busy = false;
+      // The Stave hook asks for the space outside the thread lock and again around the commit.
+      const refuseWhileBusy =
+        (hook: "aroundThreadLock" | "aroundCommand") =>
+        <A, E, R>(inner: Effect.Effect<A, E, R>) =>
+          Effect.suspend((): Effect.Effect<A, E | LecturnHookRejectedError, R> =>
+            busy
+              ? Effect.fail(
+                  new LecturnHookRejectedError({
+                    hook,
+                    contribution: "stave",
+                    reason: "A Stave operation is changing this space. Retry when it finishes.",
+                  }),
+                )
+              : inner,
+          );
+      yield* hooks.register({
+        name: "stave",
+        aroundThreadLock: (_command, dispatch) => refuseWhileBusy("aroundThreadLock")(dispatch),
+        aroundCommand: (_input, commit) => refuseWhileBusy("aroundCommand")(commit),
+      });
+      const projectId = ProjectId.make("project:resend");
+      yield* seedProject(projectId, "/repo/resend");
+      const threadId = ThreadId.make("thread:resend");
+      yield* createThread(threadId, projectId);
+      const first = yield* sendMessage(threadId, "resend", "Build it");
+      busy = true;
+      const again = yield* sendMessage(threadId, "resend", "Build it");
+      assert.equal(again.sequence, first.sequence);
+      const refused = yield* sendMessage(threadId, "resend:new", "Another").pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorCommandRejectedError");
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
     }).pipe(Effect.scoped),
   );
 

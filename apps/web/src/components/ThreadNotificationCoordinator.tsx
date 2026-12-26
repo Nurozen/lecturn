@@ -116,7 +116,11 @@ export function startThreadNotifications(
     squirePending.set(notification.tag, { environmentId, notification });
   };
   // Toast ids by thread key, so hiding or opening a thread can close its open toasts.
+  // Lecturn: a Squire's toasts are here too, under `squireToastKey`.
   const openToasts = new Map<string, Array<ToastId>>();
+  const trackToast = (key: string, toastId: ToastId) => {
+    openToasts.set(key, [...(openToasts.get(key) ?? []), toastId]);
+  };
   const forgetToast = (key: string, toastId: ToastId) => {
     const remaining = (openToasts.get(key) ?? []).filter((id) => id !== toastId);
     if (remaining.length === 0) openToasts.delete(key);
@@ -133,11 +137,17 @@ export function startThreadNotifications(
     (router.state.matches.at(-1)?.params ?? {}) as {
       environmentId?: EnvironmentId;
       threadId?: ThreadId;
+      squireId?: SquireId;
     };
-  const closeOpenedThreadToasts = () => {
-    const { environmentId, threadId } = activeThread();
-    if (environmentId === undefined || threadId === undefined) return;
-    const opened = threadKey({ environmentId, threadId });
+  const closeOpenedToasts = () => {
+    const { environmentId, threadId, squireId } = activeThread();
+    if (environmentId === undefined) return;
+    const opened =
+      squireId !== undefined
+        ? squireToastKey(environmentId, squireId)
+        : threadId !== undefined
+          ? threadKey({ environmentId, threadId })
+          : null;
     closeToasts((key) => key === opened);
   };
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
@@ -148,7 +158,7 @@ export function startThreadNotifications(
       ? new Set(registry.get(environmentThreadShells.threadRefsAtom).map(threadKey))
       : null;
     const shouldClose = (key: string) => hidden.has(key) || (live !== null && !live.has(key));
-    closeToasts(shouldClose);
+    closeToasts((key) => !isSquireToastKey(key) && shouldClose(key));
     const count = pending.size;
     for (const [tag, entry] of pending) {
       if (!shouldClose(threadKey(entry))) continue;
@@ -248,7 +258,7 @@ export function startThreadNotifications(
           },
         },
       });
-      openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
+      trackToast(toastKey, toastId);
       return;
     }
     if (
@@ -422,7 +432,10 @@ export function startThreadNotifications(
     const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
     const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
     if (enabled) {
-      stopSquireAlerts ??= startSquireAlerts(registry, router, trackSquireNotification);
+      stopSquireAlerts ??= startSquireAlerts(registry, router, trackSquireNotification, {
+        track: trackToast,
+        forget: forgetToast,
+      });
       // Keeps app names loaded for the alert titles.
       stopAppStatuses ??= registry.subscribe(readableAppStatusesAtom, () => {});
     } else {
@@ -506,7 +519,7 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.anyEnvironmentHidingAtom, closeHiddenPending),
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
-  const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
+  const unsubscribeRoute = router.subscribe("onResolved", closeOpenedToasts);
   onSettings();
 
   return () => {
@@ -523,11 +536,20 @@ export function startThreadNotifications(
   };
 }
 
+const SQUIRE_TOAST_PREFIX = "squire:";
+const squireToastKey = (environmentId: EnvironmentId, squireId: SquireId) =>
+  `${SQUIRE_TOAST_PREFIX}${environmentId}:${squireId}`;
+const isSquireToastKey = (key: string) => key.startsWith(SQUIRE_TOAST_PREFIX);
+
 /** One alert per `notification.pushed` intent; a question card writes none. */
 function startSquireAlerts(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
   trackNotification: (environmentId: EnvironmentId, notification: Notification) => void,
+  openToasts: {
+    readonly track: (key: string, toastId: ToastId) => void;
+    readonly forget: (key: string, toastId: ToastId) => void;
+  },
 ): () => void {
   let seenByEnvironment = new Map<EnvironmentId, ReadonlyMap<SquireId, number>>();
 
@@ -583,7 +605,9 @@ function startSquireAlerts(
       document.hasFocus() &&
       (active.environmentId !== environmentId || active.squireId !== intent.squireId)
     ) {
-      const toastId = toastManager.add({
+      const toastKey = squireToastKey(environmentId, intent.squireId);
+      const toastId: ToastId = toastManager.add({
+        onRemove: (): void => openToasts.forget(toastKey, toastId),
         type: "info",
         title: intent.title,
         description: intent.body,
@@ -599,6 +623,7 @@ function startSquireAlerts(
           },
         },
       });
+      openToasts.track(toastKey, toastId);
       alerted(environmentId, intent);
       return;
     }

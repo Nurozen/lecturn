@@ -3913,7 +3913,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   }
                   className={cn(
                     "flex flex-nowrap items-center justify-end gap-2",
-                    controlsBesideSend ? "min-w-0 flex-1" : "shrink-0",
+                    // Dictation hides the controls, so nothing else holds this group at the end.
+                    controlsBesideSend || dictationTakesFooter ? "min-w-0 flex-1" : "shrink-0",
                   )}
                 >
                   {controlsBesideSend

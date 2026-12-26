@@ -1,6 +1,7 @@
 import type { EnvironmentShellStatus } from "@lecturn/client-runtime/state/shell";
 import type { EnvironmentId, MessageId, ProjectId } from "@lecturn/contracts";
 
+import { scopedProjectKey } from "../lib/scopedEntities";
 import { deriveThreadTitleFromPrompt } from "../lib/projectThreadStartTurn";
 import {
   isQueuedThreadCreationSendable,
@@ -121,13 +122,20 @@ export function buildPendingNewTasks(input: {
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
   readonly drafts: Readonly<Record<string, ComposerDraft>>;
   readonly sendGate: ThreadOutboxSendGate;
+  /**
+   * Lecturn: scoped keys of projects whose launching threads the Threads tab leaves out (a
+   * connected app's workspaces). A creation there keeps its pending row while it is sent.
+   */
+  readonly unlistedProjectKeys?: ReadonlySet<string>;
 }): ReadonlyArray<PendingNewTask> {
   const tasks: PendingNewTask[] = [];
   for (const message of input.queuedMessages) {
+    if (!message.creation) continue;
+    const unlisted = input.unlistedProjectKeys?.has(
+      scopedProjectKey(message.environmentId, message.creation.projectId),
+    );
     // Listing a creation already being sent would flash an "Unsent" row.
-    if (!message.creation || isQueuedCreationSending(message, input.sendGate)) {
-      continue;
-    }
+    if (!unlisted && isQueuedCreationSending(message, input.sendGate)) continue;
     tasks.push({
       kind: "pending",
       key: `pending-task:${message.messageId}`,

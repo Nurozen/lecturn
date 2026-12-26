@@ -349,7 +349,8 @@ describe("ssh tunnel scripts", () => {
           assert.include(result.stderr, "download attempt");
           // A bare curl error does not tell the user that lecturn itself could not be downloaded.
           assert.include(result.stderr, ARCHIVE.archiveVersion);
-          assert.include(result.stderr, "https://github.com/nurozen/lecturn/releases/download");
+          assert.include(result.stderr, "https://github.com/Nurozen/lecturn/releases/download");
+          assert.include(result.stderr, "/Nurozen/lecturn/main/scripts/install.sh");
         } else {
           assert.notInclude(result.stderr, "download attempt");
           assert.include(result.stderr, "npm package");

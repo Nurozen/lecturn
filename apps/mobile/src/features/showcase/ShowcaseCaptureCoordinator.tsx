@@ -446,6 +446,7 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
     { name: "PullRequestLabels", params: pullRequestRoutes(c)[0]!.params },
   ]),
   "home-accounts": homeAnd(() => []),
+  "accounts-working": homeAnd(() => []),
   "thread-swipe": homeAnd(() => []),
   "swipe-large": homeAnd(() => []),
   "pr-review-end": homeAnd((c) => [
@@ -457,6 +458,7 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
     { name: "SquireRoom", params: { environmentId: c.environmentId, roomId: "showcase-room" } },
   ]),
 };
+const ACCOUNT_SCENES: ReadonlySet<string> = new Set(["home-accounts", "accounts-working"]);
 const pullRequestRoutes = (c: CaptureFlowContext) => [
     {
       name: "PullRequest",
@@ -779,8 +781,8 @@ export function installShowcaseCapture(
       appAtomRegistry.set(updateMobilePreferencesAtom, { themeMode });
     }
     // Capture-only (batch-e41a7c): two synthetic accounts for the grouped Home list.
-    if (requestedScene !== null && (requestedScene === "home-accounts") !== captureAccounts) {
-      captureAccounts = requestedScene === "home-accounts";
+    if (requestedScene !== null && ACCOUNT_SCENES.has(requestedScene) !== captureAccounts) {
+      captureAccounts = ACCOUNT_SCENES.has(requestedScene);
       appAtomRegistry.set(knownConnectAccountsAtom, captureAccounts ? CAPTURE_ACCOUNTS : []);
     }
     const arranging = requestedScene?.startsWith("arrange") === true && flowDispatched === request;

@@ -14743,7 +14743,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               command: deletion,
               projection,
               attachmentIds: yield* projectionStore
-                .getThreadAttachmentIds(deletion.threadId)
+                .getThreadAttachmentIds(deletion.threadId, { omitShownByLiveForks: true })
                 .pipe(mapDispatchError(command)),
               now,
               idAllocator,
@@ -15459,8 +15459,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
     // Lecturn: outside every thread lock, so a contribution that waits for a
     // fork lock never holds a thread lock that lock's holder needs.
-    (dispatch, command) =>
-      lecturnHooks.aroundThreadLock(command, dispatch).pipe(
+    (dispatch, command) => {
+      const admitted = lecturnHooks.aroundThreadLock(command, dispatch);
+      // A client resends a message after a lost answer. A recorded one only reads back
+      // its receipt, so no hook runs again: a busy Stave space would refuse it.
+      const answered =
+        command.type === "message.dispatch"
+          ? commandReceipts.getByCommandId(command.commandId).pipe(
+              Effect.orElseSucceed(() => Option.none()),
+              Effect.flatMap((receipt) =>
+                Option.isSome(receipt) ? dispatchWithReceiptEffect(command) : admitted,
+              ),
+            )
+          : admitted;
+      return answered.pipe(
         Effect.catchTags({
           LecturnHookRejectedError: (rejected) =>
             Effect.fail(
@@ -15471,7 +15483,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               }),
             ),
         }),
-      ),
+      );
+    },
   );
 
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(

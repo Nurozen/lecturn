@@ -5,6 +5,7 @@ import {
   type OrchestrationV2DomainEvent,
   ProviderThreadId,
   ThreadId,
+  TurnItemId,
   VcsProcessExitError,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
@@ -143,6 +144,44 @@ export const layer: Layer.Layer<
     const lecturnHooks = yield* LecturnOrchestrationHooks.resolve;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+
+    /** Lecturn: says in the thread where the files of a moved folder are. Name only: guests see it. */
+    const noticeLeftoverFolder = Effect.fn("CheckpointRollbackService.noticeLeftoverFolder")(
+      function* (threadId: ThreadId, stamp: string, asidePath: string) {
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* ids.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`turn-item:rollback-leftover:${threadId}:${stamp}`),
+                threadId,
+                runId: null,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: yield* projections.getNextTurnItemOrdinal(threadId),
+                type: "system_notice",
+                status: "completed",
+                title: "Old worktree folder kept",
+                message: `The worktree folder had files but no checkout. Lecturn renamed it to ${path.basename(asidePath)}, in the same parent folder, before it restored the files.`,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+      },
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not show where a leftover worktree folder went", { cause }),
+      ),
+    );
 
     const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (input: {
       readonly threadId: ThreadId;
@@ -289,6 +328,7 @@ export const layer: Layer.Layer<
                 worktreePath,
                 asidePath,
               });
+              yield* noticeLeftoverFolder(input.threadId, stamp, asidePath);
             }
             yield* gitWorkflow.pruneWorktrees({ cwd: project.value.workspaceRoot });
             yield* gitWorkflow.createWorktree({

@@ -604,6 +604,41 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
   }),
 );
 
+it.effect("a launch into a new worktree shows why a Stave space refuses it", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      checkWorktreeBase: ({ projectId }) =>
+        Effect.fail(
+          new ThreadLaunch.ThreadLaunchWorktreeRefusedError({
+            projectId,
+            reason: "Stave spaces run threads in the space root; worktrees are not used",
+          }),
+        ),
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const refused = (yield* toolkit
+      .handle("lecturn_thread_launch", {
+        title: "Fix",
+        projectId,
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+    expect(refused).toMatchObject({
+      code: "invalid_request",
+      message:
+        'Stave spaces run threads in the space root; worktrees are not used. No thread was created. Use workspaceStrategy: {type: "root"}.',
+    });
+    expect(launched).toHaveLength(0);
+  }),
+);
+
 it.effect("a launch into a new worktree creates nothing when its branch collides", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];

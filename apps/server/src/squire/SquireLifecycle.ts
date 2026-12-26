@@ -189,6 +189,25 @@ const make = Effect.gen(function* () {
       const shell = yield* projections.getThreadShell(target.threadId);
       // A deleted home thread is the reactor's to re-home.
       if (shell === null) return;
+      // The switch can be refused while a turn runs, so the title waits for it.
+      if (!sameModel(shell.modelSelection, target.modelSelection)) {
+        yield* dispatch({
+          type: "provider.switch",
+          commandId: CommandId.make(`server:squire:provider:${target.squireId}:${target.key}`),
+          threadId: target.threadId,
+          modelSelection: target.modelSelection,
+        }).pipe(
+          Effect.catchTags({
+            OrchestratorProviderSelectionBusyError: () =>
+              Effect.fail(
+                new SquireError({
+                  code: "not_available",
+                  message: "This Squire is working. Wait for its turn to finish, then try again.",
+                }),
+              ),
+          }),
+        );
+      }
       const title = homeThreadTitle(target.name);
       if (shell.title !== title) {
         yield* dispatch({
@@ -196,14 +215,6 @@ const make = Effect.gen(function* () {
           commandId: CommandId.make(`server:squire:title:${target.squireId}:${target.key}`),
           threadId: target.threadId,
           title,
-        });
-      }
-      if (!sameModel(shell.modelSelection, target.modelSelection)) {
-        yield* dispatch({
-          type: "provider.switch",
-          commandId: CommandId.make(`server:squire:provider:${target.squireId}:${target.key}`),
-          threadId: target.threadId,
-          modelSelection: target.modelSelection,
         });
       }
     },

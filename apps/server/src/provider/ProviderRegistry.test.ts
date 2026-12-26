@@ -15,9 +15,11 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
@@ -1691,6 +1693,98 @@ it.layer(
           Effect.provide(
             ServerConfig.layerTest(process.cwd(), {
               prefix: "lecturn-codex-retired-model-cache-",
+            }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+          ),
+        ),
+      );
+      it.effect("shows the cached status while the first check still detects the provider", () =>
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const filePath = yield* resolveProviderStatusCachePath({
+            cacheDir: config.providerStatusCacheDir,
+            instanceId: cachedProvider.instanceId,
+          });
+          yield* writeProviderStatusCache({ filePath, provider: cachedProvider });
+          const saved = yield* readProviderStatusCache(filePath);
+          const startsProbing = yield* Deferred.make<void>();
+          const detecting = {
+            ...pendingProvider,
+            discovery: { status: "detecting", phase: "shell" },
+          } satisfies ServerProvider;
+          const probing = {
+            ...detecting,
+            discovery: { status: "detecting", phase: "provider" },
+          } satisfies ServerProvider;
+          const instance = {
+            instanceId: cachedProvider.instanceId,
+            driverKind: cachedProvider.driver,
+            continuationIdentity: {
+              driverKind: cachedProvider.driver,
+              continuationKey: "codex:instance:codex-personal",
+            },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: cachedProvider.driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(detecting),
+              isAwaitingFirstCheck: Effect.succeed(true),
+              refresh: Effect.succeed(detecting),
+              streamChanges: Stream.fromEffect(
+                Deferred.await(startsProbing).pipe(Effect.as(probing)),
+              ),
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          } satisfies ProviderInstance;
+          const layerInstanceRegistry = Layer.succeed(
+            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            {
+              getInstance: (id) =>
+                Effect.succeed(id === instance.instanceId ? instance : undefined),
+              listInstances: Effect.succeed([instance]),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.empty,
+              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+            },
+          );
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const changes = yield* registry.subscribeChanges;
+            yield* Deferred.succeed(startsProbing, undefined);
+            const shown = yield* changes.pipe(
+              Stream.filterMap(([provider]) =>
+                provider?.discovery?.phase === "provider"
+                  ? Result.succeed(provider)
+                  : Result.failVoid,
+              ),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            );
+            assert.deepStrictEqual(shown.discovery, probing.discovery);
+            assert.strictEqual(shown.status, cachedProvider.status);
+            assert.strictEqual(shown.installed, cachedProvider.installed);
+            assert.strictEqual(shown.version, cachedProvider.version);
+            assert.deepStrictEqual(yield* readProviderStatusCache(filePath), saved);
+          }).pipe(
+            Effect.provide(
+              ProviderRegistry.layer.pipe(
+                Layer.provide(layerInstanceRegistry),
+                Layer.provide(layerUnusedMutator),
+              ),
+            ),
+            Effect.scoped,
+          );
+        }).pipe(
+          Effect.provide(
+            ServerConfig.layerTest(process.cwd(), {
+              prefix: "lecturn-codex-detecting-at-boot-",
             }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
           ),
         ),

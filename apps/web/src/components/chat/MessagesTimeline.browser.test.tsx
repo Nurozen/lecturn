@@ -962,6 +962,7 @@ describe("MessagesTimeline messages", () => {
   it.each(revealModes)("reveals %s output", async (mode) => {
     const inline = mode === "inline" || mode === "at-end";
     setup();
+    using _query = { [Symbol.dispose]: () => void (environmentQuery.data = null) };
     environmentQuery.data =
       mode === "grouped-end"
         ? {

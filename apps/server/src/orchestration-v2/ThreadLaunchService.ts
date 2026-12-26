@@ -199,6 +199,16 @@ export class ThreadLaunchNotRepositoryError extends Schema.TaggedError<ThreadLau
   }
 }
 
+/** Lecturn: fork admission refused a new worktree, for example in a Stave space. */
+export class ThreadLaunchWorktreeRefusedError extends Schema.TaggedError<ThreadLaunchWorktreeRefusedError>()(
+  "ThreadLaunchWorktreeRefusedError",
+  { projectId: ProjectId, reason: Schema.String },
+) {
+  override get message(): string {
+    return /[.!?]$/.test(this.reason) ? this.reason : `${this.reason}.`;
+  }
+}
+
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
@@ -216,7 +226,10 @@ export class ThreadLaunchService extends Context.Service<
       },
     ) => Effect.Effect<
       void,
-      ThreadLaunchBaseRefError | ThreadLaunchBranchConflictError | ThreadLaunchNotRepositoryError
+      | ThreadLaunchBaseRefError
+      | ThreadLaunchBranchConflictError
+      | ThreadLaunchNotRepositoryError
+      | ThreadLaunchWorktreeRefusedError
     >;
     readonly retryPreparation: (
       input: ThreadLaunchPreparationInput,
@@ -363,6 +376,14 @@ const make = Effect.gen(function* () {
     );
     if (project === undefined) return;
     const cwd = project.workspaceRoot;
+    // Lecturn: a Stave space root is no repository, so its own refusal comes first.
+    yield* lecturnHooks
+      .beforeWorktreeProvision({ projectId: project.id, workspaceRoot: cwd })
+      .pipe(
+        Effect.mapError(
+          ({ reason }) => new ThreadLaunchWorktreeRefusedError({ projectId: project.id, reason }),
+        ),
+      );
     const repositoryRoot = yield* git
       .repositoryRoot(cwd)
       .pipe(Effect.orElseSucceed(() => undefined));

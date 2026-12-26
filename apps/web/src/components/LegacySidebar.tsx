@@ -474,13 +474,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   useRevealActiveThread(borderRow, isActive);
   const [borderVisible, setBorderVisible] = useState(false);
   const attachRow = (node: HTMLElement | null) => {
+    if (node === null) return undefined;
     const releaseLease = rowRef(node);
     setBorderRow(node);
-    if (!releaseLease) return undefined;
-    return () => {
-      releaseLease();
-      setBorderRow(null);
-    };
+    // The row keeps its element, so clearing the state here would only cost a render.
+    return () => releaseLease?.();
   };
   const sidebarStatus = resolveSidebarThreadStatus(thread);
   // Worktree setup was part of "working" before it got its own status.
@@ -2269,14 +2267,14 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     renamingInputRef.current = null;
   };
 
-  const startThreadRename = (threadKey: string, title: string) => {
+  const startThreadRename = useStableCallback((threadKey: string, title: string) => {
     const threadRef = parseScopedThreadKey(threadKey);
     if (!threadRef || !checkTaskPermission(threadRef.environmentId)) return;
     setRenamingThreadKey(threadKey);
     setRenamingTitle(title);
     renamingOriginalTitleRef.current = title;
     renamingCommittedRef.current = false;
-  };
+  });
 
   const commitRename = async (threadRef: ScopedThreadRef, newTitle: string) => {
     const originalTitle = renamingOriginalTitleRef.current;

@@ -1,3 +1,4 @@
+import type { ComponentProps } from "react";
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell";
 import {
   DEFAULT_CLIENT_SETTINGS,
@@ -7,7 +8,7 @@ import {
   type ScopedThreadRef,
 } from "@lecturn/contracts";
 import { isMacPlatform } from "@lecturn/shared/keybindings";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi, type Mock } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../test/render";
@@ -29,7 +30,16 @@ import { SidebarProvider } from "./ui/sidebar";
 vi.mock("../state/entities", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
-vi.mock("./sidebar/SidebarThreadRow", { spy: true });
+// The row is memoized, so a plain wrapper counts how often the list renders it.
+vi.mock(import("./sidebar/SidebarThreadRow"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    SidebarThreadRow: vi.fn((props: ComponentProps<typeof actual.SidebarThreadRow>) => (
+      <actual.SidebarThreadRow {...props} />
+    )) as never,
+  };
+});
 vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
@@ -118,6 +128,10 @@ describe("sidebar header new thread", () => {
   });
 });
 
+const rowCalls = () =>
+  (SidebarThreadRow as unknown as Mock<(props: ComponentProps<typeof SidebarThreadRow>) => unknown>)
+    .mock.calls;
+
 function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShell {
   return makeThreadFixture({
     environmentId: EnvironmentId.make("local"),
@@ -165,7 +179,7 @@ describe("sidebar render isolation", () => {
       </SidebarProvider>,
     );
     await expect.element(screen.getByText("Thread 4").first()).toBeInTheDocument();
-    const rowRenders = () => vi.mocked(SidebarThreadRow).mock.calls.length;
+    const rowRenders = () => rowCalls().length;
 
     using _timers = fakeTimers();
     const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
@@ -181,9 +195,8 @@ describe("sidebar render isolation", () => {
     ).toBe(0);
 
     const jumpLabelsSince = (start: number) =>
-      vi
-        .mocked(SidebarThreadRow)
-        .mock.calls.slice(start)
+      rowCalls()
+        .slice(start)
         .map(([props]) => props.jumpLabel)
         .filter((label) => label !== null);
     const beforeHold = rowRenders();

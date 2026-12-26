@@ -2667,6 +2667,38 @@ it.effect.each(["origin/master", ":/initial"])(
     }),
 );
 
+it.effect("names a fork refusal before asking whether the project is a repository (Lecturn)", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness({ git: { repositoryRoot: () => Effect.succeed(null) } });
+    const reason = "Stave spaces run threads in the space root; worktrees are not used";
+    const error = yield* ThreadLaunch.ThreadLaunchService.pipe(
+      Effect.flatMap((launches) =>
+        launches.checkWorktreeBase({ projectId, workspaceStrategy: worktreeStrategy }),
+      ),
+      Effect.flip,
+      Effect.provide(
+        harness.layer.pipe(
+          Layer.provide(
+            withLecturnHooks({
+              name: "test-stave",
+              beforeWorktreeProvision: () =>
+                Effect.fail(
+                  new LecturnOrchestrationHooks.LecturnHookRejectedError({
+                    hook: "beforeWorktreeProvision",
+                    contribution: "test-stave",
+                    reason,
+                  }),
+                ),
+            }),
+          ),
+        ),
+      ),
+    );
+    assert.instanceOf(error, ThreadLaunch.ThreadLaunchWorktreeRefusedError);
+    assert.equal(error.message, `${reason}.`);
+  }),
+);
+
 it.effect("leaves uncertain Git detection failures to workspace preparation", () =>
   Effect.gen(function* () {
     const harness = makeHarness({

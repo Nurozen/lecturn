@@ -489,6 +489,18 @@ describe("scoped settings writes", () => {
           { deviceOnly: true },
         ),
       ).toMatchObject({ clientPatch: { fontSizeInterface: 15 }, unavailableReason: null });
+      // Lecturn: the Labs look switches stay device settings in project scope.
+      for (const patch of [
+        { redesignEnabled: true },
+        { legacySidebarEnabled: true },
+        { boringSidebarEnabled: true, boringSidebarMultilineRows: true },
+      ])
+        expect(planScopedSettingsPatch(scope, environments, patch)).toMatchObject({
+          clientPatch: patch,
+          hasClientWrite: true,
+          serverWrites: [],
+          unavailableReason: null,
+        });
     }
   });
 

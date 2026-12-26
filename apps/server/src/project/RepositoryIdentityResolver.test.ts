@@ -72,6 +72,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(calls).toEqual([
         ["-C", checkout, "rev-parse", "--show-toplevel"],
         ["-C", "/space/t3code", "remote", "-v"],
+        ["-C", "/space/t3code", "config", "--get-regexp", "^remote\\..*\\.gh-resolved$"],
       ]);
     }).pipe(Effect.provide(resolverLayer));
   });

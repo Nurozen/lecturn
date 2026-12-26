@@ -617,6 +617,23 @@ export const layer = Layer.effect(
       return providers;
     });
 
+    /** Before the first check a stream carries the placeholder: take only its detection phase, over the cached status. */
+    const syncStreamedProvider = Effect.fn("syncStreamedProvider")(function* (
+      instance: ProviderInstance,
+      provider: ServerProvider,
+    ) {
+      const isPlaceholder =
+        awaitingBootInstances.has(instance) &&
+        (yield* instance.snapshot.isAwaitingFirstCheck ?? Effect.succeed(false));
+      if (!isPlaceholder) return yield* syncProvider(provider);
+      const providers = yield* Ref.get(providersRef);
+      const cached = providers.find((candidate) => candidate.instanceId === provider.instanceId);
+      if (cached === undefined || provider.discovery === undefined) return providers;
+      return yield* upsertProviders([{ ...cached, discovery: provider.discovery }], {
+        persist: false,
+      });
+    });
+
     const setProviderMaintenanceActionState = Effect.fn("setProviderMaintenanceActionState")(
       function* (input: {
         readonly instanceId: ProviderInstanceId;
@@ -915,7 +932,9 @@ export const layer = Layer.effect(
         for (const [, instance] of newlyAdded) {
           const source = buildSnapshotSource(instance);
           yield* Stream.runForEach(source.streamChanges, (provider) =>
-            correlateSnapshotWithSource(source, provider).pipe(Effect.flatMap(syncProvider)),
+            correlateSnapshotWithSource(source, provider).pipe(
+              Effect.flatMap((correlated) => syncStreamedProvider(instance, correlated)),
+            ),
           ).pipe(Effect.forkScoped);
         }
         yield* Effect.yieldNow;
