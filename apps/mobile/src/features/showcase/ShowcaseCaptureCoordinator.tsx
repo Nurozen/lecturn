@@ -429,6 +429,7 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
   ]),
   "command-palette": homeAnd(() => []),
   "command-palette-end": homeAnd(() => []),
+  "command-palette-type": homeAnd(() => []),
   arrange: homeAnd(() => []),
   "arrange-drag": homeAnd(() => []),
   "pr-filter": homeAnd((c) => [

@@ -733,12 +733,16 @@ export async function startShowcaseEnvironments(
       await waitForPort(port, `${environment.label} Claude server`);
       await seedCaptureRows("claude context", baseDir, "hydration-haikus", async (database, item) => {
         const at = new Date(Date.now() - 5 * 3_600_000).toISOString();
+        // The app gets the provider threads that the loaded rows name, or active ones; the server ends an active one without a session.
+        database
+          .prepare("UPDATE orchestration_v2_projection_turn_items SET payload_json = json_set(payload_json, '$.providerThreadId', 'capture-claude-thread') WHERE thread_id = ?")
+          .run(item.thread_id);
         insertCaptureRow(database, "orchestration_v2_projection_provider_threads", {
           provider_thread_id: "capture-claude-thread", thread_id: item.thread_id, provider: "claudeAgent", driver: "claudeAgent",
-          provider_instance_id: "claudeAgent", status: "active", updated_at: at,
+          provider_instance_id: "claudeAgent", status: "idle", updated_at: at,
           payload_json: JSON.stringify({
             id: "capture-claude-thread", driver: "claudeAgent", providerInstanceId: "claudeAgent", providerSessionId: null,
-            appThreadId: item.thread_id, ownerNodeId: null, nativeThreadRef: null, nativeConversationHeadRef: null, status: "active",
+            appThreadId: item.thread_id, ownerNodeId: null, nativeThreadRef: null, nativeConversationHeadRef: null, status: "idle",
             firstRunOrdinal: null, lastRunOrdinal: null, handoffIds: [], forkedFrom: null,
             contextUsage: { usedTokens: 412_000, maxTokens: 1_000_000 }, createdAt: at, updatedAt: at,
           }),
@@ -2914,7 +2918,13 @@ async function captureAndroid(
         const [x1, y1, x2, y2] = step.swipe;
         await runAdb(serial, ["shell", "input", "swipe", String(Math.round(viewport.width * x1)), String(Math.round(viewport.height * y1)), String(Math.round(viewport.width * x2)), String(Math.round(viewport.height * y2)), "500"]);
       } else if (at && step.reorder) {
-        await runAdb(serial, ["shell", "input", "draganddrop", String(at.x), String(at.y), String(at.x), String((androidPick(await androidHits(/^Pinned/, false), false)?.y ?? at.y) + 24), "2000"]);
+        const heading = androidPick(await androidHits(/^Pinned/, false), false);
+        const end = (heading?.y ?? at.y) + 24;
+        const path = Array.from({ length: 15 }, (_, i) => Math.round(at.y + ((end - at.y) * (i + 1)) / 15));
+        await runAdb(serial, ["shell", [`input motionevent DOWN ${at.x} ${at.y}`, "sleep 0.5", ...path.map((y) => `input motionevent MOVE ${at.x} ${y}`), "sleep 0.8", `input motionevent UP ${at.x} ${end}`].join("; ")]);
+        await delay(2_500);
+        const order = (await androidHits(/^(?:Reorder |Pinned)/, false)).map((h) => `${h.label}@${h.y}`);
+        NodeProcess.stdout.write(`REORDER heading=${heading?.y} end=${end} order=${JSON.stringify(order)}\n`);
       } else if (at && step.drag) {
         const right = (at.right ?? at.x) - 16;
         const to = Math.round(right - (right - (at.left ?? 0)) * 0.45);
@@ -3084,6 +3094,7 @@ Object.assign(CAPTURE_STEPS, {
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "command-palette-end": { steps: [{ swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }] },
+  "command-palette-type": { steps: [{ type: "boot" }] },
   "arrange-drag": { steps: [{ reorder: /^Reorder / }] },
   "pr-review-end": { steps: [{ swipe: [0.6, 0.75, 0.6, 0.3] }, { swipe: [0.6, 0.75, 0.6, 0.3] }] },
   "add-project-stave": { steps: [{ swipe: [0.7, 0.75, 0.7, 0.25] }, { swipe: [0.7, 0.75, 0.7, 0.25] }, { swipe: [0.7, 0.75, 0.7, 0.25] }] },
