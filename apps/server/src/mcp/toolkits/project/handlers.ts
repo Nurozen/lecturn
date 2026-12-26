@@ -57,7 +57,7 @@ function worktreeCheckHint(
   strategy: { readonly startFromOrigin?: boolean | undefined },
 ) {
   if (error._tag === "ThreadLaunchWorktreeRefusedError")
-    return `Use workspaceStrategy: {type: "root"}.`;
+    return `Once the space is ready, use workspaceStrategy: {type: "root"}.`;
   if (error._tag === "ThreadLaunchNotRepositoryError")
     return `Use workspaceStrategy: {type: "root"}, or pass the projectId of a Git repository.`;
   if (error._tag === "ThreadLaunchBranchConflictError") {

@@ -175,6 +175,7 @@ export const layer = Layer.effect(
             }),
           ),
         ),
+      onDataUpdate: SubscriptionRef.set(primaryBackendStartup, { _tag: "Updating" }),
       onStartupFailure: (failure) =>
         SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }),
       onShutdown: () => desktopWindow.handleBackendNotReady,

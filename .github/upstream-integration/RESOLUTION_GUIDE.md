@@ -2266,6 +2266,12 @@ pull requests, launcher protocol 4.
 - **Server migrations (D112).** Upstream 81 to 85 run as fork 100 to 104. 100 and 104 run only
   when their schema is missing. The citation filter in 100 is `'%-citation://%'`, so links of any
   product match.
+- **First start after a schema change (D126).** `runUpdate` in `persistence/Sqlite.ts` finishes the
+  migration transaction before it obeys the first stop signal; the second stops at once. Keep it:
+  released SSH launchers send SIGTERM after 60 s at every launch. The log lines
+  `SERVER_DATA_UPDATE_STARTED` and `SERVER_DATA_UPDATE_FINISHED` (contracts) are read by the SSH
+  launch script, which then leaves the server running, and by `DesktopBackendManager.ts`, which
+  then shows "Updating your data" and not "Lecturn could not start".
 - **Interface language (D113, #31313).** The default is English; "system" is a choice. A catalog
   key is a hash of the English text, so re-key after every identity sweep and for each string the
   fork words differently. Never run `gt translate`: it sends the text to an outside service.

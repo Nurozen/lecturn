@@ -202,6 +202,8 @@ describe("runs that stayed quiet", () => {
     expect(isUnseenSquireRun(started, run("r1"))).toBe(true);
     expect(isUnseenSquireRun(wrote, run("r1"))).toBe(false);
     expect(isUnseenSquireRun([...wrote, quietTool], run("r1"))).toBe(true);
+    const failure = activity("failed", "r1", { type: "error", failure: { class: "unknown" } });
+    expect(isUnseenSquireRun([...started, failure], run("r1"))).toBe(false);
   });
 
   it("returns the rows untouched when no run stayed quiet", () => {
