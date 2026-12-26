@@ -461,6 +461,23 @@ export function useThreadComposerState(input: {
       ? null
       : resumeCompactionTokens(modelSelection, "", new Date(nowMinuteMs).toISOString());
   const fullHistoryThreadKeys = useAtomValue(fullHistoryThreadKeysAtom);
+  if (selectedThreadShell?.id === "hydration-haikus") {
+    const p = selectedThreadProjection?.projection;
+    const provider = serverConfig?.providers.find((entry) => entry.instanceId === modelSelection?.instanceId);
+    console.log(
+      "NitroModules COMPACTDBG " +
+        JSON.stringify({
+          tokens: compactTokens, fresh: selectedDraft.freshContext, conn: selectedEnvironmentRuntime?.connectionState, selection: modelSelection,
+          provider: provider && { driver: provider.driver, status: provider.status, commands: provider.slashCommands.map((c) => c.name), digest: provider.catalogDigest },
+          providers: serverConfig?.providers.map((entry) => entry.instanceId),
+          idle: serverConfig?.settings.idleCompaction, legacyIdle: serverConfig?.settings.compactIdleThreads,
+          busy: activeThreadBusy, runless: runlessWorkActive, compacting: isCompacting, queued: selectedThreadQueuedMessages.length,
+          active: p?.thread.activeProviderThreadId, threads: p?.providerThreads.map((t) => ({ id: t.id, usage: t.contextUsage, at: String(t.updatedAt) })),
+          turns: p?.providerTurns.length, runs: p?.runs.length, requests: p?.runtimeRequests.map((r) => r.status),
+          items: selectedThreadVisibleTurnItems.map((i) => i.item.type),
+        }),
+    );
+  }
   const keepFullHistory =
     selectedThreadKey !== null && fullHistoryThreadKeys[selectedThreadKey] === true;
   const interruptibleRunId = threadRuntimeHasInterruptibleRun(selectedThreadRuntime)
