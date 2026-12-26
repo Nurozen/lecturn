@@ -38,6 +38,7 @@ import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { ChevronRightIcon, CircleAlertIcon, XIcon, RotateCcwIcon } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
 import { useAssetUrls } from "../../assets/assetUrls";
+import { useThreadLocation } from "../../embed/appLinks";
 import { useThreadShell } from "../../state/entities";
 import {
   threadReadLabelPrefix,
@@ -76,7 +77,7 @@ export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: Env
   const threadId = rawThreadId === null ? null : ThreadId.make(rawThreadId);
   const shell = useThreadShell(threadId ? scopeThreadRef(environmentId, threadId) : null);
   const title = threadReadTargetTitle(shell);
-  return threadId && title ? { threadId, title } : null;
+  return threadId && title ? { threadId, title, projectId: shell?.projectId ?? null } : null;
 }
 
 export function threadReadLabel(label: string, target: ReturnType<typeof useThreadReadTarget>) {
@@ -93,13 +94,16 @@ export function ThreadReadLabel({
   environmentId: EnvironmentId;
   linked: boolean;
 }) {
+  const threadLocation = useThreadLocation();
+  const location = linked
+    ? threadLocation(scopeThreadRef(environmentId, label.threadId), label.projectId)
+    : null;
   return (
     <span className="flex min-w-0">
       <span className="shrink-0">{label.prefix} “</span>
-      {linked ? (
+      {location ? (
         <Link
-          to="/$environmentId/$threadId"
-          params={{ environmentId, threadId: label.threadId }}
+          {...location}
           className="min-w-0 truncate rounded-sm text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           onClick={stopRowToggle}
           onKeyDown={stopRowToggle}

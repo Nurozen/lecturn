@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@lecturn/contracts";
+import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@lecturn/contracts";
 import { serializeAssistantCitation } from "@lecturn/shared/assistantCitations";
 import * as DateTime from "effect/DateTime";
 import type { ComponentProps } from "react";
@@ -42,6 +42,7 @@ vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
 
 import "~/index.css";
 import { render as renderUi } from "../../../test/render";
+import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
 import { QueuedRunsControl } from "./QueuedRunsControl";
 
 function setup() {
@@ -172,6 +173,42 @@ it("shows who sent a queued message and folds automation and agent prompts", asy
 
   await expect.element(page.getByText("Sent by Lecturn")).toBeVisible();
   await expect.element(page.getByText("Continue where you left off.")).toBeVisible();
+});
+
+it("offers no automation settings for a queued message inside the embed", async () => {
+  setup();
+  state.projection = { projection: { messages: [] } };
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: "run:automation", userMessageId: "message:automation" },
+        text: "GitHub labeled a pull request.\nFollow the runbook.",
+        attachments: [],
+        message: {
+          id: "message:automation",
+          role: "user",
+          createdAt: DateTime.makeUnsafe("2026-10-27T12:00:00.000Z"),
+          text: "GitHub labeled a pull request.\nFollow the runbook.",
+          createdBy: "agent",
+          scheduledTaskId: "task:webhook",
+        },
+      },
+    ],
+  };
+  const projectRef = {
+    environmentId: EnvironmentId.make("environment:test"),
+    projectId: ProjectId.make("project:test"),
+  };
+  await using screen = await renderUi(
+    <EmbedPresentationContext value={{ projectRef }}>
+      <QueuedRunsControl {...baseProps} />
+    </EmbedPresentationContext>,
+  );
+  await page.getByRole("button", { name: /PR dispatcher/ }).click();
+  await expect.element(page.getByText(/Follow the runbook/)).toBeVisible();
+  expect(screen.container.querySelectorAll("a")).toHaveLength(0);
 });
 
 it("stays inside the timeline scroller instead of growing the chat column", async () => {

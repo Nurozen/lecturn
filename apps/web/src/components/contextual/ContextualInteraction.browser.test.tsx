@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render as renderUi, type Screen } from "../../../test/render";
 import {
   EnvironmentId,
+  ProjectId,
   ThreadId,
   MessageId,
   type ContextualDisclosure,
@@ -62,8 +63,17 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
 }));
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
-  Link: (({ children }: { children: ReactNode }) => <a>{children}</a>) as never,
+  Link: (({
+    children,
+    to,
+    params,
+  }: {
+    children: ReactNode;
+    to: string;
+    params: Record<string, string>;
+  }) => <a data-to={to.replace(/\$(\w+)/g, (_, name) => params[name]!)}>{children}</a>) as never,
 }));
+import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
 import { ContextualDisclosureCard, ContextualMessageDisclosure } from "./ContextualDisclosure";
 import { ContextualConflictCard, ContextualPreparationPanel } from "./ContextualPreparationPanel";
 const environmentId = EnvironmentId.make("host"),
@@ -331,4 +341,57 @@ it("explains a skipped message without inferring cause from current settings", a
   );
   expect(textOf(view)).toContain("Context was unavailable for this message");
   expect(textOf(view)).not.toContain("at your request");
+});
+
+it("keeps the source thread link inside the embedded project and drops the settings link", async () => {
+  const messageId = MessageId.make("message");
+  const decision = (id: string, projectId: string) => ({
+    ...evidence(id, `Decided in ${projectId}.`),
+    sourceKind: "lecturn-decision",
+    locator: { sourceKind: "lecturn-decision", environmentId, projectId, threadId: `${id}-thread` },
+  });
+  const [group] = disclosure.packet!.groups;
+  const own = decision("own", "project-1");
+  const other = decision("other", "project-2");
+  const linksIn = async (embedded: boolean) => {
+    await using _setup = setup();
+    mocks.data.status = {
+      thread: { exclusionRevision: 4 },
+      preparation: { task: { messageId }, state: "skipped", skipReason: "unavailable" },
+    };
+    mocks.data.disclosures = {
+      items: [
+        {
+          ...disclosure,
+          messageId,
+          receipt: { ...disclosure.receipt, suppliedEvidenceIds: ["own", "other"] },
+          packet: { ...disclosure.packet, groups: [{ ...group, evidence: [own, other] }] },
+        },
+      ],
+    };
+    const messages = (
+      <ContextualMessageDisclosure
+        environmentId={environmentId}
+        threadId={threadId}
+        messageId={messageId}
+      />
+    );
+    const projectRef = { environmentId, projectId: ProjectId.make("project-1") };
+    const view = await render(
+      embedded ? (
+        <EmbedPresentationContext value={{ projectRef }}>{messages}</EmbedPresentationContext>
+      ) : (
+        messages
+      ),
+    );
+    expect(textOf(view)).toContain("Decided in project-2.");
+    expect(textOf(view)).toContain("Context was unavailable for this message");
+    return [...view.container.querySelectorAll("a")].map((link) => link.dataset.to);
+  };
+  expect(await linksIn(false)).toEqual([
+    "/contextual/host",
+    "/host/own-thread",
+    "/host/other-thread",
+  ]);
+  expect(await linksIn(true)).toEqual(["/embed/host/project-1/own-thread"]);
 });

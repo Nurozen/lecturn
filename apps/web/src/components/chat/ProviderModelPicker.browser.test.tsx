@@ -1,4 +1,10 @@
-import { ProviderDriverKind, ProviderInstanceId, type ModelSelection } from "@lecturn/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ModelSelection,
+} from "@lecturn/contracts";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -6,6 +12,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { render } from "../../../test/render";
+import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
@@ -243,3 +250,55 @@ it("keeps the multi-select check column in the Lecturn look and moves it beside 
     document.documentElement.removeAttribute("data-redesign");
   }
 });
+
+it.each([false, true])(
+  "names a needed provider update and links to its settings only in the app, embedded: %s",
+  async (embedded) => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const entries = deriveProviderInstanceEntries([
+      {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [],
+        updateRequiredModels: [{ slug: "newest", name: "Newest model", minVersion: "9.0.0" }],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+    const picker = (
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={instanceId}
+        model="first"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={new Map([[instanceId, [{ slug: "first", name: "First model" }]]])}
+        triggerAriaLabel="Choose model"
+        onInstanceModelChange={() => {}}
+      />
+    );
+    const projectRef = {
+      environmentId: EnvironmentId.make("environment-local"),
+      projectId: ProjectId.make("project-1"),
+    };
+    await using screen = await render(
+      embedded ? (
+        <EmbedPresentationContext value={{ projectRef }}>{picker}</EmbedPresentationContext>
+      ) : (
+        picker
+      ),
+    );
+    await screen.getByRole("button", { name: "Choose model" }).click();
+    await page.getByPlaceholder("Search models...").fill("newest");
+    await expect.element(page.getByText(/or newer to use Newest model/)).toBeVisible();
+    expect(page.getByRole("button", { name: "Provider settings" }).elements()).toHaveLength(
+      embedded ? 0 : 1,
+    );
+  },
+);
