@@ -5,9 +5,16 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderSession,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
   ThreadId,
 } from "@lecturn/contracts";
+import { usageLimitRunPresentedAsLatest } from "@lecturn/shared/orchestrationV2ThreadError";
+import * as DateTime from "effect/DateTime";
+
+import { outsideProviderSession } from "../orchestration-v2/outsideView.ts";
 
 import {
   GUEST_THREAD_FIELDS,
@@ -275,6 +282,93 @@ describe("other threads and host folders", () => {
         expect(JSON.stringify(guestDomainEvent(event)), type).not.toMatch(/other-|Users/);
       }
     }
+  });
+});
+
+describe("a shared session and a link", () => {
+  const session = { id: "session", status: "error", cwd: "/work", lastError: "Limit reached" };
+  const link = (user: string) => ({ url: `https://${user}git.example/team/app/pull/1` });
+  const thread = (user: string) => ({
+    id: "shared",
+    lineage: { parentThreadId: null, rootThreadId: "shared", relationshipToParent: null },
+    pullRequests: [link(user)],
+    linkedPullRequest: link(user),
+    branchPullRequest: link(user),
+  });
+
+  it("are sent in their plain form", () => {
+    const shownSession = { ...session, cwd: "withheld", lastError: null };
+    const shown = guestThreadProjection({
+      thread: thread("a:b@"),
+      runs: [],
+      messages: [],
+      subagents: [],
+      providerThreads: [],
+      providerSessions: [session],
+      checkpointScopes: [],
+      turnItems: [],
+      visibleTurnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection);
+    expect(shown.thread).toMatchObject(thread(""));
+    expect(shown.providerSessions).toEqual([shownSession]);
+    const event = (type: string, payload: unknown) =>
+      guestDomainEvent({ type, threadId: "shared", payload } as OrchestrationV2DomainEvent)
+        ?.payload;
+    expect(event("provider-session.updated", session)).toEqual(shownSession);
+    expect(event("thread.pull-request-link-updated", link("a:b@"))).toEqual(link(""));
+  });
+
+  it("show an attached page without its user part and its text as written", () => {
+    const text = "curl https://a:b@git.example";
+    const ask = (...pageUrls: ReadonlyArray<string>) => ({
+      id: "ask",
+      type: "user_message",
+      text,
+      context: {
+        version: 1,
+        records: pageUrls.map((pageUrl) => ({
+          kind: "element",
+          contextId: "element-1",
+          pageUrl,
+          htmlPreview: text,
+        })),
+      },
+    });
+    const kept = [
+      "https://git.example/@team/app?c=d#e",
+      "http://localhost:3000/",
+      "",
+      "about:blank",
+    ];
+    const whole = ask(...kept);
+    expect(guestTurnItem(whole, ThreadId.make("shared"))).toBe(whole);
+    const shown = guestTurnItem(
+      ask(
+        "https://a:b@git.example/app?c=d",
+        "https://a/b@git.example/app",
+        "https://a?b@git.example/app",
+        "https://a%3Ab%40git.example/app",
+      ),
+      ThreadId.make("shared"),
+    );
+    expect(shown).toEqual(ask("https://git.example/app?c=d", "withheld", "withheld", "withheld"));
+  });
+
+  it("leaves the notice of a usage limit, which the run's own failure carries", () => {
+    const failure = { class: "usage_limit", message: "Limit reached", code: null, resetAt: null };
+    const at = DateTime.makeUnsafe(0);
+    const runs = [
+      { id: "run-1", ordinal: 1, status: "failed", rootNodeId: "node", completedAt: at },
+      { id: "run-2", ordinal: 2, status: "queued", rootNodeId: null, completedAt: null },
+    ] as unknown as ReadonlyArray<OrchestrationV2Run>;
+    const item = { id: "e", type: "error", status: "failed", runId: "run-1", nodeId: "node" };
+    const items = [
+      { ...item, ordinal: 1, updatedAt: at, failure },
+    ] as unknown as ReadonlyArray<OrchestrationV2TurnItem>;
+    const { lastError } = outsideProviderSession(
+      session as unknown as OrchestrationV2ProviderSession,
+    );
+    expect(usageLimitRunPresentedAsLatest(runs, items, lastError)?.id).toBe("run-1");
   });
 });
 

@@ -1,0 +1,103 @@
+{
+  "folders": {
+    "the thread's own checkout": [
+      "projection.thread.worktreePath",
+      "orchestration/getThreadProjection.thread.worktreePath",
+      "snapshot.threads[].worktreePath"
+    ],
+    "the project's own folder, the repository it is in, or a place inside it": [
+      "apps/exportThreads.projects[].workspaceRoot",
+      "apps/listThreads[].workspaceRoot",
+      "projects[].appBinding.workspaceRoot",
+      "snapshot.projects[].workspaceRoot",
+      "snapshot.projects[].faviconPath",
+      "projects[].repositoryIdentity.rootPath",
+      "projects[].stave.primaryRepoPath",
+      "repos[].repositoryIdentity.rootPath",
+      "stave.repos[].path",
+      "stave.repos[].resolvedPath",
+      "projects/searchEntries.entries[].path",
+      "workingTree.files[].path",
+      "projects.projects[].workspaceRoot",
+      "projects.projects[].faviconPath",
+      "local.workingTree.rootPath"
+    ],
+    "what the conversation itself names": [
+      "context.records[]{mention}.path",
+      "context.records[]{review-comment}.filePath",
+      "event{turn-item/updated}.payload{dynamic_tool}.viewedImagePath",
+      "orchestration/getThreadProjection.turnItems[]{dynamic_tool}.viewedImagePath",
+      "threads[].turnItems[]{dynamic_tool}.viewedImagePath",
+      "payload{file_change}.changes[].oldPath",
+      "payload{file_change}.changes[].path",
+      "turnItems[]{checkpoint}.files[].path",
+      "turnItems[]{file_change}.changes[].oldPath",
+      "turnItems[]{file_change}.changes[].path"
+    ],
+    "repeats what the caller asked about": [
+      "error.resource{draft-workspace-file}.cwd",
+      "error.resource{draft-workspace-file}.path",
+      "error.resource{github-media}.cwd",
+      "error.resource{media-file}.path",
+      "error.resource{project-favicon}.cwd",
+      "error.resource{project-favicon}.path",
+      "error.resource{workspace-file}.path",
+      "providers[].workspaceSnapshots[].cwd",
+      "resource{native-app-icon}.app{app-path}.path"
+    ]
+  },
+  "addresses": {
+    "in its plain form: scheme, host and path": [
+      "records[]{review-comment}.pullRequest.url",
+      "local.sourceControlProvider.baseUrl",
+      "projects[].repositoryIdentity.webUrl",
+      "projects[].scripts[].previewUrl",
+      "pullRequests[].stack{native}.url",
+      "remote.pr.url",
+      "repos[].repositoryIdentity.webUrl",
+      "repositoryIdentity.locator.remoteUrl",
+      "repositoryIdentity.origin.remoteUrl",
+      "thread.linkedPullRequest.host",
+      "thread.linkedPullRequest.url",
+      "thread.pullRequests[].host",
+      "thread.pullRequests[].repositoryWebUrl",
+      "thread.pullRequests[].url"
+    ],
+    "without its user part; the page or picture is loaded with the rest": [
+      "context.records[]{element}.pageUrl",
+      "context.records[]{preview-annotation}.pageUrl",
+      "records[]{preview-annotation}.elements[].pageUrl",
+      "snapshot.author.avatarUrl",
+      "providerInstances.*.config.registryIconUrl"
+    ],
+    "the app's own, or made for it by this server": [
+      "apps/mintEmbedToken.url",
+      "apps/subscribeEmbedContext.embedOrigins[]",
+      "apps/subscribeEmbedContext.iconDataUrl",
+      "assets/createUrl.relativeUrl",
+      "attachments/createUploadUrl.relativeUrl",
+      "mcpApps/toolInfo.connectedApp.openUrl"
+    ],
+    "a public page or picture of a provider": [
+      "providers[].setup.documentationUrl",
+      "server/getConfig.providers[].iconUrl",
+      "usageLimits.externalUsage.url"
+    ],
+    "what the conversation itself names": [
+      "attachments[]{image}.source{snap-shot}.appIconDataUrl",
+      "event{turn-item/updated}.payload{secret_request}.url",
+      "left.evidence[].sourceUrl",
+      "orchestration/getThreadProjection.turnItems[]{secret_request}.url",
+      "payload{notification}.toolIcon{themed-logo}.logoUrl",
+      "payload{notification}.toolIcon{website}.faviconUrl",
+      "payload{notification}.toolIcon{website}.pageUrl",
+      "payload{web_search}.results[].url",
+      "threads[].turnItems[]{secret_request}.url",
+      "turnItems[]{notification}.toolIcon{themed-logo}.logoUrl",
+      "turnItems[]{notification}.toolIcon{website}.faviconUrl",
+      "turnItems[]{notification}.toolIcon{website}.pageUrl",
+      "turnItems[]{web_search}.results[].url"
+    ],
+    "repeats what the caller asked about": ["error.resource{github-media}.url"]
+  }
+}

@@ -8,7 +8,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 
 import { toPersistenceSqlError } from "../persistence/Errors.ts";
-import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import { AttachmentClaimError } from "./AttachmentClaims.ts";
+import { isWrittenByServer, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 
 describe("userFacingDispatchErrorMessage", () => {
   it.effect("explains a real database open failure through dispatch and persistence wrappers", () =>
@@ -79,5 +80,44 @@ describe("userFacingDispatchErrorMessage", () => {
     assert.include(message, "server could not complete this database request");
     assert.include(message, "server logs");
     assert.notInclude(message, "private-query-data");
+  });
+});
+
+describe("isWrittenByServer", () => {
+  const rejected = (cause?: unknown) => ({ _tag: "OrchestratorCommandRejectedError", cause });
+  const refused = (cause?: unknown) => ({ _tag: "LecturnHookRejectedError", cause });
+
+  it("knows a text of ours from what the host met", () => {
+    const sql = new SqlError({
+      reason: classifySqliteError(new Error("disk I/O error"), { message: "read" }),
+    });
+    for (const cause of [
+      undefined,
+      rejected(),
+      rejected(refused()),
+      rejected(refused({ _tag: "StaveSpaceTransitioningError" })),
+      rejected({ _tag: "CommandPolicyCapabilityUnsupportedError" }),
+      new AttachmentClaimError({ message: "Attachment 'big.zip' cannot be sent." }),
+      rejected(toPersistenceSqlError("append")(sql)),
+    ]) {
+      assert.isTrue(isWrittenByServer(cause));
+    }
+    const looped: { _tag: string; cause?: unknown } = { _tag: "OrchestratorCommandRejectedError" };
+    looped.cause = looped;
+    assert.isTrue(isWrittenByServer(looped));
+    for (const cause of [
+      { ...rejected(), error: new Error("host") },
+      { ...rejected(), errors: [refused(), new Error("host")] },
+      { ...rejected(sql), errors: [new Error("host")] },
+      new Error("host"),
+      rejected(new Error("host")),
+      rejected(refused(new Error("host"))),
+      rejected({ _tag: "PlatformError" }),
+      new AttachmentClaimError({ message: "Not found.", cause: new Error("host") }),
+      // An earlier rejection is stored as text alone.
+      { _tag: "OrchestratorCommandPreviouslyRejectedError", detail: "host" },
+    ]) {
+      assert.isFalse(isWrittenByServer(cause));
+    }
   });
 });

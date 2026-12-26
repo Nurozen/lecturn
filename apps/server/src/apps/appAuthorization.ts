@@ -236,7 +236,7 @@ const refreshTargets = ({
 const app = { app: true, embed: false } as const;
 const embed = { app: false, embed: true } as const;
 
-const APP_RPC_RULES: AppRpcTable = {
+export const APP_RPC_RULES: AppRpcTable = {
   [A.appsEnsureWorkspace]: { resolve: "none", ...app },
   [A.appsSetLiveLease]: { resolve: "none", ...app },
   [A.appsClearLiveLease]: { resolve: "none", ...app },

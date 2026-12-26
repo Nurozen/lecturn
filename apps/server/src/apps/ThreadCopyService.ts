@@ -72,6 +72,7 @@ import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecuto
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { unavailable } from "./appsErrors.ts";
 import { AppProjectService, AppRegistryService, ThreadCopyService } from "./services.ts";
 import {
   collectThreadAssetRefs,
@@ -122,12 +123,6 @@ const decodeManifest = Schema.decodeUnknownOption(
     Schema.Struct({ threadId: Schema.String, files: Schema.Array(Schema.String) }),
   ),
 );
-
-const unavailable = (message: string) => (cause: unknown) =>
-  new AppsError({
-    code: "unavailable",
-    message: `${message}: ${cause instanceof Error ? cause.message : String(cause)}`,
-  });
 
 const invalid = (message: string) => new AppsError({ code: "invalid", message });
 
@@ -729,7 +724,10 @@ const make = Effect.gen(function* () {
   ) {
     if (
       bundle.sourceEnvironmentId !== (yield* environment.getEnvironmentId) ||
-      !thread.messages.some(hasWithheldMention)
+      ![
+        ...thread.messages,
+        ...thread.turnItems.filter((item) => item.type === "user_message"),
+      ].some(hasWithheldMention)
     ) {
       return thread;
     }

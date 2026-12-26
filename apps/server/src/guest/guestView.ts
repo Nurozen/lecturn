@@ -13,13 +13,16 @@ import type {
 } from "@lecturn/contracts";
 
 import {
-  WITHHELD,
   outsideMessage,
+  outsideProviderSession,
   outsideSubagent,
+  outsideThread,
   outsideThreadProjection,
   outsideTurnItem,
   withPayload,
+  withPlainAddresses,
   withoutFields,
+  withoutFolder,
   type MessageRecord,
 } from "../orchestration-v2/outsideView.ts";
 
@@ -80,7 +83,7 @@ export function guestThread(thread: OrchestrationV2AppThread): OrchestrationV2Ap
     if (Object.hasOwn(thread, field)) allowed[field] = thread[field];
   }
   return {
-    ...(allowed as OrchestrationV2AppThread),
+    ...outsideThread(allowed as OrchestrationV2AppThread),
     worktreePath: null,
     forkedFrom: null,
     lineage: { ...thread.lineage, parentThreadId: null, rootThreadId: thread.id },
@@ -194,11 +197,6 @@ function guestSubagent(subagent: OrchestrationV2Subagent): OrchestrationV2Subage
 const guestRun = (run: OrchestrationV2Run): OrchestrationV2Run =>
   withoutFields(run, ["sourcePlanRef", "workspacePreparation"]);
 
-const withoutFolder = <Value extends { readonly cwd: string }>(record: Value): Value => ({
-  ...record,
-  cwd: WITHHELD,
-});
-
 const guestProviderThread = (
   thread: OrchestrationV2ProviderThread,
   ownThreadId: ThreadId,
@@ -224,8 +222,6 @@ export function guestThreadProjection<Projection extends OrchestrationV2ThreadPr
     providerThreads: projection.providerThreads.map((thread) =>
       guestProviderThread(thread, projection.thread.id),
     ),
-    providerSessions: projection.providerSessions.map(withoutFolder),
-    checkpointScopes: projection.checkpointScopes.map(withoutFolder),
     contextHandoffs: [],
     contextTransfers: [],
   };
@@ -288,7 +284,9 @@ export function guestDomainEvent(
       return withPayload(event, guestProviderThread(event.payload, event.threadId));
     case "provider-session.attached":
     case "provider-session.updated":
-      return withPayload(event, withoutFolder(event.payload));
+      return withPayload(event, outsideProviderSession(event.payload));
+    case "thread.pull-request-link-updated":
+      return withPayload(event, withPlainAddresses(event.payload));
     case "checkpoint-scope.created":
       return withPayload(event, withoutFolder(event.payload));
     // They tie threads together for the owner's context view, which a guest does not have.

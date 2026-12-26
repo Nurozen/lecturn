@@ -10,9 +10,12 @@ import type {
   EnvironmentId,
   OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@lecturn/contracts";
+import * as Predicate from "effect/Predicate";
 
 /** Stands in for an id or folder that clients require but an outside reader never uses. */
 export const WITHHELD = "withheld";
@@ -51,6 +54,60 @@ export function withoutFields<Value extends object>(
   ) as Value;
 }
 
+const ADDRESS_START = /^((?:[a-z0-9-]+::)?[a-z][a-z0-9+.-]*:\/\/|\/+)?/i;
+/** A path part such as `/@scope`, which a page's address may have. */
+const SCOPE = /\/(?:@|%40)[\w-]+(?=\/|$)/gi;
+
+/**
+ * An address in its plain form: scheme, host and path. `loaded` is for a page or picture, which
+ * can need its query and fragment too. An address without such a form is withheld.
+ */
+export const plainAddress = (address: string, loaded = false): string => {
+  const [start = ""] = ADDRESS_START.exec(address) ?? [];
+  const named = start + address.slice(start.length).replace(/^[^\s/?#]+@/, "");
+  const [plain = ""] = named.split(loaded ? /[?#]/ : /[?#;]/, 1);
+  const [host = ""] = named.slice(start.length).split("/", 1);
+  const checked = loaded ? host + plain.replace(SCOPE, "") : named;
+  const isUnclear =
+    plain === "" || /@|%40/i.test(checked) || (plain.includes("://") && !URL.canParse(plain));
+  return isUnclear ? WITHHELD : loaded ? named : plain;
+};
+
+const plainHost = (host: string): string => {
+  const address = plainAddress(`https://${host}`);
+  return address === WITHHELD ? address : address.slice("https://".length);
+};
+const loadedAddress = (address: string) => address && plainAddress(address, true);
+
+/** The address fields of the records an outside reader gets, by name. */
+const ADDRESS_FIELDS: Readonly<Record<string, (address: string) => string>> = {
+  avatarUrl: loadedAddress,
+  baseUrl: plainAddress,
+  host: plainHost,
+  pageUrl: loadedAddress,
+  previewUrl: plainAddress,
+  registryIconUrl: loadedAddress,
+  repositoryWebUrl: plainAddress,
+  url: plainAddress,
+};
+
+/** The record with its address fields as an outside reader gets them; other text stays as it is. */
+export function withPlainAddresses<Value>(value: Value): Value;
+export function withPlainAddresses(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    const shown = value.map((entry: unknown) => withPlainAddresses(entry));
+    return shown.some((entry, index) => entry !== value[index]) ? shown : value;
+  }
+  if (!Predicate.isObject(value) || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  let shown: Record<string, unknown> | undefined;
+  for (const [field, entry] of Object.entries(value)) {
+    const plain = Object.hasOwn(ADDRESS_FIELDS, field) ? ADDRESS_FIELDS[field] : undefined;
+    const next = plain && typeof entry === "string" ? plain(entry) : withPlainAddresses(entry);
+    if (next !== entry) (shown ??= { ...value })[field] = next;
+  }
+  return shown ?? value;
+}
+
 /** Where a message's text places a chip; clients build the chip's id from what it mentions. */
 const MENTION_LINK = /(t3-context:\/\/v1\/(?:thread|environment)\/)([a-z0-9_-]+)/gi;
 
@@ -68,14 +125,19 @@ const withChipIds = (text: string, chipIdFor: (chipId: string) => string): strin
     (_link, start: string, chipId: string) => `${start}${chipIdFor(chipId)}`,
   );
 
-/** Withholds the ids of mentioned machines and of threads that are not on `ownEnvironmentId`. */
+/**
+ * Withholds the ids of mentioned machines and of threads that are not on `ownEnvironmentId`, and
+ * shows the address of a page or pull request as `ADDRESS_FIELDS` says.
+ */
 function withoutMentionIds<Value extends MessageRecord>(
   message: Value,
   ownEnvironmentId: EnvironmentId | null,
 ): Value {
   // Only a person's message has chips; a reply is shown as the agent wrote it.
-  if (message.role !== undefined && message.role !== "user") return message;
-  const records = message.context?.records ?? [];
+  const hasChips = message.role === undefined || message.role === "user";
+  const whole = message.context?.records ?? [];
+  if (!hasChips && whole.length === 0) return message;
+  const records = withPlainAddresses(whole);
   const isWithheld = (record: ContextRecord) =>
     record.kind === "environment" ||
     (record.kind === "thread" && record.environmentId !== ownEnvironmentId);
@@ -83,12 +145,12 @@ function withoutMentionIds<Value extends MessageRecord>(
     records.flatMap((record) => (isWithheld(record) ? [] : [record.contextId])),
   );
   const text =
-    typeof message.text === "string"
+    hasChips && typeof message.text === "string"
       ? withChipIds(message.text, (chipId) =>
           shownIds.has(chipId) ? chipId : withheldChipId(chipId),
         )
       : message.text;
-  if (text === message.text && !records.some(isWithheld)) return message;
+  if (text === message.text && records === whole && !records.some(isWithheld)) return message;
   const shown = records.map((record) =>
     isWithheld(record)
       ? {
@@ -182,9 +244,54 @@ export function outsideMessage<Value extends MessageRecord>(
   };
 }
 
-/** Drops where a delegated thread came from: both fields name another of the owner's machines. */
-export function outsideThread<Thread extends object>(thread: Thread): Thread {
-  return withoutFields(thread, ["delegatedFrom", "linkOrigin"]);
+type ThreadRecord = {
+  readonly importedFrom?: object | null | undefined;
+  readonly guestShare?: object | null | undefined;
+  readonly branchPullRequest?: unknown;
+  readonly linkedPullRequest?: unknown;
+  readonly pullRequests?: unknown;
+};
+const PULL_REQUEST_FIELDS = ["branchPullRequest", "linkedPullRequest", "pullRequests"] as const;
+
+/**
+ * Drops where a delegated thread came from: both fields name another of the owner's machines. An
+ * import keeps its provider and time, not the session it was made from, and a share its guest,
+ * not the address it is served at.
+ */
+export function outsideThread<Thread extends object>(thread: Thread & ThreadRecord): Thread {
+  const { importedFrom, guestShare } = thread;
+  const shown = withoutFields<Thread>(thread, ["delegatedFrom", "linkOrigin"]);
+  const links = PULL_REQUEST_FIELDS.filter((field) => Object.hasOwn(thread, field));
+  if (!importedFrom && !guestShare && links.length === 0) return shown;
+  return {
+    ...shown,
+    ...Object.fromEntries(links.map((field) => [field, withPlainAddresses(thread[field])])),
+    ...(importedFrom && {
+      importedFrom: { ...importedFrom, cwd: WITHHELD, sessionId: WITHHELD, title: "" },
+    }),
+    ...(guestShare && { guestShare: { ...guestShare, host: WITHHELD } }),
+  };
+}
+
+/** A checkpoint scope can fall back to the folder the server runs in. No client reads it. */
+export const withoutFolder = <Value extends { readonly cwd: string }>(record: Value): Value => ({
+  ...record,
+  cwd: WITHHELD,
+});
+
+/**
+ * Threads of several projects can share a provider session, so its folder and its failure can be
+ * another thread's. Without the failure clients read that of the thread's own run.
+ */
+export const outsideProviderSession = (
+  session: OrchestrationV2ProviderSession,
+): OrchestrationV2ProviderSession => ({ ...session, cwd: WITHHELD, lastError: null });
+
+/** Clients read how a run's workspace was prepared, not the checkout it was given. */
+export function outsideRun(run: OrchestrationV2Run): OrchestrationV2Run {
+  const { workspacePreparation } = run;
+  if (workspacePreparation?.type !== "existing_worktree") return run;
+  return { ...run, workspacePreparation: { ...workspacePreparation, worktreePath: WITHHELD } };
 }
 
 /** Drops the linked machine a task runs on and the workflow's folders on the host. */
@@ -257,6 +364,9 @@ export function outsideThreadProjection<Projection extends OrchestrationV2Thread
     ...projection,
     thread: outsideThread(projection.thread),
     messages: projection.messages.map(view.message),
+    runs: projection.runs.map(outsideRun),
+    providerSessions: projection.providerSessions.map(outsideProviderSession),
+    checkpointScopes: projection.checkpointScopes.map(withoutFolder),
     subagents: projection.subagents.map(outsideSubagent),
     turnItems: projection.turnItems.flatMap((item) => share(item) ?? []),
     visibleTurnItems: outsideRows(projection.visibleTurnItems, share),
