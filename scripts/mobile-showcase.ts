@@ -7,6 +7,7 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import { PNG } from "pngjs";
@@ -263,6 +264,10 @@ async function finalizeCapture(destination: string, device: ShowcaseDevice): Pro
   );
 }
 
+// Capture-only: "<scene>~N" repeats a scene in one sequence; its frame is "<scene>-rN.png".
+export const showcaseBaseScene = (shot: string) => shot.replace(/~\d+$/, "") as ShowcaseScene;
+const showcaseShotFile = (shot: string) => `${shot.replace(/~(\d+)$/, "-r$1")}.png`;
+
 async function validateCaptureSet(
   capture: ShowcaseCapture,
   outputDirectory: string,
@@ -270,7 +275,7 @@ async function validateCaptureSet(
 ): Promise<void> {
   const directory = showcaseCaptureDirectory(outputDirectory, capture);
   const files = (await NodeFSP.readdir(directory)).filter((file) => file.endsWith(".png")).sort();
-  const expectedFiles = capture.scenes.map((scene) => `${scene}.png`).sort();
+  const expectedFiles = capture.scenes.map((scene) => showcaseShotFile(scene)).sort();
   const missingFiles = expectedFiles.filter((file) => !files.includes(file));
   if (missingFiles.length > 0) {
     throw new Error(`${capture.device.id} is missing ${missingFiles.join(", ")} in ${directory}.`);
@@ -324,7 +329,7 @@ export function parseShowcaseCliArgs(args: ReadonlyArray<string>): CliOptions {
       index += 1;
     } else if (argument === "--scene") {
       const value = argumentValue(args, index, argument);
-      if (!SHOWCASE_SCENES.includes(value as ShowcaseScene)) {
+      if (!SHOWCASE_SCENES.includes(showcaseBaseScene(value))) {
         throw new Error(`Unsupported scene '${value}'. Use ${SHOWCASE_SCENES.join(", ")}.`);
       }
       scenes.add(value as ShowcaseScene);
@@ -403,7 +408,7 @@ export function planShowcaseCaptures(
             options.scenes.size === 0
               ? device.scenes
               : [...options.scenes].filter(
-                  (scene) => scene === "pr-watch" || device.scenes.includes(scene),
+                  (scene) => scene === "pr-watch" || device.scenes.includes(showcaseBaseScene(scene)),
                 ),
         })),
       );
@@ -704,6 +709,41 @@ export async function startShowcaseEnvironments(
     );
     started.push({ baseDir, environmentId, label: environment.label, port, start });
   }
+  const kernelCabin = started.find((environment) => environment.label === "Kernel Cabin");
+  if (kernelCabin) await seedToolCommands(kernelCabin.baseDir);
+  // Capture-only (batch-001704 AFTER): Moonbase Terminal links to the other two fixture servers (#16698).
+  const [primary, ...peers] = started;
+  if (primary) {
+    try {
+      const database = new NodeSqlite.DatabaseSync(
+        NodePath.join(primary.baseDir, "userdata", "statev2.sqlite"),
+        { timeout: 30_000 },
+      );
+      const now = Date.now();
+      const insert = database.prepare(
+        `INSERT OR REPLACE INTO peer_environment_links (
+          environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
+          last_reached_at, last_error, fenced
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)`,
+      );
+      for (const [index, peer] of peers.entries()) {
+        insert.run(
+          peer.environmentId,
+          `showcase-peer-link-${index}`,
+          peer.label,
+          JSON.stringify([`http://127.0.0.1:${peer.port}/`]),
+          index === 0 ? "approval-required" : "read-only",
+          new Date(now - 2 * 86_400_000).toISOString(),
+          new Date(now + (index === 0 ? 28 : 3) * 86_400_000).toISOString(),
+          new Date(now - 60_000).toISOString(),
+        );
+      }
+      database.close();
+      NodeProcess.stdout.write(`showcase peer links seeded: ${peers.length}\n`);
+    } catch (error) {
+      NodeProcess.stdout.write(`showcase peer links not seeded: ${String(error)}\n`);
+    }
+  }
   return started;
 }
 
@@ -721,6 +761,57 @@ export function parsePairingCredentialOutput(output: string): string {
   }
   return parsed.credential;
 }
+
+// Capture-only (batch-7c1d58): command rows between the request and the answer of "quieter-oom" (#33957).
+const SHOWCASE_COMMANDS: ReadonlyArray<readonly [input: string, output: string, exitCode: number]> = [
+  ["rg -n 'oom_score_adj' mm/oom_kill.c | head -20", "214:\t * Do not even consider tasks which are explicitly marked oom\n217:\tadj = (long)p->signal->oom_score_adj;", 0],
+  ['for f in boot-log-0*.md; do\n  wc -l "$f"\ndone', "       3 boot-log-01.md\n       3 boot-log-02.md\n       3 boot-log-03.md", 0],
+  ["git log --oneline -5 && git status --short", "4f1c2aa Explain the choice in plain words", 0],
+  ["make -j8 mm/ 2>&1 | tee build.log", "mm/oom_kill.c:431: error: expected ';' before 'return'\nmake: *** [mm/oom_kill.o] Error 1", 1],
+];
+async function seedToolCommands(baseDir: string): Promise<void> {
+  const database = new NodeSqlite.DatabaseSync(NodePath.join(baseDir, "userdata", "statev2.sqlite"), { timeout: 30_000 });
+  try {
+    type Row = { turn_item_id: string; payload_json: string; ordinal: number };
+    const find = () =>
+      database
+        .prepare("SELECT turn_item_id, payload_json, ordinal FROM orchestration_v2_projection_turn_items WHERE thread_id = 'quieter-oom' AND type = 'assistant_message' ORDER BY ordinal DESC LIMIT 1")
+        .get() as Row | undefined;
+    let answer = find();
+    for (let i = 0; answer === undefined && i < 60; i += 1) {
+      await delay(1_000);
+      answer = find();
+    }
+    if (answer === undefined) throw new Error("the imported answer is missing");
+    const { messageId: _messageId, text: _text, streaming: _streaming, context: _context, ...base } = JSON.parse(answer.payload_json) as Record<string, unknown>;
+    const insert = database.prepare(
+      "INSERT OR REPLACE INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id, parent_item_id, ordinal, type, status, updated_at, payload_json) VALUES (?, 'quieter-oom', NULL, NULL, NULL, NULL, NULL, ?, 'command_execution', ?, ?, ?)",
+    );
+    const place = database.prepare("INSERT OR REPLACE INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal) VALUES ('quieter-oom', ?, ?)");
+    const last = answer.ordinal + SHOWCASE_COMMANDS.length;
+    database.exec("BEGIN IMMEDIATE");
+    place.run(answer.turn_item_id, last);
+    database
+      .prepare("UPDATE orchestration_v2_projection_turn_items SET ordinal = ?, payload_json = json_set(payload_json, '$.ordinal', ?) WHERE turn_item_id = ?")
+      .run(last, last, answer.turn_item_id);
+    for (const [index, [input, output, exitCode]] of SHOWCASE_COMMANDS.entries()) {
+      const id = `showcase-command-${index}`;
+      const ordinal = answer.ordinal + index;
+      const status = exitCode === 0 ? "completed" : "failed";
+      const payload = { ...base, id, ordinal, status, type: "command_execution", input, output, exitCode };
+      insert.run(id, ordinal, status, String(base.updatedAt), JSON.stringify(payload));
+      place.run(id, ordinal);
+    }
+    database.exec("COMMIT");
+    NodeProcess.stdout.write(`showcase tool commands seeded at ${answer.ordinal}\n`);
+  } catch (error) {
+    NodeProcess.stdout.write(`showcase tool commands not seeded: ${String(error)}\n`);
+  } finally {
+    database.close();
+  }
+}
+
+let relaunchPairingUrls: (() => Promise<ReadonlyArray<string>>) | null = null;
 
 export async function issuePairingCredential(baseDir: string): Promise<string> {
   const output = await commandOutput(
@@ -830,10 +921,16 @@ async function waitForResponsiveMetro(host: string, config: ShowcaseConfig): Pro
 
 async function buildIos(): Promise<string> {
   const derivedData = NodePath.join(MOBILE_ROOT, ".showcase/ios-derived-data");
+  const started = Date.now();
   await runCommand("pnpm", ["exec", "expo", "prebuild", "--clean", "--platform", "ios"], {
     cwd: MOBILE_ROOT,
     env: MOBILE_BUILD_ENV,
   });
+  // Capture-only: which Expo packages still link a prebuilt framework, and how long each part takes.
+  const pods = await NodeFSP.readFile(NodePath.join(MOBILE_ROOT, "ios/Pods/Pods.xcodeproj/project.pbxproj"), "utf8").catch(() => "");
+  const switches = [...new Set(pods.match(/\[Expo\] Switch \w+ XCFramework/g) ?? [])].sort();
+  NodeProcess.stdout.write(`G1 prebuild and pods ${Math.round((Date.now() - started) / 1000)}s; ${switches.length} XCFramework switches: ${switches.map((name) => name.split(" ")[2]).join(" ")}\n`);
+  const compiling = Date.now();
   await runCommand(
     "xcodebuild",
     [
@@ -854,6 +951,7 @@ async function buildIos(): Promise<string> {
     ],
     { cwd: MOBILE_ROOT, env: MOBILE_BUILD_ENV },
   );
+  NodeProcess.stdout.write(`G1 xcodebuild ${Math.round((Date.now() - compiling) / 1000)}s\n`);
   return IOS_APP_PATH;
 }
 
@@ -1341,7 +1439,7 @@ async function captureIos(
     IOS_READY_FILENAME,
   );
   const firstScene = capture.scenes[0] ?? "threads";
-  const launchShowcaseApp = async (terminateRunningProcess: boolean) => {
+  const launchShowcaseApp = async (terminateRunningProcess: boolean, launchScene = firstScene) => {
     const pairingUrls = await issuePairingUrls();
     await waitForResponsiveMetro(metroHost, config);
     await runCommand("xcrun", [
@@ -1355,7 +1453,7 @@ async function captureIos(
       "--showcasePairingUrl",
       JSON.stringify(pairingUrls),
       "--showcaseScene",
-      firstScene,
+      launchScene,
       "--showcaseTheme",
       capture.theme,
       // Simulator rotation UI scripting needs Accessibility permission unavailable on CI.
@@ -1363,12 +1461,179 @@ async function captureIos(
       capture.device.orientation ?? "portrait",
     ]);
   };
+  // Capture-only (batch-93ac95 carryover): N Files-inspector open attempts, each from a fresh launch.
+  const inspectorAttempts = Number(
+    new RegExp(`(?:^|,)${capture.device.id}=(\\d+)`).exec(NodeProcess.env.LECTURN_SHOWCASE_INSPECTOR_ATTEMPTS ?? "")?.[1] ?? 0,
+  );
+  if (inspectorAttempts > 0) {
+    type AxNode = Record<string, unknown>;
+    type AxFrame = { x: number; y: number; width: number; height: number };
+    const probeDir = NodePath.join(NodeProcess.env.LECTURN_SHOWCASE_DIAGNOSTICS_DIR ?? NodePath.join(outputDirectory, "probe"), "inspector", capture.device.id);
+    await NodeFSP.mkdir(probeDir, { recursive: true });
+    const log = (line: string) => NodeProcess.stdout.write(`INSPECTOR ${capture.device.id} ${line}\n`);
+    const readUi = async () => {
+      const raw = await commandOutput(iosAxe(), ["describe-ui", "--udid", simulator.udid]).catch(() => "");
+      const nodes: AxNode[] = [];
+      const walk = (node: unknown): void => {
+        if (node === null || typeof node !== "object") return;
+        if (Array.isArray(node)) { for (const child of node) walk(child); return; }
+        nodes.push(node as AxNode);
+        for (const value of Object.values(node as AxNode)) if (typeof value === "object") walk(value);
+      };
+      try { walk(JSON.parse(raw)); } catch { /* not JSON */ }
+      return { raw, nodes };
+    };
+    const text = (n: AxNode, key: string) => (typeof n[key] === "string" ? (n[key] as string) : "");
+    const kind = (n: AxNode) => `${text(n, "type")} ${text(n, "role")}`;
+    const filesButton = (nodes: AxNode[]) =>
+      nodes.find((n) => text(n, "AXUniqueId") === "thread-right-files") ??
+      nodes.find((n) => /Button/.test(kind(n)) && /^(?:Files|Open files)$/i.test(text(n, "AXLabel")));
+    // Inspector content, not its header button: the pane's search field, refresh button or title.
+    const inspectorMarker = (nodes: AxNode[]) =>
+      nodes.find((n) => [text(n, "AXLabel"), text(n, "AXValue"), text(n, "title"), text(n, "placeholder")].some((v) => /^(?:Search files|Refresh files|Close inspector)$/i.test(v))) ??
+      nodes.find((n) => text(n, "AXLabel") === "Files" && /Heading|StaticText/.test(kind(n)));
+    const frameOf = (n: AxNode | undefined) => n?.frame as AxFrame | undefined;
+    const sameFrame = (a?: AxFrame, b?: AxFrame) =>
+      a !== undefined && b !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+    const shot = (name: string) =>
+      runCommand("xcrun", ["simctl", "io", simulator.udid, "screenshot", NodePath.join(probeDir, `${name}.png`)]).catch(() => undefined);
+    // A running app answers a new scene file at once; stop it first so "ready" means the new launch.
+    const stopApp = () => runCommand("xcrun", ["simctl", "terminate", simulator.udid, ANDROID_PACKAGE]).catch(() => undefined);
+    const launchInto = async (scene: string, terminate: boolean) => {
+      if (terminate) await stopApp();
+      await NodeFSP.rm(readyPath, { force: true });
+      await NodeFSP.writeFile(scenePath, scene);
+      await launchShowcaseApp(terminate, scene);
+      const deadline = Date.now() + 900_000;
+      let launchedAt = Date.now();
+      let relaunches = 0;
+      while (!(await waitForIosShowcaseScene(simulator.udid, scene as ShowcaseScene, 15_000).then(() => true, () => false))) {
+        if (Date.now() > deadline) throw new Error(`inspector probe: '${scene}' did not render within 900000ms.`);
+        const launcherGaveUp = await iosDevLauncherVisible(simulator.udid);
+        if (relaunches < 4 && (launcherGaveUp || Date.now() - launchedAt > 300_000)) {
+          relaunches += 1;
+          await launchShowcaseApp(true, scene);
+          launchedAt = Date.now();
+        }
+      }
+      return relaunches;
+    };
+    const waitForInspector = async (timeoutMs: number) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        const { nodes } = await readUi();
+        const marker = inspectorMarker(nodes);
+        if (marker) return { ms: Date.now() - start, marker: `${text(marker, "AXLabel") || text(marker, "AXValue")}|${kind(marker).trim()}` };
+        await delay(300);
+      }
+      return null;
+    };
+    await launchInto("threads", false);
+    const tally = { first: 0, afterRetry: 0, neverOpened: 0, noButton: 0 };
+    for (let attempt = 1; attempt <= inspectorAttempts; attempt += 1) {
+      const id = `a${attempt}`;
+      const relaunches = await launchInto("thread", true);
+      const readyAt = Date.now();
+      const stall = await iosStallText(simulator.udid, "thread");
+      // Present, enabled and at the same frame on two consecutive reads (header layout settled).
+      let pre = await readUi();
+      let button = filesButton(pre.nodes);
+      for (let previous: AxFrame | undefined; Date.now() - readyAt < 30_000; ) {
+        button = filesButton(pre.nodes);
+        if (button && button.enabled !== false && sameFrame(previous, frameOf(button))) break;
+        previous = frameOf(button);
+        await delay(400);
+        pre = await readUi();
+      }
+      button = filesButton(pre.nodes);
+      const preMarker = inspectorMarker(pre.nodes);
+      await NodeFSP.writeFile(NodePath.join(probeDir, `${id}-pre-ui.json`), pre.raw);
+      await shot(`${id}-pre`);
+      let preOpen = preMarker ? `y:${text(preMarker, "AXLabel") || text(preMarker, "AXValue")}` : "n";
+      const pf = frameOf(button);
+      if (preMarker && pf) {
+        await runAxe(simulator.udid, ["tap", "-x", String(Math.round(pf.x + pf.width / 2)), "-y", String(Math.round(pf.y + pf.height / 2))]).catch(() => undefined);
+        await delay(3_000);
+        pre = await readUi();
+        button = filesButton(pre.nodes);
+        preOpen += inspectorMarker(pre.nodes) ? ":still-open" : ":closed";
+      }
+      const readyToTapMs = Date.now() - readyAt;
+      const preLabels = new Set(pre.nodes.map((n) => text(n, "AXLabel")));
+      const taps: string[] = [];
+      let first: { ms: number; marker: string } | null = null;
+      let opened: { ms: number; marker: string } | null = null;
+      for (let tap = 0; tap < 3 && button !== undefined; tap += 1) {
+        const target = tap === 0 ? button : filesButton((await readUi()).nodes);
+        const f = frameOf(target);
+        if (!f) { taps.push("lost"); break; }
+        const sentAt = Date.now();
+        const result = await runAxe(simulator.udid, ["tap", "-x", String(Math.round(f.x + f.width / 2)), "-y", String(Math.round(f.y + f.height / 2))]).then(() => "ok", (error: unknown) => `err:${String(error).slice(0, 80)}`);
+        const tapMs = Date.now() - sentAt;
+        opened = await waitForInspector(10_000);
+        taps.push(`${result}/${tapMs}ms/${opened ? `open@${opened.ms}ms` : "miss"}`);
+        if (tap === 0) first = opened;
+        if (opened) break;
+        const after = await readUi();
+        await NodeFSP.writeFile(NodePath.join(probeDir, `${id}-miss${tap + 1}-ui.json`), after.raw);
+        await shot(`${id}-miss${tap + 1}`);
+        log(`${id} miss${tap + 1} new-labels=${JSON.stringify(after.nodes.map((n) => text(n, "AXLabel")).filter((l) => l && !preLabels.has(l)).slice(0, 15))}`);
+      }
+      await delay(1_500);
+      const final = await readUi();
+      const finalOpen = inspectorMarker(final.nodes) !== undefined;
+      await NodeFSP.writeFile(NodePath.join(probeDir, `${id}-final-ui.json`), final.raw);
+      await shot(`${id}-final`);
+      if (!button) tally.noButton += 1;
+      else if (first) tally.first += 1;
+      else if (opened) tally.afterRetry += 1;
+      else tally.neverOpened += 1;
+      log(
+        `ATTEMPT n=${attempt} launch=fresh relaunches=${relaunches} stall=${stall ?? "none"} button=${button ? "y" : "n"} frame=${JSON.stringify(frameOf(button) ?? null)} enabled=${String(button?.enabled ?? "?")} id=${button ? text(button, "AXUniqueId") || "-" : "-"} ready->tap=${readyToTapMs}ms preopen=${preOpen} ` +
+          `first-tap=${first ? `y ${first.ms}ms` : "n"} retries=${Math.max(0, taps.length - 1)} taps=${JSON.stringify(taps)} marker=${JSON.stringify(opened?.marker ?? null)} final=${finalOpen ? "open" : "closed"}`,
+      );
+    }
+    log(`SUMMARY attempts=${inspectorAttempts} opened-first-tap=${tally.first} opened-after-retry=${tally.afterRetry} never=${tally.neverOpened} no-button=${tally.noButton}`);
+    await stopApp();
+  }
   await NodeFSP.rm(readyPath, { force: true });
   await NodeFSP.writeFile(scenePath, firstScene);
-  await launchShowcaseApp(false);
-  for (const [sceneIndex, scene] of capture.scenes.entries()) {
+  await launchShowcaseApp(inspectorAttempts > 0);
+  // Capture-only (batch-7c1d58): "*-large" scenes run at an accessibility text size.
+  // The first scene always sets the size: the simulator keeps it from the previous appearance.
+  let iosLarge: boolean | undefined;
+  const iosTextSize = async (scene: string) => {
+    if (scene.endsWith("-large") === iosLarge) return;
+    iosLarge = scene.endsWith("-large");
+    await runCommand("xcrun", ["simctl", "ui", simulator.udid, "content_size", iosLarge ? "accessibility-medium" : "large"]);
+    await delay(3_000);
+  };
+  for (const [sceneIndex, iosShot] of capture.scenes.entries()) {
+   const scene = showcaseBaseScene(iosShot);
+   try {
     if (sceneIndex > 0) await NodeFSP.rm(readyPath, { force: true });
+    // Capture-only: this scene needs a new app process; end the old one before it can read the scene name.
+    if ((scene as string) === "dpop-relaunch") {
+      const appPid = async () =>
+        /^(\d+)\s.*$/m.exec(
+          (await commandOutput("xcrun", ["simctl", "spawn", simulator.udid, "launchctl", "list"]))
+            .split("\n")
+            .filter((row) => row.includes(`UIKitApplication:${ANDROID_PACKAGE}[`))
+            .join("\n"),
+        )?.[1] ?? null;
+      const before = await appPid();
+      await runCommand("xcrun", ["simctl", "terminate", simulator.udid, ANDROID_PACKAGE]);
+      const deadline = Date.now() + 60_000;
+      while ((await appPid()) !== null) {
+        if (Date.now() > deadline) throw new Error(`the app (pid ${before}) did not end`);
+        await delay(1_000);
+      }
+      NodeProcess.stdout.write(`RELAUNCH ios old pid ${before} is gone\n`);
+      await NodeFSP.rm(readyPath, { force: true });
+    }
     await NodeFSP.writeFile(scenePath, scene);
+    if ((scene as string) === "dpop-relaunch") await launchShowcaseApp(true, scene);
+    await iosTextSize(scene);
     const waitForScene = (timeoutMs?: number) => {
       const ready = waitForIosShowcaseScene(simulator.udid, scene, timeoutMs);
       return scene === "agent-activity"
@@ -1407,7 +1672,7 @@ async function captureIos(
       // remounts it and retries. agent-activity stages a Live Activity, so it only waits.
       let reentries = 0;
       while (true) {
-        const ready = await waitForScene(scene === "agent-activity" ? 300_000 : 120_000).then(
+        const ready = await waitForScene(scene === "agent-activity" || (scene as string) === "dpop-relaunch" ? 300_000 : 120_000).then(
           () => true,
           () => false,
         );
@@ -1433,14 +1698,331 @@ async function captureIos(
       }
     }
     if (scene === "agent-activity") await presentIosLockScreen(simulator.udid);
-    await delay(scene === "review" ? Math.max(config.settleDelayMs, 8_000) : config.settleDelayMs);
+    if ((scene as string) === "thread-open" || (scene as string) === "composer-open") {
+      // Capture-only: tap the showcase thread row by its accessibility frame.
+      const ui = await commandOutput(iosAxe(), ["describe-ui", "--udid", simulator.udid]).catch(() => "");
+      let frame: { x: number; y: number; width: number; height: number } | null = null;
+      const walk = (node: unknown): void => {
+        if (frame !== null || node === null || typeof node !== "object") return;
+        if (Array.isArray(node)) { for (const child of node) walk(child); return; }
+        const record = node as Record<string, unknown>;
+        const label = typeof record.AXLabel === "string" ? record.AXLabel : "";
+        const f = record.frame as { x: number; y: number; width: number; height: number } | undefined;
+        if (label.includes("Make remote coding feel local") && f && f.height < 200) { frame = f; return; }
+        for (const value of Object.values(record)) if (typeof value === "object") walk(value);
+      };
+      try { walk(JSON.parse(ui)); } catch { /* not JSON */ }
+      NodeProcess.stdout.write(`ios row tap ${scene} frame=${JSON.stringify(frame)}\n`);
+      const target = frame as { x: number; y: number; width: number; height: number } | null;
+      if (target !== null) {
+        await runAxe(simulator.udid, ["tap", "-x", String(Math.round(target.x + target.width / 2)), "-y", String(Math.round(target.y + target.height / 2))]).catch((error: unknown) =>
+          NodeProcess.stdout.write(`ios row tap failed: ${String(error)}\n`),
+        );
+        await delay(10_000);
+      }
+    }
+    // Capture-only (batch-98882808): AXe drivers for draft typing and Settings search/select/back.
+    const iosNodes = async (): Promise<Array<Record<string, unknown>>> => {
+      const ui = await commandOutput(iosAxe(), ["describe-ui", "--udid", simulator.udid]).catch(() => "");
+      const out: Array<Record<string, unknown>> = [];
+      const walk = (node: unknown): void => {
+        if (node === null || typeof node !== "object") return;
+        if (Array.isArray(node)) { for (const child of node) walk(child); return; }
+        out.push(node as Record<string, unknown>);
+        for (const value of Object.values(node as Record<string, unknown>)) if (typeof value === "object") walk(value);
+      };
+      try { walk(JSON.parse(ui)); } catch { /* not JSON */ }
+      return out;
+    };
+    const iosKind = (n: Record<string, unknown>) => `${String(n.type ?? "")} ${String(n.role ?? "")} ${String(n.role_description ?? "")}`;
+    const iosTapNode = async (n: Record<string, unknown> | undefined, what: string) => {
+      const f = n?.frame as { x: number; y: number; width: number; height: number } | undefined;
+      NodeProcess.stdout.write(`ios ${scene} ${what} frame=${JSON.stringify(f ?? null)} kind=${n ? iosKind(n) : "none"}\n`);
+      if (!f) return false;
+      await runAxe(simulator.udid, ["tap", "-x", String(Math.round(f.x + f.width / 2)), "-y", String(Math.round(f.y + f.height / 2))]).catch((error: unknown) =>
+        NodeProcess.stdout.write(`ios ${scene} tap failed: ${String(error)}\n`));
+      await delay(2_000);
+      return true;
+    };
+    const iosSwipeBack = async () => {
+      const nodes = await iosNodes();
+      const back = nodes.find((n) => {
+        const f = n.frame as { x: number; y: number; width: number; height: number } | undefined;
+        return f !== undefined && f.x < 90 && f.y > 40 && f.y < 200 && f.width < 120 && /Button/.test(iosKind(n));
+      });
+      if (await iosTapNode(back, "back-button")) { await delay(1_500); return; }
+      await runAxe(simulator.udid, ["gesture", "swipe-from-left-edge"]).catch(async (error: unknown) => {
+        NodeProcess.stdout.write(`ios ${scene} gesture failed: ${String(error)}; swipe\n`);
+        await runAxe(simulator.udid, ["swipe", "--start-x", "4", "--start-y", "500", "--end-x", "360", "--end-y", "500", "--duration", "0.4"]).catch(() => undefined);
+      });
+      await delay(3_000);
+    };
+    if ((scene as string) === "draft-long") {
+      const fields = (await iosNodes()).filter((n) => /TextArea|TextView|TextField/.test(iosKind(n)) && !/Search/.test(iosKind(n)));
+      const field = fields.sort((a, b) => ((b.frame as { y: number } | undefined)?.y ?? 0) - ((a.frame as { y: number } | undefined)?.y ?? 0))[0];
+      if (await iosTapNode(field, "composer")) {
+        await runAxe(simulator.udid, ["type", "Plan the offline launch checklist for the remote handoff, keep the composer above the keyboard while the draft grows, open review on Changes, then summarize anything that still looks off before the beta goes out this week"]).catch((error: unknown) =>
+          NodeProcess.stdout.write(`ios draft-long type failed: ${String(error)}\n`));
+        await delay(4_000);
+      }
+    }
+    if ((scene as string) === "settings-search") {
+      let nodes = await iosNodes();
+      NodeProcess.stdout.write(`ios settings-search labels=${JSON.stringify(nodes.map((n) => `${String(n.AXLabel ?? "")}|${iosKind(n).trim()}`).filter((l) => !l.startsWith("|")).slice(0, 40))}\n`);
+      if (!nodes.some((n) => /SearchField/.test(iosKind(n)))) {
+        const button = nodes.find((n) => /Button/.test(iosKind(n)) && /search/i.test(String(n.AXLabel ?? "")));
+        if (await iosTapNode(button, "search-button")) nodes = await iosNodes();
+      }
+      const field = nodes.find((n) => /SearchField/.test(iosKind(n))) ?? nodes.find((n) => /TextField/.test(iosKind(n)) && /Search/i.test(`${String(n.AXLabel ?? "")} ${String(n.AXValue ?? "")} ${String(n.placeholder ?? "")}`));
+      if (await iosTapNode(field, "search")) {
+        await runAxe(simulator.udid, ["type", "appear"]).catch(() => undefined);
+        await delay(3_000);
+      }
+    }
+    if ((scene as string) === "settings-back" || (scene as string) === "settings-select") {
+      await iosSwipeBack();
+      if ((scene as string) === "settings-select") {
+        const rows = (await iosNodes()).filter((n) => String(n.AXLabel ?? "").startsWith("Appearance") && ((n.frame as { height: number } | undefined)?.height ?? 999) < 150);
+        await iosTapNode(rows[0], "appearance-row");
+        await delay(4_000);
+      }
+    }
+    if ((scene as string).endsWith("-end")) {
+      // Capture-only: scroll the page to its end.
+      for (let i = 0; i < 8; i += 1) {
+        await runAxe(simulator.udid, ["swipe", "--start-x", "220", "--start-y", "760", "--end-x", "220", "--end-y", "220", "--duration", "0.3"]).catch((error: unknown) =>
+          NodeProcess.stdout.write(`ios ${scene} swipe failed: ${String(error)}\n`));
+        await delay(800);
+      }
+      await delay(2_000);
+    }
+    if ((scene as string) === "settings-labs-on") {
+      // Capture-only (batch-001704): turn on each "Beta: Linked environments" switch that is off.
+      const labels = new Set(["Moonbase Terminal", "Kernel Cabin", "Suspense Station"]);
+      const switches = (await iosNodes()).filter((n) => labels.has(String(n.AXLabel ?? "")) && /Switch|CheckBox|Toggle/i.test(iosKind(n)));
+      NodeProcess.stdout.write(`ios settings-labs-on switches=${JSON.stringify(switches.map((n) => `${String(n.AXLabel)}=${String(n.AXValue ?? "")}|${iosKind(n).trim()}`))}\n`);
+      const switchState = async (label: string) =>
+        (await iosNodes()).find((x) => String(x.AXLabel ?? "") === label && /Switch|CheckBox|Toggle/i.test(iosKind(x)));
+      for (const n of switches) {
+        const label = String(n.AXLabel);
+        const value = String(n.AXValue ?? "");
+        if (value === "1" || /^on$/i.test(value)) continue;
+        NodeProcess.stdout.write(`ios settings-labs-on ${label} node=${JSON.stringify(Object.fromEntries(Object.entries(n).filter(([k]) => k !== "children")))}\n`);
+        await iosTapNode(n, `switch ${label}`);
+        await delay(3_000);
+        let after = await switchState(label);
+        NodeProcess.stdout.write(`ios settings-labs-on ${label} after tap value=${String(after?.AXValue ?? "?")}\n`);
+        const f = n.frame as { x: number; y: number; width: number; height: number } | undefined;
+        if (f && String(after?.AXValue ?? "") !== "1") {
+          // Fallback: slide the thumb from left to right, as a finger would.
+          const y = String(Math.round(f.y + f.height / 2));
+          await runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(f.x + 10)), "--start-y", y, "--end-x", String(Math.round(f.x + f.width - 6)), "--end-y", y, "--duration", "0.3"]).catch((error: unknown) =>
+            NodeProcess.stdout.write(`ios settings-labs-on swipe failed: ${String(error)}\n`));
+          await delay(3_000);
+          after = await switchState(label);
+          NodeProcess.stdout.write(`ios settings-labs-on ${label} after swipe value=${String(after?.AXValue ?? "?")}\n`);
+        }
+      }
+      await delay(3_000);
+    }
+    if ((scene as string) === "pr-actions" || (scene as string) === "thread-menu") {
+      // Capture-only (batch-4a7fdc): open the PR actions menu, or long-press the fixture thread row.
+      const nodes = await iosNodes();
+      NodeProcess.stdout.write(`ios ${scene} labels=${JSON.stringify(nodes.map((n) => `${String(n.AXLabel ?? "")}|${iosKind(n).trim()}`).filter((l) => !l.startsWith("|")).slice(0, 60))}\n`);
+      if ((scene as string) === "pr-actions") {
+        const button = nodes.find((n) => /Button/.test(iosKind(n)) && /^(?:More|Pull request|PR|[^|]* actions)$/i.test(String(n.AXLabel ?? "")));
+        await iosTapNode(button, "actions-button");
+        await delay(3_000);
+      } else {
+        const row = nodes.find((n) => String(n.AXLabel ?? "").includes("Make remote coding feel local") && ((n.frame as { height: number } | undefined)?.height ?? 999) < 200);
+        const f = row?.frame as { x: number; y: number; width: number; height: number } | undefined;
+        NodeProcess.stdout.write(`ios thread-menu row=${JSON.stringify(f ?? null)}\n`);
+        if (f) {
+          const x = String(Math.round(f.x + f.width / 2));
+          const y = String(Math.round(f.y + f.height / 2));
+          await runAxe(simulator.udid, ["touch", "-x", x, "-y", y, "--down", "--up", "--delay", "1.5"]).catch(async (error: unknown) => {
+            NodeProcess.stdout.write(`ios thread-menu touch failed: ${String(error)}; zero-length swipe\n`);
+            await runAxe(simulator.udid, ["swipe", "--start-x", x, "--start-y", y, "--end-x", x, "--end-y", String(Number(y) + 1), "--duration", "1.5"]).catch(() => undefined);
+          });
+          await delay(3_000);
+        }
+      }
+    }
+    if (/~[56]$/.test(iosShot)) {
+      // Capture-only (batch-d02607): ~5 opens the files inspector, ~6 hides the thread sidebar.
+      await delay(2_000);
+      const nodes = await iosNodes();
+      NodeProcess.stdout.write(`ios ${iosShot} labels=${JSON.stringify(nodes.map((n) => `${String(n.AXLabel ?? "")}|${iosKind(n).trim()}`).filter((l) => !l.startsWith("|")).slice(0, 60))}\n`);
+      const pattern = iosShot.endsWith("~5") ? /^(?:Show inspector|Open files|Files|Show files|Inspector)$/i : /^(?:Hide thread sidebar|Maximize content|Hide sidebar|Collapse sidebar)$/i;
+      await iosTapNode(nodes.find((n) => /Button/.test(iosKind(n)) && pattern.test(String(n.AXLabel ?? ""))), iosShot.endsWith("~5") ? "inspector-button" : "sidebar-button");
+      await delay(3_000);
+      const inspectorShown = (list: Array<Record<string, unknown>>) =>
+        list.some((n) => [n.AXLabel, n.AXValue, n.title, n.placeholder].some((v) => typeof v === "string" && /^(?:Search files|Refresh files|Close inspector)$/i.test(v)));
+      for (let retry = 1; iosShot.endsWith("~5") && retry <= 2 && !inspectorShown(await iosNodes()); retry += 1) {
+        NodeProcess.stdout.write(`ios ${iosShot} inspector not shown; retry ${retry}\n`);
+        await iosTapNode((await iosNodes()).find((n) => /Button/.test(iosKind(n)) && pattern.test(String(n.AXLabel ?? ""))), "inspector-button");
+        await delay(3_000);
+      }
+      // Capture-only (batch-bf69f7 R3): log the buttons after the tap to see whether the inspector came up.
+      const after = await iosNodes();
+      NodeProcess.stdout.write(`R3DIAG ${iosShot} after-tap=${JSON.stringify(after.map((n) => `${String(n.AXLabel ?? "")}|${iosKind(n).trim()}|${JSON.stringify(n.frame ?? null)}`).filter((l) => /Button|Search|Files|inspector/i.test(l)).slice(-40))}\n`);
+    }
+    if (iosShot === "thread~7") {
+      // Capture-only (batch-93ac95 D55): focus the sidebar search field; the log names its kind and frame.
+      const nodes = await iosNodes();
+      const field = nodes.find((n) => /SearchField/.test(iosKind(n))) ?? nodes.find((n) => /TextField/.test(iosKind(n)) && /search/i.test(`${String(n.AXLabel ?? "")} ${String(n.placeholder ?? "")}`));
+      NodeProcess.stdout.write(`ios ${iosShot} search-field node=${JSON.stringify(field ? Object.fromEntries(Object.entries(field).filter(([k]) => k !== "children")) : null)}\n`);
+      await iosTapNode(field, "sidebar-search");
+      await delay(2_000);
+    }
+    // Capture-only (batch-89fa7d): one re-tap when the retake still shows the previous scene.
+    let iosRetap: (() => Promise<unknown>) | null = null;
+    let iosCloseAfterShot = (scene as string) === "pr-actions";
+    // Capture-only (batch-93ac95): open the thread bar menu (Thread actions, or main's Thread) or Git controls.
+    const iosBarMenu = ({ "thread-actions": /^(?:Thread actions|Thread)$/, "thread-git": /^(?:Git controls|Git)$/, "review-files": /^Show changed files$/ } as Record<string, RegExp>)[scene];
+    if (iosBarMenu !== undefined) {
+      if ((scene as string) === "review-files") await delay(8_000);
+      const nodes = await iosNodes();
+      NodeProcess.stdout.write(`ios ${iosShot} bar labels=${JSON.stringify(nodes.filter((n) => /Button/.test(iosKind(n))).map((n) => `${String(n.AXLabel ?? "")}|${JSON.stringify(n.frame ?? null)}`).slice(0, 40))}\n`);
+      await iosTapNode(nodes.find((n) => /Button/.test(iosKind(n)) && iosBarMenu.test(String(n.AXLabel ?? ""))), "bar-menu");
+      await delay(3_000);
+      iosRetap = async () =>
+        iosTapNode((await iosNodes()).find((n) => /Button/.test(iosKind(n)) && iosBarMenu.test(String(n.AXLabel ?? ""))), "bar-menu-retap");
+    }
+    // Capture-only (batch-89fa7d v6): "threads" taps Chats so the iPad loop leaves the PRs tab.
+    const iosTabLabel = ({ threads: "Chats", apps: "Apps", pulls: "PRs", "usage-tab": "Usage", "pulls-pill": "PRs", "pulls-pill-closed": "PRs" } as Record<string, string>)[scene];
+    if (iosTabLabel !== undefined) {
+      await runAxe(simulator.udid, ["tap", "--label", iosTabLabel]).catch((error: unknown) =>
+        NodeProcess.stdout.write(`ios tab tap ${iosTabLabel} failed: ${String(error)}\n`),
+      );
+      await delay(3_000);
+    }
+    // Capture-only (batch-89fa7d): long-press the Markdown image, switch the review section and back,
+    // or open (and for *-closed close) a filter pill; a top-edge tap closes what stays open.
+    const iosLabelled = async (pattern: RegExp) =>
+      (await iosNodes()).filter((n) => pattern.test(String(n.AXLabel ?? "")) && ((n.frame as { width?: number } | undefined)?.width ?? 0) > 0);
+    if ((scene as string) === "md-image") {
+      const press = async () => {
+        const f = (await iosLabelled(/^Handoff map$/))[0]?.frame as { x: number; y: number; width: number; height: number } | undefined;
+        NodeProcess.stdout.write(`ios md-image image=${JSON.stringify(f ?? null)}\n`);
+        if (!f) return;
+        const x = String(Math.round(f.x + f.width / 2));
+        const y = String(Math.round(f.y + f.height / 2));
+        await runAxe(simulator.udid, ["touch", "-x", x, "-y", y, "--down", "--up", "--delay", "1.5"]).catch(async (error: unknown) => {
+          NodeProcess.stdout.write(`ios md-image touch failed: ${String(error)}; zero-length swipe\n`);
+          await runAxe(simulator.udid, ["swipe", "--start-x", x, "--start-y", y, "--end-x", x, "--end-y", String(Number(y) + 1), "--duration", "1.5"]).catch(() => undefined);
+        });
+        await delay(3_000);
+      };
+      await delay(4_000);
+      await press();
+      iosRetap = press;
+      iosCloseAfterShot = true;
+    }
+    if ((scene as string) === "review-switch") {
+      await delay(6_000);
+      for (const section of [/^Uncommitted$/, /^Changes$/]) {
+        const menu = (await iosNodes()).find((n) => /Button/.test(iosKind(n)) && /^Select diff$/.test(String(n.AXLabel ?? "")));
+        await iosTapNode(menu, "select-diff");
+        await delay(2_000);
+        const items = await iosLabelled(section);
+        NodeProcess.stdout.write(`ios review-switch ${String(section)} matches=${JSON.stringify(items.map((n) => `${iosKind(n).trim()}|${JSON.stringify(n.frame ?? null)}`))}\n`);
+        await iosTapNode(items.find((n) => /MenuItem/.test(iosKind(n))) ?? items.at(-1), "section");
+        await delay(5_000);
+      }
+    }
+    const iosPill = ({
+      "home-pill": /^(?:Filter threads by environment|Filter threads)$/,
+      "home-pill-closed": /^(?:Filter threads by environment|Filter threads)$/,
+      "pulls-pill": /^Filter by state$/,
+      "pulls-pill-closed": /^Filter by state$/,
+    } as Record<string, RegExp>)[scene];
+    if (iosPill !== undefined) {
+      await delay(2_000);
+      const open = async () => iosTapNode((await iosLabelled(iosPill))[0], "pill");
+      const opened = await open();
+      await delay(2_000);
+      if (!opened) {
+        NodeProcess.stdout.write(`ios ${scene} pill not found\n`);
+      } else if ((scene as string).endsWith("-closed")) {
+        // v3: a status-bar tap leaves a UIMenu open; tap the content edge outside the menu.
+        await runAxe(simulator.udid, ["tap", "-x", "12", "-y", "640"]).catch(() => undefined);
+        await delay(3_000);
+      } else {
+        iosRetap = open;
+        iosCloseAfterShot = true;
+      }
+    }
+    // Capture-only (batch-112b85): run the scene's steps by accessibility label or screen fraction.
+    const iosSteps = CAPTURE_STEPS[scene as string];
+    type IosFrame = { x: number; y: number; width: number; height: number };
+    const iosPick = (nodes: Array<Record<string, unknown>>, last?: boolean) => {
+      const items = nodes.filter((n) => /MenuItem/.test(iosKind(n)));
+      const sized = (items.length > 0 ? items : nodes).map((n) => ({ n, f: n.frame as IosFrame }));
+      // A container can repeat its child's label, so the smallest match is the control.
+      return last ? sized.sort((a, b) => b.f.y - a.f.y)[0]?.n : sized.sort((a, b) => a.f.width * a.f.height - b.f.width * b.f.height)[0]?.n;
+    };
+    const iosField = async (pattern: RegExp) => {
+      const fields = (await iosNodes()).filter((n) => /SearchField|TextField|TextArea|TextView/.test(iosKind(n)) && n.frame !== undefined);
+      if (pattern.source === ".*") return iosPick(fields.filter((n) => !/Search/.test(iosKind(n))), true);
+      return fields.find((n) => [n.AXLabel, n.AXValue, n.placeholder, n.title].some((v) => pattern.test(String(v ?? "")))) ?? fields.find((n) => /SearchField/.test(iosKind(n)));
+    };
+    const iosTouch = async (x: number, y: number) =>
+      runAxe(simulator.udid, ["touch", "-x", String(Math.round(x)), "-y", String(Math.round(y)), "--down", "--up", "--delay", "1.5"]).catch((error: unknown) =>
+        NodeProcess.stdout.write(`ios ${iosShot} touch failed: ${String(error)}\n`));
+    const runIosSteps = async () => {
+      for (const step of iosSteps?.steps ?? []) {
+        if (step.only === "android") continue;
+        const nodes = await iosNodes();
+        const screen = nodes.map((n) => n.frame as IosFrame | undefined).find((f) => f !== undefined && f.width > 300) ?? { x: 0, y: 0, width: 440, height: 956 };
+        const pattern = step.tap ?? step.press;
+        const found = pattern
+          ? nodes.filter((n) => pattern.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.width ?? 0) > 0 && ((n.frame as IosFrame).height < 260))
+          : [];
+        const beside = step.detail ? found.filter((n) => (n.frame as IosFrame).x + (n.frame as IosFrame).width / 2 > screen.width * 0.45) : [];
+        const hit = iosPick(beside.length > 0 ? beside : found, step.last);
+        NodeProcess.stdout.write(`STEP ios ${iosShot} ${JSON.stringify({ ...step, pattern: String(pattern ?? step.field ?? "") })} hit=${JSON.stringify(hit?.frame ?? null)}\n`);
+        if (step.type !== undefined) await runAxe(simulator.udid, ["type", step.type]).catch(() => undefined);
+        else if (step.swipe) {
+          const [x1, y1, x2, y2] = step.swipe;
+          await runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(screen.width * x1)), "--start-y", String(Math.round(screen.height * y1)), "--end-x", String(Math.round(screen.width * x2)), "--end-y", String(Math.round(screen.height * y2)), "--duration", "0.5"]).catch(() => undefined);
+        } else if (step.pressAt) await iosTouch(screen.width * step.pressAt[0], screen.height * step.pressAt[1]);
+        else if (step.field) {
+          let field = await iosField(step.field);
+          if (!field && (await iosTapNode((await iosLabelled(step.field))[0], "field-opener"))) field = await iosField(step.field);
+          await iosTapNode(field, "field");
+        } else if (hit && step.press) {
+          const f = hit.frame as IosFrame;
+          await iosTouch(f.x + f.width / 2, f.y + f.height / 2);
+        } else if (hit && step.dy !== undefined) {
+          const f = hit.frame as IosFrame;
+          await iosTapNode({ ...hit, frame: { ...f, y: f.y + step.dy } }, "step-offset");
+        } else if (hit) await iosTapNode(hit, "step");
+        else {
+          NodeProcess.stdout.write(`ios ${iosShot} no match labels=${JSON.stringify(nodes.map((n) => String(n.AXLabel ?? "")).filter(Boolean).slice(0, 80))}\n`);
+          break;
+        }
+        await delay(2_500);
+      }
+    };
+    if (iosSteps && iosSteps.steps.length > 0) {
+      if ((scene as string).startsWith("terminal-")) await delay(8_000);
+      await runIosSteps();
+      // One retry when the frame still shows the previous scene; feed-collapse would toggle again.
+      if ((scene as string) !== "feed-collapse") iosRetap = runIosSteps;
+    }
+    await delay(
+      scene === "review" || (scene as string) === "composer-long" || /^(?:code|md|feed|image|svg|terminal|pdf|files|tool|stave)/.test(scene as string)
+        ? Math.max(config.settleDelayMs, (scene as string) === "composer-long" ? 10_000 : 8_000)
+        : config.settleDelayMs,
+    );
     const stall = await iosStallText(simulator.udid, scene);
     if (stall !== null) {
       throw new Error(`iOS showcase scene '${scene}' shows a stall screen ("${stall}").`);
     }
     const destination = NodePath.join(
       showcaseCaptureDirectory(outputDirectory, capture),
-      `${scene}.png`,
+      showcaseShotFile(iosShot),
     );
     const takeScreenshot = async () => {
       await runCommand("xcrun", [
@@ -1465,9 +2047,20 @@ async function captureIos(
     // The app reports a scene ready once its route is current, but on a loaded
     // host the native push can still be drawing the previous screen.
     const previousScene = capture.scenes[sceneIndex - 1];
-    if (previousScene !== undefined && previousScene !== "agent-activity") {
+    const previousPath =
+      previousScene === undefined
+        ? null
+        : NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), showcaseShotFile(previousScene));
+    const previousExists =
+      previousPath !== null &&
+      (await NodeFSP.access(previousPath).then(
+        () => true,
+        () => false,
+      ));
+    // Capture-only (batch-89fa7d v3): review-switch may equal review (the diff came back).
+    if (previousExists && previousScene !== undefined && previousScene !== "agent-activity" && !["review-switch", "feed-collapse", "terminal-select"].includes(scene as string)) {
       const previous = await NodeFSP.readFile(
-        NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), `${previousScene}.png`),
+        NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), showcaseShotFile(previousScene)),
       );
       for (
         let retake = 0;
@@ -1477,13 +2070,48 @@ async function captureIos(
         if (retake === 5) {
           throw new Error(`iOS showcase scene '${scene}' still shows '${previousScene}'.`);
         }
+        if (retake === 1 && iosRetap !== null) {
+          NodeProcess.stdout.write(`ios ${iosShot} retake still shows ${previousScene}; re-tap once\n`);
+          await iosRetap();
+        }
         await delay(3_000);
         await takeScreenshot();
       }
     }
     if (scene === "agent-activity") await unlockIosSimulator(simulator.udid);
+    if (iosSteps?.close) {
+      const closing = iosSteps.close;
+      const button = closing === "dismiss" ? undefined : iosPick(await iosLabelled(closing), false);
+      if (button) await iosTapNode(button, "close");
+      else iosCloseAfterShot = true;
+    }
+    if (iosBarMenu !== undefined || iosCloseAfterShot) {
+      // Capture-only (batch-93ac95): a tap at the top edge closes the open menu before the next scene.
+      await runAxe(simulator.udid, ["tap", "-x", "200", "-y", "8"]).catch(() => undefined);
+      // v3: pill and image menus stay open after a status-bar tap; tap the content edge too.
+      if (iosCloseAfterShot) await runAxe(simulator.udid, ["tap", "-x", "12", "-y", "640"]).catch(() => undefined);
+      await delay(2_000);
+    }
     await finalizeCapture(destination, capture.device);
+   } catch (error) {
+    if (sceneIndex === 0) throw error;
+    NodeProcess.stdout.write(
+      `SHOWCASE-SCENE-FAILED ${capture.device.id} ${scene}: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    await NodeFSP.rm(
+      NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), showcaseShotFile(iosShot)),
+      { force: true },
+    );
+   }
   }
+  // Capture-only (batch-a6f2ac): lexer link health (Nitro highlights) and React errors in the app log.
+  const iosLog = await commandOutput(
+    "xcrun",
+    ["simctl", "spawn", simulator.udid, "log", "show", "--last", "3h", "--style", "compact", "--predicate", 'process == "Lecturn"'],
+    { maxBuffer: 512 * 1024 * 1024 },
+  ).catch((error: unknown) => `log show failed: ${String(error)}`);
+  const lexerLog = iosLog.split("\n").filter((line) => LEXER_LOG_PATTERN.test(line) || line.startsWith("log show failed"));
+  NodeProcess.stdout.write(`LEXER-LOG ${capture.device.id} ${capture.appearance} lines=${lexerLog.length}\n${lexerLog.slice(-200).map((l) => `LEXER-LOG ${l.slice(0, 400)}`).join("\n")}\n`);
 }
 
 function androidSdkTool(relativePath: string): string {
@@ -1608,7 +2236,7 @@ async function normalizeAndroidEmulator(
 async function waitForAndroidShowcaseScene(
   serial: string,
   scene: ShowcaseScene,
-  timeoutMs = 90_000,
+  timeoutMs = 300_000, // capture-only: first dev-client bundle takes ~65s on 4 vCPU
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -1718,17 +2346,467 @@ async function captureAndroid(
     capture.theme,
     ANDROID_PACKAGE,
   ]);
-  for (const [sceneIndex, scene] of capture.scenes.entries()) {
+  let androidLarge = false;
+  for (const [sceneIndex, shot] of capture.scenes.entries()) {
+    const scene = showcaseBaseScene(shot);
+    // A new font scale restarts the activity, which leaves the dev client blank: start a new process.
+    let freshProcess = (scene as string) === "dpop-relaunch";
+    if ((scene as string).endsWith("-large") !== androidLarge) {
+      androidLarge = !androidLarge;
+      await runAdb(serial, ["shell", "settings", "put", "system", "font_scale", androidLarge ? "1.6" : "1.0"]);
+      freshProcess = true;
+      await delay(6_000);
+    }
+    if (freshProcess) {
+      // The old process must be gone before the scene name is published.
+      const appPid = async () => (await adbOutput(serial, ["shell", `pidof ${ANDROID_PACKAGE} || true`])).trim();
+      const before = await appPid();
+      await runAdb(serial, ["shell", "am", "force-stop", ANDROID_PACKAGE]);
+      for (let i = 0; (await appPid()) !== ""; i += 1) {
+        if (i > 30) throw new Error(`the app (pid ${before}) did not end`);
+        await delay(1_000);
+      }
+      NodeProcess.stdout.write(`RELAUNCH android old pid ${before} is gone\n`);
+    }
     if (sceneIndex > 0) await writeAndroidShowcaseScene(serial, scene);
+    if (freshProcess) {
+      // Capture-only: end the process and start the app again with a fresh pairing credential.
+      const fresh = relaunchPairingUrls === null ? pairingUrls : await relaunchPairingUrls();
+      await runAdb(serial, ["shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d",
+        `'${APP_SCHEME}://expo-development-client/?url=${metroUrl}&${DEV_CLIENT_LAUNCH_FLAGS}'`,
+        "--es", "showcasePairingUrl", encodeAndroidPairingUrls(fresh), "--es", "showcaseScene", scene,
+        "--es", "showcaseTheme", capture.theme, ANDROID_PACKAGE]);
+    }
     await waitForAndroidShowcaseScene(serial, scene);
     if (scene === "agent-activity") {
       await snoozeAndroidSystemNotifications(serial);
       await runAdb(serial, ["shell", "cmd", "statusbar", "expand-notifications"]);
     }
-    await delay(Math.max(config.settleDelayMs, scene === "review" ? 8_000 : 5_000));
+    await delay(
+      Math.max(
+        config.settleDelayMs,
+        // Capture-only (batch-a6f2ac): code scenes wait for the lexer like review does.
+        scene === "review" || /^(?:code|md|feed|image|svg|terminal|pdf|files|tool|stave)/.test(scene as string) ? 8_000 : (scene as string) === "composer-long" ? 10_000 : 5_000,
+      ),
+    );
+    if (scene === "threads" && sceneIndex > 0) {
+      // Capture-only: the threads scene keeps the last tab, so tap Chats/Threads like a user.
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const match =
+        /content-desc="(?:Chats|Threads)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(xml) ??
+        /text="Chats"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(xml);
+      const b = match ? match.slice(1).map(Number) : null;
+      NodeProcess.stdout.write(`${shot} chats-tap node=${JSON.stringify(match?.[0]?.slice(0, 40) ?? null)} bounds=${JSON.stringify(b)}\n`);
+      if (b) {
+        await runAdb(serial, ["shell", "input", "tap", String(Math.round((b[0]! + b[2]!) / 2)), String(Math.round((b[1]! + b[3]!) / 2))]);
+        await delay(4_000);
+      }
+    }
+    if ((scene as string) === "settings-back") {
+      // Capture-only: Android Back from the Settings page.
+      await runAdb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]);
+      await delay(3_000);
+    }
+    if ((scene as string) === "settings-select") {
+      // Capture-only: tap a Settings list row; a phone shows the page, so go Back to the list first.
+      const dump = () =>
+        Promise.race([
+          adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+          delay(30_000).then(() => ""),
+        ]);
+      const find = (xml: string) =>
+        /text="Appearance"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(xml) ??
+        /text="Notifications"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(xml);
+      let match = find(await dump());
+      let pressedBack = false;
+      if (!match) {
+        await runAdb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]);
+        pressedBack = true;
+        await delay(3_000);
+        match = find(await dump());
+      }
+      const bounds = match ? match.slice(1).map(Number) : null;
+      NodeProcess.stdout.write(
+        `settings-select back=${pressedBack} row=${match?.[0]?.slice(0, 24) ?? "none"} bounds=${JSON.stringify(bounds)}\n`,
+      );
+      if (bounds) {
+        const x = Math.round((bounds[0]! + bounds[2]!) / 2);
+        const y = Math.round((bounds[1]! + bounds[3]!) / 2);
+        await runAdb(serial, ["shell", "input", "tap", String(x), String(y)]);
+      }
+      await delay(4_000);
+    }
+    if (["thread-open", "thread-back", "decisions-back", "pr-watch-back"].includes(scene as string)) {
+      // Capture-only: open a fixture thread from the list on screen, then Back for *-back.
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const match =
+        /text="((?:Make remote coding feel local|Put the command center in your pocket|Make Suspense transitions buttery|Ship the offline launch)[^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(
+          xml,
+        );
+      const bounds = match ? match.slice(2).map(Number) : null;
+      NodeProcess.stdout.write(
+        `${scene} row=${JSON.stringify(match?.[1] ?? null)} bounds=${JSON.stringify(bounds)}\n`,
+      );
+      if (bounds) {
+        const x = Math.round((bounds[0]! + bounds[2]!) / 2);
+        const y = Math.round((bounds[1]! + bounds[3]!) / 2);
+        await runAdb(serial, ["shell", "input", "tap", String(x), String(y)]);
+        await delay(6_000);
+        if ((scene as string).endsWith("-back")) {
+          await runAdb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]);
+          await delay(3_000);
+        }
+      }
+    }
+    if ((scene as string).endsWith("-end")) {
+      // Capture-only: scroll the page to its end.
+      const wmSize = await adbOutput(serial, ["shell", "wm", "size"]).catch(() => "");
+      const size = /Override size: (\d+)x(\d+)/.exec(wmSize) ?? /(\d+)x(\d+)/.exec(wmSize);
+      const w = size ? Number(size[1]) : 1080;
+      const h = size ? Number(size[2]) : 1920;
+      NodeProcess.stdout.write(`${scene} swipe in ${w}x${h}\n`);
+      for (let i = 0; i < 8; i += 1) {
+        await runAdb(serial, ["shell", "input", "swipe", String(Math.round(w * 0.6)), String(Math.round(h * 0.75)), String(Math.round(w * 0.6)), String(Math.round(h * 0.25)), "300"]);
+        await delay(800);
+      }
+      await delay(2_000);
+    }
+    if ((scene as string) === "draft-long") {
+      // Capture-only (batch-98882808): type a long draft into the new-task composer.
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const nodes = [...xml.matchAll(/<node [^>]*>/g)].map((m) => m[0]);
+      const field =
+        nodes.find((n) => /(?:hint|text)="Ask anything"/.test(n)) ??
+        [...nodes].reverse().find((n) => n.includes('class="android.widget.EditText"'));
+      const b = field ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(field)?.slice(1).map(Number) ?? null : null;
+      NodeProcess.stdout.write(`draft-long field=${JSON.stringify(b)}\n`);
+      if (b) {
+        await runAdb(serial, ["shell", "input", "tap", String(Math.round((b[0]! + b[2]!) / 2)), String(Math.round((b[1]! + b[3]!) / 2))]);
+        await delay(2_000);
+        const words = "Plan the offline launch checklist for the remote handoff, keep the composer above the keyboard while the draft grows, open review on Changes, then summarize anything that still looks off before the beta goes out this week".split(" ");
+        for (let i = 0; i < words.length; i += 8) {
+          const chunk = (i > 0 ? " " : "") + words.slice(i, i + 8).join(" ");
+          await runAdb(serial, ["shell", "input", "text", chunk.replace(/ /g, "%s")]);
+          await delay(800);
+        }
+        await delay(4_000);
+      }
+    }
+    if ((scene as string) === "settings-labs-on") {
+      // Capture-only (batch-001704): turn on each "Beta: Linked environments" switch that is off.
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const nodes = [...xml.matchAll(/<node [^>]*>/g)].map((m) => m[0]);
+      const switches = nodes.filter(
+        (n) => /content-desc="(?:Moonbase Terminal|Kernel Cabin|Suspense Station)"/.test(n) && /checkable="true"/.test(n),
+      );
+      NodeProcess.stdout.write(`settings-labs-on switches=${switches.length} off=${switches.filter((n) => /checked="false"/.test(n)).length}\n`);
+      for (const n of switches.filter((x) => /checked="false"/.test(x))) {
+        const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(n)?.slice(1).map(Number);
+        if (!b) continue;
+        await runAdb(serial, ["shell", "input", "tap", String(Math.round((b[0]! + b[2]!) / 2)), String(Math.round((b[1]! + b[3]!) / 2))]);
+        await delay(2_500);
+      }
+      await delay(3_000);
+    }
+    if (shot === "thread~5" || shot === "thread~15") {
+      // Capture-only: open the thread's files inspector so the next scene starts with it open.
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const match = /content-desc="Open files"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(xml);
+      const b = match ? match.slice(1).map(Number) : null;
+      NodeProcess.stdout.write(`${shot} open-files bounds=${JSON.stringify(b)}\n`);
+      if (b) {
+        await runAdb(serial, ["shell", "input", "tap", String(Math.round((b[0]! + b[2]!) / 2)), String(Math.round((b[1]! + b[3]!) / 2))]);
+        await delay(4_000);
+      }
+    }
+    if (shot === "thread~1" || shot === "thread~3") {
+      // Capture-only (batch-bf69f7): clear the thread composer, then type "/si" (~1) or "/" (~3) to open the slash menu.
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const nodes = [...xml.matchAll(/<node [^>]*>/g)].map((m) => m[0]);
+      const field = [...nodes].reverse().find((n) => n.includes('class="android.widget.EditText"'));
+      const b = field ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(field)?.slice(1).map(Number) ?? null : null;
+      NodeProcess.stdout.write(`${shot} slash field=${JSON.stringify(b)}\n`);
+      if (b) {
+        await runAdb(serial, ["shell", "input", "tap", String(Math.round((b[0]! + b[2]!) / 2)), String(Math.round((b[1]! + b[3]!) / 2))]);
+        await delay(2_000);
+        await runAdb(serial, ["shell", "input", "keyevent", "KEYCODE_MOVE_END", ...Array.from({ length: 40 }, () => "KEYCODE_DEL")]);
+        await delay(1_000);
+        await runAdb(serial, ["shell", "input", "text", shot === "thread~1" ? "/si" : "/"]);
+        await delay(4_000);
+      }
+    }
+    // Capture-only (batch-d02607): ~6 hides the split sidebar, ~8 widens the tablet window, ~9 widens and opens files.
+    const wideShot = /~[89]$/.test(shot) && (capture.device.viewport?.width ?? 0) >= 1440;
+    const tapDesc = async (pattern: RegExp, what: string) => {
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const node = [...xml.matchAll(/<node [^>]*>/g)].map((m) => m[0]).find((n) => pattern.test(n));
+      const b = node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node)?.slice(1).map(Number) ?? null : null;
+      const descs = [...xml.matchAll(/content-desc="([^"]+)"/g)].map((m) => m[1]).slice(0, 40);
+      NodeProcess.stdout.write(`${shot} ${what} bounds=${JSON.stringify(b)} descs=${JSON.stringify(descs)}\n`);
+      if (b) await runAdb(serial, ["shell", "input", "tap", String(Math.round((b[0]! + b[2]!) / 2)), String(Math.round((b[1]! + b[3]!) / 2))]);
+      await delay(4_000);
+      return b !== null;
+    };
+    if (wideShot && capture.device.viewport) {
+      await runAdb(serial, ["shell", "wm", "size", `${capture.device.viewport.height}x${capture.device.viewport.width}`]);
+      await delay(6_000);
+    }
+    if (shot.endsWith("~4")) await tapDesc(/content-desc="Decisions for [^"]*"/, "decisions");
+    if (shot.endsWith("~7")) {
+      // Capture-only (batch-d02607): open the first Contextual page from the Settings list.
+      const contextual = /(?:text|content-desc)="Sources and membership[^"]*"/;
+      if (!(await tapDesc(contextual, "contextual"))) {
+        await runAdb(serial, ["shell", "input", "swipe", "500", "1500", "500", "700", "400"]);
+        await delay(2_000);
+        await tapDesc(contextual, "contextual");
+      }
+      await delay(3_000);
+    }
+    if (shot.endsWith("~9")) await tapDesc(/content-desc="(?:Open files|Show inspector|Files)"/, "open-files");
+    const sidebarHidden = shot.endsWith("~6")
+      ? await tapDesc(/content-desc="(?:Maximize content|Hide sidebar|Hide thread sidebar|Collapse sidebar|Close sidebar)"/, "hide-sidebar")
+      : false;
+    if (["pr-actions", "thread-menu", "composer-mic"].includes(scene as string)) {
+      // Capture-only (batch-4a7fdc): open the PR actions menu, long-press the fixture row, or tap the mic.
+      let xml = "";
+      for (let attempt = 0; attempt < 4 && !xml.includes("<node"); attempt += 1) {
+        if (attempt > 0) await delay(3_000);
+        xml = await Promise.race([
+          adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+          delay(30_000).then(() => ""),
+        ]);
+      }
+      const nodes = [...xml.matchAll(/<node [^>]*>/g)].map((m) => m[0]);
+      const pattern =
+        (scene as string) === "pr-actions"
+          ? /content-desc="(?:More actions|[^"]* actions)"/
+          : (scene as string) === "composer-mic"
+            ? /content-desc="(?:Start dictation|Open microphone settings)"/
+            : /(?:text|content-desc)="Make remote coding feel local[^"]*"/;
+      const node = nodes.find((n) => pattern.test(n));
+      const b = node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node)?.slice(1).map(Number) ?? null : null;
+      const descs = nodes.map((n) => /content-desc="([^"]+)"/.exec(n)?.[1]).filter(Boolean).slice(0, 60);
+      NodeProcess.stdout.write(`${shot} target=${JSON.stringify(node?.slice(0, 80) ?? null)} bounds=${JSON.stringify(b)} descs=${JSON.stringify(descs)}\n`);
+      if (b) {
+        const x = String(Math.round((b[0]! + b[2]! ) / 2));
+        const y = String(Math.round((b[1]! + b[3]!) / 2));
+        if ((scene as string) === "thread-menu") await runAdb(serial, ["shell", "input", "swipe", x, y, x, y, "1200"]);
+        else await runAdb(serial, ["shell", "input", "tap", x, y]);
+        await delay(4_000);
+      }
+    }
+    // Capture-only (batch-93ac95): open a thread bar menu or the Home filter menu by its button label.
+    const barMenu = ({
+      "home-filter": /content-desc="Filter threads"/,
+      "thread-git": /content-desc="(?:Git controls|Open git controls)"/,
+      "thread-terminal": /content-desc="(?:Terminal|Open terminal)"/,
+      "thread-actions": /content-desc="(?:Thread actions|Squire tracking)"/,
+      "review-files": /content-desc="Show changed files"/,
+    } as Record<string, RegExp>)[scene as string];
+    if ((scene as string) === "review-files") await delay(8_000);
+    // main a9708af6 keeps terminal/git/fork in the thread bar overflow, so fall back to "More actions".
+    if (barMenu !== undefined && !(await tapDesc(barMenu, "bar-menu")) && scene !== "home-filter" && (scene as string) !== "review-files") {
+      await tapDesc(/content-desc="More actions"/, "bar-menu-overflow");
+    }
+    if ((scene as string) === "review-files") {
+      // Capture-only (batch-93ac95 R2): scroll the Changed files pane once, then let it settle.
+      const wm = await adbOutput(serial, ["shell", "wm", "size"]).catch(() => "");
+      const m = /Override size: (\d+)x(\d+)/.exec(wm) ?? /(\d+)x(\d+)/.exec(wm);
+      const [w, h] = m ? [Number(m[1]), Number(m[2])] : [1080, 1920];
+      await delay(3_000);
+      await runAdb(serial, ["shell", "input", "swipe", String(Math.round(w * 0.8)), String(Math.round(h * 0.6)), String(Math.round(w * 0.8)), String(Math.round(h * 0.45)), "400"]).catch(() => undefined);
+      await delay(3_000);
+    }
+    // Capture-only (batch-89fa7d): long-press the Markdown image, switch the review section and back,
+    // or open (and for *-closed close) a filter pill; Back after the shot closes what stays open.
+    const nativeScene = scene as string;
+    let closeAfterShot = nativeScene === "pr-actions";
+    if (nativeScene === "md-image") {
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const node = [...xml.matchAll(/<node [^>]*>/g)].map((m) => m[0]).find((n) => /content-desc="Handoff map"/.test(n));
+      const b = node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node)?.slice(1).map(Number) ?? null : null;
+      NodeProcess.stdout.write(`${shot} image bounds=${JSON.stringify(b)}\n`);
+      if (b) {
+        const x = String(Math.round((b[0]! + b[2]!) / 2));
+        const y = String(Math.round((b[1]! + b[3]!) / 2));
+        await runAdb(serial, ["shell", "input", "swipe", x, y, x, y, "1200"]);
+        await delay(4_000);
+        closeAfterShot = true;
+      }
+    }
+    if (nativeScene === "review-switch") {
+      await delay(6_000);
+      for (const section of [/(?:text|content-desc)="Uncommitted"/, /(?:text|content-desc)="Changes"/]) {
+        if (!(await tapDesc(/content-desc="Select diff"/, "review-menu"))) {
+          await tapDesc(/content-desc="More actions"/, "review-menu-overflow");
+          await tapDesc(/(?:text|content-desc)="Select diff"/, "review-menu-item");
+        }
+        await tapDesc(section, "review-section");
+        await delay(4_000);
+      }
+    }
+    const pill = ({
+      // Android Home has no environment pill; its app bar "Filter threads" menu stands in.
+      "home-pill": /content-desc="(?:Filter threads by environment|Filter threads)"/,
+      "home-pill-closed": /content-desc="(?:Filter threads by environment|Filter threads)"/,
+      "pulls-pill": /content-desc="Filter by state"/,
+      "pulls-pill-closed": /content-desc="Filter by state"/,
+    } as Record<string, RegExp>)[nativeScene];
+    if (pill !== undefined) {
+      await delay(2_000);
+      // Back only when the pill opened something: on the root screen it would leave the app.
+      const opened = await tapDesc(pill, "pill");
+      if (opened && nativeScene.endsWith("-closed")) {
+        await runAdb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]);
+        await delay(3_000);
+      } else closeAfterShot = opened;
+    }
+    if (shot === "environment-detail~2") {
+      // Capture-only (batch-4a7fdc): scroll the environment page down to its Providers rows.
+      const wmSize = await adbOutput(serial, ["shell", "wm", "size"]).catch(() => "");
+      const size = /Override size: (\d+)x(\d+)/.exec(wmSize) ?? /(\d+)x(\d+)/.exec(wmSize);
+      const w = size ? Number(size[1]) : 1080;
+      const h = size ? Number(size[2]) : 1920;
+      for (let i = 0; i < 2; i += 1) {
+        await runAdb(serial, ["shell", "input", "swipe", String(Math.round(w * 0.7)), String(Math.round(h * 0.7)), String(Math.round(w * 0.7)), String(Math.round(h * 0.35)), "400"]);
+        await delay(1_000);
+      }
+      await delay(2_000);
+    }
+    if ((scene as string) === "drafts-swipe") {
+      // Capture-only: open the swipe action on the first unsent row.
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      const match =
+        /(?:text|content-desc)="[^"]*Ship the offline[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(xml);
+      const bounds = match ? match.slice(1).map(Number) : null;
+      const y = bounds ? Math.round((bounds[1]! + bounds[3]!) / 2) : 910;
+      const right = bounds ? bounds[2]! - 10 : 900;
+      const left = bounds ? bounds[0]! : 250;
+      NodeProcess.stdout.write(`drafts-swipe bounds=${JSON.stringify(bounds)} y=${y} ${right}->${left}\n`);
+      await runAdb(serial, ["shell", "input", "swipe", String(right), String(y), String(left), String(y), "450"]);
+      await delay(1_500);
+    }
+    if (shot === "threads~11") {
+      // Capture-only (batch-bf69f7 R2): real taps: thread row, then Open files, then the Usage rail/tab button.
+      await tapDesc(/(?:text|content-desc)="Make remote coding feel local[^"]*"/, "r2-thread-row");
+      await delay(3_000);
+      await tapDesc(/content-desc="(?:Open files|Show inspector|Files)"/, "r2-open-files");
+      await delay(3_000);
+      await tapDesc(/(?:content-desc|text)="Usage"/, "r2-usage-tab");
+      await delay(5_000);
+    }
+    if (["usage", "usage~2", "settings~2", "threads~11"].includes(shot)) {
+      // Capture-only (batch-bf69f7 R2): print the view hierarchy, window/IME state and RN logcat tail.
+      const tag = `R2DIAG ${capture.device.id} ${shot}`;
+      const xml = await Promise.race([
+        adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+        delay(30_000).then(() => ""),
+      ]);
+      for (const n of xml.match(/<node [^>]*>/g) ?? []) {
+        const attr = (k: string) => new RegExp(`${k}="([^"]*)"`).exec(n)?.[1] ?? "";
+        NodeProcess.stdout.write(`${tag} NODE ${attr("bounds")} ${attr("class")} id=${attr("resource-id")} desc=${attr("content-desc").slice(0, 60)} text=${attr("text").slice(0, 60)}\n`);
+      }
+      const win = await adbOutput(serial, ["shell", "dumpsys", "window"]).catch(() => "");
+      for (const line of win.split("\n").filter((l) => /mCurrentFocus|ime|inset/i.test(l)).slice(0, 80)) NodeProcess.stdout.write(`${tag} WIN ${line.trim()}\n`);
+      const log = await adbOutput(serial, ["logcat", "-d", "-t", "6000", "-v", "time"]).catch(() => "");
+      for (const line of log.split("\n").filter((l) => /ReactNative|ReactNativeJS|RNScreens/.test(l)).slice(-300)) NodeProcess.stdout.write(`${tag} LOG ${line.trim()}\n`);
+    }
+    // Capture-only (batch-112b85): run the scene's steps by text, description or screen fraction.
+    const captureSteps = CAPTURE_STEPS[scene as string];
+    type AndroidHit = { readonly x: number; readonly y: number; readonly label: string };
+    const androidHits = async (pattern: RegExp, fieldsOnly: boolean): Promise<AndroidHit[]> => {
+      let xml = "";
+      for (let attempt = 0; attempt < 4 && !xml.includes("<node"); attempt += 1) {
+        if (attempt > 0) await delay(2_000);
+        xml = await Promise.race([
+          adbOutput(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => ""),
+          delay(30_000).then(() => ""),
+        ]);
+      }
+      const nodes = [...xml.matchAll(/<node [^>]*>/g)].map((m) => m[0]);
+      const hits = nodes.flatMap((n) => {
+        if (fieldsOnly && !n.includes('class="android.widget.EditText"')) return [];
+        const labels = ["text", "content-desc", "hint"].map((k) => new RegExp(` ${k}="([^"]*)"`).exec(n)?.[1] ?? "");
+        const label = labels.find((l) => (fieldsOnly || l !== "") && pattern.test(l));
+        const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(n)?.slice(1).map(Number);
+        if (label === undefined || !b || b[2]! <= b[0]! || b[3]! <= b[1]!) return [];
+        return [{ x: Math.round((b[0]! + b[2]!) / 2), y: Math.round((b[1]! + b[3]!) / 2), label }];
+      });
+      if (hits.length === 0) {
+        const seen = nodes.map((n) => / text="([^"]+)"/.exec(n)?.[1] ?? / content-desc="([^"]+)"/.exec(n)?.[1]).filter(Boolean);
+        NodeProcess.stdout.write(`${shot} no match ${String(pattern)} labels=${JSON.stringify(seen.slice(0, 80))}\n`);
+      }
+      return hits;
+    };
+    const androidPick = (hits: AndroidHit[], last?: boolean) => (last ? [...hits].sort((a, b) => a.y - b.y).at(-1) : hits[0]);
+    const viewport = capture.device.viewport ?? { width: 1080, height: 1920 };
+    let acted = (captureSteps?.steps.length ?? 0) === 0;
+    for (const step of captureSteps?.steps ?? []) {
+      if (step.only === "ios") continue;
+      const pattern = step.tap ?? step.press ?? step.field;
+      let at: AndroidHit | undefined;
+      if (step.pressAt) at = { x: Math.round(viewport.width * step.pressAt[0]), y: Math.round(viewport.height * step.pressAt[1]), label: "point" };
+      else if (pattern) {
+        const found = await androidHits(pattern, step.field !== undefined);
+        const beside = step.detail ? found.filter((h) => h.x > viewport.width * 0.45) : [];
+        at = androidPick(beside.length > 0 ? beside : found, step.last);
+        if (!at && step.field) {
+          const opener = androidPick(await androidHits(step.field, false));
+          if (opener) {
+            await runAdb(serial, ["shell", "input", "tap", String(opener.x), String(opener.y)]);
+            await delay(2_500);
+            at = androidPick(await androidHits(/.*/, true));
+          }
+        }
+      }
+      NodeProcess.stdout.write(`STEP ${shot} ${capture.device.id} ${JSON.stringify({ ...step, pattern: pattern ? String(pattern) : undefined })} at=${JSON.stringify(at ?? null)}\n`);
+      if (step.back) await runAdb(serial, ["shell", "input", "keyevent", "4"]);
+      else if (step.doubleTap) {
+        const point = `${Math.round(viewport.width * step.doubleTap[0])} ${Math.round(viewport.height * step.doubleTap[1])}`;
+        await runAdb(serial, ["shell", `(input tap ${point} &); sleep 0.12; input tap ${point}`]);
+      }
+      else if (step.type !== undefined) await runAdb(serial, ["shell", "input", "text", step.type.replace(/ /g, "%s")]);
+      else if (step.swipe) {
+        const [x1, y1, x2, y2] = step.swipe;
+        await runAdb(serial, ["shell", "input", "swipe", String(Math.round(viewport.width * x1)), String(Math.round(viewport.height * y1)), String(Math.round(viewport.width * x2)), String(Math.round(viewport.height * y2)), "500"]);
+      } else if (at && (step.press || step.pressAt)) {
+        await runAdb(serial, ["shell", "input", "swipe", String(at.x), String(at.y), String(at.x), String(at.y), "1200"]);
+      } else if (at) await runAdb(serial, ["shell", "input", "tap", String(at.x), String(at.y)]);
+      else break;
+      acted = true;
+      await delay(2_500);
+    }
+    if (captureSteps) await delay(2_500);
     const destination = NodePath.join(
       showcaseCaptureDirectory(outputDirectory, capture),
-      `${scene}.png`,
+      showcaseShotFile(shot),
     );
     const png = await new Promise<Buffer>((resolve, reject) => {
       NodeChildProcess.execFile(
@@ -1741,13 +2819,139 @@ async function captureAndroid(
         },
       );
     });
-    await NodeFSP.writeFile(destination, png);
+    let shotPng = png;
+    const wide = wideShot ? PNG.sync.read(png) : null;
+    if (wide && wide.width > wide.height) {
+      // Store validation wants portrait: keep wide frames rotated 90 degrees clockwise.
+      const out = new PNG({ width: wide.height, height: wide.width });
+      for (let y = 0; y < wide.height; y += 1) {
+        for (let x = 0; x < wide.width; x += 1) {
+          const from = (y * wide.width + x) * 4;
+          const to = (x * wide.height + (wide.height - 1 - y)) * 4;
+          for (let c = 0; c < 4; c += 1) out.data[to + c] = wide.data[from + c]!;
+        }
+      }
+      shotPng = PNG.sync.write(out);
+    }
+    await NodeFSP.writeFile(destination, shotPng);
     if (scene === "agent-activity") {
       await runAdb(serial, ["shell", "cmd", "statusbar", "collapse"]);
     }
+    if (sidebarHidden) await tapDesc(/content-desc="(?:Show sidebar|Show thread sidebar|Open sidebar|Expand sidebar)"/, "show-sidebar");
+    // Back only when a step acted: on the root screen it would leave the app.
+    if (captureSteps?.close && acted) {
+      // The dialogs' own Cancel first; Back closes menus, sheets and previews.
+      const button = captureSteps.close === "dismiss" ? undefined : androidPick(await androidHits(captureSteps.close, false), true);
+      if (button) await runAdb(serial, ["shell", "input", "tap", String(button.x), String(button.y)]);
+      else await runAdb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]);
+      await delay(2_000);
+    }
+    if (barMenu !== undefined || closeAfterShot) {
+      // Capture-only (batch-93ac95): Back closes the menu (or main's pushed page) so later scenes stay clear.
+      await runAdb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]);
+      await delay(2_000);
+    }
+    if (wideShot && capture.device.viewport) {
+      await runAdb(serial, ["shell", "wm", "size", `${capture.device.viewport.width}x${capture.device.viewport.height}`]);
+      await delay(4_000);
+    }
     await finalizeCapture(destination, capture.device);
   }
+  if (androidLarge) await runAdb(serial, ["shell", "settings", "put", "system", "font_scale", "1.0"]);
+  // Capture-only: print the crash buffer so native crashes show in the run log.
+  const crash = await adbOutput(serial, ["logcat", "-d", "-b", "crash"]).catch(() => "");
+  NodeProcess.stdout.write(`ANDROID-CRASH-BUFFER ${capture.device.id} lines=${crash.trim() ? crash.trim().split("\n").length : 0}\n${crash}\n`);
+  // Capture-only (batch-a6f2ac): lexer link health (Nitro highlights) and React errors in logcat.
+  const lexerLog = (await commandOutput(androidSdkTool("platform-tools/adb"), ["-s", serial, "logcat", "-d", "-v", "time"], { maxBuffer: 256 * 1024 * 1024 }).catch(() => "")).split("\n")
+    .filter((line) => LEXER_LOG_PATTERN.test(line));
+  NodeProcess.stdout.write(`LEXER-LOG ${capture.device.id} ${capture.appearance} lines=${lexerLog.length}\n${lexerLog.slice(-200).map((l) => `LEXER-LOG ${l}`).join("\n")}\n`);
 }
+
+// Capture-only (batch-112b85): what the harness does after a scene lands, on both platforms.
+// Points are fractions of the screen; `last` takes the lowest match (menus, the newest fold).
+type CaptureStep = {
+  readonly tap?: RegExp;
+  readonly field?: RegExp;
+  readonly press?: RegExp;
+  readonly pressAt?: readonly [number, number];
+  readonly swipe?: readonly [number, number, number, number];
+  readonly type?: string;
+  /** Prefers matches in the page beside the settings list, which repeats the environment names. */
+  readonly detail?: true;
+  readonly doubleTap?: readonly [number, number];
+  readonly last?: boolean;
+  readonly only?: "ios" | "android";
+  /** Points added to the tap on iOS, for an image above its caption. */
+  readonly dy?: number;
+  /** Android back key; with the keyboard up it only hides the keyboard. */
+  readonly back?: boolean;
+};
+const CAPTURE_THREAD_ROW = /^Make remote coding feel local/;
+const CAPTURE_STEPS: Partial<
+  Record<string, { readonly steps: ReadonlyArray<CaptureStep>; readonly close?: "dismiss" | RegExp }>
+> = {
+  "catalog-forms": { steps: [{ tap: /^Forms$/ }, { field: /^Search examples$/ }, { type: "hand" }] },
+  "catalog-feedback": { steps: [{ tap: /^Feedback$/ }] },
+  "catalog-dialog": { steps: [{ tap: /^Feedback$/ }, { tap: /^Dialog$/ }], close: /^Cancel$/ },
+  "catalog-prompt": { steps: [{ tap: /^Feedback$/ }, { tap: /^Prompt$/ }], close: /^Cancel$/ },
+  "catalog-sheet": { steps: [{ tap: /^Projects(?:, ?4)?$/, last: true }], close: /^(?:Close|Done|Close Example sheet)$/ },
+  "scheduled-thread": {
+    steps: [
+      { swipe: [0.7, 0.7, 0.7, 0.3] },
+      { tap: /^Runs go to/ },
+      { tap: /^One thread, same conversation$/, last: true },
+      { tap: /^Thread(?:,.*)?$/, last: true },
+    ],
+  },
+  "code-file-select": { steps: [{ pressAt: [0.6, 0.35] }], close: "dismiss" },
+  "image-open": { steps: [{ tap: /^Handoff map$/, dy: -60 }], close: /^(?:Close|Done|Close preview|Close image)$/ },
+  "feed-up": { steps: [{ swipe: [0.7, 0.35, 0.7, 0.75] }, { swipe: [0.7, 0.35, 0.7, 0.75] }] },
+  "feed-expand": { steps: [{ tap: /^Worked for/, last: true }] },
+  "feed-collapse": { steps: [{ tap: /^Worked for/, last: true }, { tap: /^Worked for/, last: true }] },
+  "composer-at": { steps: [{ field: /.*/, last: true }, { type: "@re" }] },
+  "thread-kb": { steps: [{ field: /.*/, last: true }] },
+  "thread-kb-closed": { steps: [{ field: /.*/, last: true }, { back: true, only: "android" }] },
+  "terminal-menu": { steps: [{ pressAt: [0.6, 0.3] }], close: "dismiss" },
+  "terminal-select": { steps: [{ pressAt: [0.6, 0.3] }, { tap: /^Select Text$/ }], close: /^Done$/ },
+  "home-search": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "hand" }] },
+  "thread-menu": { steps: [], close: "dismiss" },
+  "thread-snooze": { steps: [{ press: CAPTURE_THREAD_ROW }, { tap: /^Snooze$/, last: true }], close: "dismiss" },
+  "thread-autosettle": {
+    steps: [
+      { press: CAPTURE_THREAD_ROW },
+      { tap: /^More$/, last: true, only: "ios" },
+      { tap: /^Auto-settle behavior$/, last: true },
+    ],
+    close: "dismiss",
+  },
+  "snooze-custom": {
+    steps: [{ press: CAPTURE_THREAD_ROW }, { tap: /^Snooze$/, last: true }, { tap: /^Custom…$/, last: true }],
+    close: /^(?:Cancel|Cancel custom snooze)$/,
+  },
+};
+
+Object.assign(CAPTURE_STEPS, {
+  // Capture-only (batch-7c1d58).
+  "voice-env": { steps: [{ tap: /^Moonbase Terminal/, detail: true }], close: /^Cancel$/ },
+  "voice-method": { steps: [{ tap: /^Moonbase Terminal/, detail: true }, { tap: /^Use environment$/ }], close: /^This device/ },
+  "snooze-duration": {
+    steps: [{ press: CAPTURE_THREAD_ROW }, { tap: /^Snooze$/, last: true }, { tap: /^Custom…$/, last: true }, { tap: /^Duration$/, last: true }],
+    close: /^(?:Cancel|Cancel custom snooze)$/,
+  },
+  "split-menu": { steps: [{ tap: /^Merge options$/ }], close: "dismiss" },
+  "pdf-zoom": { steps: [{ doubleTap: [0.7, 0.45], only: "android" }] },
+  "pdf-open": { steps: [{ tap: /^(?:More|More actions|File actions|File options)$/ }, { tap: /^Open PDF$/, last: true }], close: /^(?:Close|Done|Close preview)$/ },
+  "files-sheet": { steps: [{ tap: /^(?:Open files|Files)$/ }], close: /^(?:Close files|Close inspector)$/ },
+  "files-scroll": { steps: [{ tap: /^(?:Open files|Files)$/ }, { swipe: [0.4, 0.8, 0.4, 0.55] }, { swipe: [0.4, 0.85, 0.4, 0.5] }], close: /^(?:Close files|Close inspector)$/ },
+  "tool-commands": { steps: [{ tap: /^Worked for/ }, { tap: /^Ran \d+ command/, last: true }] },
+  "tool-command-open": { steps: [{ tap: /^Worked for/ }, { tap: /^Ran \d+ command/, last: true }, { tap: /for f in boot-log|git log --oneline/ }] },
+  "usage-large": { steps: [{ tap: /^Cost$/ }] },
+  "rail-sidebar": { steps: [{ tap: /^(?:Show sidebar|Show thread sidebar)$/ }], close: /^Hide sidebar$/ },
+  "add-project-stave": { steps: [{ swipe: [0.7, 0.75, 0.7, 0.25] }, { swipe: [0.7, 0.75, 0.7, 0.25] }, { swipe: [0.7, 0.75, 0.7, 0.25] }] },
+} satisfies typeof CAPTURE_STEPS);
+
+const LEXER_LOG_PATTERN =
+  /NoSuchMethodError|LecturnNativeControls|\[dpop-upgrade\]|UnsatisfiedLinkError|lecturnhighlights|LecturnHighlights|NitroModules|HybridObject|highlights|LecturnWebSocket|Invalid hook call|Maximum update depth|Too many re-renders|FATAL EXCEPTION|SIGSEGV|SIGABRT/i;
 
 async function cleanupAndroidViewport(
   device: ShowcaseAndroidDevice,
@@ -1858,6 +3062,7 @@ async function main(): Promise<void> {
             return buildShowcasePairingUrl(pairingHost, environment.port, credential);
           }),
         );
+      relaunchPairingUrls = issuePairingUrls;
       if (capture.device.platform === "ios") {
         await captureIos(
           capture as ShowcaseCapture & { readonly device: ShowcaseIosDevice },
@@ -1882,11 +3087,13 @@ async function main(): Promise<void> {
           (cleanup) => androidCleanups.push(cleanup),
         );
       }
+      // Capture-only (batch-89fa7d v3): a missed scene must not stop the next appearance; the
+      // --validate-only step still fails the run on missing frames.
       await validateCaptureSet(
         capture,
         outputDirectory,
         capture.scenes.length === capture.device.scenes.length,
-      );
+      ).catch((error: unknown) => NodeProcess.stdout.write(`SHOWCASE-VALIDATE-MISSING ${String(error)}\n`));
       // A hosted macOS runner cannot hold several booted simulators in memory.
       const simulator = capture.device.platform === "ios" ? iosCleanups.at(-1) : undefined;
       if (simulator && !options.keepRunning) {
