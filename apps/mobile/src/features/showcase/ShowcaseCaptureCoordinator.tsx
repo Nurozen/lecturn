@@ -414,6 +414,8 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
   "lang-es-settings": settingsPage(),
   "lang-es-fork": settingsPage("SettingsLabs"),
   "lang-en": languagePage,
+  "lang-en-wait": languagePage,
+  "shelf-snoozed": homeAnd(() => []),
   "settings-source-control": settingsPage("SettingsEnvironmentSourceControl"),
   "compact-notice": homeAnd((c) => [suspenseThread(c, "hydration-haikus")]),
   "compact-kept": homeAnd((c) => [suspenseThread(c, "hydration-haikus")]),
