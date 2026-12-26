@@ -6,6 +6,10 @@ import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { AppRegistration } from "@lecturn/contracts/apps";
+import {
+  SERVER_DATA_UPDATE_FINISHED,
+  SERVER_DATA_UPDATE_STARTED,
+} from "@lecturn/contracts/desktopBootstrap";
 import * as Schema from "effect/Schema";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -98,8 +102,21 @@ if (mode === "owned") {
   process.stderr.write("boom: could not open the database\nPairing URL: http://x/#token=stderr-secret\n");
   process.exit(3);
 } else {
-  const server = http.createServer((request, response) => {
+  if (mode === "updating") {
+    // The first line arrives in two chunks, as a busy pipe can split it.
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const [started, finished] = process.env.FAKE_UPDATE_LINES.split("|");
+    process.stdout.write("INFO: " + started.slice(0, 5));
+    await wait(100);
+    process.stdout.write(started.slice(5) + ".\n");
+    await wait(Number(process.env.FAKE_UPDATE_MS));
+    if (process.env.FAKE_UPDATE_EXIT) process.exit(Number(process.env.FAKE_UPDATE_EXIT));
+    if (finished) process.stdout.write("INFO: " + finished + ".\n");
+    await wait(500);
+  }
+  const server = http.createServer(async (request, response) => {
     if (request.url === "/.well-known/lecturn/environment") {
+      await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_ANSWER_MS ?? 0)));
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({ environmentId: "env-sidecar" }));
     } else {
@@ -139,7 +156,7 @@ async function fixture() {
   const start = (
     mode: string,
     extraEnv: Record<string, string> = {},
-    options: { readonly signal?: AbortSignal } = {},
+    options: { readonly signal?: AbortSignal; readonly readyTimeoutMs?: number } = {},
   ) =>
     startSidecar({
       registration,
@@ -150,6 +167,7 @@ async function fixture() {
         PATH: process.env["PATH"],
         FAKE_SIDECAR_OUT: out,
         FAKE_SIDECAR_MODE: mode,
+        FAKE_UPDATE_LINES: `${SERVER_DATA_UPDATE_STARTED}|${SERVER_DATA_UPDATE_FINISHED}`,
         ...extraEnv,
       },
     }).then((handle) => {
@@ -308,6 +326,62 @@ describe("startSidecar", () => {
     expect(failure.exitCode).toBe(3);
     expect(failure.message).toContain("boom: could not open the database");
     expect(failure.message).not.toContain("secret");
+  });
+
+  it("waits for a data update that takes longer than the ready timeout", async () => {
+    const { start } = await fixture();
+
+    const handle = spawned(
+      await start("updating", { FAKE_UPDATE_MS: "3000" }, { readyTimeoutMs: 1_500 }),
+    );
+
+    expect(handle.environmentId).toBe("env-sidecar");
+  });
+
+  it("gives a server whose record comes before the update's last line the full timeout", async () => {
+    const { start } = await fixture();
+
+    const handle = spawned(
+      await start(
+        "updating",
+        {
+          FAKE_UPDATE_LINES: `${SERVER_DATA_UPDATE_STARTED}|`,
+          FAKE_UPDATE_MS: "2000",
+          FAKE_ANSWER_MS: "300",
+        },
+        { readyTimeoutMs: 1_500 },
+      ),
+    );
+
+    expect(handle.environmentId).toBe("env-sidecar");
+  });
+
+  it("reports a server that exits during a data update at once", async () => {
+    const { start } = await fixture();
+
+    const error = await start(
+      "updating",
+      { FAKE_UPDATE_MS: "2000", FAKE_UPDATE_EXIT: "1" },
+      { readyTimeoutMs: 1_500 },
+    ).then(
+      () => null,
+      (cause: unknown) => cause,
+    );
+
+    expect(error).toMatchObject({ reason: "exited", exitCode: 1 });
+  });
+
+  it("still times out a server that hangs without an update, and keeps the token out", async () => {
+    const { received, start } = await fixture();
+
+    const error = await start("starting", {}, { readyTimeoutMs: 1_500 }).then(
+      () => null,
+      (cause: unknown) => cause,
+    );
+
+    expect(error).toMatchObject({ reason: "timeout" });
+    expect(JSON.stringify(error) + String(error)).not.toContain("secret");
+    expect(isProcessAlive((await received()).pid)).toBe(false);
   });
 
   it("stops a sidecar that is still starting when aborted, and rejects only once it has exited", async () => {

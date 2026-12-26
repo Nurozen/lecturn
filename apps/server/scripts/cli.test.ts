@@ -207,7 +207,7 @@ it.effect("hands the host exactly the patches and builds its runtime dependencie
       Object.keys(descriptor.pnpm.patchedDependencies).map((selector) =>
         selector.slice(0, selector.lastIndexOf("@")),
       ),
-      ["@ff-labs/fff-node", "node-pty"],
+      ["@ff-labs/fff-node", "node-pty", "@cursor/sdk"],
     );
     for (const [selector, target] of Object.entries(descriptor.pnpm.patchedDependencies)) {
       assert.isDefined(workspace.patchedDependencies?.[selector]);

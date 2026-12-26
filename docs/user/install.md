@@ -50,15 +50,15 @@ pin an exact version. The executable is built for Apple Silicon Macs, Linux x64,
 and Windows x64; on other platforms the script tells you to use `npx lecturn`
 instead.
 
-| Task                                             | Command                                                                      |
-| ------------------------------------------------ | ---------------------------------------------------------------------------- |
-| Start the server and open the web app            | `lecturn`                                                                    |
-| Start the server without a browser               | `lecturn serve`                                                              |
-| Use it from your other devices                   | `lecturn up` ([details](./remote-access.md))                                 |
-| Keep it running in the background (macOS, Linux) | `lecturn service install` ([details](./background-service.md))               |
-| Move to the newest release                       | `lecturn update`                                                             |
-| Reclaim database space                           | `lecturn doctor` ([details](./background-service.md#reclaim-database-space)) |
-| Remove it again                                  | `lecturn uninstall`                                                          |
+| Task                                  | Command                                                                      |
+| ------------------------------------- | ---------------------------------------------------------------------------- |
+| Start the server and open the web app | `lecturn`                                                                    |
+| Start the server without a browser    | `lecturn serve`                                                              |
+| Use it from your other devices        | `lecturn up` ([details](./remote-access.md))                                 |
+| Keep it running in the background     | `lecturn service install` ([details](./background-service.md))               |
+| Move to the newest release            | `lecturn update`                                                             |
+| Reclaim database space                | `lecturn doctor` ([details](./background-service.md#reclaim-database-space)) |
+| Remove it again                       | `lecturn uninstall`                                                          |
 
 Run `lecturn help` or `lecturn --help` for the full reference. To start in a new
 working directory, use an explicit path such as `lecturn ./my-project`. A bare
@@ -140,6 +140,13 @@ Pass a path, such as `lecturn app ../my-project`, to open another directory. It 
 the desktop app, so a standalone server or an SSH session is not enough. If the
 command cannot reach the app, start or update the desktop app and try again.
 
+### Drop a folder on the sidebar
+
+Drag one or more folders from Finder, Explorer, or your file manager onto the
+sidebar. Each one opens as a project on this computer, the same as `lecturn app`.
+Files dropped on a thread still attach to that thread. Browsers do not share
+folder paths, so in the web app use **Add project** instead.
+
 ## Mobile app
 
 The phone connects to a server on another machine. See the
@@ -206,10 +213,13 @@ on the environment's machine. An unlisted version is unverified.
 When a provider CLI is behind its latest release, its provider card shows the
 available version. **Update now** runs the installer that owns the CLI
 (Homebrew, mise, or a global npm, pnpm, Yarn, Bun, Volta, or Vite+ install), or
-the CLI's own update command when Lecturn cannot tell. Lecturn runs `mise upgrade`
+the CLI's own update command when Lecturn cannot tell. Claude, Codex, and
+OpenCode installs Lecturn cannot identify stay manual: update them through the
+installer you used. Lecturn runs `mise upgrade`
 only for a tool your mise config requests as `latest` when the provider's binary
 path is a mise shim or under the tool's `installs/<tool>/latest` link; update a
 pinned version, or a path into one version's directory, through mise yourself.
+Update a CLI installed with Nix through Nix.
 Cursor and Antigravity update with Lecturn. Homebrew and Chocolatey installs
 compare against the version their package manager offers, which can trail the
 npm release; update Claude installed with Chocolatey through Chocolatey.
@@ -230,6 +240,6 @@ For provider-specific setup and accounts, see [Codex](./providers-codex.md),
 - [Working with threads](./thread-sidebar.md): start tasks and organize parallel work.
 - [Permission modes](./permission-modes.md): choose when agents ask before acting.
 - [Remote access](./remote-access.md): connect from another device.
-- [Running in the background](./background-service.md): keep a Linux or macOS host available.
+- [Running in the background](./background-service.md): keep a host available.
 - [Updating Lecturn](./updating.md): update the app and connected servers.
 - [Managed policy](./managed-policy.md): configure Lecturn for everyone on a machine.

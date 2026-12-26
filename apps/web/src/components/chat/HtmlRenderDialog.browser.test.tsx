@@ -69,8 +69,30 @@ function setup() {
 
 function renderDialog() {
   return renderUi(
-    <HtmlRenderDialog src="https://environment.test/page.html" title="Diagram" onClose={onClose} />,
+    <HtmlRenderDialog
+      src="https://environment.test/page.html"
+      htmlRender={{ attachmentId: "html", title: "Diagram", height: 400 }}
+      onClose={onClose}
+    />,
   );
+}
+
+function frameAndCard() {
+  const frame = document.querySelector<HTMLIFrameElement>('[role="dialog"] iframe')!;
+  let card = frame.parentElement!;
+  while (getComputedStyle(card).overflowY !== "auto") card = card.parentElement!;
+  return { frame, card };
+}
+
+async function reportHeight(frame: HTMLIFrameElement, height: number) {
+  await act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        data: { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height } },
+      }),
+    );
+  });
 }
 
 function button(label: string) {
@@ -113,8 +135,38 @@ it("closes with the close button or Escape", async () => {
 it("keeps a gap between the full-screen page and the dialog edge", async () => {
   setup();
   await using _screen = await renderDialog();
-  const scroller = document.querySelector("iframe")!.parentElement!.parentElement!;
-  expect(getComputedStyle(scroller).padding).toBe("16px");
+  expect(getComputedStyle(frameAndCard().card).padding).toBe("16px");
+});
+
+it("fits the frame to the page's height and scrolls only the card", async () => {
+  setup();
+  await page.viewport(1280, 800);
+  await using _screen = await renderDialog();
+  const { frame, card } = frameAndCard();
+  await reportHeight(frame, 300);
+  expect(frame.getBoundingClientRect().height).toBe(300);
+  expect(card.scrollHeight).toBe(card.clientHeight);
+  await reportHeight(frame, 5000);
+  expect(frame.getBoundingClientRect().height).toBe(5000);
+  expect(card.clientHeight).toBeLessThan(800);
+  expect(card.scrollHeight).toBeGreaterThan(card.clientHeight);
+});
+
+it("zooms by reflowing the page to the card's width instead of overflowing it", async () => {
+  setup();
+  await page.viewport(1280, 800);
+  await using _screen = await renderDialog();
+  const { frame, card } = frameAndCard();
+  await reportHeight(frame, 300);
+  const contentWidth = frame.getBoundingClientRect().width;
+  for (let step = 0; step < 4; step += 1) await click("Zoom in");
+  expect(frame.getBoundingClientRect().width).toBeCloseTo(contentWidth, 0);
+  expect(frame.getBoundingClientRect().height).toBe(600);
+  expect(card.scrollWidth).toBe(card.clientWidth);
+  await click("Reset zoom");
+  for (let step = 0; step < 2; step += 1) await click("Zoom out");
+  expect(frame.getBoundingClientRect().width).toBeCloseTo(contentWidth, 0);
+  expect(frame.getBoundingClientRect().height).toBe(150);
 });
 
 async function renderInline() {

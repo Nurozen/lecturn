@@ -647,6 +647,24 @@ describe("app RPC allowlist", () => {
     }),
   );
 
+  it.effect("refuses a message that claims a sender on a linked machine", () =>
+    Effect.gen(function* () {
+      const send = command({
+        type: "message.dispatch",
+        threadId: rocketThread,
+        dispatchMode: { type: "start_immediately" },
+        linkedSender: {
+          environmentId: "environment-other",
+          threadId: "thread-other",
+          title: "Ops",
+        },
+      });
+      expect(yield* allowed(embedSession, O.dispatchCommand, send)).toBe(false);
+      expect(yield* allowed(appSession, O.dispatchCommand, send)).toBe(false);
+      expect(yield* allowed(session("owner"), O.dispatchCommand, send)).toBe(true);
+    }),
+  );
+
   it.effect("names a refused command's type", () =>
     Effect.gen(function* () {
       const error = yield* authorization

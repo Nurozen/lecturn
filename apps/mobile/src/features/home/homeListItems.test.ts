@@ -833,6 +833,79 @@ describe("account sections", () => {
     });
     expect(searching.filter((item) => item.type === "v2-thread")).toHaveLength(2);
   });
+  it("keeps the Working shelf, and lists its threads once under their own account", () => {
+    const personalEnvironment = EnvironmentId.make("environment-2");
+    const project = makeProject("work", "Work");
+    const projects = [project, { ...project, environmentId: personalEnvironment }];
+    const threads = projects.map((owner, index): EnvironmentThreadShell => ({
+      ...makeThread(`working-${index}`, owner.id),
+      environmentId: owner.environmentId,
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-06-01T00:00:00.000Z",
+      },
+    }));
+    const twoAccounts = {
+      accounts: [account, other],
+      owners: new Map([
+        [environmentId, account.accountId],
+        [personalEnvironment, other.accountId],
+      ]),
+    };
+    const render = (workingShelfExpanded: boolean) => {
+      const layout = buildThreadListV2Items({
+        threads,
+        environmentId: null,
+        searchQuery: "",
+        now: "2026-06-01T01:00:00.000Z",
+        workingShelfEnabled: true,
+        workingShelfExpanded,
+      });
+      return buildHomeHierarchyV2Items({
+        accountSections: twoAccounts,
+        groups: buildHomeThreadGroups({
+          accountSections: twoAccounts,
+          projects,
+          threads,
+          environmentId: null,
+          searchQuery: "",
+          projectSortOrder: "created_at",
+          threadSortOrder: "created_at",
+          projectGroupingMode: "separate",
+        }),
+        items: buildThreadListV2ListItems({
+          items: layout.items,
+          pendingTasks: [],
+          workingCount: layout.workingCount,
+          workingShelfExpanded,
+          workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
+        }),
+        displayStates: new Map(),
+      });
+    };
+    const collapsed = render(false);
+    expect(collapsed.map((row) => row.type)).toEqual([
+      "v2-working-shelf",
+      "account-header",
+      "account-header",
+    ]);
+    expect(collapsed[0]).toMatchObject({ count: 2, expanded: false, disabled: false });
+    const expanded = render(true);
+    expect(expanded[0]).toMatchObject({ type: "v2-working-shelf", count: 2, expanded: true });
+    expect(
+      expanded.flatMap((row) =>
+        row.type === "account-header"
+          ? [row.account?.accountId]
+          : row.type === "v2-thread"
+            ? [row.item.thread.id]
+            : [],
+      ),
+    ).toEqual(["user_a", "working-0", "user_b", "working-1"]);
+  });
   it("keeps expired empty accounts visible with a sign-in state", () => {
     const layout = buildHomeHierarchyV2Items({
       groups: [],
@@ -889,6 +962,12 @@ describe("draft ownership through the mobile hierarchy", () => {
       ]),
     );
     const tasks = buildPendingNewTasks({
+      sendGate: {
+        connectedEnvironmentIds: new Set(),
+        operableEnvironmentIds: new Set(),
+        shellStatuses: new Map(),
+        retryingMessageIds: {},
+      },
       drafts,
       queuedMessages: [
         {

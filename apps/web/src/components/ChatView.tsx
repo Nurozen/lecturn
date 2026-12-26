@@ -21,14 +21,19 @@ import {
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
+import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
 import { configuredHostedAppUrl } from "../hostedPairing";
-import { announcedRun, isDetailBehindShell } from "./chat/threadActivityAnnouncement";
+import {
+  announcedRun,
+  isDetailBehindShell,
+} from "@lecturn/client-runtime/state/thread-activity-announcement";
 import {
   deriveAvailableRevertTurnCounts,
   deriveThreadPendingBackgroundTasks,
   presentThreadShellFromProjection,
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
+import { usePullRequestLinking } from "../hooks/usePullRequestLinking";
 import { useComposerSelection } from "./chat/useComposerSelection";
 import { useProjectCloneBanner } from "./chat/useProjectCloneBanner";
 import { useAttachmentPreviewHandoff } from "./chat/useAttachmentPreviewHandoff";
@@ -71,9 +76,9 @@ import {
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
   type AssistantCitation,
+  type ResponseContextRecord,
   type ChatFileAttachment,
   isProviderNativeSubagentThread,
-  orchestrationV2WorktreePending,
   type EnvironmentId,
   type MessageId,
   type ModelSelection,
@@ -104,8 +109,10 @@ import {
 } from "@lecturn/client-runtime/state/subagentRuntime";
 import {
   getUserQueuedThreadRuns,
+  threadSteersDuringCompaction,
   threadSupportsProviderHandoff,
 } from "@lecturn/client-runtime/state/thread-workflows";
+import { compactionBlocksSteering } from "@lecturn/client-runtime/state/composer-dispatch";
 import { resolvePendingHandoff } from "@lecturn/client-runtime/handoff";
 import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
@@ -124,6 +131,7 @@ import {
 import { formatModelSlugName, resolveSelectableModel } from "@lecturn/shared/model";
 import { projectScriptCwd, resolveProjectScripts } from "@lecturn/shared/projectScripts";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
+import { orchestrationV2WorktreePending } from "@lecturn/shared/orchestrationV2ThreadError";
 import { resolveThreadReferenceCopyTarget } from "@lecturn/client-runtime/thread-reference";
 import { resolveTerminalSessionLabel } from "@lecturn/shared/terminalLabels";
 import { useAtomValue } from "@effect/atom-react";
@@ -264,13 +272,13 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../termina
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useEnvironmentQueryRefresh } from "../state/query";
 import { useEnvironmentScope } from "~/state/session";
-import {
-  primaryServerAvailableEditorsAtom,
-  primaryServerKeybindingsAtom,
-  serverEnvironment,
-} from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
+import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { threadEnvironment } from "../state/threads";
-import { resolveProviderSkillsForCwd } from "@lecturn/client-runtime/providerSkills";
+import {
+  resolveProviderSkillsForCwd,
+  resolveProvidersForCwd,
+} from "@lecturn/client-runtime/providerSkills";
 import { chatGitStatusAtom, NO_CHAT_GIT_STATUS_ATOM, vcsEnvironment } from "../state/vcs";
 import {
   type EnvironmentPresentation,
@@ -671,7 +679,12 @@ export default function ChatView(props: ChatViewProps) {
       ? { citation: locationCitation, key: citationActivation }
       : null
   ) as AssistantCitationRequest | null;
-  useSideChatCitationReveal(embedded ? null : routeThreadRef, locationCitation, citationActivation);
+  // Under /embed a side chat's quote opens on its own thread, and the reveal's route is outside.
+  useSideChatCitationReveal(
+    embedded || embedPresentation !== null ? null : routeThreadRef,
+    locationCitation,
+    citationActivation,
+  );
   const citationHistory = useCitedHistory(citationRequest);
   const { resolvedTheme } = useTheme();
   const composerRuntimeMode = useComposerDraftStore(
@@ -724,6 +737,17 @@ export default function ChatView(props: ChatViewProps) {
     return inserted;
   };
   const citeAssistantTextStable = useStableCallback(citeAssistantText);
+  const replyToResponseStable = useStableCallback((response: ResponseContextRecord) => {
+    const accepted = composerRef.current?.replyToResponse(response) ?? false;
+    if (!accepted) {
+      toastManager.add({
+        type: "warning",
+        title: "The composer is not ready",
+        description: "Try replying after the connection or pending input is resolved.",
+      });
+    }
+    return accepted;
+  });
   const [isWorkspaceFileDragActive, setIsWorkspaceFileDragActive] = useState(false);
   const [optimisticBlobPreviews] = useState(createOptimisticBlobPreviews);
   const [heldOptimisticUserMessages, setHeldOptimisticUserMessages] = useState(() =>
@@ -1118,20 +1142,6 @@ export default function ChatView(props: ChatViewProps) {
     selectActiveRightPanel(state.byThreadKey, activeThreadRef),
   );
   const diffOpen = activeRightPanelKind === "diff";
-  const explicitDiffOpenRef = useRef<ScopedThreadRef | null>(null);
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- resets the diff panel store to branch scope when the diff opens without an explicit request
-  useLayoutEffect(() => {
-    const explicitThreadRef = explicitDiffOpenRef.current;
-    explicitDiffOpenRef.current = null;
-    if (
-      diffOpen &&
-      activeThreadRef &&
-      explicitThreadRef !== activeThreadRef &&
-      !useDiffPanelStore.getState().consumeKeepSelectionOnOpen(activeThreadRef)
-    ) {
-      useDiffPanelStore.getState().selectGitScope(activeThreadRef, "branch");
-    }
-  }, [activeThreadRef, diffOpen]);
   const rightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
@@ -1331,6 +1341,13 @@ export default function ChatView(props: ChatViewProps) {
     canPickEnvironment: hasMultipleEnvironments,
   });
 
+  const pullRequestLinking = usePullRequestLinking(environmentId);
+  // Best effort: the thread already exists, so a failed link is only logged.
+  const linkCheckoutPullRequest = useStableCallback((threadRef: ScopedThreadRef, url: string) => {
+    pullRequestLinking.changeLink(threadRef, url, true).catch((error: unknown) => {
+      console.warn("Failed to link the checked-out pull request to its thread.", error);
+    });
+  });
   const { handlePreparedPullRequestThreadStable, openPullRequestDialogStable } =
     usePullRequestDraftThread({
       routeKind,
@@ -1347,10 +1364,18 @@ export default function ChatView(props: ChatViewProps) {
     : (primaryEnvironment?.serverConfig ?? null);
   const providerEnvironmentId = (activeThread ? activeEnvironment : primaryEnvironment)
     ?.environmentId;
-  const providerStatuses =
+  const gitCwd = activeProject
+    ? projectScriptCwd({
+        project: { cwd: activeProject.workspaceRoot },
+        worktreePath: activeProject.stave ? null : (activeThread?.worktreePath ?? null),
+      })
+    : null;
+  const providerStatuses = resolveProvidersForCwd(
     (providerEnvironmentId === undefined
       ? undefined
-      : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS;
+      : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
+    gitCwd,
+  );
   const selectedProviderByThreadId = composerActiveProvider ?? null;
   const threadProvider =
     activeThread?.modelSelection.instanceId ??
@@ -1579,9 +1604,17 @@ export default function ChatView(props: ChatViewProps) {
       item.runId === activeRuntime?.activeRunId &&
       item.status === "running",
   );
+  const compactCommandIsActive = compactRequestIsActive && !compactionSettled;
   const isCompacting =
     (isSendBusy || phase === "connecting" || phase === "running") &&
-    (compactionRunning || (compactRequestIsActive && !compactionSettled));
+    (compactionRunning || compactCommandIsActive);
+  const compactionBlocksSteer = compactionBlocksSteering({
+    compactCommandIsActive,
+    compactionRunning,
+    steersDuringCompaction: threadSteersDuringCompaction(serverProjection),
+    run: serverProjection?.runs.find((run) => run.id === activeRuntime?.activeRunId),
+    messages: serverProjection?.messages,
+  });
   const isWorking =
     phase === "running" || isSendBusy || isCompacting || runlessWorkStartedAt !== null;
   const activeContextWindow = deriveLatestContextWindowSnapshot(
@@ -1810,7 +1843,7 @@ export default function ChatView(props: ChatViewProps) {
   const turnDiffSummaries = useThreadCheckpointSummaries(routeThreadDetailRef);
   const availableRevertTurnCounts = deriveAvailableRevertTurnCounts(serverProjection);
   // A paged history window cannot identify the first loaded run as the thread start.
-  const threadStartCheckpointReady =
+  const threadStartCheckpointAvailable =
     !serverThreadHistory.hasMoreHistory &&
     findRevertCheckpoint(serverProjection?.checkpoints ?? [], 0) !== undefined;
 
@@ -1819,12 +1852,6 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.at(-1)?.completedAt ?? null,
   );
 
-  const gitCwd = activeProject
-    ? projectScriptCwd({
-        project: { cwd: activeProject.workspaceRoot },
-        worktreePath: activeProject.stave ? null : (activeThread?.worktreePath ?? null),
-      })
-    : null;
   // `gitCwd` is where scripts, terminals and provider sessions run (the space
   // root for Stave); git status and the header's git actions target the
   // selected repository instead. The overview keeps every space repository visible.
@@ -1887,18 +1914,22 @@ export default function ChatView(props: ChatViewProps) {
   const scriptKeybindings =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.keybindings ??
     DEFAULT_RESOLVED_KEYBINDINGS;
-  const availableEditors = useAtomValue(primaryServerAvailableEditorsAtom);
-  const remoteOpenState = useRemoteOpenState(activeThread?.environmentId ?? environmentId);
+  const openInEnvironmentId = activeThread?.environmentId ?? environmentId;
+  const availableEditors =
+    useAtomValue(serverEnvironment.configValueAtom(openInEnvironmentId))?.availableEditors ?? [];
+  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
+  const remoteOpenState = useRemoteOpenState(openInEnvironmentId);
   const showOpenInPicker = shouldShowOpenInPicker({
     activeProjectName: activeProject?.title,
-    activeThreadEnvironmentId: activeThread?.environmentId ?? environmentId,
+    activeThreadEnvironmentId: openInEnvironmentId,
     primaryEnvironmentId,
+    hostEnvironmentId,
     remoteOpenMode: remoteOpenState.mode,
   });
   useOpenFavoriteEditorShortcut({
     enabled:
       showOpenInPicker && embedPresentation === null && allows("open-in") && !backgroundThread,
-    environmentId: activeThread?.environmentId ?? environmentId,
+    environmentId: openInEnvironmentId,
     keybindings,
     availableEditors,
     openInCwd: gitCwd,
@@ -2425,16 +2456,11 @@ export default function ChatView(props: ChatViewProps) {
     setTimelineAnchor,
   });
 
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to focus the composer DOM element when a thread opens with the terminal closed
-  useEffect(() => {
-    if (embedded || !activeThread?.id || terminalUiState.terminalOpen) return;
-    const frame = window.requestAnimationFrame(() => {
-      focusComposerStable();
-    });
-    return () => {
-      window.cancelAnimationFrame(frame);
-    };
-  }, [activeThread?.id, embedded, focusComposerStable, terminalUiState.terminalOpen]);
+  useFocusComposerOnThreadOpen(
+    activeThread?.id,
+    !embedded && !terminalUiState.terminalOpen,
+    focusComposerStable,
+  );
 
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- window focus listener that refocuses the composer after the window regains focus
   useEffect(() => {
@@ -2697,7 +2723,6 @@ export default function ChatView(props: ChatViewProps) {
     pullRequestsSurfaceAvailable,
     gitCwd,
     activeProjectCwd,
-    explicitDiffOpenRef,
     onDiffPanelOpen,
     closeRightPanelSurface,
   });
@@ -2739,6 +2764,8 @@ export default function ChatView(props: ChatViewProps) {
     serverConfig,
     runtimeMode,
     isWorking,
+    // A waiting run is checkpoint drain; Stop there reaches its background work.
+    runIsLive: (isWorking && activeRuntime?.status !== "waiting") || phase === "connecting",
     pendingBackgroundTasks,
     turnItems: serverProjection?.turnItems ?? EMPTY_TURN_ITEMS,
     showBackgroundWorkDetails: allows("background-work-details"),
@@ -2791,8 +2818,10 @@ export default function ChatView(props: ChatViewProps) {
     pendingApprovals.length > 0 ||
     pendingUserInputs.length > 0;
   const compactDisabled = compactThreadUnavailable;
+  // The context window is the current conversation's, so a handoff destination never inherits it.
   const resumeCompactionTokens =
     activeContextWindow &&
+    pendingHandoff === null &&
     resolveIdleCompaction(
       settings,
       activeProviderInstanceId ?? ProviderInstanceId.make("claudeAgent"),
@@ -3006,7 +3035,7 @@ export default function ChatView(props: ChatViewProps) {
       document.activeElement?.getAttribute("data-testid") === "composer-editor" &&
       isInSideChatPane(document.activeElement) === embedded,
     draftThreadRoute: routeKind === "draft",
-    turnRunning: phase === "running",
+    turnRunning: phase === "running" || phase === "connecting",
     composerRequiresModifier: composerRequiresModifier(settings.sendShortcut, promptRef.current),
     isWeb: !isElectron,
     isDesktop: isElectron,
@@ -3156,6 +3185,7 @@ export default function ChatView(props: ChatViewProps) {
     pendingRevert,
     setPendingRevert,
     revertFilesAvailable,
+    revertCheckpointReady,
     onRevertToTurnCount,
     onForkFromMessageStable,
     onForkFromRunStable,
@@ -3310,6 +3340,7 @@ export default function ChatView(props: ChatViewProps) {
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
+    linkCheckoutPullRequest,
   });
 
   const onWorktreeSetupWorkLocally = () => {
@@ -3605,6 +3636,7 @@ export default function ChatView(props: ChatViewProps) {
     worktreePath: activeThread.worktreePath,
     isServerThread,
     ...(draftId ? { draftId } : {}),
+    composerDraftTarget,
     activeProjectName: activeProject?.title,
     activeProjectScripts: activeProject ? activeProjectScripts : undefined,
     preferredScriptId: activeProject
@@ -3619,6 +3651,7 @@ export default function ChatView(props: ChatViewProps) {
       renderedRightPanelSurface.attachment === undefined
     ),
     gitCwd,
+    workspaceMutationId,
     // Lecturn: git status and actions target the selected repository (Stave) or thread git target.
     gitActionsCwd: gitStatusCwd,
     ...(activeProject?.stave
@@ -3862,7 +3895,12 @@ export default function ChatView(props: ChatViewProps) {
                     androidChatThread={androidChatThread}
                     citationRequest={citationRequest}
                     citationHistory={citationHistory}
-                    {...(allows("cite") ? { onCiteAssistantText: citeAssistantTextStable } : {})}
+                    {...(allows("cite")
+                      ? {
+                          onCiteAssistantText: citeAssistantTextStable,
+                          onReplyToResponse: replyToResponseStable,
+                        }
+                      : {})}
                     {...(activeProject && allows("run-command")
                       ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
                       : {})}
@@ -3882,6 +3920,7 @@ export default function ChatView(props: ChatViewProps) {
                       activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
                     }
                     activeTurnStartedAt={activeWorkStartedAt}
+                    providerStartingLabel={activeActivityRun?.providerStartingLabel ?? null}
                     worktreeSetup={worktreeSetup}
                     onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                     retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
@@ -3939,7 +3978,7 @@ export default function ChatView(props: ChatViewProps) {
                     supportsConversationRollback={
                       supportsConversationRollback && allows("edit-from-here")
                     }
-                    threadStartCheckpointReady={threadStartCheckpointReady}
+                    threadStartCheckpointAvailable={threadStartCheckpointAvailable}
                     availableRevertTurnCounts={availableRevertTurnCounts}
                     onRevertToTurnCount={onRevertTimelineTurnStable}
                     onUseArtifactTemplate={insertArtifactTemplateStable}
@@ -4156,7 +4195,7 @@ export default function ChatView(props: ChatViewProps) {
                                       isLocalDraftThread && activeProject === null
                                     }
                                     phase={phase}
-                                    isCompacting={isCompacting}
+                                    canSteer={!compactionBlocksSteer}
                                     canInterrupt={canInterruptRunningThread}
                                     isSendBusy={
                                       (isSendBusy && !sendQueuesBehindSetup) ||
@@ -4561,8 +4600,14 @@ export default function ChatView(props: ChatViewProps) {
               {revertFilesAvailable ? (
                 <Button
                   variant="destructive-outline"
+                  disabled={!revertCheckpointReady}
                   onClick={() => {
-                    if (!pendingRevert || pendingRevert.routeThreadKey !== routeThreadKey) return;
+                    if (
+                      !revertCheckpointReady ||
+                      !pendingRevert ||
+                      pendingRevert.routeThreadKey !== routeThreadKey
+                    )
+                      return;
                     setPendingRevert(null);
                     void onRevertToTurnCount(
                       pendingRevert.turnCount,

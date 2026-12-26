@@ -289,7 +289,12 @@ export function buildHomeHierarchyV2Items(input: {
       ];
     });
     // Shelf expansion is a device preference; retain its control while rows remain account-scoped.
-    return [...input.items.filter((item) => item.type === "v2-snoozed-shelf"), ...sections];
+    return [
+      ...input.items.filter(
+        (item) => item.type === "v2-working-shelf" || item.type === "v2-snoozed-shelf",
+      ),
+      ...sections,
+    ];
   }
   const { groupsByKey, tree } = homeHierarchy(input);
   const groupByProject = new Map(

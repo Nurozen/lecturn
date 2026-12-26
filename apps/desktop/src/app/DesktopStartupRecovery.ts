@@ -1,9 +1,10 @@
 import type { DesktopUpdateState } from "@lecturn/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as Electron from "electron";
@@ -19,6 +20,10 @@ import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
 const RELEASES_URL = "https://github.com/Nurozen/lecturn/releases";
+const FAILURE_TITLE = "Lecturn could not start";
+const DATA_UPDATE_TITLE = "Updating your data";
+// Most updates finish sooner; a window that closes at once only distracts.
+const DATA_UPDATE_WINDOW_DELAY = Duration.seconds(3);
 const LAST_STARTED_VERSION_FILE = "desktop-last-started-version";
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
@@ -110,15 +115,8 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
   }
 }
 
-function buildStartupRecoveryHtml(input: {
-  readonly appVersion: string;
-  readonly failure: BackendStartupFailure;
-  readonly offer: StartupRecoveryOffer;
-  readonly logDir: string;
-}): string {
-  const offer = describeOffer(input.offer);
-  const output = input.failure.output.trim();
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Lecturn could not start</title><style>
+const buildStartupWindowHtml = (title: string, body: string) =>
+  `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${escapeHtml(title)}</title><style>
 :root{color-scheme:light dark;--bg:#fff;--fg:#111;--muted:#666;--line:#ddd;--code:#f4f4f4}
 @media (prefers-color-scheme:dark){:root{--bg:#000;--fg:#fff;--muted:#999;--line:#333;--code:#111}}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg)}
@@ -129,16 +127,37 @@ h1{font-size:18px;margin:0}p{margin:0}.muted{color:var(--muted)}
 .button.primary{background:var(--fg);color:var(--bg);border-color:var(--fg)}
 pre{flex:1;min-height:60px;margin:0;overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:6px;padding:10px;font:11px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 </style></head><body>
-<h1>Lecturn could not start</h1>
-<p>${escapeHtml(input.failure.reason)}</p>
+<h1>${escapeHtml(title)}</h1>
+${body}
+</body></html>`;
+
+const buildDataUpdateHtml = () =>
+  buildStartupWindowHtml(
+    DATA_UPDATE_TITLE,
+    `<p>Lecturn opens when it is done. This can take several minutes.</p>
+<p class="muted">You can quit. The update then starts again the next time you open Lecturn.</p>
+<div class="actions">${actionLink("quit", "Quit")}</div>`,
+  );
+
+function buildStartupRecoveryHtml(input: {
+  readonly appVersion: string;
+  readonly failure: BackendStartupFailure;
+  readonly offer: StartupRecoveryOffer;
+  readonly logDir: string;
+}): string {
+  const offer = describeOffer(input.offer);
+  const output = input.failure.output.trim();
+  return buildStartupWindowHtml(
+    FAILURE_TITLE,
+    `<p>${escapeHtml(input.failure.reason)}</p>
 <p>${escapeHtml(offer.text)}</p>
 <div class="actions">${offer.action}${actionLink("copy", "Copy details")}${actionLink("quit", "Quit")}</div>
 <pre>${escapeHtml(output.length > 0 ? output : "The server wrote no output.")}</pre>
-<p class="muted">Version ${escapeHtml(input.appVersion)}. Lecturn tries again in the background. Logs: ${escapeHtml(input.logDir)}</p>
-</body></html>`;
+<p class="muted">Version ${escapeHtml(input.appVersion)}. Lecturn tries again in the background. Logs: ${escapeHtml(input.logDir)}</p>`,
+  );
 }
 
-/** Shows a self-contained error window while the primary backend fails to start, so a broken release still opens. */
+/** Shows a self-contained window while the primary backend fails to start, so a broken release still opens, or updates its data. */
 export const listen: Effect.Effect<
   void,
   never,
@@ -161,6 +180,7 @@ export const listen: Effect.Effect<
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const fileSystem = yield* FileSystem.FileSystem;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const scope = yield* Scope.Scope;
 
   const lastStartedVersionPath = environment.path.join(
     environment.stateDir,
@@ -193,13 +213,15 @@ export const listen: Effect.Effect<
   const render = Effect.gen(function* () {
     const window = yield* Ref.get(windowRef);
     const failure = yield* Ref.get(failureRef);
-    if (Option.isNone(window) || Option.isNone(failure) || window.value.isDestroyed()) return;
-    const html = buildStartupRecoveryHtml({
-      appVersion: environment.appVersion,
-      failure: failure.value,
-      offer: yield* offer,
-      logDir: environment.logDir,
-    });
+    if (Option.isNone(window) || window.value.isDestroyed()) return;
+    const html = Option.isNone(failure)
+      ? buildDataUpdateHtml()
+      : buildStartupRecoveryHtml({
+          appVersion: environment.appVersion,
+          failure: failure.value,
+          offer: yield* offer,
+          logDir: environment.logDir,
+        });
     if ((yield* Ref.getAndSet(renderedHtmlRef, html)) === html) return;
     void window.value.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   });
@@ -257,18 +279,19 @@ export const listen: Effect.Effect<
         return;
       const existing = yield* Ref.get(windowRef);
       if (Option.isSome(existing) && !existing.value.isDestroyed()) {
+        yield* render;
         yield* electronWindow.reveal(existing.value);
         return;
       }
       const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
+      const failing = Option.isSome(yield* Ref.get(failureRef));
       const window = yield* electronWindow.create(
         {
-          width: 640,
-          height: 480,
+          ...(failing ? { width: 640, height: 480 } : { width: 440, height: 320 }),
           minWidth: 420,
           minHeight: 320,
           show: false,
-          title: "Lecturn could not start",
+          title: failing ? FAILURE_TITLE : DATA_UPDATE_TITLE,
           autoHideMenuBar: true,
           backgroundColor: shouldUseDarkColors ? "#000000" : "#ffffff",
           webPreferences: {
@@ -296,12 +319,19 @@ export const listen: Effect.Effect<
       });
       yield* Ref.set(windowRef, Option.some(window));
       yield* render;
-      yield* logInfo("startup recovery window shown");
+      yield* logInfo("startup window shown");
     },
     Effect.catch((error) =>
       logWarning("could not show startup recovery", { errorTag: error._tag }),
     ),
   );
+
+  const isUpdatingData = SubscriptionRef.get(primaryBackendStartup).pipe(
+    Effect.map(({ _tag }) => _tag === "Updating"),
+  );
+  const showDataUpdate = Effect.gen(function* () {
+    if (yield* isUpdatingData) yield* show();
+  });
 
   const close = Effect.gen(function* () {
     const window = yield* Ref.getAndSet(windowRef, Option.none());
@@ -345,6 +375,12 @@ export const listen: Effect.Effect<
           yield* rememberStartedVersion;
           return;
         }
+        if (startup._tag === "Updating") {
+          // Each retry of an update that fails starts it again; the failure stays until Ready.
+          if (Option.isSome(yield* Ref.get(failureRef))) return;
+          yield* showDataUpdate.pipe(Effect.delay(DATA_UPDATE_WINDOW_DELAY), Effect.forkIn(scope));
+          return;
+        }
         if (startup._tag !== "Failing") return;
         if (Option.isSome(yield* Ref.get(failureRef))) return;
         const { _tag, ...failure } = startup;
@@ -365,11 +401,11 @@ export const listen: Effect.Effect<
     Effect.forkScoped,
   );
 
-  // macOS keeps running with no windows; the Dock icon must bring the error back.
+  // macOS keeps running with no windows; the Dock icon must bring the window back.
   yield* electronApp.on("activate", () => {
     runFork(
       Ref.get(failureRef).pipe(
-        Effect.flatMap((failure) => (Option.isSome(failure) ? show() : Effect.void)),
+        Effect.flatMap((failure) => (Option.isSome(failure) ? show() : showDataUpdate)),
       ),
     );
   });

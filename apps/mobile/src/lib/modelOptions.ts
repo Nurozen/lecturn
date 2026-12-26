@@ -22,6 +22,7 @@ import {
   getProviderOptionDescriptors,
 } from "@lecturn/shared/model";
 import { resolveModelShortName } from "@lecturn/client-runtime/provider-clients";
+import { resolveProvidersForCwd } from "@lecturn/client-runtime/providerSkills";
 
 export type ModelOption = {
   readonly key: string;
@@ -170,6 +171,16 @@ function findAdvertisedModel(
     models.find((model) => model.slug === selectedModel) ??
     models.find((model) => model.aliases?.includes(selectedModel))
   );
+}
+
+/** The config as a project at `cwd` sees it, with that project's own provider models. */
+export function serverConfigForCwd<C extends LecturnServerConfig | null | undefined>(
+  config: C,
+  cwd: string | null,
+): C {
+  if (!config) return config;
+  const providers = resolveProvidersForCwd(config.providers, cwd);
+  return providers === config.providers ? config : { ...config, providers };
 }
 
 /** Require explicit projectId or null so omissions cannot bypass project provider disablement. */

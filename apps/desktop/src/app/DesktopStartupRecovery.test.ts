@@ -5,9 +5,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { TestClock } from "effect/testing";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -97,6 +99,51 @@ describe("resolveStartupRecoveryOffer", () => {
   });
 });
 
+const layerStartupWindow = (input: {
+  readonly appListeners: Map<string, (...args: readonly unknown[]) => void>;
+  readonly remembered: Deferred.Deferred<void>;
+  readonly checked: Deferred.Deferred<void>;
+  readonly mainRef: Ref.Ref<Option.Option<Electron.BrowserWindow>>;
+  readonly recovery: Electron.BrowserWindow;
+  readonly onReveal?: () => void;
+}) => {
+  const { appListeners, remembered, checked, mainRef, recovery } = input;
+  return Layer.mergeAll(
+    FileSystem.layerNoop({
+      readFileString: () => Effect.succeed("0.1.2"),
+      writeFileString: () => Deferred.succeed(remembered, undefined).pipe(Effect.asVoid),
+    }),
+    Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+      appVersion: "0.1.3",
+      stateDir: "/task/state",
+      logDir: "/task/logs",
+      path: { join: (...parts: string[]) => parts.join("/") },
+    } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+    Layer.succeed(ElectronApp.ElectronApp, {
+      on: (event: string, listener: (...args: readonly unknown[]) => void) =>
+        Effect.sync(() => {
+          appListeners.set(event, listener);
+        }),
+    } as unknown as ElectronApp.ElectronApp["Service"]),
+    Layer.succeed(ElectronShell.ElectronShell, {} as ElectronShell.ElectronShell["Service"]),
+    Layer.succeed(ElectronTheme.ElectronTheme, {
+      shouldUseDarkColors: Effect.succeed(false),
+    } as ElectronTheme.ElectronTheme["Service"]),
+    Layer.succeed(ElectronWindow.ElectronWindow, {
+      main: Ref.get(mainRef),
+      create: () => Effect.succeed(recovery),
+      reveal: () => Effect.sync(() => input.onReveal?.()),
+    } as unknown as ElectronWindow.ElectronWindow["Service"]),
+    Layer.succeed(DesktopUpdates.DesktopUpdates, {
+      subscribe: Effect.succeed({
+        latest: updateState({ status: "disabled" }),
+        changes: Stream.empty,
+      }),
+      check: () => Deferred.succeed(checked, undefined),
+    } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+  );
+};
+
 it.effect.each([
   { visible: false, started: false, closeMain: false },
   { visible: true, started: false, closeMain: false },
@@ -138,42 +185,7 @@ it.effect.each([
       if (started) yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Ready" });
       yield* listen.pipe(
         Effect.provide(
-          Layer.mergeAll(
-            FileSystem.layerNoop({
-              readFileString: () => Effect.succeed("0.1.2"),
-              writeFileString: () => Deferred.succeed(remembered, undefined).pipe(Effect.asVoid),
-            }),
-            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
-              appVersion: "0.1.3",
-              stateDir: "/task/state",
-              logDir: "/task/logs",
-              path: { join: (...parts: string[]) => parts.join("/") },
-            } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
-            Layer.succeed(ElectronApp.ElectronApp, {
-              on: (event: string, listener: (...args: readonly unknown[]) => void) =>
-                Effect.sync(() => {
-                  appListeners.set(event, listener);
-                }),
-            } as unknown as ElectronApp.ElectronApp["Service"]),
-            Layer.succeed(
-              ElectronShell.ElectronShell,
-              {} as ElectronShell.ElectronShell["Service"],
-            ),
-            Layer.succeed(ElectronTheme.ElectronTheme, {
-              shouldUseDarkColors: Effect.succeed(false),
-            } as ElectronTheme.ElectronTheme["Service"]),
-            Layer.succeed(ElectronWindow.ElectronWindow, {
-              main: Ref.get(mainRef),
-              create: () => Effect.succeed(recovery),
-            } as unknown as ElectronWindow.ElectronWindow["Service"]),
-            Layer.succeed(DesktopUpdates.DesktopUpdates, {
-              subscribe: Effect.succeed({
-                latest: updateState({ status: "disabled" }),
-                changes: Stream.empty,
-              }),
-              check: () => Deferred.succeed(checked, undefined),
-            } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
-          ),
+          layerStartupWindow({ appListeners, remembered, checked, mainRef, recovery }),
         ),
       );
       appListeners.get("browser-window-created")?.({}, main);
@@ -208,6 +220,60 @@ it.effect.each([
         yield* Effect.promise(() => closed.promise);
         expect(closeCount).toBe(1);
       }
+    }),
+  ).pipe(Effect.provide(DesktopState.layer)),
+);
+
+it.effect("shows a slow data update, and the failure when it does not start after all", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const loads = yield* Queue.unbounded<string>();
+      let reveals = 0;
+      const recovery = {
+        isDestroyed: () => false,
+        close: () => {},
+        loadURL: (url: string) => {
+          Queue.offerUnsafe(loads, decodeURIComponent(url));
+          return Promise.resolve();
+        },
+        once: () => {},
+        webContents: { setWindowOpenHandler: () => {}, on: () => {} },
+      } as unknown as Electron.BrowserWindow;
+      const state = yield* DesktopState.DesktopState;
+      yield* listen.pipe(
+        Effect.provide(
+          layerStartupWindow({
+            appListeners: new Map(),
+            remembered: yield* Deferred.make<void>(),
+            checked: yield* Deferred.make<void>(),
+            mainRef: yield* Ref.make(Option.none<Electron.BrowserWindow>()),
+            recovery,
+            onReveal: () => reveals++,
+          }),
+        ),
+      );
+      yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Updating" });
+      yield* TestClock.adjust("2 seconds");
+      expect(Option.isNone(yield* Queue.poll(loads))).toBe(true);
+      yield* TestClock.adjust("1 second");
+      const updating = yield* Queue.take(loads);
+      expect(updating).toContain("<h1>Updating your data</h1>");
+      expect(updating).not.toContain("could not start");
+
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "The server could not start (code=1).",
+        managedPolicy: false,
+        output: "Failure details",
+      });
+      expect(yield* Queue.take(loads)).toContain("<h1>Lecturn could not start</h1>");
+
+      // The next attempt starts the update again; the window keeps the failure and its focus.
+      yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Updating" });
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("1 second");
+      expect(Option.isNone(yield* Queue.poll(loads))).toBe(true);
+      expect(reveals).toBe(1);
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );

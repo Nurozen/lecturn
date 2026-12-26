@@ -217,7 +217,10 @@ describe("SquireSetupHost", () => {
     await page.getByRole("menuitem", { name: "New Squire" }).click();
     await expect.element(sheet("New Squire").getByRole("textbox", { name: "Name" })).toHaveFocus();
     // Not a role query: a sidebar left open is hidden from those while the sheet is up.
-    await vi.waitFor(() => expect(document.querySelector('[data-mobile="true"]')).toBeNull());
+    // The closed sheet stays mounted, so check that it is not displayed.
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-mobile="true"]')?.checkVisibility()).toBe(false),
+    );
   });
 
   it("keeps Close and Save clear of a phone's notch and home indicator", async () => {

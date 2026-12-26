@@ -8,6 +8,7 @@ import {
   type ProjectId,
   type ProviderInstanceId,
   type ProviderInteractionMode,
+  type OrchestrationV2LinkedSender,
   type RuntimeMode,
   type SquireId,
   type SquireRole,
@@ -63,6 +64,8 @@ export interface McpClientCaller {
    * another environment passing on the limits of the agent it calls for.
    */
   readonly narrowedTo?: ClientModes | undefined;
+  /** A linked environment's thread this request is made for (`Lecturn-Sender-Thread`). */
+  readonly senderThread?: OrchestrationV2LinkedSender | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
 }
@@ -74,6 +77,23 @@ export interface McpClientCaller {
  * `clientModeCeiling`), so a client gains nothing by sending a broad one.
  */
 export const MODE_LIMIT_HEADER = "lecturn-mode-limit";
+
+/** The label the `lecturn thread` command signs in with. */
+export const THREAD_CLI_LABEL = "lecturn thread cli";
+
+/**
+ * Whether the caller is Lecturn's own code, a linked environment or the CLI, which may be newer
+ * than this server. It cannot fix a refused argument as an agent can.
+ */
+export const isLecturnCaller = ({ client }: Pick<McpInvocationScope, "client">): boolean =>
+  client !== undefined && (client.linked === true || client.label === THREAD_CLI_LABEL);
+
+/**
+ * `Lecturn-Sender-Thread: <environmentId>/<threadId>/<title>`, each URI-encoded: the
+ * thread another environment makes a request for, so what it sends here can name
+ * it. Read only from a linked client.
+ */
+export const SENDER_THREAD_HEADER = "lecturn-sender-thread";
 
 export interface ClientModes {
   readonly runtimeMode: RuntimeMode;

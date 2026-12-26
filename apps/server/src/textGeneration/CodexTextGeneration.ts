@@ -19,7 +19,11 @@ import { resolveSpawnCommand } from "@lecturn/shared/shell";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
-import { codexExecLaunchArgs, resolveCodexLaunchArgs } from "../provider/codexLaunchArgs.ts";
+import {
+  codexExecLaunchArgs,
+  codexMcpListLaunchArgs,
+  resolveCodexLaunchArgs,
+} from "../provider/codexLaunchArgs.ts";
 import { type CodexLaunch, makeCodexSquireHome } from "../provider/Drivers/CodexSquireHome.ts";
 import type * as TextGeneration from "./TextGeneration.ts";
 import * as TextGenerationOperations from "@lecturn/provider-core/server/textGenerationOperations";
@@ -413,8 +417,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
               binary,
               cwd: commandCwd,
               env: commandEnvironment,
-              // `codex mcp` rejects --strict-config; the overrides still apply.
-              launchArgs: execLaunchArgs.filter((arg) => arg !== "--strict-config"),
+              launchArgs: codexMcpListLaunchArgs(launchArgs),
             }).pipe(Effect.map(codexMcpServersOff));
         const spawnCommand = yield* resolveSpawnCommand(
           binary,

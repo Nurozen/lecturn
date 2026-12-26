@@ -71,6 +71,7 @@ export function squireUpdateRole(
       return (entry.message.createdBy ?? "user") === "user" ? "user" : "update";
     case "run-fold":
     case "work-toggle":
+    case "viewed-images":
       return "update";
     default:
       return "keep";
@@ -117,6 +118,26 @@ export function squireChatQuietRunIds(feed: ReadonlyArray<ThreadFeedEntry>): Rea
     return entry.type === "message" ? [entry] : [];
   });
   return squireQuietRunIds(items, squireQuietSignal);
+}
+
+/**
+ * Whether a run in a Squire's home thread shows nothing in the chat: a wake that stayed quiet, or
+ * one that has written nothing yet. The user's own turns always hold their message, and a failure
+ * keeps its error row.
+ */
+export function isUnseenSquireRun(feed: ReadonlyArray<ThreadFeedEntry>, runId: RunId): boolean {
+  const failed = feed.some(
+    (entry) =>
+      entry.type === "activity-group" &&
+      entry.activities.some(
+        (activity) => activity.runId === runId && isRuntimeError(activity.projectedItem.item),
+      ),
+  );
+  if (failed) return false;
+  return (
+    squireChatQuietRunIds(feed).has(runId) ||
+    !feed.some((entry) => entry.type === "message" && entry.message.runId === runId)
+  );
 }
 
 function isQuietText(entry: ThreadFeedEntry, quietRunIds: ReadonlySet<RunId>): boolean {

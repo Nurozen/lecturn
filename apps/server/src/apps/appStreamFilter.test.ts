@@ -30,6 +30,8 @@ import {
   filterShellSnapshotForSubject,
   filterThreadProjectionForSubject,
   filterThreadStream,
+  filterTimelineForSubject,
+  filterTurnItemForSubject,
   filterShellStream,
 } from "./appStreamFilter.ts";
 import { AppAuthorization } from "./services.ts";
@@ -218,6 +220,9 @@ describe("palette picks", () => {
   };
   const projection = {
     thread: picked("t", rocketProject),
+    messages: [],
+    turnItems: [],
+    visibleTurnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
   const visited = {
     type: "thread.visited",
@@ -280,6 +285,84 @@ describe("palette picks", () => {
     const source = Stream.fromIterable(threadItems);
     expect(filterThreadStream(session("owner"))(source)).toBe(source);
     expect(filterThreadProjectionForSubject("owner")(projection)).toBe(projection);
+  });
+});
+
+describe("threads outside the app's project", () => {
+  const response = { version: 1, kind: "response", contextId: "reply", label: "Done" };
+  const subagents = [{ threadId: "thread-2", title: "Private", environmentId: "vps" }];
+  const linkedSender = { environmentId: "vps", threadId: "thread-3", title: "Private" };
+  const sent = {
+    id: "sent",
+    type: "user_message",
+    text: "Hi",
+    linkedSender,
+    context: { version: 1, records: [{ ...response, subagents }] },
+  };
+  const shared = {
+    id: "sent",
+    type: "user_message",
+    text: "Hi",
+    context: { version: 1, records: [response] },
+  };
+  const row = { position: 0, visibility: "local", item: sent };
+  const projection = {
+    thread: thread("t", rocketProject),
+    messages: [sent],
+    turnItems: [sent],
+    visibleTurnItems: [row],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const event = (type: string) =>
+    ({ kind: "event", sequence: 2, event: { type, payload: sent } }) as unknown as Extract<
+      OrchestrationV2ThreadStreamItem,
+      { readonly kind: "event" }
+    >;
+  const streamItems: ReadonlyArray<OrchestrationV2ThreadStreamItem> = [
+    { kind: "snapshot", snapshotSequence: 1, projection },
+    event("message.updated"),
+    event("turn-item.updated"),
+  ];
+  const outsiders = [
+    formatAppSubject(rocketwright),
+    formatEmbedSubject(rocketwright, rocketProject),
+  ];
+
+  it.effect("are not named by a message, wherever an app or embed session reads it", () =>
+    Effect.gen(function* () {
+      for (const subject of outsiders) {
+        const whole = filterThreadProjectionForSubject(subject)(projection);
+        const streamed = yield* filterThreadStream(session(subject))(
+          Stream.fromIterable(streamItems),
+        ).pipe(Stream.runCollect);
+        const [first, ...events] = streamed;
+        for (const read of [whole, first?.kind === "snapshot" ? first.projection : undefined]) {
+          expect(read?.messages).toEqual([shared]);
+          expect(read?.turnItems).toEqual([shared]);
+          expect(read?.visibleTurnItems).toEqual([{ ...row, item: shared }]);
+        }
+        expect(events.map((item) => item.kind === "event" && item.event.payload)).toEqual([
+          shared,
+          shared,
+        ]);
+        expect(filterTurnItemForSubject(subject)({ item: sent } as never)).toEqual({
+          item: shared,
+        });
+        expect(filterTimelineForSubject(subject)({ title: "T", items: [row as never] })).toEqual({
+          title: "T",
+          items: [{ ...row, item: shared }],
+        });
+      }
+    }),
+  );
+
+  it("stay on the messages the owner's sessions read", () => {
+    const source = Stream.fromIterable(streamItems);
+    expect(filterThreadStream(session("owner"))(source)).toBe(source);
+    expect(filterThreadProjectionForSubject("owner")(projection)).toBe(projection);
+    const result = { item: sent } as never;
+    expect(filterTurnItemForSubject("owner")(result)).toBe(result);
+    const timeline = { items: [row as never] };
+    expect(filterTimelineForSubject("owner")(timeline)).toBe(timeline);
   });
 });
 

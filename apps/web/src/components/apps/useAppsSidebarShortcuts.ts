@@ -10,24 +10,20 @@ import { useEffect } from "react";
 import { create } from "zustand";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
-import { isElectron } from "../../env";
-import { useTerminalFocus } from "../../hooks/useTerminalFocus";
 import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
-  shouldShowThreadJumpHintsForModifiers,
   threadJumpCommandForIndex,
   threadJumpIndexFromCommand,
   threadTraversalDirectionFromCommand,
 } from "../../keybindings";
-import { isPreviewFocused } from "../../lib/previewFocus";
-import { isTerminalFocused } from "../../lib/terminalFocus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
-import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
-import { useShortcutModifierState } from "../../shortcutModifierState";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
-import { resolveAdjacentThreadId, useThreadJumpHintsVisible } from "../Sidebar.logic";
+import {
+  resolveAdjacentThreadId,
+  threadShortcutContext,
+  useThreadJumpHintsVisible,
+} from "../Sidebar.logic";
 import type { AppsSidebarWorkspace } from "./AppsSidebar.logic";
 
 interface AppsNewThreadTargetState {
@@ -70,14 +66,6 @@ export function useAppsSidebarThreadJumps(input: {
 }): ReadonlyMap<string, string> | null {
   const { threads, routeThreadRef, routeRowThreadKey, open } = input;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const routeTerminalOpen = useTerminalUiStateStore((state) =>
-    routeThreadRef
-      ? selectThreadTerminalUiState(state.terminalUiStateByThreadKey, routeThreadRef).terminalOpen
-      : false,
-  );
-  const routePreviewOpen = useRightPanelStore(
-    (state) => selectActiveRightPanel(state.byThreadKey, routeThreadRef) === "preview",
-  );
   const threadRefByKey = new Map(
     threads.map((thread) => {
       const threadRef = scopeThreadRef(thread.environmentId, thread.id);
@@ -94,15 +82,7 @@ export function useAppsSidebarThreadJumps(input: {
       }
       const command = resolveShortcutCommand(event, keybindings, {
         platform: navigator.platform,
-        context: {
-          terminalFocus: isTerminalFocused(),
-          terminalOpen: routeTerminalOpen,
-          previewFocus: isPreviewFocused(),
-          previewOpen: routePreviewOpen,
-          modelPickerOpen: isModelPickerOpen(),
-          isWeb: !isElectron,
-          isDesktop: isElectron,
-        },
+        context: threadShortcutContext(routeThreadRef),
       });
       const direction = threadTraversalDirectionFromCommand(command);
       const jumpIndex = direction === null ? threadJumpIndexFromCommand(command ?? "") : null;
@@ -124,31 +104,9 @@ export function useAppsSidebarThreadJumps(input: {
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [
-    keybindings,
-    open,
-    routePreviewOpen,
-    routeRowThreadKey,
-    routeTerminalOpen,
-    threadKeys,
-    threadRefByKey,
-  ]);
+  }, [keybindings, open, routeRowThreadKey, routeThreadRef, threadKeys, threadRefByKey]);
 
-  const shortcutModifiers = useShortcutModifierState();
-  const terminalFocused = useTerminalFocus();
-  const shouldShowHintsNow = shouldShowThreadJumpHintsForModifiers(shortcutModifiers, keybindings, {
-    platform: navigator.platform,
-    context: {
-      terminalFocus: terminalFocused,
-      terminalOpen: routeTerminalOpen,
-      previewFocus: isPreviewFocused(),
-      previewOpen: routePreviewOpen,
-      modelPickerOpen: isModelPickerOpen(),
-      isWeb: !isElectron,
-      isDesktop: isElectron,
-    },
-  });
-  const showThreadJumpHints = useThreadJumpHintsVisible(shouldShowHintsNow);
+  const showThreadJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
 
   if (!showThreadJumpHints) return null;
   const labels = new Map<string, string>();

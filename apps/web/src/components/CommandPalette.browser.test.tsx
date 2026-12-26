@@ -6,6 +6,7 @@ import { act, render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
+import { removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project, Thread } from "../types";
 import { CommandPalette } from "./CommandPalette";
@@ -21,8 +22,9 @@ vi.mock("../state/entities", async (original) => ({
 }));
 
 function setup(state: { projects?: ReadonlyArray<Project>; threads?: ReadonlyArray<Thread> } = {}) {
-  // Test files share localStorage, and a project another file used last would hold back the default.
-  localStorage.removeItem(LAST_USED_PROJECT_STORAGE_KEY);
+  // Earlier browser test files share this origin's localStorage; a remembered project
+  // that is not listed here hides the default "New thread in <project>" row.
+  removeLocalStorageItem(LAST_USED_PROJECT_STORAGE_KEY);
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
   entities.projects = state.projects ?? [];
   entities.threads = state.threads ?? [];

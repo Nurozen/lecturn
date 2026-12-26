@@ -1,4 +1,6 @@
 import {
+  ComposerContextId,
+  EnvironmentId,
   EventId,
   GUEST_COMMAND_OUTPUT_ROUTE,
   GUEST_RENDER_ROUTE,
@@ -13,6 +15,8 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
 } from "@lecturn/contracts";
+import { serializeAssistantCitation } from "@lecturn/shared/assistantCitations";
+import { formatComposerContextReference } from "@lecturn/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -247,6 +251,55 @@ describe("GuestPage", () => {
     expect(socket).not.toHaveBeenCalled();
     // The composer names the thread's model, as the owner's does, with nothing to pick.
     await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
+  });
+
+  it("shows quoted responses and replies as plain cards, without a link", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    const citation = {
+      version: 1 as const,
+      environmentId: EnvironmentId.make("owner-machine"),
+      threadId,
+      messageId: MessageId.make("reply"),
+      text: "All checks pass.",
+      start: 0,
+      end: 16,
+      prefix: "",
+      suffix: "",
+    };
+    const record = {
+      version: 1 as const,
+      kind: "response" as const,
+      contextId: ComposerContextId.make("response_reply"),
+      label: "All checks pass.",
+      citation,
+      itemId: TurnItemId.make("reply"),
+    };
+    const question = {
+      ...itemBase("user", 0),
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "web",
+      messageId: MessageId.make("user"),
+      inputIntent: "turn_start",
+      text: `${serializeAssistantCitation({ ...citation, text: "checks pass" })}\n\n${formatComposerContextReference(record)} Why?`,
+      attachments: [],
+      context: { version: 1, records: [record] },
+    } satisfies OrchestrationV2TurnItem;
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(
+        fakeEventSource(opening([run("run-1", 1, "completed")], [question])) as never,
+      );
+    const container = document.createElement("div");
+    container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(<GuestPage />, { container });
+
+    await expect.element(screen.getByText("checks pass", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("All checks pass.", { exact: true })).toBeVisible();
+    expect(screen.container.querySelector("a")).toBeNull();
   });
 
   it("sends attached files with the message, as form data", async () => {

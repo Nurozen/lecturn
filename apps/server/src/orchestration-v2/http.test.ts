@@ -10,6 +10,7 @@ import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   OrchestrationV2AppThread,
+  OrchestrationV2Run,
   OrchestrationV2TurnItem,
   OrchestrationV2ThreadTranscript,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
@@ -22,6 +23,8 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as Etag from "effect/http/Etag";
@@ -35,6 +38,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as OrchestrationHttp from "./http.ts";
+import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -76,6 +80,7 @@ const thread = Schema.decodeSync(OrchestrationV2AppThread)({
   lastVisitedAt: null,
   deletedAt: null,
 });
+const decodeItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
 const items = Schema.decodeUnknownSync(Schema.Array(OrchestrationV2TurnItem))(
   Array.from({ length: 200 }, (_, position) => ({
     id: `item-${position}`,
@@ -97,6 +102,24 @@ const items = Schema.decodeUnknownSync(Schema.Array(OrchestrationV2TurnItem))(
     updatedAt: now,
   })),
 );
+
+const rolledBackRun = Schema.decodeSync(OrchestrationV2Run)({
+  id: "run:rolled-back",
+  threadId: "source-thread",
+  ordinal: 1,
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+  providerThreadId: null,
+  userMessageId: "message:rolled-back",
+  rootNodeId: null,
+  activeAttemptId: null,
+  status: "rolled_back",
+  requestedAt: now,
+  startedAt: now,
+  completedAt: now,
+  checkpointId: null,
+  contextHandoffId: null,
+});
 
 const makeThreadRoutes = Effect.fnUntraced(function* (
   principal: () => { readonly subject: string; readonly scopes: ReadonlySet<AuthEnvironmentScope> },
@@ -202,6 +225,63 @@ it.effect("keeps palette picks out of an embed session's thread snapshots", () =
   }),
 );
 
+it.effect("keeps other machines' threads out of an embed session's transcript and history", () =>
+  Effect.gen(function* () {
+    let subject = formatEmbedSubject(AppId.make("dev.example.app"), thread.projectId);
+    const { eventSink, handler } = yield* makeThreadRoutes(() => ({
+      subject,
+      scopes: new Set<AuthEnvironmentScope>(["orchestration:read"]),
+    }));
+    const linkedSender = { environmentId: "vps", threadId: "vps-thread", title: "Private" };
+    const sent = decodeItem({
+      ...items[0],
+      type: "user_message",
+      createdBy: "agent",
+      creationSource: "mcp",
+      messageId: "message:sent",
+      inputIntent: "turn_start",
+      text: "Hi",
+      attachments: [],
+      linkedSender,
+    });
+    const last = { ...items[1]!, runId: null };
+    yield* eventSink.write({
+      events: [sent, last].map((item) => ({
+        id: EventId.make(`create-${item.id}`),
+        type: "turn-item.updated" as const,
+        threadId: thread.id,
+        occurredAt: now,
+        payload: item,
+      })),
+    });
+    const cursor = encodeThreadHistoryCursor({
+      snapshotSequence: 3,
+      sourceThreadId: thread.id,
+      sourceItemId: last.id,
+      position: 1,
+    });
+    const readSender = (suffix: string) =>
+      Effect.promise(async () => {
+        const response = await handler(
+          new Request(`http://localhost/api/orchestration/threads/${thread.id}${suffix}`, {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          }),
+        );
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as {
+          readonly items: ReadonlyArray<{ readonly item: { readonly linkedSender?: unknown } }>;
+        };
+        expect(body.items[0]?.item).toMatchObject({ text: "Hi" });
+        return body.items[0]?.item.linkedSender;
+      });
+
+    const reads = ["/transcript", `/history?cursor=${cursor}`];
+    for (const suffix of reads) expect(yield* readSender(suffix)).toBeUndefined();
+    subject = "owner";
+    for (const suffix of reads) expect(yield* readSender(suffix)).toEqual(linkedSender);
+  }),
+);
+
 it.effect("exports full history with size, scope, and missing-thread checks", () =>
   Effect.gen(function* () {
     let allowed = true;
@@ -216,6 +296,18 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
             headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
           }),
         ),
+      );
+
+    const readTranscriptError = Context.get(
+      services,
+      ThreadManagementService.ThreadManagementService,
+    )
+      .getThreadTranscript(thread.id)
+      .pipe(
+        Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+        Effect.flip,
       );
 
     const emptyResponse = yield* read(thread.id);
@@ -272,22 +364,79 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
       });
       const response = yield* read(thread.id);
       expect(response.status).toBe(expectedStatus);
-      if (expectedStatus === 400) {
-        const error = yield* Context.get(services, ThreadManagementService.ThreadManagementService)
-          .getThreadTranscript(thread.id)
-          .pipe(
-            Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
-              getEnvironmentId: Effect.succeed(environmentId),
-            }),
-            Effect.flip,
-          );
-        expect(error).toBeInstanceOf(ThreadManagementService.ThreadTranscriptTooLargeError);
-        expect(yield* Effect.promise(() => response.json())).toMatchObject({
-          _tag: "EnvironmentRequestInvalidError",
-          reason: "thread_transcript_too_large",
-        });
-      }
+      if (expectedStatus === 200) continue;
+      expect(yield* readTranscriptError).toBeInstanceOf(
+        ThreadManagementService.ThreadTranscriptTooLargeError,
+      );
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        _tag: "EnvironmentRequestInvalidError",
+        reason: "thread_transcript_too_large",
+      });
     }
+
+    const sql = Context.get(services, SqlClient.SqlClient);
+    const commandItemId = items.find((item) => item.type === "command_execution")!.id;
+    const setCommandPayload = (payload: Statement.Fragment) => sql`
+      UPDATE orchestration_v2_projection_turn_items SET payload_json = ${payload}
+      WHERE turn_item_id = ${commandItemId}
+    `;
+    const fill = (bytes: number) => sql`printf('%.*c', ${bytes}, 'x')`;
+    // Stored bytes the export drops do not count, and neither does a row SQLite cannot parse:
+    // only what the export keeps can reject it.
+    yield* setCommandPayload(sql`json_set(
+      payload_json, '$.output', 'x',
+      '$.droppedLegacyField', ${fill(PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1)}
+    )`);
+    expect((yield* read(thread.id)).status).toBe(200);
+    const deepField = sql`'"droppedDeepField":' || printf('%.*c', 1001, '[') || printf('%.*c', 1001, ']') || ','`;
+    yield* setCommandPayload(
+      sql`replace(payload_json, '"droppedLegacyField":', ${deepField} || '"droppedLegacyField":')`,
+    );
+    expect((yield* read(thread.id)).status).toBe(200);
+    // Tool output over the limit rejects the export, here as the content array a dynamic tool
+    // stores. Its only read is the size.
+    yield* sql`
+      UPDATE orchestration_v2_projection_turn_items SET type = 'dynamic_tool'
+      WHERE turn_item_id = ${commandItemId}
+    `;
+    yield* setCommandPayload(sql`json_set(
+      replace(payload_json, ${deepField}, ''), '$.type', 'dynamic_tool', '$.toolName', NULL,
+      '$.output',
+      json_array(json_object('type', 'text', 'text', ${fill(PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1)}))
+    )`);
+    const reads: Array<string> = [];
+    expect(
+      yield* readTranscriptError.pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          reads.push(statement.compile()[0]);
+          return Effect.succeed(statement);
+        }),
+      ),
+    ).toBeInstanceOf(ThreadManagementService.ThreadTranscriptTooLargeError);
+    expect(reads).toEqual([expect.stringContaining("octet_length(payload_json)")]);
+    expect((yield* read(thread.id)).status).toBe(400);
+    // The export leaves a rolled back run out, so its output cannot reject it.
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("create-rolled-back-run"),
+          type: "run.created",
+          threadId: thread.id,
+          occurredAt: now,
+          payload: rolledBackRun,
+        },
+      ],
+    });
+    yield* sql`
+      UPDATE orchestration_v2_projection_turn_items SET run_id = ${rolledBackRun.id}
+      WHERE turn_item_id = ${commandItemId}
+    `;
+    yield* setCommandPayload(sql`json_set(payload_json, '$.runId', ${rolledBackRun.id})`);
+    const withoutRolledBackRun = yield* read(thread.id);
+    expect(withoutRolledBackRun.status).toBe(200);
+    expect(
+      (yield* decodeTranscript(yield* Effect.promise(() => withoutRolledBackRun.json()))).items,
+    ).toHaveLength(199);
 
     expect((yield* read(ThreadId.make("missing"))).status).toBe(404);
     allowed = false;

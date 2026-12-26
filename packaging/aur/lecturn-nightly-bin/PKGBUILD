@@ -74,7 +74,9 @@ package() {
 
   install -Dm755 /dev/stdin "$pkgdir/usr/bin/lecturn-nightly" <<'EOF'
 #!/bin/sh
-exec /opt/lecturn-nightly-bin/AppRun "$@"
+# AppRun computes APPDIR but doesn't export it. The server's AppImage env scrub needs it
+# to keep /opt/lecturn-nightly-bin/usr/lib etc. out of terminal and agent shells.
+exec env APPDIR=/opt/lecturn-nightly-bin /opt/lecturn-nightly-bin/AppRun "$@"
 EOF
   ln -s lecturn-nightly "$pkgdir/usr/bin/lecturn-nightly-desktop"
 
@@ -95,7 +97,7 @@ TryExec=lecturn-nightly
 Terminal=false
 Type=Application
 Icon=lecturn-nightly
-StartupWMClass=lecturn
+StartupWMClass=com.cloudgatherer.lecturn
 Categories=Development;
 MimeType=x-scheme-handler/lecturn;
 EOF

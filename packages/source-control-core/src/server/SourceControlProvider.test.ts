@@ -19,6 +19,8 @@ it.each([
   ["github.com:Nurozen/lecturn.git", "Nurozen/lecturn"],
   ["gitlab.com:Nurozen/platform/lecturn", "Nurozen/platform/lecturn"],
   ["https://github.com/Nurozen/lecturn.git", "Nurozen/lecturn"],
+  ["https://github.com/Nurozen/lecturn.git?view=compact", "Nurozen/lecturn"],
+  ["https://github.com/Nurozen/lecturn.git#section", "Nurozen/lecturn"],
   ["C:/repos/lecturn", null],
 ])("reads the repository path of %s", (remoteUrl, expected) => {
   assert.strictEqual(repositoryPathFromRemoteUrl(remoteUrl), expected);

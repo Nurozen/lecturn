@@ -21,6 +21,11 @@ import UpstreamRepairBooleanSettledOverride from "./Migrations/077_RepairBoolean
 import UpstreamDropOrchestrationEventCorrelationIndex from "./Migrations/078_DropOrchestrationEventCorrelationIndex.ts";
 import UpstreamDelegatedRecoveryIndexes from "./Migrations/079_DelegatedRecoveryIndexes.ts";
 import UpstreamScheduledTaskThreadMode from "./Migrations/080_ScheduledTaskThreadMode.ts";
+import UpstreamProjectionMessageSearchText from "./Migrations/081_ProjectionMessageSearchText.ts";
+import UpstreamTurnItemConversationIndex from "./Migrations/082_TurnItemConversationIndex.ts";
+import UpstreamCommandReadIndexes from "./Migrations/083_CommandReadIndexes.ts";
+import UpstreamLastExecutedRunIndex from "./Migrations/084_LastExecutedRunIndex.ts";
+import UpstreamTurnItemCounts from "./Migrations/085_TurnItemCounts.ts";
 import Squire from "./Migrations/082_Squire.ts";
 
 // Lecturn's ledger runs upstream's V2 migrations (published from 55) from 70.
@@ -219,6 +224,21 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("reapplies peer link migrations whose ledger rows are missing", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Upstream's 70 to 72.
+      yield* runMigrations({ toMigrationInclusive: 90 });
+      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id BETWEEN 88 AND 90`;
+
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 88),
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("still starts after a newer build recorded a later V2 migration", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -269,6 +289,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -305,6 +330,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT delivery_id FROM scheduled_task_webhook_pending`, [
         { delivery_id: "delivery-1" },
@@ -334,6 +364,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       yield* insertSearchMessage("after-upgrade");
 
@@ -372,6 +407,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
 
       assert.deepStrictEqual(yield* searchedMessageIds, ["under-upstream-id"]);
@@ -400,6 +440,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -420,6 +465,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -438,6 +488,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
       assert.deepStrictEqual(
@@ -459,6 +514,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -484,6 +544,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       assert.deepStrictEqual(
         (yield* indexNames).map((row) => row.name),
@@ -508,6 +573,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -520,7 +590,14 @@ describe("runMigrations", () => {
       yield* insertScheduledTask("task-new", null);
       yield* insertScheduledTask("task-continue", "thread-1");
 
-      assert.deepStrictEqual(yield* runMigrations(), [[99, "ScheduledTaskThreadMode"]]);
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
+      ]);
       assert.deepStrictEqual(
         yield* sql`SELECT task_id, thread_mode FROM scheduled_tasks ORDER BY task_id`,
         [
@@ -541,12 +618,57 @@ describe("runMigrations", () => {
       yield* insertScheduledTask("task-1", "thread-1");
       yield* sql`UPDATE scheduled_tasks SET thread_mode = 'fresh_session'`;
 
-      assert.deepStrictEqual(yield* runMigrations(), [[99, "ScheduledTaskThreadMode"]]);
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
+      ]);
       assert.deepStrictEqual(yield* sql`SELECT thread_mode FROM scheduled_tasks`, [
         { thread_mode: "fresh_session" },
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "keeps the readable search text and item counts a database built under upstream's ids",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 99 });
+        yield* insertSearchMessage("under-upstream-id");
+        // Upstream published these as migrations 81 to 85.
+        yield* UpstreamProjectionMessageSearchText;
+        yield* UpstreamTurnItemConversationIndex;
+        yield* UpstreamCommandReadIndexes;
+        yield* UpstreamLastExecutedRunIndex;
+        yield* UpstreamTurnItemCounts;
+        yield* sql`UPDATE orchestration_v2_projection_messages SET search_text = 'readable needle'`;
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+        )
+        VALUES ('item-1', 'thread-1', 'run-1', 1, 'assistant_message', 'completed', 'now', '{}')
+      `;
+
+        assert.deepStrictEqual(
+          yield* runMigrations(),
+          migrationManifest.filter(([id]) => id >= 100),
+        );
+        assert.deepStrictEqual(
+          yield* sql`SELECT search_text FROM orchestration_v2_projection_messages`,
+          [{ search_text: "readable needle" }],
+        );
+        assert.deepStrictEqual(yield* searchedMessageIds, ["under-upstream-id"]);
+        assert.deepStrictEqual(
+          yield* sql`SELECT run_key, item_count FROM orchestration_v2_projection_turn_item_counts`,
+          [{ run_key: "run-1", item_count: 1 }],
+        );
+        assert.deepStrictEqual(yield* history, migrationManifest);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("runs the Squire migration again without touching its rows", () =>
@@ -592,6 +714,11 @@ describe("runMigrations", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
         [82, "Squire"],
       ]);
       assert.equal(yield* squireTableCount, 13);
