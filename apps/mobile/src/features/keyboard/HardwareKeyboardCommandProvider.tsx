@@ -25,6 +25,7 @@ import { resolveThreadPullRequestRef } from "../../state/thread-pr-presentation"
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
 import { GitActionProgressOverlay } from "../threads/GitActionProgressOverlay";
 import { CommandPalette } from "./CommandPalette";
+import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import {
   dispatchHardwareKeyboardCommand,
   getHardwareKeyboardCommandRegistrationVersion,
@@ -56,6 +57,17 @@ export function HardwareKeyboardCommandProvider({
   const navigation = useNavigation();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
+  // Capture-only: the palette has no touch entry, so its scenes open it.
+  useEffect(() => {
+    if (process.env.EXPO_PUBLIC_SHOWCASE !== "1") return;
+    let shown = false;
+    const timer = setInterval(() => {
+      const wanted = getNativeShowcaseScene()?.startsWith("command-palette") === true;
+      if (wanted !== shown) setPaletteOpen(wanted);
+      shown = wanted;
+    }, 300);
+    return () => clearInterval(timer);
+  }, []);
   const activeThreadRef = useMemo(() => parseActiveThreadPath(pathname), [pathname]);
   const activeThread = useThreadShell(activeThreadRef);
   const activeProjectRef = useMemo(

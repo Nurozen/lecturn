@@ -174,7 +174,7 @@ export const SHOWCASE_SCENES = [
   // Capture-only (batch-7c1d58): voice picker, split button, PDF, Files sheet, tool commands, large text, Stave.
   "voice-env", "voice-method", "snooze-duration", "split-button", "split-menu", "pdf-file", "pdf-zoom", "pdf-open", "files-sheet", "files-scroll", "tool-commands", "tool-command-open", "usage-large", "rail-sidebar", "add-project-stave", "stave-space", "stave-saga",
   // Capture-only (batch-e41a7c): settings language, compaction, question previews, long terminal, empty sidebar, accounts, swipe labels.
-  "lang-page", "lang-es-page", "lang-es-settings", "lang-es-fork", "lang-en", "settings-source-control", "compact-notice", "compact-kept", "question-preview", "question-preview-end", "terminal-long", "terminal-long-up", "search-empty", "no-env", "home-accounts", "thread-swipe", "swipe-large", "pr-review-end",
+  "lang-page", "lang-es-page", "lang-es-settings", "lang-es-fork", "lang-en", "settings-source-control", "compact-notice", "compact-kept", "question-preview", "question-preview-end", "terminal-long", "terminal-long-up", "search-empty", "no-env", "home-accounts", "thread-swipe", "swipe-large", "pr-review-end", "code-jump", "command-palette", "command-palette-end", "arrange", "arrange-drag", "pr-filter", "pr-labels",
 ] as const;
 export type ShowcaseScene = (typeof SHOWCASE_SCENES)[number];
 
@@ -593,6 +593,10 @@ async function seedLecturnWorkspace(workspaceRoot: string): Promise<void> {
   );
   await NodeFSP.mkdir(NodePath.join(workspaceRoot, "scripts"), { recursive: true });
   await NodeFSP.writeFile(NodePath.join(workspaceRoot, "scripts/handoff_report.py"), HANDOFF_REPORT_PY);
+  if (/code-jump/.test(process.env.CAPTURE_SCENES ?? "")) {
+    const rows = Array.from({ length: 400 }, (_, i) => `    "machine-${String(i + 3).padStart(3, "0")}": ${100 + ((i * 37) % 150)},  # line ${i + 3}`);
+    await NodeFSP.writeFile(NodePath.join(workspaceRoot, "scripts/handoff_table.py"), ["# Handoff times in ms", "HANDOFFS = {", ...rows, "}", ""].join("\n"));
+  }
   await NodeFSP.mkdir(NodePath.join(workspaceRoot, "docs"), { recursive: true });
   await NodeFSP.writeFile(NodePath.join(workspaceRoot, "docs/handoff-map.png"), showcaseHandoffMapPng());
   await NodeFSP.writeFile(NodePath.join(workspaceRoot, "docs/handoff-markers.svg"), HANDOFF_MARKERS_SVG);
