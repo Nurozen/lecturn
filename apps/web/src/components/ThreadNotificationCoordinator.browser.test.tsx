@@ -12,7 +12,7 @@ import { fakeTimers, stubGlobal } from "../../test/render";
 const state = vi.hoisted(() => ({
   mode: "off" as ClientSettings["notificationMode"],
   inApp: true,
-  active: { environmentId: "env-1", threadId: "other-thread" },
+  active: { environmentId: "env-1", threadId: "other-thread" } as Record<string, string>,
   focused: true,
   visible: "visible",
   live: true,
@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   sound: vi.fn(),
   settingsListeners: new Set<() => void>(),
+  routeListeners: new Set<() => void>(),
   notification: vi.fn(function (_title: string, options: NotificationOptions) {
     return Object.assign(new EventTarget(), { tag: options.tag, close: vi.fn() });
   }),
@@ -249,6 +250,7 @@ function setup() {
     appStatuses: [],
   });
   state.settingsListeners.clear();
+  state.routeListeners.clear();
   stableParent = null;
   const stack = new AsyncDisposableStack();
   registry = AtomRegistry.make();
@@ -271,7 +273,10 @@ function setup() {
       },
     },
     navigate: state.navigate,
-    subscribe: () => () => {},
+    subscribe: (_event: string, listener: () => void) => {
+      state.routeListeners.add(listener);
+      return () => state.routeListeners.delete(listener);
+    },
   } as unknown as AnyRouter;
   let started = false;
   const renderCoordinator = async () => {
@@ -313,6 +318,22 @@ describe("squire notifications", () => {
       to: "/squires/$environmentId/$squireId",
       params: { environmentId: "env-1", squireId: "lead" },
     });
+  });
+
+  it("closes a Squire's toast when its page opens, not when another one does", async () => {
+    await using app = setup();
+    pushSquireNotifications([1]);
+    await app.render();
+    pushSquireNotifications([1, 2]);
+    expect(state.add).toHaveBeenCalledTimes(1);
+    const openSquire = (squireId: string) => {
+      state.active = { environmentId: "env-1", squireId };
+      for (const listener of state.routeListeners) listener();
+    };
+    openSquire("other");
+    expect(state.close).not.toHaveBeenCalled();
+    openSquire("lead");
+    expect(state.close).toHaveBeenCalledExactlyOnceWith("toast-1");
   });
 });
 

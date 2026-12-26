@@ -11,7 +11,7 @@ import {
   type ThreadOutboxSendGate,
 } from "./pending-new-tasks-model";
 import { pendingThreadCreationOutcomesAtom, withLaunchingThreads } from "./pending-thread-creation";
-import { listedThreadShells } from "./listed-entities";
+import { listedThreadShells, unlistedProjectKeys } from "./listed-entities";
 import { environmentProjects } from "./projects";
 import { flattenQueuedThreadMessages } from "./thread-outbox-model";
 import { environmentThreadShells } from "./threads";
@@ -54,6 +54,7 @@ export function usePendingNewTasks(): ReadonlyArray<PendingNewTask> {
   const drafts = useAtomValue(newTaskComposerDraftsAtom);
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const sendGate = useAtomValue(threadOutboxSendGateAtom);
+  const projects = useAtomValue(environmentProjects.projectsAtom);
   // A delivered creation can stay queued after its thread is live and hidden.
   const queuedMessages = flattenQueuedThreadMessages(queuedMessagesByThreadKey).filter(
     (message) => !hiddenKeys.has(threadKey(message)),
@@ -62,6 +63,7 @@ export function usePendingNewTasks(): ReadonlyArray<PendingNewTask> {
     queuedMessages,
     drafts,
     sendGate,
+    unlistedProjectKeys: unlistedProjectKeys(projects),
   });
 }
 

@@ -2563,6 +2563,13 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
                     message: cause.message,
                     cause,
                   }),
+                ThreadLaunchWorktreeRefusedError: (cause) =>
+                  new OrchestrationV2ThreadLaunchError({
+                    commandId: input.commandId,
+                    projectId: input.projectId,
+                    message: cause.reason,
+                    cause,
+                  }),
                 ThreadLaunchNotRepositoryError: (cause) =>
                   new OrchestrationV2ThreadLaunchError({
                     commandId: input.commandId,

@@ -1235,6 +1235,45 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("answers a resent message from its receipt while a fork lock is busy", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const hooks = yield* LecturnOrchestrationHooks;
+      let busy = false;
+      // The Stave hook asks for the space outside the thread lock and again around the commit.
+      const refuseWhileBusy =
+        (hook: "aroundThreadLock" | "aroundCommand") =>
+        <A, E, R>(inner: Effect.Effect<A, E, R>) =>
+          Effect.suspend((): Effect.Effect<A, E | LecturnHookRejectedError, R> =>
+            busy
+              ? Effect.fail(
+                  new LecturnHookRejectedError({
+                    hook,
+                    contribution: "stave",
+                    reason: "A Stave operation is changing this space. Retry when it finishes.",
+                  }),
+                )
+              : inner,
+          );
+      yield* hooks.register({
+        name: "stave",
+        aroundThreadLock: (_command, dispatch) => refuseWhileBusy("aroundThreadLock")(dispatch),
+        aroundCommand: (_input, commit) => refuseWhileBusy("aroundCommand")(commit),
+      });
+      const projectId = ProjectId.make("project:resend");
+      yield* seedProject(projectId, "/repo/resend");
+      const threadId = ThreadId.make("thread:resend");
+      yield* createThread(threadId, projectId);
+      const first = yield* sendMessage(threadId, "resend", "Build it");
+      busy = true;
+      const again = yield* sendMessage(threadId, "resend", "Build it");
+      assert.equal(again.sequence, first.sequence);
+      const refused = yield* sendMessage(threadId, "resend:new", "Another").pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorCommandRejectedError");
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("previews files a restoring rollback would delete, capped", () =>
     Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;

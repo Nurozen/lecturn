@@ -36,6 +36,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as LecturnOrchestrationHooks from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -197,6 +198,7 @@ const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
   const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+  const lecturnHooks = yield* LecturnOrchestrationHooks.resolve;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
@@ -549,23 +551,35 @@ const make = Effect.gen(function* () {
     });
     // The registry admits this open against sign-in changes, like any other open.
     const adapter = yield* registry.get(thread.modelSelection.instanceId);
-    const snapshot = yield* adapter
-      .openSession({
-        threadId: input.threadId,
-        providerSessionId,
-        modelSelection: thread.modelSelection,
-        runtimePolicy: {
-          runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
-          cwd: thread.worktreePath ?? input.workspaceRoot,
+    const cwd = thread.worktreePath ?? input.workspaceRoot;
+    // Lecturn: provider policy and the Stave fence apply to this open too.
+    const snapshot = yield* lecturnHooks
+      .aroundProviderSessionOpen(
+        {
+          threadId: input.threadId,
+          providerSessionId,
+          providerInstanceId: thread.modelSelection.instanceId,
+          driverKind: adapter.driver,
+          cwd,
         },
-        initialNativeThreadId: nativeThreadId,
-        ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-          ? {}
-          : {
-              initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion,
-            }),
-      })
+        adapter.openSession({
+          threadId: input.threadId,
+          providerSessionId,
+          modelSelection: thread.modelSelection,
+          runtimePolicy: {
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+            cwd,
+          },
+          initialNativeThreadId: nativeThreadId,
+          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+            ? {}
+            : {
+                initialProviderItemIdentityVersion:
+                  providerThread.nativeMetadata.itemIdentityVersion,
+              }),
+        }),
+      )
       .pipe(
         Effect.flatMap((session) => session.readThreadSnapshot({ providerThread })),
         Effect.timeout(NATIVE_HISTORY_READ_TIMEOUT),

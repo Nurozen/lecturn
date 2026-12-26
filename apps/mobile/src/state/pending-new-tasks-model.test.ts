@@ -6,6 +6,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@lecturn/contracts";
+import { scopedProjectKey } from "../lib/scopedEntities";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -141,5 +142,26 @@ describe("buildPendingNewTasks", () => {
     expect(new Set(tasks.map((task) => task.environmentId))).toEqual(
       new Set(["syncing", "read-only", "retrying", "offline", "sending"]),
     );
+  });
+
+  it("keeps a creation being sent in a project the Threads tab leaves out", () => {
+    const sending = EnvironmentId.make("sending");
+    const input = {
+      queuedMessages: [queuedCreation("sending")],
+      drafts: {},
+      sendGate: {
+        connectedEnvironmentIds: new Set([sending]),
+        operableEnvironmentIds: new Set([sending]),
+        shellStatuses: new Map([[sending, "live" as const]]),
+        retryingMessageIds: {},
+      },
+    };
+    expect(buildPendingNewTasks(input)).toEqual([]);
+    expect(
+      buildPendingNewTasks({
+        ...input,
+        unlistedProjectKeys: new Set([scopedProjectKey(sending, ProjectId.make("project-1"))]),
+      }).map((task) => task.key),
+    ).toEqual(["pending-task:message-sending"]);
   });
 });

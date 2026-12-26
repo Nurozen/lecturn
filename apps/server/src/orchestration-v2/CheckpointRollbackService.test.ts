@@ -205,6 +205,7 @@ it.effect.each([
       const release = Deferred.makeUnsafe<void>();
       const openEntered = Deferred.makeUnsafe<void>();
       const calls: string[] = [];
+      const notices: string[] = [];
       let cleanupEntered = false;
       const providerThread = { id: providerThreadId, providerSessionId, providerInstanceId };
       const projection = {
@@ -283,14 +284,18 @@ it.effect.each([
                 }),
             }),
             Layer.mock(EventSink.EventSinkV2)({
-              write: () =>
+              write: ({ events }) =>
                 Effect.sync(() => {
-                  calls.push("projection");
+                  const first = events[0];
+                  if (first?.type === "turn-item.updated" && first.payload.type === "system_notice")
+                    notices.push(first.payload.message);
+                  else calls.push("projection");
                   return [];
                 }),
             }),
             IdAllocator.layer,
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getNextTurnItemOrdinal: () => Effect.succeed(7),
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
               getShellSnapshot: () =>
@@ -398,6 +403,12 @@ it.effect.each([
             ? siblings.filter((name) => /^feature\.leftover-\d{8}T\d{9}Z$/.test(name))
             : siblings;
           assert.lengthOf(kept, 1);
+          // Lecturn: the thread names the folder that a restore moved.
+          assert.lengthOf(notices, recreates ? 1 : 0);
+          if (recreates) {
+            assert.include(notices[0], kept[0]!);
+            assert.notInclude(notices[0], path.dirname(worktreePath));
+          }
           assert.equal(
             yield* fileSystem.readFileString(
               path.join(path.dirname(worktreePath), kept[0]!, "unsaved.txt"),

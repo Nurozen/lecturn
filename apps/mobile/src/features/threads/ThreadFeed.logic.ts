@@ -120,6 +120,17 @@ export function squireChatQuietRunIds(feed: ReadonlyArray<ThreadFeedEntry>): Rea
   return squireQuietRunIds(items, squireQuietSignal);
 }
 
+/**
+ * Whether a run in a Squire's home thread shows nothing in the chat: a wake that stayed quiet, or
+ * one that has written nothing yet. The user's own turns always hold their message.
+ */
+export function isUnseenSquireRun(feed: ReadonlyArray<ThreadFeedEntry>, runId: RunId): boolean {
+  return (
+    squireChatQuietRunIds(feed).has(runId) ||
+    !feed.some((entry) => entry.type === "message" && entry.message.runId === runId)
+  );
+}
+
 function isQuietText(entry: ThreadFeedEntry, quietRunIds: ReadonlySet<RunId>): boolean {
   return (
     entry.type === "message" &&

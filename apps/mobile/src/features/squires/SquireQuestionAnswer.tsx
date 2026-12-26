@@ -1,3 +1,4 @@
+import { scopeProjectRef, scopeThreadRef } from "@lecturn/client-runtime/environment";
 import { UnknownUnionMember, type EnvironmentId, type ThreadId } from "@lecturn/contracts";
 import { useState } from "react";
 import { View } from "react-native";
@@ -8,6 +9,7 @@ import {
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
 } from "@lecturn/client-runtime/state/pending-user-input";
+import { useProject, useQuietThreadShell } from "../../state/entities";
 import { PendingApprovalOptions } from "../threads/PendingApprovalCard";
 import { PendingUserInputQuestionList } from "../threads/PendingUserInputCard";
 import { RequestActionButton } from "../threads/RequestActionButton";
@@ -57,6 +59,10 @@ function UserInputAnswer(props: {
   readonly disabled: boolean;
   readonly onAnswer: (answer: SquireAnswer) => Promise<boolean>;
 }) {
+  const thread = useQuietThreadShell(scopeThreadRef(props.environmentId, props.threadId));
+  const project = useProject(
+    thread === null ? null : scopeProjectRef(props.environmentId, thread.projectId),
+  );
   const questions = squireUserInputQuestions(props.request, props.title);
   const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
   const answer = squireUserInputAnswer(questions, drafts);
@@ -66,8 +72,7 @@ function UserInputAnswer(props: {
       <PendingUserInputQuestionList
         environmentId={props.environmentId}
         threadId={props.threadId}
-        // The file route resolves a relative path in the thread's own folder.
-        workspaceRoot={null}
+        workspaceRoot={thread?.worktreePath ?? project?.workspaceRoot ?? null}
         questions={questions}
         drafts={shown}
         disabled={props.disabled}

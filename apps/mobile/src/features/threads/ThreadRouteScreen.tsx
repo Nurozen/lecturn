@@ -148,6 +148,7 @@ import {
   type ThreadInspectorPresentation,
 } from "./thread-inspector-preview";
 import { useStartSideChat } from "./useStartSideChat";
+import { isUnseenSquireRun } from "./ThreadFeed.logic";
 import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
 import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -460,6 +461,11 @@ function ThreadRouteContent(
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
   const requests = useSelectedThreadRequests();
+  // Lecturn: a Squire's wake that shows nothing in its chat is not read out either.
+  const unseenSquireRun =
+    selectedThread?.squire?.role === "home" &&
+    composer.selectedThreadAnnouncedRun !== null &&
+    isUnseenSquireRun(composer.selectedThreadFeed, composer.selectedThreadAnnouncedRun.runId);
   useThreadStatusAnnouncements({
     threadKey:
       selectedThread === null || isProviderNativeSubagentThread(selectedThread.source)
@@ -474,8 +480,8 @@ function ThreadRouteContent(
     userInputRequestId: requests.activePendingUserInput?.requestId ?? null,
     shellRequestId: selectedThread?.source.pendingRuntimeRequest?.id ?? null,
     shellPendingUserInput: selectedThread?.hasPendingUserInput === true,
-    working: composer.activeWorkStartedAt !== null || composer.isCompacting,
-    run: composer.selectedThreadAnnouncedRun,
+    working: !unseenSquireRun && (composer.activeWorkStartedAt !== null || composer.isCompacting),
+    run: unseenSquireRun ? null : composer.selectedThreadAnnouncedRun,
     detailBehind: composer.selectedThreadDetailBehindShell,
   });
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, "thread interrupt");

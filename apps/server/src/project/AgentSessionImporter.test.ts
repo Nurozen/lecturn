@@ -35,6 +35,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as LecturnOrchestrationHooks from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import {
   CLAUDE_MODEL_SELECTION,
   CODEX_MODEL_SELECTION,
@@ -187,7 +188,12 @@ const makeImporter = Effect.fn(function* (
     ServerSettings.ServerSettingsService,
     ServerSettingsError
   > = ServerSettings.layerTest(),
+  hooks: LecturnOrchestrationHooks.LecturnOrchestrationHooksContribution = { name: "none" },
 ) {
+  const lecturnHooks = yield* Layer.build(Layer.fresh(LecturnOrchestrationHooks.layer)).pipe(
+    Effect.map(Context.get(LecturnOrchestrationHooks.LecturnOrchestrationHooks)),
+  );
+  yield* lecturnHooks.register(hooks);
   const sql = yield* SqlClient.SqlClient;
   const events = yield* EventStore.EventStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -223,6 +229,7 @@ const makeImporter = Effect.fn(function* (
         Layer.mergeAll(
           sinkLayer,
           settings,
+          Layer.succeed(LecturnOrchestrationHooks.LecturnOrchestrationHooks, lecturnHooks),
           Layer.succeed(IdAllocator.IdAllocatorV2, yield* IdAllocator.IdAllocatorV2),
           Layer.succeed(
             ProviderSessionRuntime.ProviderSessionRuntimeRepository,
@@ -596,6 +603,51 @@ it.effect(
         ["assistant_message", null, "Fixed it"],
       ]);
     }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("opens no provider session for an import that a fork hook refuses (Lecturn)", () =>
+  Effect.gen(function* () {
+    const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "native-history-refused"));
+    let opened = 0;
+    const adapter = {
+      driver: ProviderDriverKind.make("codex"),
+      openSession: () => Effect.sync(() => void (opened += 1)).pipe(Effect.andThen(Effect.never)),
+    } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+    const asked: Array<unknown> = [];
+    const importer = yield* makeImporter(
+      [],
+      Effect.void,
+      () => Effect.succeed(adapter),
+      undefined,
+      undefined,
+      {
+        name: "policy",
+        aroundProviderSessionOpen: ({ providerSessionId: _, ...input }) => {
+          asked.push(input);
+          return Effect.fail(
+            new LecturnOrchestrationHooks.LecturnHookRejectedError({
+              hook: "aroundProviderSessionOpen",
+              contribution: "policy",
+              reason: "Your organization turned this provider off.",
+            }),
+          );
+        },
+      },
+    );
+    const error = yield* importer
+      .importNativeHistory({ threadId, workspaceRoot: "/workspace/project" })
+      .pipe(Effect.flip);
+    expect(error._tag).toBe("LecturnHookRejectedError");
+    expect(opened).toBe(0);
+    expect(asked).toEqual([
+      {
+        threadId,
+        providerInstanceId: CODEX_MODEL_SELECTION.instanceId,
+        driverKind: "codex",
+        cwd: "/workspace/project",
+      },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
 it.effect("releases the ACP import lock when a native session never answers", () =>

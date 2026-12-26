@@ -191,7 +191,12 @@ const commandTargets = (command: OrchestrationV2Command): ReadonlyArray<AccessTa
   }
   // Sending a guest's pending message is the owner's approval of it, so an embed on its own
   // shared thread cannot do it; dismissing (`thread.guest-message.dismiss`) is not listed above.
-  if (command.type === "message.dispatch" && command.guestMessageId !== undefined) return null;
+  // `linkedSender` names a thread on a linked machine, which no embed can speak for.
+  if (
+    command.type === "message.dispatch" &&
+    (command.guestMessageId !== undefined || command.linkedSender !== undefined)
+  )
+    return null;
   return [{ threadId: command.threadId }, ...commandReferences(command)];
 };
 
