@@ -12,6 +12,8 @@ on:
           - all
           - ios
           - android
+          - upgrade-ios
+          - upgrade-android
       appearance:
         description: System appearances to capture
         required: true
@@ -34,26 +36,61 @@ on:
           - ember
           - iris
           - all
+      scenes:
+        description: "Capture-only: space-separated android scene filter (empty = all device scenes)"
+        required: false
+        default: ""
+        type: string
+      ios_devices:
+        description: "Capture-only: iOS --device flags"
+        required: false
+        default: "--device iphone-6.9 --device iphone-6.5"
+        type: string
+      android_devices:
+        description: "Capture-only: Android --device flags"
+        required: false
+        default: "--device pixel --device android-tablet-10"
+        type: string
+      inspector_attempts:
+        description: "Capture-only: Files inspector open attempts per iOS device, e.g. ipad-13=6,iphone-6.9=4"
+        required: false
+        default: ""
+        type: string
+
+      upgrade_base:
+        description: "Capture-only: full sha of main's capture commit; checks stored entries across the app update"
+        required: false
+        default: ""
+        type: string
+
+      ios_runner:
+        description: "Capture-only: runner label of the iOS job"
+        required: false
+        default: "macos-26"
+        type: string
 
 permissions:
   contents: read
 
 env:
   NODE_OPTIONS: --max-old-space-size=8192
+  # Capture-only: the fixture seeds extra rows only for scenes that need them.
+  CAPTURE_SCENES: ${{ inputs.scenes }}
 
 jobs:
   ios:
     name: iPhone 6.9, iPhone 6.5, and iPad 13
-    if: inputs.platform == 'all' || inputs.platform == 'ios'
+    if: inputs.platform == 'all' || inputs.platform == 'ios' || inputs.platform == 'upgrade-ios'
     # Blacksmith's macOS runners sit queued without provisioning for this repo.
-    runs-on: macos-26
+    runs-on: ${{ inputs.ios_runner || 'macos-26' }}
     # Capturing every palette multiplies the device matrix by six, and only the
     # one native build is shared between them.
-    timeout-minutes: ${{ inputs.theme == 'all' && 360 || 150 }}
+    timeout-minutes: ${{ inputs.theme == 'all' && 360 || 260 }}
     env:
       # The hosted image's Xcode has no iPhone Duo simulator; capture Duo locally.
-      SHOWCASE_IOS_DEVICES: --device iphone-6.9 --device iphone-6.5 --device ipad-13
+      SHOWCASE_IOS_DEVICES: ${{ inputs.ios_devices || '--device iphone-6.9 --device iphone-6.5' }}
       LECTURN_SHOWCASE_DIAGNOSTICS_DIR: ${{ github.workspace }}/artifacts/ios-diagnostics
+      LECTURN_SHOWCASE_INSPECTOR_ATTEMPTS: ${{ inputs.inspector_attempts }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -81,25 +118,62 @@ jobs:
           echo "$vp_pnpm_bin" >> "$GITHUB_PATH"
           "$vp_pnpm_bin/pnpm" --version
 
-      - name: Install AXe
-        # Locks the simulator and answers the notification prompt for the
-        # agent-activity scene.
-        # Homebrew refuses third-party tap formulae until they are trusted;
-        # older releases have no trust command and install them as is.
+      - name: Vendor enriched-markdown grammars (capture-only)
         run: |
-          brew tap cameroncooke/axe
-          if brew commands | grep -qx trust; then brew trust --formula cameroncooke/axe/axe; fi
-          brew install cameroncooke/axe/axe
-          axe --version
+          d=$(node -p "require('path').dirname(require.resolve('react-native-enriched-markdown/package.json',{paths:['apps/mobile']}))")
+          ok=0
+          for i in $(seq 1 12); do
+            out=$(cd "$d" && npm run postinstall 2>&1) || true
+            if ! echo "$out" | grep -q "WARNING: vendor-grammars"; then ok=1; echo "grammars ok (attempt $i)"; break; fi
+            echo "attempt $i: vendor-grammars failed"; sleep 30
+          done
+          [ $ok = 1 ]
+
+      - name: Retry enriched-markdown native assets (capture-only)
+        run: |
+          d=$(node -p "require('path').dirname(require.resolve('react-native-enriched-markdown/package.json',{paths:['apps/mobile']}))")
+          for i in $(seq 1 10); do
+            if [ -d "$d/ios/vendor/RaTeX.xcframework" ] && ls -a "$d/ios/vendor" | grep -q stamp; then echo "assets ok"; break; fi
+            (cd "$d" && npm run postinstall) || true
+            sleep 20
+          done
+
+      - name: Install AXe
+        # Capture-only: pinned to 2.2.0; 2.3.0 (2026-12-13) refuses most scripted taps
+        # ("The input was refused. No input was sent.").
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/axe.tgz" https://github.com/cameroncooke/AXe/releases/download/v2.2.0/AXe-macOS-v2.2.0-universal.tar.gz
+          echo "456772eeec29cc3a4bcdf7f8fa46dfea39aa5e21350feea027e7e7c2f1c76922  $RUNNER_TEMP/axe.tgz" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/axe" && tar -xzf "$RUNNER_TEMP/axe.tgz" -C "$RUNNER_TEMP/axe"
+          echo "$RUNNER_TEMP/axe" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/axe/axe" --version
+
+      - name: Fetch the Stave binary (capture-only)
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/fetch-stave.ts --platform-key "darwin-$(uname -m | sed s/x86_64/x64/)" --out "$RUNNER_TEMP/stave"
+          echo "LECTURN_STAVE_PATH=$(find "$RUNNER_TEMP/stave" -type f -name stave | head -1)" >> "$GITHUB_ENV"
 
       - name: Capture iOS showcase
-        run: pnpm screenshots:mobile $SHOWCASE_IOS_DEVICES --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}"
+        if: inputs.platform != 'upgrade-ios'
+        run: pnpm screenshots:mobile $SHOWCASE_IOS_DEVICES $(for s in ${{ inputs.scenes }}; do printf -- "--scene %s " "$s"; done) --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}"
+
+      - name: Print the built app's versions (capture-only)
+        if: always() && inputs.platform != 'upgrade-ios'
+        run: |
+          xcodebuild -version; xcrun simctl list runtimes; uname -m; sysctl -n hw.ncpu
+          for k in MinimumOSVersion DTXcode DTXcodeBuild DTSDKName CFBundleShortVersionString; do
+            echo "G1 $k $(/usr/libexec/PlistBuddy -c "Print $k" apps/mobile/.showcase/ios-derived-data/Build/Products/Debug-iphonesimulator/Lecturn.app/Info.plist)"
+          done
 
       - name: Validate App Store Connect assets
-        run: pnpm screenshots:mobile $SHOWCASE_IOS_DEVICES --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}" --validate-only
+        if: inputs.platform != 'upgrade-ios'
+        run: pnpm screenshots:mobile $SHOWCASE_IOS_DEVICES $(for s in ${{ inputs.scenes }}; do printf -- "--scene %s " "$s"; done) --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}" --validate-only
 
       - name: Upload iOS diagnostics
-        if: failure()
+        if: always() && inputs.platform != 'upgrade-ios'
         uses: actions/upload-artifact@v7
         with:
           name: ios-diagnostics
@@ -108,7 +182,7 @@ jobs:
           retention-days: 7
 
       - name: Upload iOS screenshots
-        if: always()
+        if: always() && inputs.platform != 'upgrade-ios'
         uses: actions/upload-artifact@v7
         with:
           name: app-store-connect-screenshots
@@ -116,13 +190,42 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # Separate steps, so a failed build or a launch crash ends the job at once.
+      - name: Release build of this head (capture-only)
+        if: inputs.platform == 'upgrade-ios'
+        run: |
+          cp scripts/capture-upgrade.sh "$RUNNER_TEMP/capture-upgrade.sh"
+          bash "$RUNNER_TEMP/capture-upgrade.sh" ios-new "$GITHUB_SHA"
+
+      - name: Frameworks, app start, and QR scanner (capture-only)
+        if: inputs.platform == 'upgrade-ios'
+        run: bash "$RUNNER_TEMP/capture-upgrade.sh" ios-app
+
+      - name: Release build of main (capture-only)
+        if: inputs.platform == 'upgrade-ios'
+        env:
+          UPGRADE_BASE: ${{ inputs.upgrade_base }}
+        run: bash "$RUNNER_TEMP/capture-upgrade.sh" ios-old "$UPGRADE_BASE"
+
+      - name: Stored entries across the app update (capture-only)
+        if: inputs.platform == 'upgrade-ios'
+        run: bash "$RUNNER_TEMP/capture-upgrade.sh" ios-check
+
+      - name: Upload the update check (capture-only)
+        if: always() && inputs.platform == 'upgrade-ios'
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-ios
+          path: ${{ runner.temp }}/upgrade-out/
+          if-no-files-found: warn
+          retention-days: 14
+
   android:
     name: Android phone, 7-inch tablet, and 10-inch tablet
     if: inputs.platform == 'all' || inputs.platform == 'android'
-    runs-on: blacksmith-16vcpu-ubuntu-2404
-    # Capturing every palette multiplies the device matrix by six, and only the
-    # one native build is shared between them.
-    timeout-minutes: ${{ inputs.theme == 'all' && 300 || 60 }}
+    # capture-only (not for merge): GitHub-hosted 4 vCPU runner, APK built before the emulator boots.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     env:
       LECTURN_SHOWCASE_ANDROID_ABI: x86_64
     steps:
@@ -168,6 +271,41 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Vendor enriched-markdown grammars (capture-only)
+        run: |
+          d=$(node -p "require('path').dirname(require.resolve('react-native-enriched-markdown/package.json',{paths:['apps/mobile']}))")
+          ok=0
+          for i in $(seq 1 12); do
+            out=$(cd "$d" && npm run postinstall 2>&1) || true
+            if ! echo "$out" | grep -q "WARNING: vendor-grammars"; then ok=1; echo "grammars ok (attempt $i)"; break; fi
+            echo "attempt $i: vendor-grammars failed"; sleep 30
+          done
+          [ $ok = 1 ]
+
+      - name: Build debug APK (before emulator boot)
+        working-directory: apps/mobile
+        env:
+          APP_VARIANT: production
+          EXPO_NO_GIT_STATUS: "1"
+          LECTURN_SHOWCASE_CAPTURE_BUILD: "1"
+          NODE_ENV: development
+        run: |
+          pnpm exec expo prebuild --clean --platform android
+          cd android
+          for i in $(seq 1 15); do ./gradlew --version && break; sleep 60; done
+          for i in $(seq 1 8); do ./gradlew app:assembleDebug -PreactNativeArchitectures=x86_64 && break; sleep 60; done
+          ./gradlew --stop
+          ls -la app/build/outputs/apk/debug/app-debug.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2" dump badging app/build/outputs/apk/debug/app-debug.apk | grep -E "^package|minSdk|targetSdk|sdkVersion" | sed 's/^/G1 /'
+
+      - name: Fetch the Stave binary (capture-only)
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/fetch-stave.ts --platform-key linux-x64 --out "$RUNNER_TEMP/stave"
+          echo "LECTURN_STAVE_PATH=$(find "$RUNNER_TEMP/stave" -type f -name stave | head -1)" >> "$GITHUB_ENV"
+
       - name: Capture Android showcase
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -176,13 +314,22 @@ jobs:
           arch: x86_64
           profile: pixel_7_pro
           avd-name: Pixel_10_Pro
-          cores: 8
+          cores: 3
           ram-size: 4096M
           disable-animations: false
-          script: pnpm screenshots:mobile --platform android --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}"
+          script: adb logcat -G 16M; adb shell settings put global hide_error_dialogs 1; pnpm screenshots:mobile --platform android ${{ inputs.android_devices || '--device pixel --device android-tablet-10' }} --skip-build $(for s in ${{ inputs.scenes }}; do printf -- "--scene %s " "$s"; done) --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}" || { mkdir -p artifacts/android-diag; adb exec-out screencap -p > artifacts/android-diag/screen.png; adb shell dumpsys activity activities > artifacts/android-diag/activities.txt 2>&1; adb logcat -d -b crash > artifacts/android-diag/logcat-crash.txt 2>&1; adb logcat -d -v threadtime > artifacts/android-diag/logcat-full.txt 2>&1; grep -E "AndroidRuntime|ReactNativeJS|ReactNative|Expo|expo|FATAL|libc|DEBUG|Hermes|SoLoader|unknown:|E/" artifacts/android-diag/logcat-full.txt > artifacts/android-diag/logcat-filtered.txt; tail -n 2000 artifacts/android-diag/logcat-full.txt > artifacts/android-diag/logcat-tail.txt; exit 1; }
+
+      - name: Upload Android diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-diagnostics
+          path: artifacts/android-diag/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Validate Google Play assets
-        run: pnpm screenshots:mobile --platform android --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}" --validate-only
+        run: pnpm screenshots:mobile --platform android ${{ inputs.android_devices || '--device pixel --device android-tablet-10' }} $(for s in ${{ inputs.scenes }}; do printf -- "--scene %s " "$s"; done) --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}" --validate-only
 
       - name: Upload Android screenshots
         if: always()
@@ -190,5 +337,122 @@ jobs:
         with:
           name: google-play-screenshots
           path: artifacts/app-store/screenshots/google-play/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Capture-only (not for merge): main's release build writes every stored entry, the new release build
+  # is installed over it and reads them, twice, in two processes.
+  upgrade-android-build:
+    name: Android upgrade build (${{ matrix.side }})
+    if: inputs.platform == 'upgrade-android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [old, new]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.side == 'old' && inputs.upgrade_base || github.sha }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: |
+            args:
+              - --filter=@lecturn/mobile...
+              - --filter=@lecturn/scripts...
+              - --filter=lecturn...
+
+      - name: Expose pnpm
+        run: |
+          pnpm_version="$(node --print "require('./package.json').packageManager.split('@').pop()")"
+          vp_pnpm_bin="$HOME/.vite-plus/package_manager/pnpm/$pnpm_version/pnpm/bin"
+          echo "$vp_pnpm_bin" >> "$GITHUB_PATH"
+          "$vp_pnpm_bin/pnpm" --version
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Vendor enriched-markdown grammars (capture-only)
+        run: |
+          d=$(node -p "require('path').dirname(require.resolve('react-native-enriched-markdown/package.json',{paths:['apps/mobile']}))")
+          ok=0
+          for i in $(seq 1 12); do
+            out=$(cd "$d" && npm run postinstall 2>&1) || true
+            if ! echo "$out" | grep -q "WARNING: vendor-grammars"; then ok=1; echo "grammars ok (attempt $i)"; break; fi
+            echo "attempt $i: vendor-grammars failed"; sleep 30
+          done
+          [ $ok = 1 ]
+
+      - name: Build the release APK
+        run: bash scripts/capture-upgrade.sh android-build ${{ matrix.side }} "$(git rev-parse HEAD)"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-apk-${{ matrix.side }}
+          path: ${{ runner.temp }}/upgrade-out/
+          retention-days: 3
+
+  upgrade-android-check:
+    name: Android upgrade check
+    needs: upgrade-android-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /scripts/
+          sparse-checkout-cone-mode: false
+
+      - name: Download the APKs
+        uses: actions/download-artifact@v7
+        with:
+          pattern: upgrade-apk-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/apks
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Update the app on one emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          avd-name: Upgrade_Pixel
+          cores: 3
+          ram-size: 4096M
+          script: bash scripts/capture-upgrade.sh android-check "$RUNNER_TEMP/apks"
+
+      - name: Upload the update check
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-android
+          path: ${{ runner.temp }}/upgrade-out/
           if-no-files-found: warn
           retention-days: 14
