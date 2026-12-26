@@ -2914,7 +2914,13 @@ async function captureAndroid(
         const [x1, y1, x2, y2] = step.swipe;
         await runAdb(serial, ["shell", "input", "swipe", String(Math.round(viewport.width * x1)), String(Math.round(viewport.height * y1)), String(Math.round(viewport.width * x2)), String(Math.round(viewport.height * y2)), "500"]);
       } else if (at && step.reorder) {
-        await runAdb(serial, ["shell", "input", "draganddrop", String(at.x), String(at.y), String(at.x), String((androidPick(await androidHits(/^Pinned/, false), false)?.y ?? at.y) + 24), "2000"]);
+        const heading = androidPick(await androidHits(/^Pinned/, false), false);
+        const end = (heading?.y ?? at.y) + 24;
+        const path = Array.from({ length: 15 }, (_, i) => Math.round(at.y + ((end - at.y) * (i + 1)) / 15));
+        await runAdb(serial, ["shell", [`input motionevent DOWN ${at.x} ${at.y}`, "sleep 0.5", ...path.map((y) => `input motionevent MOVE ${at.x} ${y}`), "sleep 0.8", `input motionevent UP ${at.x} ${end}`].join("; ")]);
+        await delay(2_500);
+        const order = (await androidHits(/^(?:Reorder |Pinned)/, false)).map((h) => `${h.label}@${h.y}`);
+        NodeProcess.stdout.write(`REORDER heading=${heading?.y} end=${end} order=${JSON.stringify(order)}\n`);
       } else if (at && step.drag) {
         const right = (at.right ?? at.x) - 16;
         const to = Math.round(right - (right - (at.left ?? 0)) * 0.45);
