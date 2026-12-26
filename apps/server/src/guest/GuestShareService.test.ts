@@ -726,6 +726,80 @@ it.effect("withholds link requests and linked-machine task targets from the gues
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("names no other thread and no host folder to the guest", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const runId = yield* ownerRun;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
+    const other = ThreadId.make("thread:private");
+    const write = (suffix: string) =>
+      eventSink.write({
+        events: [
+          {
+            id: EventId.make(`event:worktree-${suffix}`),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...thread,
+              worktreePath: "/Users/me/worktree",
+              lineage: {
+                parentThreadId: other,
+                rootThreadId: other,
+                relationshipToParent: "fork",
+              },
+            },
+          },
+          {
+            id: EventId.make(`event:reply-${suffix}`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`item:reply-${suffix}`),
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 5,
+              title: null,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "user_message",
+              messageId: MessageId.make(`message:reply-${suffix}`),
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: other,
+              inputIntent: "turn_start",
+              text: "Budget is ready",
+              attachments: [],
+            },
+          },
+        ],
+      });
+    yield* write("before");
+    const events = yield* guestShares.stream(session);
+    yield* write("after");
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-after-other-threads"),
+      threadId,
+    });
+    const wire = JSON.stringify(Array.from(yield* Stream.runCollect(events)));
+    assert.include(wire, "item:reply-before");
+    assert.include(wire, "item:reply-after");
+    for (const kept of ["thread:private", "/Users/me"]) assert.notInclude(wire, kept);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("gives the guest a command's detail and output, but no file diffs", () =>
   Effect.gen(function* () {
     const { guestShares, credential } = yield* shareThread;

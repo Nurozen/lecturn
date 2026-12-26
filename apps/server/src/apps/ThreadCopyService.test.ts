@@ -14,6 +14,7 @@ import {
   ConnectedAppThreadBundleV1,
   DEFAULT_MODEL,
   DEFAULT_RUNTIME_MODE,
+  ComposerContextId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -726,6 +727,92 @@ describe("ThreadCopyService", () => {
           assert.deepEqual(appReferenceLabelsFromRecords(item.context?.records ?? []), expected);
         }),
       );
+    }),
+  );
+
+  it.effect("exports a thread without the owner's linked machines", () =>
+    Effect.gen(function* () {
+      const user = yield* startEnvironment("user");
+      const vps = EnvironmentId.make("environment-vps");
+      const bundle = yield* user.run(
+        Effect.gen(function* () {
+          const { threadId } = yield* createSourceThread("/work/rocket", "Fin study");
+          yield* writeTurn(threadId, 1, {
+            userText: "Deploy on Box",
+            context: {
+              version: 1,
+              records: [
+                {
+                  version: 1,
+                  kind: "environment",
+                  contextId: ComposerContextId.make("box"),
+                  label: "Box",
+                  environmentId: vps,
+                },
+              ],
+            },
+          });
+          const sink = yield* EventSink.EventSinkV2;
+          const time = at(40);
+          const base = {
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            title: null,
+            status: "completed" as const,
+            startedAt: time,
+            completedAt: time,
+            updatedAt: time,
+          };
+          yield* sink.write({
+            events: [
+              {
+                ...base,
+                id: TurnItemId.make("item:link"),
+                ordinal: 20,
+                type: "link_request" as const,
+                url: "https://vps.example",
+                reason: "Deploy there",
+                hint: "vps",
+                linkStatus: "linked" as const,
+              },
+              {
+                ...base,
+                id: TurnItemId.make("item:task"),
+                ordinal: 21,
+                type: "subagent" as const,
+                subagentId: NodeId.make("node:task"),
+                origin: "app_owned" as const,
+                driver,
+                providerInstanceId: instanceId,
+                childThreadId: null,
+                remoteChild: {
+                  environmentId: vps,
+                  threadId: ThreadId.make("thread:on-the-vps"),
+                  label: "Hetzner VPS",
+                },
+                prompt: "Check the health endpoint",
+                result: null,
+              },
+            ].map((payload) => ({
+              id: EventId.make(`event:${payload.id}`),
+              type: "turn-item.updated" as const,
+              threadId,
+              occurredAt: time,
+              payload,
+            })),
+          });
+          return yield* exportAll;
+        }),
+      );
+      const wire = JSON.stringify(bundle.projects);
+      assert.include(wire, "Deploy on Box");
+      assert.include(wire, "Check the health endpoint");
+      assert.notMatch(wire, /vps/i);
     }),
   );
 

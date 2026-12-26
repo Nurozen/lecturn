@@ -1,11 +1,16 @@
 import { describe, expect, it } from "@effect/vitest";
-import { OrchestrationV2AppThread, type OrchestrationV2DomainEvent } from "@lecturn/contracts";
+import {
+  OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadProjection,
+} from "@lecturn/contracts";
 
 import {
   GUEST_THREAD_FIELDS,
   guestDomainEvent,
   guestThread,
   guestThreadModel,
+  guestThreadProjection,
   guestTurnItem,
 } from "./guestView.ts";
 
@@ -67,6 +72,146 @@ describe("guestTurnItem", () => {
     expect(guestTurnItem(message)).toBe(message);
     const remote = item({ type: "subagent", remoteChild: { label: "VPS" }, prompt: "Check" });
     expect(guestTurnItem(remote)).toEqual(item({ type: "subagent", prompt: "Check" }));
+  });
+});
+
+describe("other threads and host folders", () => {
+  const ask = {
+    id: "ask",
+    type: "user_message",
+    threadId: "shared",
+    text: "See Budget on Box",
+    senderThreadId: "other-sender",
+    context: {
+      version: 1,
+      records: [
+        { kind: "thread", label: "Budget", environmentId: "other-env", threadId: "other-mention" },
+        { kind: "environment", label: "Box", environmentId: "other-env" },
+        { kind: "file", label: "notes.md" },
+      ],
+    },
+  };
+  const items = [
+    ask,
+    { id: "task", type: "subagent", threadId: "shared", childThreadId: "other-child" },
+    {
+      id: "done",
+      type: "notification",
+      threadId: "shared",
+      source: { kind: "subagent", childThreadId: "other-child" },
+    },
+    {
+      id: "fork",
+      type: "fork",
+      threadId: "shared",
+      targetThreadId: "other-fork",
+      source: { type: "run", threadId: "other-source", runId: "run-1" },
+    },
+    { id: "new", type: "thread_created", threadId: "shared", targetThreadId: "other-new" },
+  ];
+  const projection = {
+    thread: {
+      id: "shared",
+      worktreePath: "/Users/me/wt",
+      lineage: {
+        parentThreadId: "other-parent",
+        rootThreadId: "other-root",
+        relationshipToParent: "fork",
+      },
+      forkedFrom: { type: "run", threadId: "other-parent", runId: "run-0" },
+    },
+    runs: [
+      {
+        id: "run-1",
+        sourcePlanRef: { threadId: "other-plan", planId: "plan" },
+        workspacePreparation: { type: "existing_worktree", worktreePath: "/Users/me/wt" },
+      },
+    ],
+    messages: [ask],
+    subagents: [
+      {
+        id: "task",
+        childThreadId: "other-child",
+        workflow: {
+          runHandles: { transcriptDir: "/Users/me/.claude" },
+          phases: [],
+          agents: [{ index: 0, label: "Reviewer", childThreadId: "other-agent" }],
+        },
+      },
+    ],
+    providerThreads: [
+      {
+        id: "own",
+        appThreadId: "shared",
+        pendingBackgroundTasks: [
+          {
+            kind: "subagent",
+            taskId: "t",
+            sourceThreadId: "other-src",
+            childThreadId: "other-child",
+          },
+        ],
+      },
+      { id: "child", appThreadId: "other-child" },
+    ],
+    providerSessions: [{ id: "session", status: "ready", cwd: "/Users/me/wt" }],
+    checkpointScopes: [{ id: "scope", cwd: "/Users/me/wt" }],
+    contextHandoffs: [{ id: "handoff", threadId: "other-parent" }],
+    contextTransfers: [{ id: "transfer", sourceThreadId: "other-parent" }],
+    turnItems: items,
+    visibleTurnItems: items.map((item) => ({ visibility: "local", item })),
+  } as unknown as OrchestrationV2ThreadProjection;
+
+  it("stay out of the guest's snapshot, which keeps what the page draws", () => {
+    const shared = guestThreadProjection(projection);
+    expect(JSON.stringify(shared)).not.toMatch(/other-|Users/);
+    expect(shared.visibleTurnItems.map((row) => row.item.id)).toEqual(items.map(({ id }) => id));
+    expect(shared.turnItems[0]).toEqual({
+      id: "ask",
+      type: "user_message",
+      threadId: "shared",
+      text: "See Budget on Box",
+      context: {
+        version: 1,
+        records: [
+          { kind: "thread", label: "Budget", environmentId: "withheld", threadId: "withheld" },
+          { kind: "environment", label: "Box", environmentId: "withheld" },
+          { kind: "file", label: "notes.md" },
+        ],
+      },
+    });
+    expect(shared.thread.lineage).toEqual({
+      parentThreadId: null,
+      rootThreadId: "shared",
+      relationshipToParent: "fork",
+    });
+    expect(shared.providerThreads.map((thread) => thread.appThreadId)).toEqual(["shared", null]);
+    expect(shared.providerSessions[0]?.status).toBe("ready");
+    expect(shared.subagents[0]?.workflow?.agents[0]?.label).toBe("Reviewer");
+  });
+
+  it("stay out of every live event", () => {
+    const records: ReadonlyArray<readonly [string, ReadonlyArray<unknown>]> = [
+      ["thread.metadata-updated", [projection.thread]],
+      ["run.created", projection.runs],
+      ["run.updated", projection.runs],
+      ["message.updated", projection.messages],
+      ["subagent.updated", projection.subagents],
+      ["provider-thread.updated", projection.providerThreads],
+      ["provider-session.attached", projection.providerSessions],
+      ["provider-session.updated", projection.providerSessions],
+      ["checkpoint-scope.created", projection.checkpointScopes],
+      ["context-handoff.updated", projection.contextHandoffs],
+      ["context-transfer.created", projection.contextTransfers],
+      ["context-transfer.updated", projection.contextTransfers],
+      ["turn-item.updated", items],
+    ];
+    for (const [type, payloads] of records) {
+      for (const payload of payloads) {
+        const event = { type, threadId: "shared", payload } as OrchestrationV2DomainEvent;
+        expect(JSON.stringify(guestDomainEvent(event)), type).not.toMatch(/other-|Users/);
+      }
+    }
   });
 });
 

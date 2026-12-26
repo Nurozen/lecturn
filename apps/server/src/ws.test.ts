@@ -1472,7 +1472,7 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
   ),
 );
 
-it.effect("keeps palette picks out of an embed session's thread RPCs", () =>
+it.effect("keeps palette picks and linked machines out of an embed session's thread RPCs", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread-picks");
     const opens = { openedAt: 1, score: 2, picks: [{ query: "secret plan", at: 1 }] };
@@ -1502,6 +1502,10 @@ it.effect("keeps palette picks out of an embed session's thread RPCs", () =>
       layerUnusedConfigRpcServices,
       Layer.mock(ThreadManagement.ThreadManagementService)({
         ensureLegacyTranscript: () => Effect.void,
+        getTurnItem: () =>
+          Effect.succeed({
+            item: { id: "task", type: "subagent", remoteChild: { label: "VPS" }, prompt: "Check" },
+          } as never),
         getThreadSnapshot: () => Effect.succeed({ projection, snapshotSequence: 1 } as never),
         getThreadSnapshotWindow: () =>
           Effect.succeed({ projection, snapshotSequence: 1, truncated: false } as never),
@@ -1561,6 +1565,11 @@ it.effect("keeps palette picks out of an embed session's thread RPCs", () =>
     yield* call("get", ORCHESTRATION_V2_WS_METHODS.getThreadProjection, { threadId });
     const got = yield* Queue.take(responses);
     assert.deepEqual(got.exit.value.thread.opens, scrubbed);
+
+    yield* call("item", ORCHESTRATION_V2_WS_METHODS.getTurnItem, { threadId, itemId: "task" });
+    assert.deepEqual((yield* Queue.take(responses)).exit.value, {
+      item: { id: "task", type: "subagent", prompt: "Check" },
+    });
 
     yield* call("launch", ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId: "command",

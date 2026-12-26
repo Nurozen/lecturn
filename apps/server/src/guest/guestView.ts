@@ -3,11 +3,26 @@ import type {
   GuestThreadModel,
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   ServerProvider,
+  ThreadId,
 } from "@lecturn/contracts";
+
+import {
+  WITHHELD,
+  outsideMessage,
+  outsideSubagent,
+  outsideThreadProjection,
+  outsideTurnItem,
+  withPayload,
+  withoutFields,
+  withoutMentionIds,
+  type MessageRecord,
+} from "../orchestration-v2/outsideView.ts";
 
 /**
  * Lecturn: the thread fields a guest receives, the ones upstream's thread record has. Everything
@@ -56,13 +71,21 @@ export const GUEST_THREAD_FIELDS = [
   "deletedAt",
 ] as const satisfies ReadonlyArray<keyof OrchestrationV2AppThread>;
 
-/** The thread record as a guest receives it: only `GUEST_THREAD_FIELDS`. */
+/**
+ * The thread record as a guest receives it: only `GUEST_THREAD_FIELDS`, without the worktree's
+ * folder and the threads it came from. A guest can open this thread and no other.
+ */
 export function guestThread(thread: OrchestrationV2AppThread): OrchestrationV2AppThread {
   const allowed: Partial<Record<keyof OrchestrationV2AppThread, unknown>> = {};
   for (const field of GUEST_THREAD_FIELDS) {
     if (Object.hasOwn(thread, field)) allowed[field] = thread[field];
   }
-  return allowed as OrchestrationV2AppThread;
+  return {
+    ...(allowed as OrchestrationV2AppThread),
+    worktreePath: null,
+    forkedFrom: null,
+    lineage: { ...thread.lineage, parentThreadId: null, rootThreadId: thread.id },
+  };
 }
 
 /**
@@ -98,47 +121,107 @@ const GUEST_TURN_ITEM_TYPES: Record<OrchestrationV2TurnItem["type"], boolean> = 
   dynamic_tool: true,
 };
 
-/** Drops `remoteChild`: where a task runs on a linked machine names that machine. */
-function withoutRemoteChild<Value extends { readonly remoteChild?: unknown }>(
+/** The other threads a record names, which a guest cannot open. */
+const OTHER_THREAD_FIELDS = ["childThreadId", "sourceThreadId"];
+
+function guestMessage<Value extends MessageRecord>(message: Value): Value {
+  return withoutMentionIds(outsideMessage(withoutFields(message, ["senderThreadId"])), "thread");
+}
+
+/** Clients read a missing child thread as null, and require the field on a subagent. */
+const withoutChildThread = <Value extends { readonly childThreadId?: unknown }>(
   record: Value,
-): Value {
-  if (!Object.hasOwn(record, "remoteChild")) return record;
-  const { remoteChild: _remoteChild, ...rest } = record;
-  return rest as Value;
+): Value => (record.childThreadId == null ? record : { ...record, childThreadId: null });
+
+/** Points at the item's own thread what names the thread a fork or a new thread led to. */
+function withoutTargetThread<Item extends { readonly threadId?: unknown }>(item: Item): Item {
+  const source = (item as { readonly source?: object }).source;
+  return {
+    ...item,
+    targetThreadId: item.threadId,
+    ...(source && "threadId" in source ? { source: { ...source, threadId: item.threadId } } : {}),
+  };
 }
 
 /** A turn item as a guest receives it, or null when it is withheld. */
 export function guestTurnItem<
-  Item extends { readonly type: string; readonly remoteChild?: unknown },
+  Item extends {
+    readonly type: string;
+    readonly threadId?: unknown;
+    readonly childThreadId?: unknown;
+    readonly remoteChild?: unknown;
+    readonly source?: unknown;
+  } & MessageRecord,
 >(item: Item): Item | null {
   if (!Object.hasOwn(GUEST_TURN_ITEM_TYPES, item.type)) return null;
   if (!GUEST_TURN_ITEM_TYPES[item.type as OrchestrationV2TurnItem["type"]]) return null;
-  return item.type === "subagent" ? withoutRemoteChild(item) : item;
+  const shared = outsideTurnItem(item);
+  switch (shared?.type) {
+    case "user_message":
+      return guestMessage(shared);
+    case "subagent":
+      return withoutChildThread(shared);
+    case "fork":
+    case "thread_created":
+      return withoutTargetThread(shared);
+    case "notification": {
+      const source = withoutFields(shared.source as object, OTHER_THREAD_FIELDS);
+      return source === shared.source ? shared : { ...shared, source };
+    }
+    default:
+      return shared;
+  }
 }
 
 /** A subagent record as a guest receives it. */
 function guestSubagent(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
-  return withoutRemoteChild(subagent);
+  const shared = withoutChildThread(outsideSubagent(subagent));
+  return shared.workflow === undefined
+    ? shared
+    : {
+        ...shared,
+        workflow: {
+          ...shared.workflow,
+          agents: shared.workflow.agents.map((agent) => withoutFields(agent, OTHER_THREAD_FIELDS)),
+        },
+      };
 }
+
+const guestRun = (run: OrchestrationV2Run): OrchestrationV2Run =>
+  withoutFields(run, ["sourcePlanRef", "workspacePreparation"]);
+
+const withoutFolder = <Value extends { readonly cwd: string }>(record: Value): Value => ({
+  ...record,
+  cwd: WITHHELD,
+});
+
+const guestProviderThread = (
+  thread: OrchestrationV2ProviderThread,
+  ownThreadId: ThreadId,
+): OrchestrationV2ProviderThread => ({
+  ...thread,
+  appThreadId: thread.appThreadId === ownThreadId ? ownThreadId : null,
+  pendingBackgroundTasks: (thread.pendingBackgroundTasks ?? []).map((task) =>
+    withoutFields(task, OTHER_THREAD_FIELDS),
+  ),
+});
 
 export function guestThreadProjection<Projection extends OrchestrationV2ThreadProjection>(
   projection: Projection,
 ): Projection {
-  // One result per item, so a visible row and its turn item stay the same object.
-  const shared = new Map<OrchestrationV2TurnItem, OrchestrationV2TurnItem | null>();
-  const share = (item: OrchestrationV2TurnItem) => {
-    if (!shared.has(item)) shared.set(item, guestTurnItem(item));
-    return shared.get(item) ?? null;
-  };
   return {
-    ...projection,
+    ...outsideThreadProjection(projection, guestTurnItem),
     thread: guestThread(projection.thread),
+    messages: projection.messages.map(guestMessage),
+    runs: projection.runs.map(guestRun),
     subagents: projection.subagents.map(guestSubagent),
-    turnItems: projection.turnItems.flatMap((item) => share(item) ?? []),
-    visibleTurnItems: projection.visibleTurnItems.flatMap((row) => {
-      const item = share(row.item);
-      return item === null ? [] : [item === row.item ? row : { ...row, item }];
-    }),
+    providerThreads: projection.providerThreads.map((thread) =>
+      guestProviderThread(thread, projection.thread.id),
+    ),
+    providerSessions: projection.providerSessions.map(withoutFolder),
+    checkpointScopes: projection.checkpointScopes.map(withoutFolder),
+    contextHandoffs: [],
+    contextTransfers: [],
   };
 }
 
@@ -178,23 +261,38 @@ const THREAD_RECORD_EVENTS: Record<ThreadRecordEvent["type"], true> = {
 const isThreadRecordEvent = (event: OrchestrationV2DomainEvent): event is ThreadRecordEvent =>
   Object.hasOwn(THREAD_RECORD_EVENTS, event.type);
 
-/**
- * A wire event as a guest receives it, or null when it is withheld: a thread record goes through
- * `guestThread`, a turn item through `guestTurnItem`, a subagent through `guestSubagent`.
- */
+/** A wire event as a guest receives it, or null when it is withheld. */
 export function guestDomainEvent(
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2DomainEvent | null {
-  if (isThreadRecordEvent(event)) return { ...event, payload: guestThread(event.payload) };
-  if (event.type === "turn-item.updated") {
-    const item = guestTurnItem(event.payload);
-    return item === null ? null : item === event.payload ? event : { ...event, payload: item };
+  if (isThreadRecordEvent(event)) return withPayload(event, guestThread(event.payload));
+  switch (event.type) {
+    case "turn-item.updated": {
+      const item = guestTurnItem(event.payload);
+      return item === null ? null : withPayload(event, item);
+    }
+    case "message.updated":
+      return withPayload(event, guestMessage(event.payload));
+    case "subagent.updated":
+      return withPayload(event, guestSubagent(event.payload));
+    case "run.created":
+    case "run.updated":
+      return withPayload(event, guestRun(event.payload));
+    case "provider-thread.updated":
+      return withPayload(event, guestProviderThread(event.payload, event.threadId));
+    case "provider-session.attached":
+    case "provider-session.updated":
+      return withPayload(event, withoutFolder(event.payload));
+    case "checkpoint-scope.created":
+      return withPayload(event, withoutFolder(event.payload));
+    // They tie threads together for the owner's context view, which a guest does not have.
+    case "context-handoff.updated":
+    case "context-transfer.created":
+    case "context-transfer.updated":
+      return null;
+    default:
+      return event;
   }
-  if (event.type === "subagent.updated") {
-    const subagent = guestSubagent(event.payload);
-    return subagent === event.payload ? event : { ...event, payload: subagent };
-  }
-  return event;
 }
 
 /** The thread's model as the owner's composer labels it, from the configured providers. */

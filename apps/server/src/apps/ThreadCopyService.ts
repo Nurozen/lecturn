@@ -59,6 +59,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { interactionModeRank, runtimeModeRank } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { outsideMessage, outsideTurnItem } from "../orchestration-v2/outsideView.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
@@ -329,8 +330,8 @@ const make = Effect.gen(function* () {
       runtimeMode: shell.runtimeMode,
       interactionMode: shell.interactionMode,
       modelSelection: shell.modelSelection,
-      messages,
-      turnItems: items,
+      messages: messages.map(outsideMessage),
+      turnItems: items.flatMap((item) => outsideTurnItem(item) ?? []),
     } satisfies ConnectedAppThreadBundleThread;
   });
 
