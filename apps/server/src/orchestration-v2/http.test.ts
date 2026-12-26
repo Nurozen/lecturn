@@ -38,6 +38,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as OrchestrationHttp from "./http.ts";
+import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -79,6 +80,7 @@ const thread = Schema.decodeSync(OrchestrationV2AppThread)({
   lastVisitedAt: null,
   deletedAt: null,
 });
+const decodeItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
 const items = Schema.decodeUnknownSync(Schema.Array(OrchestrationV2TurnItem))(
   Array.from({ length: 200 }, (_, position) => ({
     id: `item-${position}`,
@@ -220,6 +222,63 @@ it.effect("keeps palette picks out of an embed session's thread snapshots", () =
     }
     subject = "owner";
     expect(yield* readOpens("/bounded")).toEqual(opens);
+  }),
+);
+
+it.effect("keeps other machines' threads out of an embed session's transcript and history", () =>
+  Effect.gen(function* () {
+    let subject = formatEmbedSubject(AppId.make("dev.example.app"), thread.projectId);
+    const { eventSink, handler } = yield* makeThreadRoutes(() => ({
+      subject,
+      scopes: new Set<AuthEnvironmentScope>(["orchestration:read"]),
+    }));
+    const linkedSender = { environmentId: "vps", threadId: "vps-thread", title: "Private" };
+    const sent = decodeItem({
+      ...items[0],
+      type: "user_message",
+      createdBy: "agent",
+      creationSource: "mcp",
+      messageId: "message:sent",
+      inputIntent: "turn_start",
+      text: "Hi",
+      attachments: [],
+      linkedSender,
+    });
+    const last = { ...items[1]!, runId: null };
+    yield* eventSink.write({
+      events: [sent, last].map((item) => ({
+        id: EventId.make(`create-${item.id}`),
+        type: "turn-item.updated" as const,
+        threadId: thread.id,
+        occurredAt: now,
+        payload: item,
+      })),
+    });
+    const cursor = encodeThreadHistoryCursor({
+      snapshotSequence: 3,
+      sourceThreadId: thread.id,
+      sourceItemId: last.id,
+      position: 1,
+    });
+    const readSender = (suffix: string) =>
+      Effect.promise(async () => {
+        const response = await handler(
+          new Request(`http://localhost/api/orchestration/threads/${thread.id}${suffix}`, {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          }),
+        );
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as {
+          readonly items: ReadonlyArray<{ readonly item: { readonly linkedSender?: unknown } }>;
+        };
+        expect(body.items[0]?.item).toMatchObject({ text: "Hi" });
+        return body.items[0]?.item.linkedSender;
+      });
+
+    const reads = ["/transcript", `/history?cursor=${cursor}`];
+    for (const suffix of reads) expect(yield* readSender(suffix)).toBeUndefined();
+    subject = "owner";
+    for (const suffix of reads) expect(yield* readSender(suffix)).toEqual(linkedSender);
   }),
 );
 

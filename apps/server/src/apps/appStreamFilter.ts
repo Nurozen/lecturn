@@ -7,11 +7,13 @@
 import type {
   OrchestrationProjectShell,
   OrchestrationV2DomainEvent,
+  OrchestrationV2GetTurnItemResult,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadOpens,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadStreamItem,
+  OrchestrationV2TurnItem,
   ProjectId,
   ProjectSnapshot,
   ServerSettings,
@@ -21,6 +23,11 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
+import {
+  outsideMessage,
+  outsideThreadProjection,
+  outsideTurnItem,
+} from "../orchestration-v2/outsideView.ts";
 import { AppAuthorization } from "./services.ts";
 import { type AppSubject, parseAppSubject } from "./subjects.ts";
 
@@ -117,29 +124,37 @@ export const filterShellStream =
           ),
         );
 
-const projectionWithoutPalettePicks = <Projection extends OrchestrationV2ThreadProjection>(
+const filterThreadProjection = <Projection extends OrchestrationV2ThreadProjection>(
   projection: Projection,
-): Projection => ({ ...projection, thread: withoutPalettePicks(projection.thread) });
+): Projection => ({
+  ...outsideThreadProjection(projection, outsideTurnItem),
+  thread: withoutPalettePicks(projection.thread),
+});
 
-/** Thread events carry the whole thread as their payload, so a visit would ship the picks. */
-const threadEventWithoutPalettePicks = (
-  event: OrchestrationV2DomainEvent,
-): OrchestrationV2DomainEvent =>
-  "opens" in event.payload
+const filterThreadEvent = (event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent => {
+  if (event.type === "message.updated") {
+    return { ...event, payload: outsideMessage(event.payload) };
+  }
+  if (event.type === "turn-item.updated") {
+    return { ...event, payload: outsideTurnItem(event.payload) };
+  }
+  // Thread events carry the whole thread as their payload, so a visit would ship the picks.
+  return "opens" in event.payload
     ? ({
         ...event,
         payload: withoutPalettePicks(event.payload),
       } as OrchestrationV2DomainEvent)
     : event;
+};
 
-const threadItemWithoutPalettePicks = (
+const filterThreadStreamItem = (
   item: OrchestrationV2ThreadStreamItem,
 ): OrchestrationV2ThreadStreamItem => {
   switch (item.kind) {
     case "snapshot":
-      return { ...item, projection: projectionWithoutPalettePicks(item.projection) };
+      return { ...item, projection: filterThreadProjection(item.projection) };
     case "event":
-      return { ...item, event: threadEventWithoutPalettePicks(item.event) };
+      return { ...item, event: filterThreadEvent(item.event) };
     default:
       return item;
   }
@@ -152,13 +167,37 @@ export const filterThreadStream =
   ): Stream.Stream<OrchestrationV2ThreadStreamItem, E, R> =>
     parseAppSubject(session.subject) === null
       ? stream
-      : stream.pipe(Stream.map(threadItemWithoutPalettePicks));
+      : stream.pipe(Stream.map(filterThreadStreamItem));
 
 /** For a thread projection returned whole, by RPC or the HTTP thread routes. */
 export const filterThreadProjectionForSubject =
   (subject: string) =>
   <Projection extends OrchestrationV2ThreadProjection>(projection: Projection): Projection =>
-    parseAppSubject(subject) === null ? projection : projectionWithoutPalettePicks(projection);
+    parseAppSubject(subject) === null ? projection : filterThreadProjection(projection);
+
+/** For one turn item, read by id. */
+export const filterTurnItemForSubject =
+  (subject: string) =>
+  (result: OrchestrationV2GetTurnItemResult): OrchestrationV2GetTurnItemResult =>
+    result.item === null || parseAppSubject(subject) === null
+      ? result
+      : { ...result, item: outsideTurnItem(result.item) };
+
+/** For a transcript or a page of older history. */
+export const filterTimelineForSubject =
+  (subject: string) =>
+  <
+    Row extends { readonly item: OrchestrationV2TurnItem },
+    Timeline extends { readonly items: ReadonlyArray<Row> },
+  >(
+    timeline: Timeline & { readonly items: ReadonlyArray<Row> },
+  ): Timeline =>
+    parseAppSubject(subject) === null
+      ? timeline
+      : {
+          ...timeline,
+          items: timeline.items.map((row) => ({ ...row, item: outsideTurnItem(row.item) })),
+        };
 
 /** For the HTTP shell snapshot, which has the subject but no apps services in reach. */
 export const filterShellSnapshotForSubject =

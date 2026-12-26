@@ -272,6 +272,11 @@ it.effect(
       assert.equal(recordedId(), latestId);
       assert.deepEqual(seen, [0, 1]);
       assert.deepEqual(exit.mock.calls, [[130]]);
+      // The desktop app and the service stop the server for good 5 s after the first signal.
+      assert.include(
+        String(stderr.mock.calls[0]?.[0]),
+        "If it is stopped before the update is done, the next start runs it again.",
+      );
       assert.deepEqual(added(), []);
       assert.include(String(messages[0]), SERVER_DATA_UPDATE_STARTED);
     }).pipe(Effect.scoped),

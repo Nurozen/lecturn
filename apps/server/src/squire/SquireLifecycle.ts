@@ -184,6 +184,20 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const syncTitle = Effect.fn("SquireLifecycle.syncTitle")(function* (
+    target: Omit<Parameters<SquireLifecycle["Service"]["syncHome"]>[0], "modelSelection">,
+  ) {
+    const shell = yield* projections.getThreadShell(target.threadId);
+    const title = homeThreadTitle(target.name);
+    if (shell === null || shell.title === title) return;
+    yield* dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`server:squire:title:${target.squireId}:${target.key}`),
+      threadId: target.threadId,
+      title,
+    });
+  }, orSquireError("update the Squire's thread"));
+
   const syncHome: SquireLifecycle["Service"]["syncHome"] = Effect.fn("SquireLifecycle.syncHome")(
     function* (target) {
       const shell = yield* projections.getThreadShell(target.threadId);
@@ -208,15 +222,7 @@ const make = Effect.gen(function* () {
           }),
         );
       }
-      const title = homeThreadTitle(target.name);
-      if (shell.title !== title) {
-        yield* dispatch({
-          type: "thread.metadata.update",
-          commandId: CommandId.make(`server:squire:title:${target.squireId}:${target.key}`),
-          threadId: target.threadId,
-          title,
-        });
-      }
+      yield* syncTitle(target);
     },
     orSquireError("update the Squire's thread"),
   );
@@ -437,14 +443,20 @@ const make = Effect.gen(function* () {
               if (row.home_thread_id === null || row.model_selection_json === null) return;
               // An update that switched the thread and crashed before its row
               // committed: the row is the record, so the thread follows it.
-              yield* syncHome({
+              const target = {
                 squireId: row.id,
                 threadId: row.home_thread_id,
                 name: row.name,
+                // A refusal is kept for its command id, so each start asks under a new one.
+                key: `sync:${row.revision}:${DateTime.toEpochMillis(yield* DateTime.now)}`,
+              };
+              // The row already has the new name, so it does not wait for a refused switch.
+              yield* syncTitle(target);
+              yield* syncHome({
+                ...target,
                 modelSelection: yield* decodeModel(row.model_selection_json).pipe(
                   orSquireError("read the Squire"),
                 ),
-                key: `sync:${row.revision}`,
               });
             })
           : drive(row.id).pipe(Effect.asVoid);

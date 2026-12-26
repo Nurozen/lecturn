@@ -1004,7 +1004,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           const result = NodeChildProcess.spawnSync("sh", ["-s", "--", "devbox"], {
             encoding: "utf8",
             env: { ...process.env, HOME: home },
-            input: script.replaceAll('wait_ready "60000"', 'wait_ready "1500"'),
+            input: script
+              .replaceAll('wait_ready "60000"', 'wait_ready "1500"')
+              .replaceAll('wait_ready "2000"', 'wait_ready "500"'),
           });
           const pid = yield* fs.readFileString(path.join(stateDir, "pid")).pipe(
             Effect.map((text) => Number(text.trim())),
@@ -1034,7 +1036,95 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         assert.equal(replaced.status, 0, replaced.stderr);
         assert.notEqual(replaced.pid, first.pid);
         assert.isFalse(running(first.pid!));
+
+        // An older app writes no launch line, so an earlier update stays the last one in the log.
+        yield* fs.writeFileString(
+          path.join(stateDir, "server.log"),
+          `INFO (#28): ${SERVER_DATA_UPDATE_STARTED}.\n`,
+        );
+        const upgraded = yield* launch("3");
+        assert.equal(upgraded.status, 0, upgraded.stderr);
+        assert.notEqual(upgraded.pid, replaced.pid);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("keeps a server whose update ends just after the launch stopped waiting", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-ssh-late-" });
+        const serverScript = `${home}/fake-lecturn.cjs`;
+        yield* fs.writeFileString(serverScript, FAKE_UPDATING_SERVE);
+        const result = NodeChildProcess.spawnSync("sh", ["-s", "--", "devbox"], {
+          encoding: "utf8",
+          env: { ...process.env, HOME: home },
+          // Ends the update at the start of any probe that follows the wait.
+          input: SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: serverScript })
+            .replaceAll('wait_ready "60000"', 'wait_ready "1500"')
+            .replaceAll('wait_ready "2000"', '{ : >"$HOME/updated"; wait_ready "2000"; }'),
+        });
+        assert.equal(result.status, 1);
+        assert.include(result.stderr, "Lecturn on this host is updating its data.");
+        const pid = Number(yield* fs.readFileString(`${home}/.lecturn/ssh-launch/devbox/pid`));
+        assert.isTrue(process.kill(pid, "SIGKILL"));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("disconnecting leaves it to stop when the update is done, without a failure", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-ssh-stop-" });
+        // Holds the stop signal, as a server does while it updates its data.
+        const script = `${home}/fake-lecturn.cjs`;
+        yield* fs.writeFileString(
+          script,
+          'process.on("SIGTERM", () => {}); setTimeout(() => {}, 60_000); console.log("ready");',
+        );
+        const server = yield* realSpawner.spawn(
+          ChildProcess.make("node", [script, "serve", "--host", "127.0.0.1", "--port", "1"], {
+            killSignal: "SIGKILL",
+          }),
+        );
+        yield* server.stdout.pipe(Stream.runHead);
+        const sshAsLocalShell = ChildProcessSpawner.make((command) => {
+          if (command._tag !== "StandardCommand" || command.command !== "ssh") {
+            return realSpawner.spawn(command);
+          }
+          if (command.args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+          return realSpawner.spawn(
+            ChildProcess.make("sh", ["-s"], {
+              ...command.options,
+              env: { PATH: process.env.PATH ?? "", HOME: home },
+              extendEnv: false,
+            }),
+          );
+        });
+        const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+        const stateDir = `${home}/.lecturn/ssh-launch/${yield* remoteStateKey(target)}`;
+        yield* fs.makeDirectory(stateDir, { recursive: true });
+        yield* fs.writeFileString(`${stateDir}/pid`, `${server.pid}\n`);
+        yield* fs.writeFileString(`${stateDir}/managed`, "managed\n");
+        const disconnect = Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+          manager.disconnectEnvironment(target),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
+              Layer.succeed(HttpClient.HttpClient, testHttpClient),
+              Layer.succeed(NetService.NetService, testNetService),
+              SshAuth.SshPasswordPrompt.disabledLayer,
+              SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+            ),
+          ),
+        );
+
+        yield* fs.writeFileString(`${stateDir}/server.log`, "Lecturn SSH launch\n");
+        assert.include(String(yield* Effect.flip(disconnect)), "did not stop within 2 seconds");
+        yield* fs.writeFileString(`${stateDir}/server.log`, `${SERVER_DATA_UPDATE_STARTED}.\n`);
+        yield* disconnect;
+        assert.isTrue(yield* fs.exists(`${stateDir}/pid`));
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
 
     it.live(

@@ -78,6 +78,16 @@ export interface McpClientCaller {
  */
 export const MODE_LIMIT_HEADER = "lecturn-mode-limit";
 
+/** The label the `lecturn thread` command signs in with. */
+export const THREAD_CLI_LABEL = "lecturn thread cli";
+
+/**
+ * Whether the caller is Lecturn's own code, a linked environment or the CLI, which may be newer
+ * than this server. It cannot fix a refused argument as an agent can.
+ */
+export const isLecturnCaller = ({ client }: Pick<McpInvocationScope, "client">): boolean =>
+  client !== undefined && (client.linked === true || client.label === THREAD_CLI_LABEL);
+
 /**
  * `Lecturn-Sender-Thread: <environmentId>/<threadId>/<title>`, each URI-encoded: the
  * thread another environment makes a request for, so what it sends here can name

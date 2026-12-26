@@ -1831,6 +1831,9 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUpId = (sent.structuredContent as { taskId: NodeId }).taskId;
+      // A guest of the parent thread receives this id, so it may not name the other machine.
+      expect(followUpId).toMatch(/remote-followup.*[0-9a-f]{64}/);
+      expect(followUpId).not.toContain(box.environmentId);
       expect(yield* Ref.get(thread.sent)).toEqual(["Now run the slow suite too."]);
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
 

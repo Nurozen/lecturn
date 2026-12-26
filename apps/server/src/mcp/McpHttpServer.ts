@@ -520,7 +520,8 @@ const MAX_NAMED_ARGUMENTS = 5;
 const MAX_ARGUMENT_NAME_CHARS = 64;
 
 /**
- * Rejects top-level arguments the advertised schema does not list, naming them. Nested objects stay lenient:
+ * Rejects top-level arguments the advertised schema does not list, naming them, so an agent can fix its call;
+ * `withNewerLecturnCallers` drops them first where no agent reads the error. Nested objects stay lenient:
  * the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
  */
 const advertisedArgumentsOnly = (tool: Tool.Any) => {
@@ -1152,6 +1153,37 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, tracingServer));
 });
 
+/** Drops top-level arguments this version does not know for callers that may be a newer Lecturn. */
+const withNewerLecturnCallers = Effect.fn("McpHttpServer.withNewerLecturnCallers")(function* <
+  A,
+  E,
+  R,
+>(registration: Effect.Effect<A, E, R>) {
+  const server = yield* McpServer.McpServer;
+  const tolerantServer = McpServer.McpServer.of({
+    ...server,
+    addTool: Effect.fn("McpServer.addTool")(function (options) {
+      const { properties } = options.tool.inputSchema;
+      const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
+      return server.addTool({
+        ...options,
+        handle: (payload) =>
+          Effect.serviceOption(McpInvocationContext.McpInvocationContext).pipe(
+            Effect.flatMap((scope) =>
+              options.handle(
+                Option.exists(scope, McpInvocationContext.isLecturnCaller) &&
+                  Predicate.isObject(payload)
+                  ? Object.fromEntries(Object.entries(payload).filter(([key]) => accepted.has(key)))
+                  : payload,
+              ),
+            ),
+          ),
+      });
+    }),
+  });
+  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, tolerantServer));
+});
+
 /** `McpServer.registerToolkit` advertises the full codec schema; agents get the compact one. */
 const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(function* <
   Tools extends Record<string, Tool.Any>,
@@ -1205,7 +1237,9 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   Layer.effectDiscard(
     withToolAnalytics(
       withToolSpans(
-        withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+        withNewerLecturnCallers(
+          withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+        ),
       ),
     ),
   ).pipe(
@@ -1222,7 +1256,7 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
 ) =>
-  Layer.effectDiscard(withToolAnalytics(withToolSpans(register))).pipe(
+  Layer.effectDiscard(withToolAnalytics(withToolSpans(withNewerLecturnCallers(register)))).pipe(
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
 

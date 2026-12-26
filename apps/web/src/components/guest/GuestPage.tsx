@@ -41,6 +41,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import { deriveActiveWorkStartedAt, derivePhase } from "~/session-logic";
+import { CitationLinksContext } from "../chat/citationLinksContext";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
 import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
 import { GuestMessageAttachments } from "../chat/GuestMessageAttachments";
@@ -483,52 +484,54 @@ function GuestThread({
       </header>
       <div className="relative min-h-0 flex-1">
         <HostImageUrlContext value={hostImageUrl}>
-          <MessagesTimeline
-            listRef={listRef}
-            timelineEntries={entries}
-            isWorking={isWorking}
-            activeTurnStartedAt={workStartedAt}
-            latestRun={activityRun}
-            runningRunId={runningRunId}
-            turnDiffSummaries={NO_TURN_DIFFS}
-            runs={projection.runs}
-            routeThreadKey={threadKey}
-            onOpenThread={ignore}
-            supportsConversationRollback={false}
-            onRevertToTurnCount={ignore}
-            isRevertingCheckpoint={false}
-            onImageExpand={openExpandedImage}
-            onFileOpen={openFile}
-            onFileDownload={openFile}
-            renderHtmlRender={renderHtmlRender}
-            turnItemSource={turnItemSource}
-            historyControls={historyControls}
-            activeThreadEnvironmentId={GUEST_ENVIRONMENT_ID}
-            markdownCwd={undefined}
-            resolvedTheme={resolvedTheme}
-            timestampFormat="locale"
-            workspaceRoot={undefined}
-            anchorMessageId={null}
-            onAnchorReady={ignore}
-            onAnchorSizeChanged={ignore}
-            contentInsetEndAdjustment={0}
-            emptyPlaceholderInset={0}
-            liveFollowEnabled={follow.timelineLiveFollowEnabled}
-            onIsAtEndChange={follow.onIsAtEndChangeStable}
-            onViewportAttach={follow.attachTimelineViewport}
-            onFooterGrow={follow.onTimelineFooterGrowStable}
-            footer={
-              unplaced.length === 0 ? null : (
-                <ol className="chat-content-lane flex flex-col gap-4 pb-4">
-                  {unplaced.map((message) => (
-                    <li key={message.id}>
-                      <UnplacedGuestMessage shareId={shareId} message={message} />
-                    </li>
-                  ))}
-                </ol>
-              )
-            }
-          />
+          <CitationLinksContext value={false}>
+            <MessagesTimeline
+              listRef={listRef}
+              timelineEntries={entries}
+              isWorking={isWorking}
+              activeTurnStartedAt={workStartedAt}
+              latestRun={activityRun}
+              runningRunId={runningRunId}
+              turnDiffSummaries={NO_TURN_DIFFS}
+              runs={projection.runs}
+              routeThreadKey={threadKey}
+              onOpenThread={ignore}
+              supportsConversationRollback={false}
+              onRevertToTurnCount={ignore}
+              isRevertingCheckpoint={false}
+              onImageExpand={openExpandedImage}
+              onFileOpen={openFile}
+              onFileDownload={openFile}
+              renderHtmlRender={renderHtmlRender}
+              turnItemSource={turnItemSource}
+              historyControls={historyControls}
+              activeThreadEnvironmentId={GUEST_ENVIRONMENT_ID}
+              markdownCwd={undefined}
+              resolvedTheme={resolvedTheme}
+              timestampFormat="locale"
+              workspaceRoot={undefined}
+              anchorMessageId={null}
+              onAnchorReady={ignore}
+              onAnchorSizeChanged={ignore}
+              contentInsetEndAdjustment={0}
+              emptyPlaceholderInset={0}
+              liveFollowEnabled={follow.timelineLiveFollowEnabled}
+              onIsAtEndChange={follow.onIsAtEndChangeStable}
+              onViewportAttach={follow.attachTimelineViewport}
+              onFooterGrow={follow.onTimelineFooterGrowStable}
+              footer={
+                unplaced.length === 0 ? null : (
+                  <ol className="chat-content-lane flex flex-col gap-4 pb-4">
+                    {unplaced.map((message) => (
+                      <li key={message.id}>
+                        <UnplacedGuestMessage shareId={shareId} message={message} />
+                      </li>
+                    ))}
+                  </ol>
+                )
+              }
+            />
+          </CitationLinksContext>
         </HostImageUrlContext>
         {follow.showScrollToBottom ? (
           <ScrollToEndButton

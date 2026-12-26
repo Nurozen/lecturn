@@ -105,6 +105,7 @@ const layerStartupWindow = (input: {
   readonly checked: Deferred.Deferred<void>;
   readonly mainRef: Ref.Ref<Option.Option<Electron.BrowserWindow>>;
   readonly recovery: Electron.BrowserWindow;
+  readonly onReveal?: () => void;
 }) => {
   const { appListeners, remembered, checked, mainRef, recovery } = input;
   return Layer.mergeAll(
@@ -131,6 +132,7 @@ const layerStartupWindow = (input: {
     Layer.succeed(ElectronWindow.ElectronWindow, {
       main: Ref.get(mainRef),
       create: () => Effect.succeed(recovery),
+      reveal: () => Effect.sync(() => input.onReveal?.()),
     } as unknown as ElectronWindow.ElectronWindow["Service"]),
     Layer.succeed(DesktopUpdates.DesktopUpdates, {
       subscribe: Effect.succeed({
@@ -226,6 +228,7 @@ it.effect("shows a slow data update, and the failure when it does not start afte
   Effect.scoped(
     Effect.gen(function* () {
       const loads = yield* Queue.unbounded<string>();
+      let reveals = 0;
       const recovery = {
         isDestroyed: () => false,
         close: () => {},
@@ -245,6 +248,7 @@ it.effect("shows a slow data update, and the failure when it does not start afte
             checked: yield* Deferred.make<void>(),
             mainRef: yield* Ref.make(Option.none<Electron.BrowserWindow>()),
             recovery,
+            onReveal: () => reveals++,
           }),
         ),
       );
@@ -263,6 +267,13 @@ it.effect("shows a slow data update, and the failure when it does not start afte
         output: "Failure details",
       });
       expect(yield* Queue.take(loads)).toContain("<h1>Lecturn could not start</h1>");
+
+      // The next attempt starts the update again; the window keeps the failure and its focus.
+      yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Updating" });
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("1 second");
+      expect(Option.isNone(yield* Queue.poll(loads))).toBe(true);
+      expect(reveals).toBe(1);
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );

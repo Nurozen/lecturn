@@ -2616,9 +2616,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               className="cursor-pointer hover:text-foreground"
               onClick={() => {
                 const { citation } = replyTo;
-                const source = readThreadShell(
-                  scopeThreadRef(citation.environmentId, citation.threadId),
-                );
+                // The embed has no side chat tabs, so a side chat's response opens on its thread.
+                const source = composerEmbedded
+                  ? null
+                  : readThreadShell(scopeThreadRef(citation.environmentId, citation.threadId));
                 void navigate(assistantCitationNavigation(citation, source));
               }}
             >

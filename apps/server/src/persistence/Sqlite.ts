@@ -61,7 +61,7 @@ const holdFirstStopSignal = Effect.acquireRelease(
       signals += 1;
       if (signals > 1) process.exit(130);
       process.stderr.write(
-        "Lecturn stops when the update of your data is done. Press Ctrl+C again to stop now; the next start updates it.\n",
+        "Lecturn finishes the update of your data before it stops. Press Ctrl+C again to stop now. If it is stopped before the update is done, the next start runs it again.\n",
       );
     };
     process.on("SIGINT", onSignal);

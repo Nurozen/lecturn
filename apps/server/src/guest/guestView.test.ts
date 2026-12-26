@@ -1,11 +1,16 @@
 import { describe, expect, it } from "@effect/vitest";
-import { OrchestrationV2AppThread, type OrchestrationV2DomainEvent } from "@lecturn/contracts";
+import {
+  OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadProjection,
+} from "@lecturn/contracts";
 
 import {
   GUEST_THREAD_FIELDS,
   guestDomainEvent,
   guestThread,
   guestThreadModel,
+  guestThreadProjection,
   guestTurnItem,
 } from "./guestView.ts";
 
@@ -80,6 +85,40 @@ describe("guestTurnItem", () => {
       payload: { ...message, linkedSender },
     } as unknown as OrchestrationV2DomainEvent;
     expect(guestDomainEvent(event)?.payload).toEqual(message);
+  });
+
+  it("drops the subagents a reply names, in messages, their items and their events", () => {
+    const mention = { version: 1, kind: "mention", contextId: "file", label: "a.ts", path: "a.ts" };
+    const response = { version: 1, kind: "response", contextId: "reply", label: "Done" };
+    const subagents = [{ threadId: "thread-2", title: "Private", environmentId: "vps" }];
+    const withRecords = (...records: ReadonlyArray<object>) => ({
+      id: "message-1",
+      type: "user_message",
+      text: "Hi",
+      context: { version: 1, records },
+    });
+    const sent = withRecords(mention, { ...response, subagents });
+    const shared = withRecords(mention, response);
+    const plain = withRecords(mention, response);
+    const messageEvent = (payload: object) =>
+      ({ type: "message.updated", payload }) as unknown as OrchestrationV2DomainEvent;
+
+    expect(guestTurnItem(sent)).toEqual(shared);
+    expect(guestTurnItem(plain)).toBe(plain);
+    expect(guestDomainEvent(messageEvent(sent))?.payload).toEqual(shared);
+    const unchanged = messageEvent(plain);
+    expect(guestDomainEvent(unchanged)).toBe(unchanged);
+    const projection = guestThreadProjection({
+      thread: {},
+      messages: [sent, plain],
+      subagents: [],
+      turnItems: [sent],
+      visibleTurnItems: [{ item: sent }],
+    } as unknown as OrchestrationV2ThreadProjection);
+    expect(projection.messages).toEqual([shared, shared]);
+    expect(projection.messages[1]).toBe(plain);
+    expect(projection.turnItems).toEqual([shared]);
+    expect(projection.visibleTurnItems[0]?.item).toBe(projection.turnItems[0]);
   });
 });
 
