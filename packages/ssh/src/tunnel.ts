@@ -867,7 +867,7 @@ elif [ -n "$REMOTE_PORT" ] && managed_server_running "$REMOTE_PID"; then
     REMOTE_PORT=""
     REMOTE_MANAGED=""
   elif ! wait_ready "@@LECTURN_READY_TIMEOUT_MS@@"; then
-    if server_updating_data "$REMOTE_PID" "$LOG_FILE"; then exit_while_updating_data; fi
+    if server_logged_update "$REMOTE_PID" "$LOG_FILE"; then exit_while_updating_data; fi
     printf 'Remote Lecturn server is still running but did not become ready. Retry the connection; the server was left running.\\n' >&2
     exit 1
   fi
@@ -914,7 +914,8 @@ if [ -z "$REMOTE_PORT" ]; then
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
   printf 'managed\\n' >"$MANAGED_FILE"
   if ! wait_ready "@@LECTURN_READY_TIMEOUT_MS@@"; then
-    if server_updating_data "$REMOTE_PID" "$LOG_FILE"; then exit_while_updating_data; fi
+    # No second probe: an update that ends during it would get this server killed.
+    if server_logged_update "$REMOTE_PID" "$LOG_FILE"; then exit_while_updating_data; fi
     printf 'Remote Lecturn server did not become ready on 127.0.0.1:%s.\\n' "$REMOTE_PORT" >&2
     if [ "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" != '@@LECTURN_STARTED_LINE@@' ]; then
       tail -n 80 "$LOG_FILE" >&2 2>/dev/null || true

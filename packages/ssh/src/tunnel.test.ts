@@ -1048,6 +1048,27 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
+    it.live("keeps a server whose update ends just after the launch stopped waiting", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-ssh-late-" });
+        const serverScript = `${home}/fake-lecturn.cjs`;
+        yield* fs.writeFileString(serverScript, FAKE_UPDATING_SERVE);
+        const result = NodeChildProcess.spawnSync("sh", ["-s", "--", "devbox"], {
+          encoding: "utf8",
+          env: { ...process.env, HOME: home },
+          // Ends the update at the start of any probe that follows the wait.
+          input: SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: serverScript })
+            .replaceAll('wait_ready "60000"', 'wait_ready "1500"')
+            .replaceAll('wait_ready "2000"', '{ : >"$HOME/updated"; wait_ready "2000"; }'),
+        });
+        assert.equal(result.status, 1);
+        assert.include(result.stderr, "Lecturn on this host is updating its data.");
+        const pid = Number(yield* fs.readFileString(`${home}/.lecturn/ssh-launch/devbox/pid`));
+        assert.isTrue(process.kill(pid, "SIGKILL"));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
     it.live("disconnecting leaves it to stop when the update is done, without a failure", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
