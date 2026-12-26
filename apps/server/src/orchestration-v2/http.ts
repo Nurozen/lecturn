@@ -58,6 +58,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const sql = yield* SqlClient.SqlClient;
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+    const environmentId = yield* environment.getEnvironmentId;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -196,9 +197,10 @@ export const layer = HttpApiBuilder.group(
           ).pipe(traceLocalHandlerWork);
           return {
             snapshotSequence: snapshot.snapshotSequence,
-            projection: AppStreamFilter.filterThreadProjectionForSubject(principal.subject)(
-              snapshot.projection,
-            ),
+            projection: AppStreamFilter.filterThreadProjectionForSubject(
+              principal.subject,
+              environmentId,
+            )(snapshot.projection),
           };
         }),
       )
@@ -208,7 +210,7 @@ export const layer = HttpApiBuilder.group(
           yield* annotateEnvironmentRequest(args.endpoint.name);
           const principal = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           return yield* threadManagement.getThreadTranscript(args.params.threadId).pipe(
-            Effect.map(AppStreamFilter.filterTimelineForSubject(principal.subject)),
+            Effect.map(AppStreamFilter.filterTimelineForSubject(principal.subject, environmentId)),
             Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
             traceLocalHandlerWork,
             Effect.catch(
@@ -240,9 +242,10 @@ export const layer = HttpApiBuilder.group(
             args.query.deferWork === "1",
           ).pipe(traceLocalHandlerWork);
           const bounded = buildBoundedThreadProjection({
-            projection: AppStreamFilter.filterThreadProjectionForSubject(principal.subject)(
-              snapshot.projection,
-            ),
+            projection: AppStreamFilter.filterThreadProjectionForSubject(
+              principal.subject,
+              environmentId,
+            )(snapshot.projection),
             snapshotSequence: snapshot.snapshotSequence,
           });
           return {
@@ -281,7 +284,9 @@ export const layer = HttpApiBuilder.group(
                   : undefined,
             )
             .pipe(
-              Effect.map(AppStreamFilter.filterTimelineForSubject(principal.subject)),
+              Effect.map(
+                AppStreamFilter.filterTimelineForSubject(principal.subject, environmentId),
+              ),
               Effect.map((page) =>
                 args.query.compactIds === "1" ? { ...page, idTable: true as const } : page,
               ),

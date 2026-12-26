@@ -20,7 +20,6 @@ import {
   outsideTurnItem,
   withPayload,
   withoutFields,
-  withoutMentionIds,
   type MessageRecord,
 } from "../orchestration-v2/outsideView.ts";
 
@@ -125,7 +124,12 @@ const GUEST_TURN_ITEM_TYPES: Record<OrchestrationV2TurnItem["type"], boolean> = 
 const OTHER_THREAD_FIELDS = ["childThreadId", "sourceThreadId"];
 
 function guestMessage<Value extends MessageRecord>(message: Value): Value {
-  return withoutMentionIds(outsideMessage(withoutFields(message, ["senderThreadId"])), "thread");
+  const shared = outsideMessage(withoutFields(message, ["senderThreadId"]), null);
+  const { notification } = shared;
+  if (notification === undefined) return shared;
+  // The text of a notification is for the agent and can name a thread; its summary is the row.
+  const source = withoutFields(notification.source, OTHER_THREAD_FIELDS);
+  return { ...shared, text: notification.summary, notification: { ...notification, source } };
 }
 
 /** Clients read a missing child thread as null, and require the field on a subagent. */
@@ -133,29 +137,29 @@ const withoutChildThread = <Value extends { readonly childThreadId?: unknown }>(
   record: Value,
 ): Value => (record.childThreadId == null ? record : { ...record, childThreadId: null });
 
-/** Points at the item's own thread what names the thread a fork or a new thread led to. */
-function withoutTargetThread<Item extends { readonly threadId?: unknown }>(item: Item): Item {
+/** Points at the shared thread what names the thread a fork or a new thread led to. */
+function withoutTargetThread<Item extends object>(item: Item, sharedThreadId: ThreadId): Item {
   const source = (item as { readonly source?: object }).source;
   return {
     ...item,
-    targetThreadId: item.threadId,
-    ...(source && "threadId" in source ? { source: { ...source, threadId: item.threadId } } : {}),
+    targetThreadId: sharedThreadId,
+    ...(source && "threadId" in source ? { source: { ...source, threadId: sharedThreadId } } : {}),
   };
 }
 
-/** A turn item as a guest receives it, or null when it is withheld. */
+/** A turn item of the shared thread as a guest receives it, or null when it is withheld. */
 export function guestTurnItem<
   Item extends {
     readonly type: string;
-    readonly threadId?: unknown;
     readonly childThreadId?: unknown;
     readonly remoteChild?: unknown;
+    readonly outcome?: unknown;
     readonly source?: unknown;
   } & MessageRecord,
->(item: Item): Item | null {
+>(item: Item, sharedThreadId: ThreadId): Item | null {
   if (!Object.hasOwn(GUEST_TURN_ITEM_TYPES, item.type)) return null;
   if (!GUEST_TURN_ITEM_TYPES[item.type as OrchestrationV2TurnItem["type"]]) return null;
-  const shared = outsideTurnItem(item);
+  const shared = outsideTurnItem(item, null);
   switch (shared?.type) {
     case "user_message":
       return guestMessage(shared);
@@ -163,7 +167,7 @@ export function guestTurnItem<
       return withoutChildThread(shared);
     case "fork":
     case "thread_created":
-      return withoutTargetThread(shared);
+      return withoutTargetThread(shared, sharedThreadId);
     case "notification": {
       const source = withoutFields(shared.source as object, OTHER_THREAD_FIELDS);
       return source === shared.source ? shared : { ...shared, source };
@@ -210,9 +214,11 @@ export function guestThreadProjection<Projection extends OrchestrationV2ThreadPr
   projection: Projection,
 ): Projection {
   return {
-    ...outsideThreadProjection(projection, guestTurnItem),
+    ...outsideThreadProjection(projection, {
+      message: guestMessage,
+      item: (item) => guestTurnItem(item, projection.thread.id),
+    }),
     thread: guestThread(projection.thread),
-    messages: projection.messages.map(guestMessage),
     runs: projection.runs.map(guestRun),
     subagents: projection.subagents.map(guestSubagent),
     providerThreads: projection.providerThreads.map((thread) =>
@@ -268,7 +274,7 @@ export function guestDomainEvent(
   if (isThreadRecordEvent(event)) return withPayload(event, guestThread(event.payload));
   switch (event.type) {
     case "turn-item.updated": {
-      const item = guestTurnItem(event.payload);
+      const item = guestTurnItem(event.payload, event.threadId);
       return item === null ? null : withPayload(event, item);
     }
     case "message.updated":

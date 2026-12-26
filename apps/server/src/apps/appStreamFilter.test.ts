@@ -2,6 +2,8 @@ import {
   AppId,
   AuthOrchestrationReadScope,
   AuthSessionId,
+  EnvironmentId,
+  MessageId,
   ProjectId,
   ThreadId,
   type OrchestrationProjectShell,
@@ -14,6 +16,7 @@ import {
   type ProjectSnapshot,
   ServerSettings,
 } from "@lecturn/contracts";
+import { derive } from "@lecturn/provider-core/server/IdAllocator";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -37,6 +40,7 @@ import {
 import { AppAuthorization } from "./services.ts";
 import { type AppSubject, formatAppSubject, formatEmbedSubject } from "./subjects.ts";
 
+const own = EnvironmentId.make("own-environment");
 const rocketwright = AppId.make("dev.rocketwright.app");
 const otherApp = AppId.make("dev.other.app");
 const rocketProject = ProjectId.make("rocket-project");
@@ -271,21 +275,24 @@ describe("palette picks", () => {
   it.effect("stays out of an embed session's thread stream and projections", () =>
     Effect.gen(function* () {
       const embed = formatEmbedSubject(rocketwright, rocketProject);
-      const [first, second, third, fourth] = yield* filterThreadStream(session(embed))(
-        Stream.fromIterable(threadItems),
-      ).pipe(Stream.runCollect);
+      const [first, second, third, fourth] = yield* filterThreadStream(
+        session(embed),
+        own,
+      )(Stream.fromIterable(threadItems)).pipe(Stream.runCollect);
       expect(first?.kind === "snapshot" && first.projection.thread.opens).toEqual(scrubbed);
       expect(second?.kind === "event" && second.event.payload).toMatchObject({ opens: scrubbed });
       expect(third).toEqual(threadItems[2]);
       expect(fourth).toEqual({ kind: "synchronized" });
-      expect(filterThreadProjectionForSubject(embed)(projection).thread.opens).toEqual(scrubbed);
+      expect(filterThreadProjectionForSubject(embed, own)(projection).thread.opens).toEqual(
+        scrubbed,
+      );
     }),
   );
 
   it("leaves other sessions' thread payloads untouched", () => {
     const source = Stream.fromIterable(threadItems);
-    expect(filterThreadStream(session("owner"))(source)).toBe(source);
-    expect(filterThreadProjectionForSubject("owner")(projection)).toBe(projection);
+    expect(filterThreadStream(session("owner"), own)(source)).toBe(source);
+    expect(filterThreadProjectionForSubject("owner", own)(projection)).toBe(projection);
   });
 });
 
@@ -297,37 +304,71 @@ describe("linked machines", () => {
     delegatedFrom: { environmentId: "vps", threadId: "vps-parent", title: "Private" },
     linkOrigin: { sessionId: "session", label: "VPS" },
   } as unknown as OrchestrationV2ThreadShell;
-  const mention = (environmentId: string) => ({
+  const threadMention = (contextId: string, environmentId: string, threadId: string) => ({
+    version: 1,
+    kind: "thread",
+    contextId,
+    label: "Budget",
+    environmentId,
+    threadId,
+    title: "Budget",
+  });
+  const mention = (box: string, budget: string, environmentId: string, threadId: string) => ({
     id: "ask",
     type: "user_message",
-    text: "Deploy on Box",
+    text: `Deploy [Budget](t3-context://v1/thread/${budget}) and [Here](t3-context://v1/thread/thread_t-here) on [Box](t3-context://v1/environment/${box})`,
     context: {
       version: 1,
-      records: [{ version: 1, kind: "environment", contextId: "c", label: "Box", environmentId }],
+      records: [
+        { version: 1, kind: "environment", contextId: box, label: "Box", environmentId },
+        threadMention(budget, environmentId, threadId),
+        threadMention("thread_t-here", own, "t-here"),
+      ],
     },
   });
+  const asked = mention("environment_vps", "thread_vps-thread", "vps", "vps-thread");
+  const shownAsk = mention("withheld-0", "withheld-1", "withheld", "withheld");
+  const linkAnswer = (outcome: string, summary: string, text: string) => {
+    const notification = { source: { kind: "background_task" }, outcome, summary };
+    const messageId = MessageId.make("message:link-request:turn-item:link-request:t:n:k");
+    return {
+      message: { id: messageId, text, notification },
+      item: { id: derive.userTurnItem({ messageId }), type: "notification", ...notification },
+    };
+  };
+  const answers = [
+    linkAnswer("completed", "Linked VPS", "The user linked VPS. Pass environmentId vps."),
+    linkAnswer("failed", "Could not link https://vps.example", "Linking https://vps failed."),
+    linkAnswer("cancelled", "Declined to link vps", "The user declined to link vps."),
+  ];
+  const shownAnswers = [
+    ["completed", "Linked another environment"],
+    ["failed", "Could not link another environment"],
+    ["cancelled", "Declined to link another environment"],
+  ].map(([outcome, text]) => linkAnswer(outcome!, text!, text!));
   const plan = { id: "plan", type: "proposed_plan" };
   const task = { id: "task", type: "subagent", childThreadId: null, prompt: "Check" };
   const workflow = { phases: [], agents: [] };
   const items = [
-    mention("vps"),
+    asked,
     { ...task, remoteChild },
     { id: "link", type: "link_request", url: "https://vps.example" },
+    ...answers.map((answer) => answer.item),
     plan,
   ];
-  const shownItems = [mention("withheld"), task, plan];
+  const shownItems = [shownAsk, task, ...shownAnswers.map((answer) => answer.item), plan];
   const rows = (of: ReadonlyArray<object>) => of.map((item) => ({ visibility: "local", item }));
   const runHandles = { transcriptDir: "/home/me/.claude/x", scriptPath: "/home/me/x.js" };
   const projection = {
     thread: linked,
-    messages: [mention("vps")],
+    messages: [asked, ...answers.map((answer) => answer.message)],
     subagents: [{ ...task, remoteChild, workflow: { ...workflow, runHandles } }],
     turnItems: items,
     visibleTurnItems: rows(items),
   } as unknown as OrchestrationV2ThreadProjection;
   const shown = {
     thread: thread("t", rocketProject),
-    messages: [mention("withheld")],
+    messages: [shownAsk, ...shownAnswers.map((answer) => answer.message)],
     subagents: [{ ...task, workflow }],
     turnItems: shownItems,
     visibleTurnItems: rows(shownItems),
@@ -336,7 +377,7 @@ describe("linked machines", () => {
     { kind: "snapshot", snapshotSequence: 1, projection },
     ...[
       ["thread.visited", linked],
-      ["message.updated", mention("vps")],
+      ...projection.messages.map((message) => ["message.updated", message]),
       ["subagent.updated", projection.subagents[0]],
       ...items.map((item) => ["turn-item.updated", item]),
     ].map(([type, payload], index) => ({
@@ -353,10 +394,11 @@ describe("linked machines", () => {
   it.effect("are not named to an app or embed session, wherever it reads the thread", () =>
     Effect.gen(function* () {
       for (const subject of outsiders) {
-        expect(filterThreadProjectionForSubject(subject)(projection)).toMatchObject(shown);
-        const [first, ...events] = yield* filterThreadStream(session(subject))(
-          Stream.fromIterable(streamItems),
-        ).pipe(Stream.runCollect);
+        expect(filterThreadProjectionForSubject(subject, own)(projection)).toMatchObject(shown);
+        const [first, ...events] = yield* filterThreadStream(
+          session(subject),
+          own,
+        )(Stream.fromIterable(streamItems)).pipe(Stream.runCollect);
         expect(first?.kind === "snapshot" && first.projection).toMatchObject(shown);
         expect(events.map((item) => item.kind === "event" && item.event.payload)).toMatchObject([
           shown.thread,
@@ -364,9 +406,10 @@ describe("linked machines", () => {
           ...shown.subagents,
           ...shownItems,
         ]);
-        const read = (item: object) => filterTurnItemForSubject(subject)({ item } as never).item;
-        expect(items.map(read)).toEqual([mention("withheld"), task, null, plan]);
-        const timeline = filterTimelineForSubject(subject)({ items: rows(items) as never });
+        const read = (item: object) =>
+          filterTurnItemForSubject(subject, own)({ item } as never).item;
+        expect(items.map(read)).toEqual([...shownItems.slice(0, 2), null, ...shownItems.slice(2)]);
+        const timeline = filterTimelineForSubject(subject, own)({ items: rows(items) as never });
         expect(timeline.items).toEqual(rows(shownItems));
         const wire = JSON.stringify([first, events, timeline]);
         for (const kept of ["vps", "VPS", "/home/me", "Private"]) expect(wire).not.toContain(kept);
@@ -387,11 +430,11 @@ describe("linked machines", () => {
   );
 
   it("stay on what the owner's sessions read", () => {
-    expect(filterThreadProjectionForSubject("owner")(projection)).toBe(projection);
+    expect(filterThreadProjectionForSubject("owner", own)(projection)).toBe(projection);
     const result = { item: items[2] } as never;
-    expect(filterTurnItemForSubject("owner")(result)).toBe(result);
+    expect(filterTurnItemForSubject("owner", own)(result)).toBe(result);
     const timeline = { items: rows(items) as never };
-    expect(filterTimelineForSubject("owner")(timeline)).toBe(timeline);
+    expect(filterTimelineForSubject("owner", own)(timeline)).toBe(timeline);
   });
 });
 

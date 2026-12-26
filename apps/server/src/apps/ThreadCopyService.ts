@@ -290,6 +290,7 @@ const make = Effect.gen(function* () {
     ownsAttachment: Effect.Success<ReturnType<typeof makeOwnsAttachment>>,
   ) {
     const { messages, items } = yield* readHistory(shell.id);
+    const environmentId = yield* environment.getEnvironmentId;
     for (const [sourceAttachmentId, ref] of collectThreadAssetRefs(messages, items)) {
       if (assets.has(sourceAttachmentId)) continue;
       // The reference is still copied, as for a file the source lost.
@@ -330,8 +331,8 @@ const make = Effect.gen(function* () {
       runtimeMode: shell.runtimeMode,
       interactionMode: shell.interactionMode,
       modelSelection: shell.modelSelection,
-      messages: messages.map(outsideMessage),
-      turnItems: items.flatMap((item) => outsideTurnItem(item) ?? []),
+      messages: messages.map((message) => outsideMessage(message, environmentId)),
+      turnItems: items.flatMap((item) => outsideTurnItem(item, environmentId) ?? []),
     } satisfies ConnectedAppThreadBundleThread;
   });
 

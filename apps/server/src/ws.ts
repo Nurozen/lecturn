@@ -1685,6 +1685,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+  const environmentId = yield* serverEnvironment.getEnvironmentId;
   const squireSwitch = yield* SquireSwitch.SquireSwitch;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -2408,7 +2409,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       nativeChildWork.getNativeChildWork(input),
     [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
       threadManagement.getTurnItem(input).pipe(
-        Effect.map(AppStreamFilter.filterTurnItemForSubject(currentSession.subject)),
+        Effect.map(AppStreamFilter.filterTurnItemForSubject(currentSession.subject, environmentId)),
         Effect.mapError(
           (cause) =>
             new OrchestrationV2GetThreadProjectionError({
@@ -2526,7 +2527,12 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
                     snapshotSequence: snapshot.snapshotSequence,
                   }).projection,
               ),
-              Effect.map(AppStreamFilter.filterThreadProjectionForSubject(currentSession.subject)),
+              Effect.map(
+                AppStreamFilter.filterThreadProjectionForSubject(
+                  currentSession.subject,
+                  environmentId,
+                ),
+              ),
               Effect.mapError(
                 (cause) =>
                   new OrchestrationV2GetThreadProjectionError({
@@ -2603,6 +2609,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
                 ...result,
                 projection: AppStreamFilter.filterThreadProjectionForSubject(
                   currentSession.subject,
+                  environmentId,
                 )(projectThreadProjectionForWire(result.projection)),
               })),
               Effect.catchTags({
@@ -2653,7 +2660,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
           Effect.andThen(subscribeOrchestrationV2Thread(input)),
         ),
-      ).pipe(AppStreamFilter.filterThreadStream(currentSession)),
+      ).pipe(AppStreamFilter.filterThreadStream(currentSession, environmentId)),
     [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
       Stream.unwrap(
         Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

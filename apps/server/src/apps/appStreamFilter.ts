@@ -5,6 +5,7 @@
  * byte-identical and pay no per-item work.
  */
 import type {
+  EnvironmentId,
   OrchestrationProjectShell,
   OrchestrationV2DomainEvent,
   OrchestrationV2GetTurnItemResult,
@@ -138,20 +139,25 @@ export const filterShellStream =
 
 const filterThreadProjection = <Projection extends OrchestrationV2ThreadProjection>(
   projection: Projection,
+  ownEnvironmentId: EnvironmentId,
 ): Projection => {
-  const outside = outsideThreadProjection(projection, outsideTurnItem);
+  const outside = outsideThreadProjection(projection, {
+    message: (message) => outsideMessage(message, ownEnvironmentId),
+    item: (item) => outsideTurnItem(item, ownEnvironmentId),
+  });
   return { ...outside, thread: withoutPalettePicks(outside.thread) };
 };
 
 /** Null withholds the event. */
 const filterThreadEvent = (
   event: OrchestrationV2DomainEvent,
+  ownEnvironmentId: EnvironmentId,
 ): OrchestrationV2DomainEvent | null => {
   if (event.type === "message.updated") {
-    return withPayload(event, outsideMessage(event.payload));
+    return withPayload(event, outsideMessage(event.payload, ownEnvironmentId));
   }
   if (event.type === "turn-item.updated") {
-    const item = outsideTurnItem(event.payload);
+    const item = outsideTurnItem(event.payload, ownEnvironmentId);
     return item === null ? null : withPayload(event, item);
   }
   if (event.type === "subagent.updated") {
@@ -163,12 +169,13 @@ const filterThreadEvent = (
 
 const filterThreadStreamItem = (
   item: OrchestrationV2ThreadStreamItem,
+  ownEnvironmentId: EnvironmentId,
 ): OrchestrationV2ThreadStreamItem | null => {
   switch (item.kind) {
     case "snapshot":
-      return { ...item, projection: filterThreadProjection(item.projection) };
+      return { ...item, projection: filterThreadProjection(item.projection, ownEnvironmentId) };
     case "event": {
-      const event = filterThreadEvent(item.event);
+      const event = filterThreadEvent(item.event, ownEnvironmentId);
       return event === null ? null : { ...item, event };
     }
     default:
@@ -177,31 +184,36 @@ const filterThreadStreamItem = (
 };
 
 export const filterThreadStream =
-  (session: AuthenticatedSession) =>
+  (session: AuthenticatedSession, ownEnvironmentId: EnvironmentId) =>
   <E, R>(
     stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
   ): Stream.Stream<OrchestrationV2ThreadStreamItem, E, R> =>
     parseAppSubject(session.subject) === null
       ? stream
-      : stream.pipe(Stream.map(filterThreadStreamItem), Stream.filter(Predicate.isNotNull));
+      : stream.pipe(
+          Stream.map((item) => filterThreadStreamItem(item, ownEnvironmentId)),
+          Stream.filter(Predicate.isNotNull),
+        );
 
 /** For a thread projection returned whole, by RPC or the HTTP thread routes. */
 export const filterThreadProjectionForSubject =
-  (subject: string) =>
+  (subject: string, ownEnvironmentId: EnvironmentId) =>
   <Projection extends OrchestrationV2ThreadProjection>(projection: Projection): Projection =>
-    parseAppSubject(subject) === null ? projection : filterThreadProjection(projection);
+    parseAppSubject(subject) === null
+      ? projection
+      : filterThreadProjection(projection, ownEnvironmentId);
 
 /** For one turn item, read by id. */
 export const filterTurnItemForSubject =
-  (subject: string) =>
+  (subject: string, ownEnvironmentId: EnvironmentId) =>
   (result: OrchestrationV2GetTurnItemResult): OrchestrationV2GetTurnItemResult =>
     result.item === null || parseAppSubject(subject) === null
       ? result
-      : { ...result, item: outsideTurnItem(result.item) };
+      : { ...result, item: outsideTurnItem(result.item, ownEnvironmentId) };
 
 /** For a transcript or a page of older history. */
 export const filterTimelineForSubject =
-  (subject: string) =>
+  (subject: string, ownEnvironmentId: EnvironmentId) =>
   <
     Row extends { readonly item: OrchestrationV2TurnItem },
     Timeline extends { readonly items: ReadonlyArray<Row> },
@@ -210,7 +222,10 @@ export const filterTimelineForSubject =
   ): Timeline =>
     parseAppSubject(subject) === null
       ? timeline
-      : { ...timeline, items: outsideRows(timeline.items, outsideTurnItem) };
+      : {
+          ...timeline,
+          items: outsideRows(timeline.items, (item) => outsideTurnItem(item, ownEnvironmentId)),
+        };
 
 /** For the HTTP shell snapshot, which has the subject but no apps services in reach. */
 export const filterShellSnapshotForSubject =

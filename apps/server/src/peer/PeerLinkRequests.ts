@@ -31,6 +31,7 @@ import * as Option from "effect/Option";
 import * as KeyedLock from "@lecturn/shared/KeyedLock";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { LINK_ANSWER_MESSAGE_ID } from "../orchestration-v2/outsideView.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -370,7 +371,7 @@ const make = Effect.gen(function* () {
         outcome,
         CommandId.make(`link-request:${card.id}:${outcome.linkStatus}`),
         {
-          messageId: MessageId.make(`message:link-request:${card.id}`),
+          messageId: MessageId.make(`${LINK_ANSWER_MESSAGE_ID}${card.id}`),
           ...outcomeNotice(card, outcome),
         },
       ).pipe(

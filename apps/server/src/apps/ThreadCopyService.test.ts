@@ -34,6 +34,7 @@ import {
   TurnItemId,
   WS_METHODS,
 } from "@lecturn/contracts";
+import { threadContextRecord } from "@lecturn/shared/composerContextReferences";
 import type { ProviderInstance } from "@lecturn/provider-core/server/driver";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
@@ -738,17 +739,22 @@ describe("ThreadCopyService", () => {
         Effect.gen(function* () {
           const { threadId } = yield* createSourceThread("/work/rocket", "Fin study");
           yield* writeTurn(threadId, 1, {
-            userText: "Deploy on Box",
+            userText: "Deploy on [Box](t3-context://v1/environment/environment_vps)",
             context: {
               version: 1,
               records: [
                 {
                   version: 1,
                   kind: "environment",
-                  contextId: ComposerContextId.make("box"),
+                  contextId: ComposerContextId.make("environment_vps"),
                   label: "Box",
                   environmentId: vps,
                 },
+                threadContextRecord(
+                  { environmentId: vps, threadId: ThreadId.make("thread:on-the-vps") },
+                  "Budget",
+                ),
+                threadContextRecord({ environmentId: user.environmentId, threadId }, "Plan"),
               ],
             },
           });
@@ -810,8 +816,10 @@ describe("ThreadCopyService", () => {
         }),
       );
       const wire = JSON.stringify(bundle.projects);
-      assert.include(wire, "Deploy on Box");
+      assert.include(wire, "Deploy on [Box](t3-context://v1/environment/withheld-0)");
       assert.include(wire, "Check the health endpoint");
+      // A mentioned thread on the exporting machine keeps its ids, for the import to follow.
+      assert.include(wire, `"environmentId":"${user.environmentId}"`);
       assert.notMatch(wire, /vps/i);
     }),
   );

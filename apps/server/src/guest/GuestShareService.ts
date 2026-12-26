@@ -666,7 +666,7 @@ const make = Effect.gen(function* () {
     const item = yield* orchestrator
       .getTurnItem({ threadId: thread.id, itemId: TurnItemId.make(itemId) })
       .pipe(Effect.mapError(() => unavailable));
-    const shared = item === null ? null : guestTurnItem(item);
+    const shared = item === null ? null : guestTurnItem(item, thread.id);
     return shared === null ? yield* unavailable : { thread, item: shared };
   });
 
@@ -701,7 +701,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(() => unavailable));
     // Older turns pass the same guest filter as the live stream.
     const items = page.items.flatMap((row) => {
-      const item = guestTurnItem(row.item);
+      const item = guestTurnItem(row.item, thread.id);
       return item === null ? [] : [item === row.item ? row : { ...row, item }];
     });
     rememberSent(

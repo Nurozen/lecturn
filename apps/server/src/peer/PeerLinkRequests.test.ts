@@ -39,6 +39,7 @@ import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { outsideMessage, outsideTurnItem } from "../orchestration-v2/outsideView.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -600,6 +601,14 @@ it.live("the agent asks without waiting, and the user links the box after its tu
       expect(messages[0]!.text).toContain("auto");
       expect(items).toHaveLength(1);
       expect(items[0]).toMatchObject({ type: "notification", summary: "Linked Box" });
+      // A reader outside the owner's sessions hears that a link was made, not to where.
+      const outside = [outsideMessage(messages[0]!, null), outsideTurnItem(items[0]!, null)];
+      expect(outside).toMatchObject([
+        { text: "Linked another environment", notification: { outcome: "completed" } },
+        { type: "notification", summary: "Linked another environment" },
+      ]);
+      expect(JSON.stringify(outside)).not.toMatch(/Box/);
+      expect(JSON.stringify(outside)).not.toContain(box.environmentId);
 
       // The code appears in nothing the thread recorded or the agent received.
       expect(yield* storedText(a)).not.toContain(pairing.credential);

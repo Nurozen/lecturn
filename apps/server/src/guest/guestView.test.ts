@@ -3,6 +3,7 @@ import {
   OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
+  ThreadId,
 } from "@lecturn/contracts";
 
 import {
@@ -61,34 +62,67 @@ describe("guestThread", () => {
 });
 
 describe("guestTurnItem", () => {
+  const shared = ThreadId.make("shared");
+
   it("withholds link requests and item types it does not know, and drops remote task targets", () => {
     const item = (fields: { readonly type: string } & Record<string, unknown>) => ({
       id: "item-1",
       ...fields,
     });
-    expect(guestTurnItem(item({ type: "link_request", url: "https://vps.example" }))).toBeNull();
-    expect(guestTurnItem(item({ type: "machine_from_the_future" }))).toBeNull();
+    expect(
+      guestTurnItem(item({ type: "link_request", url: "https://vps.example" }), shared),
+    ).toBeNull();
+    expect(guestTurnItem(item({ type: "machine_from_the_future" }), shared)).toBeNull();
     const message = item({ type: "assistant_message", text: "Done" });
-    expect(guestTurnItem(message)).toBe(message);
+    expect(guestTurnItem(message, shared)).toBe(message);
     const remote = item({ type: "subagent", remoteChild: { label: "VPS" }, prompt: "Check" });
-    expect(guestTurnItem(remote)).toEqual(item({ type: "subagent", prompt: "Check" }));
+    expect(guestTurnItem(remote, shared)).toEqual(item({ type: "subagent", prompt: "Check" }));
+  });
+
+  it("points an inherited fork row at the shared thread, not at the thread it came from", () => {
+    const inherited = {
+      id: "fork",
+      type: "fork",
+      threadId: "parent",
+      targetThreadId: "elsewhere",
+      source: { type: "run", threadId: "earlier", runId: "run-1" },
+    };
+    expect(guestTurnItem(inherited, shared)).toEqual({
+      ...inherited,
+      targetThreadId: "shared",
+      source: { type: "run", threadId: "shared", runId: "run-1" },
+    });
   });
 });
 
 describe("other threads and host folders", () => {
+  const see = (budget: string, box: string) =>
+    `See [Budget](t3-context://v1/thread/${budget}) on [Box](t3-context://v1/environment/${box})`;
+  const mention = { kind: "thread", contextId: "thread_other-mention", label: "Budget" };
+  const box = { kind: "environment", contextId: "environment_other-env", label: "Box" };
   const ask = {
     id: "ask",
     type: "user_message",
     threadId: "shared",
-    text: "See Budget on Box",
+    text: see(mention.contextId, box.contextId),
     senderThreadId: "other-sender",
     context: {
       version: 1,
       records: [
-        { kind: "thread", label: "Budget", environmentId: "other-env", threadId: "other-mention" },
-        { kind: "environment", label: "Box", environmentId: "other-env" },
+        { ...mention, environmentId: "other-env", threadId: "other-mention" },
+        { ...box, environmentId: "other-env" },
         { kind: "file", label: "notes.md" },
       ],
+    },
+  };
+  const question = {
+    id: "question",
+    threadId: "shared",
+    text: "The task asks something. Read it with threadId other-child.",
+    notification: {
+      source: { kind: "delegated_task", taskIds: ["task"], childThreadId: "other-child" },
+      outcome: "updated",
+      summary: "Delegated task has a question",
     },
   };
   const items = [
@@ -127,7 +161,7 @@ describe("other threads and host folders", () => {
         workspacePreparation: { type: "existing_worktree", worktreePath: "/Users/me/wt" },
       },
     ],
-    messages: [ask],
+    messages: [ask, question],
     subagents: [
       {
         id: "task",
@@ -170,14 +204,27 @@ describe("other threads and host folders", () => {
       id: "ask",
       type: "user_message",
       threadId: "shared",
-      text: "See Budget on Box",
+      text: see("withheld-0", "withheld-1"),
       context: {
         version: 1,
         records: [
-          { kind: "thread", label: "Budget", environmentId: "withheld", threadId: "withheld" },
-          { kind: "environment", label: "Box", environmentId: "withheld" },
+          {
+            ...mention,
+            contextId: "withheld-0",
+            environmentId: "withheld",
+            threadId: "withheld",
+          },
+          { ...box, contextId: "withheld-1", environmentId: "withheld" },
           { kind: "file", label: "notes.md" },
         ],
+      },
+    });
+    expect(shared.messages[1]).toMatchObject({
+      text: "Delegated task has a question",
+      notification: {
+        source: { kind: "delegated_task", taskIds: ["task"] },
+        outcome: "updated",
+        summary: "Delegated task has a question",
       },
     });
     expect(shared.thread.lineage).toEqual({
