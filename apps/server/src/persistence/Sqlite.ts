@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
@@ -6,6 +7,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
+import { SERVER_DATA_UPDATE_FINISHED, SERVER_DATA_UPDATE_STARTED } from "@lecturn/contracts";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
@@ -26,15 +28,14 @@ export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDataba
 
 // SQLITE_CORRUPT and SQLITE_NOTADB; node:sqlite reports extended codes whose low byte is the primary code.
 const DAMAGED_SQLITE_CODES = new Set([11, 26]);
+const FULL_SQLITE_CODES = new Set([13]);
 
-const isDamagedDatabase = (error: SqlError.SqlError): boolean => {
+const hasSqliteCode = (error: { readonly cause?: unknown }, codes: ReadonlySet<number>) => {
   const seen = new Set<unknown>();
   let cause: unknown = error.cause;
   while (Predicate.isObject(cause) && !seen.has(cause)) {
     seen.add(cause);
-    if (typeof cause.errcode === "number" && DAMAGED_SQLITE_CODES.has(cause.errcode & 0xff)) {
-      return true;
-    }
+    if (typeof cause.errcode === "number" && codes.has(cause.errcode & 0xff)) return true;
     cause = cause.cause;
   }
   return false;
@@ -50,6 +51,65 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     }),
   });
 
+// SSH launchers up to 0.0.52 send SIGTERM after 60 s without readiness, at every launch. The first
+// signal waits for the update, or a slow one would never finish; the second stops at once. That
+// rolls the update back, and the next start runs it again.
+const holdFirstStopSignal = Effect.acquireRelease(
+  Effect.sync(() => {
+    let signals = 0;
+    const onSignal = () => {
+      signals += 1;
+      if (signals > 1) process.exit(130);
+      process.stderr.write(
+        "Lecturn stops when the update of your data is done. Press Ctrl+C again to stop now; the next start updates it.\n",
+      );
+    };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    return onSignal;
+  }),
+  (onSignal) =>
+    Effect.sync(() => {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }),
+);
+
+// A new or current database starts and stops as usual; only an update of existing data is held.
+const runUpdate = Effect.fn("SqlitePersistence.runUpdate")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const ledger = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'effect_sql_migrations'`;
+  if (ledger.length === 0 || !(yield* hasPendingMigrations())) return yield* runMigrations();
+  yield* Effect.log(
+    `${SERVER_DATA_UPDATE_STARTED}. This can take several minutes. Lecturn starts when it is done.`,
+  );
+  yield* holdFirstStopSignal.pipe(
+    Effect.andThen(runMigrations()),
+    Effect.scoped,
+    Effect.uninterruptible,
+    // A failed rollback adds a second reason, so look at all of them.
+    Effect.tapCause((cause) =>
+      cause.reasons.some((reason) =>
+        hasSqliteCode(
+          {
+            cause: Cause.isDieReason(reason)
+              ? reason.defect
+              : Cause.isFailReason(reason)
+                ? reason.error
+                : undefined,
+          },
+          FULL_SQLITE_CODES,
+        ),
+      )
+        ? Effect.logError(
+            "There is not enough free disk space to update your data. Nothing was changed. Free some space, then start Lecturn again.",
+          )
+        : Effect.void,
+    ),
+  );
+  yield* Effect.log(`${SERVER_DATA_UPDATE_FINISHED}.`);
+});
+
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
 const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
   // With nothing pending, runMigrations only validates the recorded history and writes nothing.
@@ -61,7 +121,7 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
         Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
     }),
   );
-  yield* runMigrations();
+  yield* runUpdate();
 }, Effect.scoped);
 
 const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
@@ -98,7 +158,7 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
 
-const layerSetup = makeLayerSetup(runMigrations());
+const layerSetup = makeLayerSetup(runUpdate());
 
 const makeLayerFromPath = <E, R>(setup: Layer.Layer<never, E, R>) =>
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
@@ -123,7 +183,7 @@ const makeLayerFromPath = <E, R>(setup: Layer.Layer<never, E, R>) =>
         Layer.effect(
           SqlClient.SqlClient,
           Effect.fail(
-            SqlError.isSqlError(error) && isDamagedDatabase(error)
+            SqlError.isSqlError(error) && hasSqliteCode(error, DAMAGED_SQLITE_CODES)
               ? damagedDatabaseError(dbPath, error)
               : error,
           ),

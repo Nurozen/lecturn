@@ -39,6 +39,10 @@
       "types": "./src/auth.ts",
       "import": "./src/auth.ts"
     },
+    "./desktopBootstrap": {
+      "types": "./src/desktopBootstrap.ts",
+      "import": "./src/desktopBootstrap.ts"
+    },
     "./environment": {
       "types": "./src/environment.ts",
       "import": "./src/environment.ts"

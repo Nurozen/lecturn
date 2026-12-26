@@ -1,4 +1,6 @@
 import {
+  SERVER_DATA_UPDATE_FINISHED,
+  SERVER_DATA_UPDATE_STARTED,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
@@ -124,6 +126,7 @@ interface MakeInstanceInput {
   readonly onReady?: Effect.Effect<void>;
   readonly onShutdown?: Effect.Effect<void>;
   readonly onStateDirOwned?: Effect.Effect<void>;
+  readonly onDataUpdate?: Effect.Effect<void>;
   readonly onStartupFailure?: (
     failure: DesktopBackendManager.BackendStartupFailure,
   ) => Effect.Effect<void>;
@@ -186,6 +189,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     ...(input.onShutdown ? { onShutdown: () => input.onShutdown! } : {}),
     ...(input.onStateDirOwned ? { onStateDirOwned: () => input.onStateDirOwned! } : {}),
     ...(input.onPreflightFailed ? { onPreflightFailed: input.onPreflightFailed } : {}),
+    ...(input.onDataUpdate ? { onDataUpdate: input.onDataUpdate } : {}),
     ...(input.onStartupFailure ? { onStartupFailure: input.onStartupFailure } : {}),
   });
 
@@ -718,6 +722,49 @@ describe("DesktopBackendManager", () => {
         yield* TestClock.adjust(Duration.seconds(1));
         const failure = yield* Queue.take(reports);
         assert.equal(failure.reason, "The server started but did not become ready in time.");
+      }).pipe(Effect.provide(TestClock.layer())),
+    ),
+  );
+
+  it.effect("does not report a server that updates its data as failed", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const reports = yield* Queue.unbounded<DesktopBackendManager.BackendStartupFailure>();
+        const updates = yield* Queue.unbounded<void>();
+        const output = yield* Queue.unbounded<string>();
+        const instance = yield* makeTestInstance({
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.succeed(
+                makeProcess({
+                  stdout: Stream.fromQueue(output).pipe(Stream.encodeText),
+                  exitCode: Effect.never,
+                }),
+              ),
+            ),
+          ),
+          httpClientLayer: layerHttpClient((request) =>
+            Effect.succeed(responseForRequest(request, 503)),
+          ),
+          onDataUpdate: Queue.offer(updates, undefined).pipe(Effect.asVoid),
+          onStartupFailure: (failure) => Queue.offer(reports, failure).pipe(Effect.asVoid),
+        });
+        yield* instance.start;
+        // The line can arrive in two chunks.
+        yield* Queue.offer(output, `INFO: ${SERVER_DATA_UPDATE_STARTED.slice(0, 5)}`);
+        yield* Queue.offer(output, `${SERVER_DATA_UPDATE_STARTED.slice(5)}.\n`);
+        yield* Queue.take(updates);
+        yield* TestClock.adjust(Duration.minutes(31));
+        yield* Queue.offer(output, `INFO: ${SERVER_DATA_UPDATE_FINISHED}.\n`);
+        // The budget the update ended in does not count; the next one does.
+        yield* TestClock.adjust(Duration.minutes(2));
+        yield* Queue.offer(output, "INFO: still starting\n");
+        assert.isTrue(Option.isNone(yield* Queue.poll(reports)));
+        yield* TestClock.adjust(Duration.minutes(3));
+        const failure = yield* Queue.take(reports);
+        assert.equal(failure.reason, "The server started but did not become ready in time.");
+        assert.isTrue(Option.isNone(yield* Queue.poll(updates)));
       }).pipe(Effect.provide(TestClock.layer())),
     ),
   );

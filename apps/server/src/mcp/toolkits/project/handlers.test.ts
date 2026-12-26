@@ -633,7 +633,7 @@ it.effect("a launch into a new worktree shows why a Stave space refuses it", () 
     expect(refused).toMatchObject({
       code: "invalid_request",
       message:
-        'Stave spaces run threads in the space root; worktrees are not used. No thread was created. Use workspaceStrategy: {type: "root"}.',
+        'Stave spaces run threads in the space root; worktrees are not used. No thread was created. Once the space is ready, use workspaceStrategy: {type: "root"}.',
     });
     expect(launched).toHaveLength(0);
   }),

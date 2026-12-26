@@ -8,11 +8,17 @@ import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { SERVER_DATA_UPDATE_FINISHED, SERVER_DATA_UPDATE_STARTED } from "@lecturn/contracts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import { vi } from "vite-plus/test";
@@ -191,6 +197,175 @@ it.effect("drops planner statistics a database already has", () => {
     Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
   );
 });
+
+it.effect(
+  "finishes an update of existing data on the first stop signal, and stops on the second",
+  () =>
+    Effect.gen(function* () {
+      const tempDir = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-stop-")),
+        ),
+        (directory) =>
+          Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+      );
+      const dbPath = NodePath.join(tempDir, "state.sqlite");
+      const latestId = migrationManifest.at(-1)![0];
+      yield* runMigrations({ toMigrationInclusive: latestId - 1 }).pipe(
+        Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
+      );
+      const recordedId = () => {
+        const database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+        const row = database
+          .prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations")
+          .get();
+        database.close();
+        return row?.id;
+      };
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          exit.mockRestore();
+          stderr.mockRestore();
+        }),
+      );
+      // Vitest may listen too, so call only the listeners the update adds.
+      const before = process.listeners("SIGTERM");
+      const added = () => process.listeners("SIGTERM").filter((entry) => !before.includes(entry));
+      const messages: Array<unknown> = [];
+      const seen: Array<number> = [];
+      let stop = () => {};
+      // The span of the pending migration opens inside its transaction.
+      const tracer = Tracer.make({
+        span(options) {
+          if (options.name.startsWith("Migrator ")) {
+            assert.equal(recordedId(), latestId - 1);
+            stop();
+            for (const listener of added()) listener("SIGTERM");
+            seen.push(exit.mock.calls.length);
+            for (const listener of added()) listener("SIGTERM");
+            seen.push(exit.mock.calls.length);
+          }
+          return new Tracer.NativeSpan(options);
+        },
+      });
+      const fiber = yield* Effect.scoped(
+        Layer.build(
+          SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      ).pipe(
+        Effect.withTracer(tracer),
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ message }) => {
+              messages.push(...[message].flat());
+            }),
+          ]),
+        ),
+        Effect.forkChild,
+      );
+      stop = () => fiber.interruptUnsafe();
+      const result = yield* Fiber.await(fiber);
+
+      assert.isTrue(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause));
+      assert.equal(recordedId(), latestId);
+      assert.deepEqual(seen, [0, 1]);
+      assert.deepEqual(exit.mock.calls, [[130]]);
+      assert.deepEqual(added(), []);
+      assert.include(String(messages[0]), SERVER_DATA_UPDATE_STARTED);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("announces an update only for a database that has data to update", () =>
+  Effect.gen(function* () {
+    const tempDir = yield* Effect.acquireRelease(
+      Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-note-"))),
+      (directory) => Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+    );
+    const latestId = migrationManifest.at(-1)![0];
+    const oldPath = NodePath.join(tempDir, "old.sqlite");
+    yield* runMigrations({ toMigrationInclusive: latestId - 1 }).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: oldPath })),
+    );
+    const open = Effect.fnUntraced(function* (dbPath: string) {
+      const messages: Array<unknown> = [];
+      yield* Effect.scoped(
+        Layer.build(
+          SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      ).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ message }) => {
+              messages.push(...[message].flat());
+            }),
+          ]),
+        ),
+      );
+      return messages.map(String).filter((message) => !message.startsWith("Migrations ran"));
+    });
+    const newPath = NodePath.join(tempDir, "new.sqlite");
+    assert.deepEqual(yield* open(newPath), []);
+    assert.deepEqual(yield* open(newPath), []);
+    const updated = yield* open(oldPath);
+    assert.lengthOf(updated, 2);
+    assert.include(updated[0], SERVER_DATA_UPDATE_STARTED);
+    assert.include(updated[1], SERVER_DATA_UPDATE_FINISHED);
+    assert.deepEqual(yield* open(oldPath), []);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("says that the disk is full when an update cannot be written, and keeps the data", () =>
+  Effect.gen(function* () {
+    const tempDir = yield* Effect.acquireRelease(
+      Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-full-"))),
+      (directory) => Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+    );
+    const dbPath = NodePath.join(tempDir, "state.sqlite");
+    const latestId = migrationManifest.at(-1)![0];
+    yield* runMigrations({ toMigrationInclusive: latestId - 1 }).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
+    );
+    const prepare = NodeSqlite.DatabaseSync.prototype.prepare;
+    const spy = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "prepare").mockImplementation(function (
+      this: NodeSqlite.DatabaseSync,
+      sql,
+      ...rest
+    ) {
+      if (sql.includes("INSERT INTO orchestration_v2_projection_turn_item_counts")) {
+        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      }
+      return prepare.call(this, sql, ...rest);
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+    const messages: Array<string> = [];
+    const error = yield* Effect.flip(
+      Effect.scoped(
+        Layer.build(
+          SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      ),
+    ).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make(({ message }) => {
+            messages.push(...[message].flat().map(String));
+          }),
+        ]),
+      ),
+    );
+    assert.equal(error._tag, "MigrationError");
+    assert.include(messages.at(-1), "not enough free disk space");
+    const database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+    spy.mockRestore();
+    assert.equal(
+      database.prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations").get()?.id,
+      latestId - 1,
+    );
+    database.close();
+  }).pipe(Effect.scoped),
+);
 
 it.effect("names a database file that is not SQLite", () => {
   const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-notadb-"));

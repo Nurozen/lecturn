@@ -1,6 +1,8 @@
-import type {
-  DesktopSshEnvironmentBootstrap,
-  DesktopSshEnvironmentTarget,
+import {
+  type DesktopSshEnvironmentBootstrap,
+  type DesktopSshEnvironmentTarget,
+  SERVER_DATA_UPDATE_FINISHED,
+  SERVER_DATA_UPDATE_STARTED,
 } from "@lecturn/contracts";
 import { waitForHttpReady as waitForHttpReadyShared } from "@lecturn/shared/httpReadiness";
 import {
@@ -619,6 +621,11 @@ const REMOTE_MANAGED_SERVER_RUNNING_SCRIPT = `managed_server_running() {
   ! ps -ww -o args= -p "$$" >/dev/null 2>&1
 }`;
 
+// Written to the server log at each launch, so an update line of an earlier server does not count.
+const REMOTE_SERVER_STARTED_LINE = "Lecturn SSH launch";
+const REMOTE_UPDATING_MESSAGE =
+  "Lecturn on this host is updating its data. This can take several minutes. It keeps running; connect again when it is done.";
+
 const REMOTE_LAUNCH_SCRIPT = `set -eu
 @@LECTURN_NODE_ENV_SCRIPT@@
 STATE_KEY="$1"
@@ -744,6 +751,20 @@ server_running() {
   esac
 }
 @@LECTURN_MANAGED_SERVER_RUNNING_SCRIPT@@
+# The server logs a line before and after it updates existing data, which can
+# take minutes and starts again if the server is stopped. Look at the last line
+# since the server was started, for the PID and log file given.
+server_updating_data() {
+  managed_server_running "$1" || return 1
+  case "$(grep -e '@@LECTURN_STARTED_LINE@@' -e '@@LECTURN_UPDATE_STARTED@@' -e '@@LECTURN_UPDATE_FINISHED@@' "$2" 2>/dev/null | tail -n 1)" in
+    *'@@LECTURN_UPDATE_STARTED@@'*) return 0 ;;
+  esac
+  return 1
+}
+exit_while_updating_data() {
+  printf '%s\\n' '@@LECTURN_UPDATING_MESSAGE@@' >&2
+  exit 1
+}
 resolve_default_runtime_port() {
   if [ "$LECTURN_ARCHIVE_MODE" = "1" ]; then
     "$RUNNER_FILE" __ssh-helper runtime-port "$DEFAULT_RUNTIME_FILE"
@@ -827,13 +848,18 @@ if [ "$REMOTE_MANAGED" = "external" ]; then
 elif [ -n "$REMOTE_PORT" ] && managed_server_running "$REMOTE_PID"; then
   # Reconnect owns the local tunnel, not the lifetime of an already running
   # server. A changed runner is the update path and still replaces it.
-  if [ "$RUNNER_CHANGED" -eq 1 ]; then
+  if [ "$RUNNER_CHANGED" -eq 1 ] && server_updating_data "$REMOTE_PID" "$LOG_FILE"; then
+    # Without its runner file the next launch still replaces this server.
+    rm -f "$RUNNER_FILE"
+    exit_while_updating_data
+  elif [ "$RUNNER_CHANGED" -eq 1 ]; then
     kill "$REMOTE_PID" 2>/dev/null || true
     wait_for_pid_exit "$REMOTE_PID"
     REMOTE_PID=""
     REMOTE_PORT=""
     REMOTE_MANAGED=""
   elif ! wait_ready "@@LECTURN_READY_TIMEOUT_MS@@"; then
+    if server_updating_data "$REMOTE_PID" "$LOG_FILE"; then exit_while_updating_data; fi
     printf 'Remote Lecturn server is still running but did not become ready. Retry the connection; the server was left running.\\n' >&2
     exit 1
   fi
@@ -848,7 +874,9 @@ fi
 if [ -z "$REMOTE_PORT" ] && [ -z "$DEFAULT_RUNTIME_INFO" ]; then
   for SIBLING_DIR in "$DEFAULT_SERVER_HOME"/ssh-launch/*; do
     [ "$SIBLING_DIR" != "$STATE_DIR" ] && [ "$(cat "$SIBLING_DIR/managed" 2>/dev/null || true)" = "managed" ] || continue
-    managed_server_running "$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)" || continue
+    SIBLING_PID="$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)"
+    managed_server_running "$SIBLING_PID" || continue
+    if server_updating_data "$SIBLING_PID" "$SIBLING_DIR/server.log"; then exit_while_updating_data; fi
     REMOTE_PORT="$(cat "$SIBLING_DIR/port" 2>/dev/null || true)"
     if [ -n "$REMOTE_PORT" ] && wait_ready "@@LECTURN_REUSE_READY_TIMEOUT_MS@@"; then
       REMOTE_MANAGED="external"
@@ -871,14 +899,16 @@ if [ -z "$REMOTE_PORT" ]; then
     fi
     exit 1
   fi
+  printf '%s\\n' '@@LECTURN_STARTED_LINE@@' >>"$LOG_FILE"
   nohup env LECTURN_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" >>"$LOG_FILE" 2>&1 < /dev/null &
   REMOTE_PID="$!"
   printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
   printf 'managed\\n' >"$MANAGED_FILE"
   if ! wait_ready "@@LECTURN_READY_TIMEOUT_MS@@"; then
+    if server_updating_data "$REMOTE_PID" "$LOG_FILE"; then exit_while_updating_data; fi
     printf 'Remote Lecturn server did not become ready on 127.0.0.1:%s.\\n' "$REMOTE_PORT" >&2
-    if [ -s "$LOG_FILE" ]; then
+    if [ "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" != '@@LECTURN_STARTED_LINE@@' ]; then
       tail -n 80 "$LOG_FILE" >&2 2>/dev/null || true
     else
       printf 'It wrote nothing to %s, so it exited before producing any output.\\n' "$LOG_FILE" >&2
@@ -1024,6 +1054,10 @@ export function buildRemoteLaunchScript(input?: RemoteLecturnRunnerOptions): str
     LECTURN_MANAGED_SERVER_RUNNING_SCRIPT: REMOTE_MANAGED_SERVER_RUNNING_SCRIPT,
     LECTURN_DEFAULT_REMOTE_PORT: String(DEFAULT_REMOTE_PORT),
     LECTURN_REMOTE_PORT_SCAN_WINDOW: String(REMOTE_PORT_SCAN_WINDOW),
+    LECTURN_STARTED_LINE: REMOTE_SERVER_STARTED_LINE,
+    LECTURN_UPDATE_STARTED: SERVER_DATA_UPDATE_STARTED,
+    LECTURN_UPDATE_FINISHED: SERVER_DATA_UPDATE_FINISHED,
+    LECTURN_UPDATING_MESSAGE: REMOTE_UPDATING_MESSAGE,
     LECTURN_READY_TIMEOUT_MS: String(REMOTE_READY_TIMEOUT_MS),
     LECTURN_REUSE_READY_TIMEOUT_MS: String(REMOTE_REUSE_READY_TIMEOUT_MS),
     LECTURN_READY_PROBE_TIMEOUT_MS: String(SSH_READY_PROBE_TIMEOUT_MS),

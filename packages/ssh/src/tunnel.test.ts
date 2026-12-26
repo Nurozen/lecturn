@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { SERVER_DATA_UPDATE_FINISHED, SERVER_DATA_UPDATE_STARTED } from "@lecturn/contracts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as NetService from "@lecturn/shared/Net";
 import * as Clock from "effect/Clock";
@@ -953,6 +954,120 @@ describe("ssh tunnel scripts", () => {
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });
+
+// Emulates a `lecturn serve` that updates existing data until $HOME/updated exists, or that hangs
+// without an update when $HOME/hang exists.
+const FAKE_UPDATING_SERVE = `const fs = require("node:fs");
+const http = require("node:http");
+const args = process.argv.slice(2);
+const port = Number(args[args.indexOf("--port") + 1]);
+const has = (name) => fs.existsSync(process.env.HOME + "/" + name);
+setTimeout(() => process.exit(0), 60_000);
+const serve = () => http.createServer((_, response) => response.end()).listen(port, "127.0.0.1");
+if (has("hang")) return;
+if (has("updated")) return serve();
+console.log("[12:00:00.000] INFO (#28): ${SERVER_DATA_UPDATE_STARTED}. This can take several minutes.");
+const wait = setInterval(() => {
+  if (!has("updated")) return;
+  clearInterval(wait);
+  console.log("[12:00:09.000] INFO (#28): ${SERVER_DATA_UPDATE_FINISHED}.");
+  serve();
+}, 50);
+`;
+
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "launching a server that updates its data",
+  () => {
+    it.live("keeps the server until it is done, then replaces it when the runner changed", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-ssh-update-" });
+        const pids = new Set<number>();
+        const running = (pid: number) => {
+          try {
+            return process.kill(pid, 0);
+          } catch {
+            return false;
+          }
+        };
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const pid of pids) if (running(pid)) process.kill(pid, "SIGKILL");
+          }),
+        );
+        const stateDir = path.join(home, ".lecturn", "ssh-launch", "devbox");
+        const launch = Effect.fn(function* (version: string) {
+          const serverScript = path.join(home, `fake-lecturn-${version}.cjs`);
+          yield* fs.writeFileString(serverScript, FAKE_UPDATING_SERVE);
+          const script = SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: serverScript });
+          const result = NodeChildProcess.spawnSync("sh", ["-s", "--", "devbox"], {
+            encoding: "utf8",
+            env: { ...process.env, HOME: home },
+            input: script.replaceAll('wait_ready "60000"', 'wait_ready "1500"'),
+          });
+          const pid = yield* fs.readFileString(path.join(stateDir, "pid")).pipe(
+            Effect.map((text) => Number(text.trim())),
+            Effect.orElseSucceed(() => null),
+          );
+          if (pid !== null) pids.add(pid);
+          return { status: result.status, stderr: result.stderr, pid };
+        });
+
+        const first = yield* launch("1");
+        assert.equal(first.status, 1);
+        assert.include(first.stderr, "Lecturn on this host is updating its data.");
+        assert.notInclude(first.stderr, "did not become ready");
+        const again = yield* launch("1");
+        assert.equal(again.status, 1);
+        assert.include(again.stderr, "Lecturn on this host is updating its data.");
+        const changed = yield* launch("2");
+        assert.equal(changed.status, 1);
+        assert.include(changed.stderr, "Lecturn on this host is updating its data.");
+        assert.deepEqual([again.pid, changed.pid], [first.pid, first.pid]);
+        assert.isTrue(running(first.pid!));
+
+        yield* fs.writeFileString(path.join(home, "updated"), "");
+        const replaced = yield* launch("2").pipe(
+          Effect.repeat({ until: ({ status }) => status === 0, times: 20 }),
+        );
+        assert.equal(replaced.status, 0, replaced.stderr);
+        assert.notEqual(replaced.pid, first.pid);
+        assert.isFalse(running(first.pid!));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.live(
+      "still stops a server that hangs without an update, whatever an earlier one logged",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-ssh-hang-" });
+          const stateDir = path.join(home, ".lecturn", "ssh-launch", "devbox");
+          yield* fs.makeDirectory(stateDir, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(stateDir, "server.log"),
+            `INFO (#28): ${SERVER_DATA_UPDATE_STARTED}.\n`,
+          );
+          yield* fs.writeFileString(path.join(home, "hang"), "");
+          const serverScript = path.join(home, "fake-lecturn.cjs");
+          yield* fs.writeFileString(serverScript, FAKE_UPDATING_SERVE);
+          const result = NodeChildProcess.spawnSync("sh", ["-s", "--", "devbox"], {
+            encoding: "utf8",
+            env: { ...process.env, HOME: home },
+            input: SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: serverScript }).replaceAll(
+              'wait_ready "60000"',
+              'wait_ready "1500"',
+            ),
+          });
+          assert.equal(result.status, 1);
+          assert.include(result.stderr, "did not become ready");
+          assert.isFalse(yield* fs.exists(path.join(stateDir, "pid")));
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  },
+);
 
 // On Linux kill -0 accepts a thread ID and kill <tid> signals its whole process,
 // but ps lists only thread-group leaders. After a reboot the managed pid file can

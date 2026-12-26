@@ -229,7 +229,7 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
     if (Option.isNone(resumed)) {
       return yield* new OutdatedHostUpdateError({
         environmentId,
-        message: `${descriptor.label} did not come back on a compatible Lecturn version.`,
+        message: `${descriptor.label} has not come back on a compatible Lecturn version yet. Updating a lot of data can take longer. Try again in a few minutes.`,
       });
     }
 

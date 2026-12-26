@@ -122,9 +122,18 @@ export function squireChatQuietRunIds(feed: ReadonlyArray<ThreadFeedEntry>): Rea
 
 /**
  * Whether a run in a Squire's home thread shows nothing in the chat: a wake that stayed quiet, or
- * one that has written nothing yet. The user's own turns always hold their message.
+ * one that has written nothing yet. The user's own turns always hold their message, and a failure
+ * keeps its error row.
  */
 export function isUnseenSquireRun(feed: ReadonlyArray<ThreadFeedEntry>, runId: RunId): boolean {
+  const failed = feed.some(
+    (entry) =>
+      entry.type === "activity-group" &&
+      entry.activities.some(
+        (activity) => activity.runId === runId && isRuntimeError(activity.projectedItem.item),
+      ),
+  );
+  if (failed) return false;
   return (
     squireChatQuietRunIds(feed).has(runId) ||
     !feed.some((entry) => entry.type === "message" && entry.message.runId === runId)

@@ -4,6 +4,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import type * as NodeStream from "node:stream";
 import type { AppRegistration, AppSidecarBootstrap } from "@lecturn/contracts/apps";
+import {
+  SERVER_DATA_UPDATE_FINISHED,
+  SERVER_DATA_UPDATE_STARTED,
+} from "@lecturn/contracts/desktopBootstrap";
 import { waitForHttpReady } from "@lecturn/shared/httpReadiness";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -145,8 +149,9 @@ const attached = (server: DiscoveredServer): SidecarHandle => ({
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-// The server prints a one-time admin pairing token at startup; stdout is
-// never read, and stderr is kept only as a redacted tail for failure messages.
+// The server prints a one-time admin pairing token at startup; stdout is only
+// searched for the update lines, and stderr is kept only as a redacted tail for
+// failure messages.
 const redact = (text: string) =>
   text
     .split("\n")
@@ -176,7 +181,7 @@ const waitUntilHttpReady = (origin: string, timeoutMs: number, signal?: AbortSig
 export async function startSidecar(input: StartSidecarInput): Promise<SidecarHandle> {
   const { serverEntry, baseDir } = input.sidecar;
   const timeoutMs = input.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
+  let deadline = Date.now() + timeoutMs;
   const statePath = serverRuntimeStatePath(baseDir, "userdata");
   const { signal } = input;
 
@@ -197,7 +202,7 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
       env: buildSidecarEnv(input.env ?? process.env, {
         electronAsNode: input.sidecar.nodePath === undefined,
       }),
-      stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"],
       windowsHide: true,
     });
   } catch (cause) {
@@ -214,6 +219,37 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
   child.stderr?.on("data", (chunk: string) => {
     stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_BYTES);
   });
+  // An update of existing data can take minutes, and a stop would undo it at every
+  // start, so the deadline runs only before and after it.
+  let updating = false;
+  let unscanned = "";
+  const watchForUpdate = (chunk: string) => {
+    const marker = updating ? SERVER_DATA_UPDATE_FINISHED : SERVER_DATA_UPDATE_STARTED;
+    unscanned += chunk;
+    const index = unscanned.indexOf(marker);
+    if (index === -1) {
+      // Only enough to find a marker split across chunks: the text may hold the token.
+      unscanned = unscanned.slice(-(marker.length - 1));
+      return;
+    }
+    const rest = unscanned.slice(index + marker.length);
+    unscanned = "";
+    updating = !updating;
+    if (updating) {
+      watchForUpdate(rest);
+      return;
+    }
+    deadline = Date.now() + timeoutMs;
+    stopWatchingForUpdate();
+  };
+  const stopWatchingForUpdate = () => {
+    unscanned = "";
+    child.stdout?.off("data", watchForUpdate);
+    // A full pipe would block the server.
+    child.stdout?.resume();
+  };
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", watchForUpdate);
   let exitCode: number | null | undefined;
   let spawnError: unknown;
   const exited = new Promise<number | null>((resolve) => {
@@ -266,7 +302,7 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
     signal === undefined ? promise : Promise.race([promise, aborted]);
 
   try {
-    while (Date.now() < deadline) {
+    while (updating || Date.now() < deadline) {
       signal?.throwIfAborted();
       if (exitCode !== undefined) {
         if (exitCode !== SIDECAR_EXIT_STATE_DIR_OWNED) {
@@ -275,6 +311,7 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
             `The Lecturn sidecar exited with code ${exitCode}.`,
           );
         }
+        updating = false;
         // Another process won the race for this baseDir; it publishes its
         // runtime record once it is serving.
         const winner = await unlessAborted(discoverServer(baseDir, { variants: ["userdata"] }));
@@ -309,6 +346,7 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
     await stop();
     throw signal?.aborted === true ? signal.reason : error;
   } finally {
+    stopWatchingForUpdate();
     signal?.removeEventListener("abort", onAbort);
   }
 }

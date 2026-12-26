@@ -8,7 +8,7 @@ import {
   type ScopedThreadRef,
 } from "@lecturn/contracts";
 import { isMacPlatform } from "@lecturn/shared/keybindings";
-import { describe, expect, it, vi, type Mock } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../test/render";
@@ -24,20 +24,24 @@ import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
-import { SidebarThreadRow } from "./sidebar/SidebarThreadRow";
+import type { SidebarThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
 
 vi.mock("../state/entities", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
-// The row is memoized, so a plain wrapper counts how often the list renders it.
+type RowProps = ComponentProps<typeof SidebarThreadRow>;
+const rowSpy = vi.hoisted(() => ({ render: vi.fn<(props: RowProps) => void>() }));
+// Memoized like the real row, so a list pass with the same props does not count as a render.
 vi.mock(import("./sidebar/SidebarThreadRow"), async (original) => {
+  const { memo } = await import("react");
   const actual = await original();
   return {
     ...actual,
-    SidebarThreadRow: vi.fn((props: ComponentProps<typeof actual.SidebarThreadRow>) => (
-      <actual.SidebarThreadRow {...props} />
-    )) as never,
+    SidebarThreadRow: memo((props: RowProps) => {
+      rowSpy.render(props);
+      return <actual.SidebarThreadRow {...props} />;
+    }) as never,
   };
 });
 vi.mock("../state/session", { spy: true });
@@ -128,9 +132,7 @@ describe("sidebar header new thread", () => {
   });
 });
 
-const rowCalls = () =>
-  (SidebarThreadRow as unknown as Mock<(props: ComponentProps<typeof SidebarThreadRow>) => unknown>)
-    .mock.calls;
+const rowCalls = () => rowSpy.render.mock.calls;
 
 function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShell {
   return makeThreadFixture({
