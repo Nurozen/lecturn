@@ -174,7 +174,7 @@ export const SHOWCASE_SCENES = [
   // Capture-only (batch-7c1d58): voice picker, split button, PDF, Files sheet, tool commands, large text, Stave.
   "voice-env", "voice-method", "snooze-duration", "split-button", "split-menu", "pdf-file", "pdf-zoom", "pdf-open", "files-sheet", "files-scroll", "tool-commands", "tool-command-open", "usage-large", "rail-sidebar", "add-project-stave", "stave-space", "stave-saga",
   // Capture-only (batch-e41a7c): settings language, compaction, question previews, long terminal, empty sidebar, accounts, swipe labels.
-  "lang-page", "lang-es-page", "lang-es-settings", "lang-es-fork", "lang-en", "settings-source-control", "compact-notice", "compact-kept", "question-preview", "question-preview-end", "terminal-long", "terminal-long-up", "search-empty", "no-env", "home-accounts", "thread-swipe", "swipe-large", "pr-review-end", "code-jump", "command-palette", "command-palette-end", "command-palette-type", "arrange", "arrange-drag", "pr-filter", "pr-labels",
+  "lang-page", "lang-es-page", "lang-es-settings", "lang-es-fork", "lang-en", "settings-source-control", "compact-notice", "compact-kept", "question-preview", "question-preview-end", "terminal-long", "terminal-long-up", "search-empty", "no-env", "home-accounts", "accounts-working", "thread-swipe", "swipe-large", "pr-review-end", "code-jump", "command-palette", "command-palette-end", "command-palette-type", "arrange", "arrange-drag", "pr-filter", "pr-labels",
 ] as const;
 export type ShowcaseScene = (typeof SHOWCASE_SCENES)[number];
 

@@ -3087,6 +3087,7 @@ Object.assign(CAPTURE_STEPS, {
   // Capture-only (batch-e41a7c).
   "lang-es-page": { steps: [{ tap: /^Español$/ }] },
   "lang-en": { steps: [{ tap: /^English$/ }] },
+  "accounts-working": { steps: [{ tap: /^Working\b/ }] },
   "compact-kept": { steps: [{ tap: /^Keep the full history$/ }] },
   "question-preview-end": { steps: [{ swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
   "terminal-long-up": { steps: Array.from({ length: 10 }, () => ({ swipe: [0.6, 0.3, 0.6, 0.75] as const })) },
