@@ -104,7 +104,8 @@ describe("quoted responses inside the embed", () => {
       }
 
       const activations = new Set<unknown>();
-      for (const link of links) {
+      // The popover closes after a navigation and takes its link with it, so that link goes first.
+      for (const link of links.toReversed()) {
         await act(() => link.click());
         const { location } = screen.router!.state;
         expect(location.pathname).toBe(PLACE + threadId);
