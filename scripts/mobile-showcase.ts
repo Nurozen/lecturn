@@ -1712,6 +1712,12 @@ async function captureIos(
   }
   await NodeFSP.rm(readyPath, { force: true });
   await NodeFSP.writeFile(scenePath, firstScene);
+  // Capture-only (batch-e41a7c): short lists show the on-screen keyboard although a hardware one is attached.
+  if (capture.scenes.length < 40) {
+    for (const domain of ["com.apple.keyboard.preferences", "com.apple.Preferences"]) {
+      await runCommand("xcrun", ["simctl", "spawn", simulator.udid, "defaults", "write", domain, "AutomaticMinimizationEnabled", "-bool", "NO"]).catch(() => undefined);
+    }
+  }
   await launchShowcaseApp(inspectorAttempts > 0);
   // Capture-only (batch-7c1d58): "*-large" scenes run at an accessibility text size.
   // The first scene always sets the size: the simulator keeps it from the previous appearance.
@@ -2004,7 +2010,7 @@ async function captureIos(
         iosTapNode((await iosNodes()).find((n) => /Button/.test(iosKind(n)) && iosBarMenu.test(String(n.AXLabel ?? ""))), "bar-menu-retap");
     }
     // Capture-only (batch-89fa7d v6): "threads" taps Chats so the iPad loop leaves the PRs tab.
-    const iosTabLabel = ({ threads: "Chats", apps: "Apps", pulls: "PRs", "usage-tab": "Usage", "pulls-pill": "PRs", "pulls-pill-closed": "PRs" } as Record<string, string>)[scene];
+    const iosTabLabel = ({ threads: "Chats", "home-accounts": "Chats", "accounts-working": "Chats", "search-empty": "Chats", apps: "Apps", pulls: "PRs", "usage-tab": "Usage", "pulls-pill": "PRs", "pulls-pill-closed": "PRs" } as Record<string, string>)[scene];
     if (iosTabLabel !== undefined) {
       await runAxe(simulator.udid, ["tap", "--label", iosTabLabel]).catch((error: unknown) =>
         NodeProcess.stdout.write(`ios tab tap ${iosTabLabel} failed: ${String(error)}\n`),
@@ -2181,7 +2187,7 @@ async function captureIos(
         () => false,
       ));
     // Capture-only (batch-89fa7d v3): review-switch may equal review (the diff came back).
-    if (previousExists && previousScene !== undefined && previousScene !== "agent-activity" && !["review-switch", "feed-collapse", "terminal-select"].includes(scene as string)) {
+    if (previousExists && previousScene !== undefined && previousScene !== "agent-activity" && !["review-switch", "feed-collapse", "terminal-select", "lang-es-page", "lang-en", "lang-en-wait", "compact-kept", "thread-kb", "thread-kb-closed"].includes(scene as string)) {
       const previous = await NodeFSP.readFile(
         NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), showcaseShotFile(previousScene)),
       );
@@ -3098,7 +3104,8 @@ Object.assign(CAPTURE_STEPS, {
   "shelf-snoozed": { steps: [{ tap: /^Snoozed\b/ }] },
   "accounts-working": { steps: [{ tap: /^Working\b/ }] },
   "compact-kept": { steps: [{ tap: /^Keep the full history$/ }] },
-  "question-preview-end": { steps: [{ swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
+  "settings-search": { steps: [], close: /^(?:Close search|Cancel|Close)$/ },
+  "question-preview-end": { steps: [{ swipe: [0.3, 0.6, 0.3, 0.3], only: "ios" }, { swipe: [0.3, 0.6, 0.3, 0.3], only: "ios" }, { swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
   "terminal-long-up": { steps: Array.from({ length: 10 }, () => ({ swipe: [0.6, 0.3, 0.6, 0.75] as const })) },
   "search-empty": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
