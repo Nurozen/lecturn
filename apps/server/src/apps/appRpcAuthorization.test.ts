@@ -2,24 +2,41 @@ import {
   AuthOrchestrationReadScope,
   AuthSessionId,
   type AuthEnvironmentScope,
+  CommandId,
+  KeybindingsConfigError,
+  OrchestrationV2DispatchCommandError,
+  OrchestrationV2SearchThreadError,
   WS_METHODS,
   WsRpcGroup,
 } from "@lecturn/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as RpcTest from "effect/rpc/RpcTest";
+import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { RPC_REQUIRED_SCOPES } from "../auth/RpcAuthorization.ts";
 import * as AppAuthorizationLayer from "./appAuthorization.ts";
 import * as AppRpcAuthorization from "./appRpcAuthorization.ts";
+import { filterCallError } from "./appStreamFilter.ts";
 import { AppAuthorization } from "./services.ts";
 
 const group = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
     (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.serverProbe> =>
       tag !== WS_METHODS.serverProbe,
+  ),
+);
+
+const configGroup = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.subscribeServerConfig> =>
+      tag !== WS_METHODS.subscribeServerConfig,
   ),
 );
 
@@ -121,6 +138,67 @@ describe("app RPC authorization", () => {
       expect(handled).toEqual([]);
     }).pipe(Effect.scoped),
   );
+
+  it.effect("tells an app what failed, not where on the host", () =>
+    Effect.gen(function* () {
+      const failWith = (subject: string, failure: Effect.Effect<never, KeybindingsConfigError>) =>
+        RpcTest.makeClient(configGroup).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              configGroup.toLayerHandler(WS_METHODS.subscribeServerConfig, () =>
+                Stream.fromEffect(failure),
+              ),
+              AppRpcAuthorization.layer(session(subject)).pipe(
+                Layer.provide(recordingAuthorization([])),
+              ),
+            ),
+          ),
+          Effect.flatMap((client) =>
+            client[WS_METHODS.subscribeServerConfig]({}).pipe(Stream.runDrain, Effect.exit),
+          ),
+        );
+      const configPath = "/work/.lecturn/keybindings.json";
+      const failure = new KeybindingsConfigError({
+        configPath,
+        detail: `cannot read ${configPath}`,
+        cause: new Error(`EACCES: ${configPath}`),
+      });
+      const embed = "embed:dev.example.app:project-1";
+      const shown = yield* failWith(embed, Effect.fail(failure));
+      expect(Exit.isFailure(shown) && Cause.squash(shown.cause)).toEqual(
+        new KeybindingsConfigError({
+          configPath: "withheld",
+          detail: "The host keeps the details.",
+          cause: new Error("The host keeps the details."),
+        }),
+      );
+      const whole = yield* failWith("owner", Effect.fail(failure));
+      expect(Exit.isFailure(whole) && Cause.squash(whole.cause)).toMatchObject({ configPath });
+      const defect = yield* failWith(embed, Effect.die(new Error(`Broken: ${configPath}`)));
+      expect(String(Exit.isFailure(defect) && Cause.squash(defect.cause))).toBe(
+        "Error: The server could not answer.",
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it("keeps the message an app's own call gets back", () => {
+    const refused = new OrchestrationV2DispatchCommandError({
+      commandId: CommandId.make("command-1"),
+      commandType: "message.dispatch",
+      message: "This thread is archived.",
+      detail: "This thread is archived.",
+      cause: new Error("/work/state.sqlite"),
+    });
+    const shown = filterCallError(refused);
+    expect(shown).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(shown).toMatchObject({ commandId: "command-1", message: "This thread is archived." });
+    expect(shown).not.toHaveProperty("detail");
+    // This one does not exist without a cause.
+    const search = new OrchestrationV2SearchThreadError({ cause: refused.cause });
+    for (const error of [shown, filterCallError(search)]) {
+      expect(error.cause).toEqual(new Error("The host keeps the details."));
+    }
+  });
 
   it.effect("runs the call once app authorization allows it", () =>
     Effect.gen(function* () {

@@ -10,6 +10,7 @@ import type {
   EnvironmentId,
   OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@lecturn/contracts";
@@ -74,7 +75,7 @@ function withoutMentionIds<Value extends MessageRecord>(
   ownEnvironmentId: EnvironmentId | null,
 ): Value {
   // Only a person's message has chips; a reply is shown as the agent wrote it.
-  if (message.role !== undefined && message.role !== "user") return message;
+  const hasChips = message.role === undefined || message.role === "user";
   const records = message.context?.records ?? [];
   const isWithheld = (record: ContextRecord) =>
     record.kind === "environment" ||
@@ -83,7 +84,7 @@ function withoutMentionIds<Value extends MessageRecord>(
     records.flatMap((record) => (isWithheld(record) ? [] : [record.contextId])),
   );
   const text =
-    typeof message.text === "string"
+    hasChips && typeof message.text === "string"
       ? withChipIds(message.text, (chipId) =>
           shownIds.has(chipId) ? chipId : withheldChipId(chipId),
         )
@@ -182,9 +183,43 @@ export function outsideMessage<Value extends MessageRecord>(
   };
 }
 
-/** Drops where a delegated thread came from: both fields name another of the owner's machines. */
-export function outsideThread<Thread extends object>(thread: Thread): Thread {
-  return withoutFields(thread, ["delegatedFrom", "linkOrigin"]);
+type ThreadRecord = {
+  readonly importedFrom?: object | null | undefined;
+  readonly guestShare?: object | null | undefined;
+};
+
+/**
+ * Drops where a delegated thread came from: both fields name another of the owner's machines. An
+ * import keeps its provider and time, not the session it was made from, and a share its guest,
+ * not the address it is served at.
+ */
+export function outsideThread<Thread extends object>(thread: Thread & ThreadRecord): Thread {
+  const { importedFrom, guestShare } = thread;
+  const shown = withoutFields<Thread>(thread, ["delegatedFrom", "linkOrigin"]);
+  if (!importedFrom && !guestShare) return shown;
+  return {
+    ...shown,
+    ...(importedFrom && {
+      importedFrom: { ...importedFrom, cwd: WITHHELD, sessionId: WITHHELD, title: "" },
+    }),
+    ...(guestShare && { guestShare: { ...guestShare, host: WITHHELD } }),
+  };
+}
+
+/**
+ * For a provider session, which threads of several projects can share, and a checkpoint scope,
+ * which falls back to the folder the server runs in. No client reads the folder of either.
+ */
+export const withoutFolder = <Value extends { readonly cwd: string }>(record: Value): Value => ({
+  ...record,
+  cwd: WITHHELD,
+});
+
+/** Clients read how a run's workspace was prepared, not the checkout it was given. */
+export function outsideRun(run: OrchestrationV2Run): OrchestrationV2Run {
+  const { workspacePreparation } = run;
+  if (workspacePreparation?.type !== "existing_worktree") return run;
+  return { ...run, workspacePreparation: { ...workspacePreparation, worktreePath: WITHHELD } };
 }
 
 /** Drops the linked machine a task runs on and the workflow's folders on the host. */
@@ -257,6 +292,9 @@ export function outsideThreadProjection<Projection extends OrchestrationV2Thread
     ...projection,
     thread: outsideThread(projection.thread),
     messages: projection.messages.map(view.message),
+    runs: projection.runs.map(outsideRun),
+    providerSessions: projection.providerSessions.map(withoutFolder),
+    checkpointScopes: projection.checkpointScopes.map(withoutFolder),
     subagents: projection.subagents.map(outsideSubagent),
     turnItems: projection.turnItems.flatMap((item) => share(item) ?? []),
     visibleTurnItems: outsideRows(projection.visibleTurnItems, share),

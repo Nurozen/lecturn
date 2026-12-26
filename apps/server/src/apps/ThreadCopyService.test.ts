@@ -832,6 +832,30 @@ describe("ThreadCopyService", () => {
       const [message] = copied.messages.filter((entry) => entry.text === asked);
       assert.lengthOf(message?.context?.records ?? [], 3);
       assert.include(JSON.stringify(message?.context), `"environmentId":"${vps}"`);
+      // The same when only the timeline still shows the mention.
+      const [project] = bundle.projects;
+      yield* user.run(
+        importBundle({
+          ...bundle,
+          projects: [
+            {
+              ...project!,
+              threads: [{ ...copy!, historyRevision: copy!.historyRevision + 1, messages: [] }],
+            },
+          ],
+        }),
+      );
+      const timeline = yield* user.run(
+        projectionOf(
+          recopyThreadId(
+            app,
+            bundle.sourceEnvironmentId,
+            copy!.sourceThreadId,
+            copy!.historyRevision + 1,
+          ),
+        ),
+      );
+      assert.include(JSON.stringify(timeline.turnItems), `"environmentId":"${vps}"`);
       // Another app's import finds only its own threads, so the names stay withheld.
       yield* user.run(
         Effect.flatMap(ThreadCopyService, (copy) =>

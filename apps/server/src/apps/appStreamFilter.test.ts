@@ -20,6 +20,7 @@ import {
   type ProjectSnapshot,
   ServerConfig,
   type ServerConfigStreamEvent,
+  type ServerLifecycleStreamEvent,
   ServerConfigStreamEvent as ServerConfigStreamEventSchema,
   OrchestrationV2ShellSnapshot as ShellSnapshotSchema,
   OrchestrationV2ShellStreamItem as ShellStreamItemSchema,
@@ -41,10 +42,12 @@ import * as Stream from "effect/Stream";
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
   filterContextualStatusForSubject,
+  filterLifecycleEventForSubject,
   filterProjectSnapshotForSubject,
   filterProviderInstallForSubject,
   filterProvidersForSubject,
   filterServerConfigEventForSubject,
+  filterServerConfigStreamForSubject,
   filterShellItem,
   filterShellSnapshotForSubject,
   filterThreadProjectionForSubject,
@@ -240,6 +243,63 @@ describe("app shell filter", () => {
     }),
   );
 
+  it.effect("keeps a Stave project's repositories to its own folder", () =>
+    Effect.gen(function* () {
+      const root = `/work/${rocketProject}`;
+      const inside = { path: "api", resolvedPath: `${root}/api` };
+      const stave = {
+        spaceId: "rocket",
+        primaryRepoPath: "/elsewhere/web",
+        primaryRepositoryIdentity: { canonicalKey: "web", rootPath: "/elsewhere/web" },
+        repos: [
+          { name: "api", ...inside, bareRepoPath: "/elsewhere/bare/api.git" },
+          { name: "web", path: "../../elsewhere/web", resolvedPath: "/elsewhere/web" },
+        ],
+      };
+      const own = {
+        ...project(rocketProject, rocketwright),
+        stave,
+        notice: { message: "/elsewhere/web has changes" },
+      } as unknown as OrchestrationProjectShell;
+      const item = { kind: "project.updated", sequence: 8, project: own } as const;
+      const shown = yield* filterShellItem(embedSubject, item, ownedByRocketwright);
+      const expected = {
+        ...project(rocketProject, rocketwright),
+        stave: {
+          spaceId: "rocket",
+          primaryRepositoryIdentity: { canonicalKey: "web" },
+          repos: [
+            { name: "api", ...inside },
+            { name: "web", path: "withheld" },
+          ],
+        },
+      };
+      expect(Option.getOrThrow(shown)).toEqual({ ...item, project: expected });
+      const { projects } = filterShellSnapshotForSubject(
+        formatEmbedSubject(rocketwright, rocketProject),
+      )({ ...snapshot, projects: [own] });
+      expect(projects).toEqual([expected]);
+    }),
+  );
+
+  it("keeps an icon's place to the host when it is outside the project", () => {
+    const shownIcon = (faviconPath: string) => {
+      const own = { ...project(rocketProject, rocketwright), faviconPath };
+      const embed = formatEmbedSubject(rocketwright, rocketProject);
+      const shell = filterShellSnapshotForSubject(embed)({ ...snapshot, projects: [own] });
+      const listed = filterProjectSnapshotForSubject(embed)({
+        projects: [own],
+        updatedAt: "now",
+      } as unknown as ProjectSnapshot);
+      expect(listed.projects[0]?.faviconPath).toBe(shell.projects[0]?.faviconPath);
+      return shell.projects[0]?.faviconPath;
+    };
+    expect(shownIcon("docs/icon.svg")).toBe("docs/icon.svg");
+    expect(shownIcon("/elsewhere/icon.svg")).toMatch(/^withheld-[0-9a-f]{12}\.svg$/);
+    expect(shownIcon("/elsewhere/icon.svg")).toBe(shownIcon("/elsewhere/icon.svg"));
+    expect(shownIcon("/elsewhere/icon.svg")).not.toBe(shownIcon("/elsewhere/other.svg"));
+  });
+
   it("leaves ordinary sessions' shell data untouched", () => {
     const items: ReadonlyArray<OrchestrationV2ShellStreamItem> = [
       { kind: "snapshot", snapshot },
@@ -308,6 +368,9 @@ describe("palette picks", () => {
   const projection = {
     thread: picked("t", rocketProject),
     messages: [],
+    runs: [],
+    providerSessions: [],
+    checkpointScopes: [],
     subagents: [],
     turnItems: [],
     visibleTurnItems: [],
@@ -381,11 +444,15 @@ describe("palette picks", () => {
 
 describe("linked machines", () => {
   const remoteChild = { environmentId: "vps", threadId: "vps-thread", label: "VPS" };
+  const imported = { driverKind: "codex", importedAt: "2026-12-26T00:00:00.000Z" };
+  const share = { id: "share", guestName: "Ann", messages: [] };
   const linked = {
     ...thread("t", rocketProject),
     lineage: { rootThreadId: "t", parentThreadId: null, relationshipToParent: null },
     delegatedFrom: { environmentId: "vps", threadId: "vps-parent", title: "Private" },
     linkOrigin: { sessionId: "session", label: "VPS" },
+    importedFrom: { ...imported, cwd: "/elsewhere", sessionId: "session", title: "Private" },
+    guestShare: { ...share, host: "tunnel.host.example" },
   } as unknown as OrchestrationV2ThreadShell;
   const threadMention = (contextId: string, environmentId: string, threadId: string) => ({
     version: 1,
@@ -448,17 +515,28 @@ describe("linked machines", () => {
   ];
   const shownItems = [shownAsk, task, ...shownAnswers.map((answer) => answer.item), plan];
   const rows = (of: ReadonlyArray<object>) => of.map((item) => ({ visibility: "local", item }));
+  const checkout = { type: "existing_worktree", branch: "main" };
   const runHandles = { transcriptDir: "/home/me/.claude/x", scriptPath: "/home/me/x.js" };
   const projection = {
     thread: linked,
     messages: [asked, ...answers.map((answer) => answer.message)],
+    runs: [{ id: "run", workspacePreparation: { ...checkout, worktreePath: "/work/other" } }],
+    providerSessions: [{ id: "shared", cwd: "/work/other" }],
+    checkpointScopes: [{ id: "scope", cwd: "/" }],
     subagents: [{ ...task, remoteChild, workflow: { ...workflow, runHandles } }],
     turnItems: items,
     visibleTurnItems: rows(items),
   } as unknown as OrchestrationV2ThreadProjection;
   const shown = {
-    thread: thread("t", rocketProject),
+    thread: {
+      ...thread("t", rocketProject),
+      importedFrom: { ...imported, cwd: "withheld", sessionId: "withheld", title: "" },
+      guestShare: { ...share, host: "withheld" },
+    },
     messages: [shownAsk, ...shownAnswers.map((answer) => answer.message)],
+    runs: [{ id: "run", workspacePreparation: { ...checkout, worktreePath: "withheld" } }],
+    providerSessions: [{ id: "shared", cwd: "withheld" }],
+    checkpointScopes: [{ id: "scope", cwd: "withheld" }],
     subagents: [{ ...task, workflow }],
     turnItems: shownItems,
     visibleTurnItems: rows(shownItems),
@@ -469,6 +547,9 @@ describe("linked machines", () => {
       ["thread.visited", linked],
       ...projection.messages.map((message) => ["message.updated", message]),
       ["subagent.updated", projection.subagents[0]],
+      ["run.updated", projection.runs[0]],
+      ["provider-session.updated", projection.providerSessions[0]],
+      ["checkpoint-scope.created", projection.checkpointScopes[0]],
       ...items.map((item) => ["turn-item.updated", item]),
     ].map(([type, payload], index) => ({
       kind: "event",
@@ -494,6 +575,9 @@ describe("linked machines", () => {
           shown.thread,
           ...shown.messages,
           ...shown.subagents,
+          ...shown.runs,
+          ...shown.providerSessions,
+          ...shown.checkpointScopes,
           ...shownItems,
         ]);
         const read = (item: object) =>
@@ -502,20 +586,21 @@ describe("linked machines", () => {
         const timeline = filterTimelineForSubject(subject, own)({ items: rows(items) as never });
         expect(timeline.items).toEqual(rows(shownItems));
         const wire = JSON.stringify([first, events, timeline]);
-        for (const kept of ["vps", "VPS", "/home/me", "Private"]) expect(wire).not.toContain(kept);
+        for (const kept of ["vps", "VPS", "/home/me", "/elsewhere", "Private", "host.example"])
+          expect(wire).not.toContain(kept);
       }
       const update = yield* filterShellItem(
         embedSubject,
         { kind: "thread.updated", sequence: 9, location: "active", thread: linked },
         ownedByRocketwright,
       );
-      expect(JSON.stringify(update)).not.toMatch(/vps|VPS|Private/);
+      expect(JSON.stringify(update)).not.toMatch(/vps|VPS|Private|elsewhere|host.example/);
       const shell = filterShellSnapshotForSubject(outsiders[1]!)({
         ...snapshot,
         threads: [linked],
       });
       expect(shell.threads).toHaveLength(1);
-      expect(JSON.stringify(shell)).not.toMatch(/vps|VPS|Private/);
+      expect(JSON.stringify(shell)).not.toMatch(/vps|VPS|Private|elsewhere|host.example/);
     }),
   );
 
@@ -670,6 +755,7 @@ describe("app server settings filter", () => {
       ...every(ServerConfig, (key) => `host:${key}`),
       providers: [],
       settings: hostSettings,
+      environment: { capabilities: {} },
       observability: { logsDirectoryPath: "/work/logs", otlpTracesUrl: "https://host.example" },
     } as unknown as ServerConfig;
     const snapshotEvent = filterServerConfigEventForSubject(embed)({
@@ -792,7 +878,6 @@ const WITHHELD_SETTINGS = [
 const SHOWN_CONFIG: ReadonlyArray<string> = [
   "auth",
   "availableEditors",
-  "environment",
   "environmentThemes",
   "keybindings",
   "lastEventLoopStall",
@@ -812,6 +897,7 @@ const SHOWN_CONFIG: ReadonlyArray<string> = [
 ];
 const NARROWED_CONFIG = [
   "cwd",
+  "environment",
   "issues",
   "keybindingsConfigPath",
   "observability",
@@ -859,10 +945,8 @@ const SHOWN_PROVIDER: ReadonlyArray<string> = [
   "supportedRuntimeModes",
   "supportsConversationRollback",
   "supportsTextGeneration",
-  "unavailableReason",
   "updateRequiredModels",
   "version",
-  "versionAdvisory",
   "workspaceSnapshots",
 ];
 const SHOWN_PROVIDER_AUTH: ReadonlyArray<string> = [
@@ -893,6 +977,7 @@ describe("providers and usage in an embed", () => {
       enabled: true,
       auth: { status: "authenticated", email: "me@host.example" },
       continuation: { groupKey },
+      skills: [],
       ...fields,
     }) as unknown as ServerProvider;
   const signedIn = provider("codex", "codex:home:/work/.codex", {
@@ -922,6 +1007,8 @@ describe("providers and usage in an embed", () => {
     const [shown] = filterProvidersForSubject(embed)([
       {
         ...every(ServerProvider),
+        skills: [],
+        workspaceSnapshots: [],
         auth: every(ServerProviderAuth),
         usageLimits: every(ServerProviderUsageLimits),
         continuation: { groupKey: "codex:home:/work/.codex" },
@@ -932,13 +1019,106 @@ describe("providers and usage in an embed", () => {
     const missing = (schema: { readonly fields: object }, of: object) =>
       Object.keys(schema.fields).filter((key) => !(key in of));
     expect(Object.keys(rest).toSorted()).toEqual(SHOWN_PROVIDER);
-    expect(missing(ServerProvider, shown!)).toEqual(["runtimePaths"]);
+    expect(missing(ServerProvider, shown!).toSorted()).toEqual([
+      "runtimePaths",
+      "unavailableReason",
+      "versionAdvisory",
+    ]);
     expect(Object.keys(auth).toSorted()).toEqual(SHOWN_PROVIDER_AUTH);
     expect(missing(ServerProviderAuth, auth)).toEqual(["profileId", "workspaceId"]);
     expect(Object.keys(usageLimits!).toSorted()).toEqual(SHOWN_PROVIDER_USAGE);
     expect(missing(ServerProviderUsageLimits, usageLimits!)).toEqual(["credentialFingerprint"]);
-    expect(updateState).toEqual({ status: "failed", message: "Update failed", output: null });
+    expect(updateState).toEqual({ status: "failed", message: null, output: null });
     expect(JSON.stringify(shown)).not.toContain("/work/");
+  });
+
+  it("says what to do about a provider without quoting the host", () => {
+    const states = [
+      { status: "error", installed: false },
+      { status: "error", installed: true, auth: { status: "unauthenticated" } },
+      { status: "error", installed: true },
+      { status: "warning", installed: true },
+      { status: "ready", installed: true },
+    ].map((state) => provider("codex", "codex", { ...state, message: "/work/bin/codex failed" }));
+    const messages = filterProvidersForSubject(embed)(states).map(({ message }) => message);
+    expect(messages).toEqual([
+      "Install it on this environment's computer, then check again.",
+      "Sign in on this environment's computer, then check again.",
+      "This provider is unavailable. Check it on this environment's computer.",
+      "This provider has limited availability.",
+      undefined,
+    ]);
+    // Without one of the host's own, the page words it itself.
+    const [silent] = filterProvidersForSubject(embed)([{ ...states[0]!, message: undefined }]);
+    expect(silent).not.toHaveProperty("message");
+  });
+
+  it("names a skill's kind of folder, not the folder", () => {
+    const paths = [
+      "/home/me/.codex/plugins/cache/review/SKILL.md",
+      "C:\\Users\\me\\.agents\\plugins\\review\\SKILL.md",
+      "/home/me/.claude/skills/review/SKILL.md",
+      "/home/me/.claude/skills/deploy/SKILL.md",
+    ];
+    const skills = paths.map((path) => ({ name: "review", scope: "user", enabled: true, path }));
+    const read = () => {
+      const [shown] = filterProvidersForSubject(embed)([
+        provider("codex", "codex", {
+          skills,
+          workspaceSnapshots: [{ cwd: "/project", checkedAt, slashCommands: [], skills }],
+        }),
+      ]);
+      return shown!;
+    };
+    const shown = read();
+    expect(JSON.stringify(shown)).not.toMatch(/home|Users|cache|SKILL/);
+    expect(shown.skills.map(({ path: _path, ...skill }) => skill)).toEqual(
+      skills.map(({ path: _path, ...skill }) => skill),
+    );
+    // What clients read from the path: whether a plugin brought the skill.
+    expect(shown.skills.map(({ path }) => /\/\.(codex|agents)\/plugins\//.exec(path)?.[1])).toEqual(
+      ["codex", "agents", undefined, undefined],
+    );
+    expect(new Set(shown.skills.map(({ path }) => path)).size).toBe(paths.length);
+    expect(shown.workspaceSnapshots![0]!.skills).toEqual(shown.skills);
+    expect(read()).toEqual(shown);
+  });
+
+  it("counts a provider's banked resets without their ids", () => {
+    const [shown] = filterProvidersForSubject(embed)([
+      provider("codex", "codex", {
+        usageLimits: {
+          checkedAt,
+          windows,
+          resetCredits: { availableCount: 2, nextExpiresAt: checkedAt, nextCreditId: "credit-1" },
+        },
+      }),
+    ]);
+    expect(shown!.usageLimits).toEqual({
+      checkedAt,
+      windows,
+      resetCredits: { availableCount: 2, nextExpiresAt: checkedAt },
+    });
+  });
+
+  it("leaves where the server is installed and its own update out of the ready event", () => {
+    const capabilities = { threadStop: true };
+    const serverInstallation = { kind: "npm-global", prefix: "/work/npm" };
+    const ready = {
+      version: 1,
+      sequence: 2,
+      type: "ready",
+      payload: {
+        at: checkedAt,
+        environment: { capabilities: { ...capabilities, serverInstallation } },
+        updateOutcome: { reason: "/work/bin failed" },
+      },
+    } as unknown as ServerLifecycleStreamEvent;
+    expect(filterLifecycleEventForSubject(embed)(ready)).toEqual({
+      ...ready,
+      payload: { at: checkedAt, environment: { capabilities } },
+    });
+    expect(filterLifecycleEventForSubject("owner")(ready)).toBe(ready);
   });
 
   it("leaves the host's name and folders out of what a thread asks for", () => {
@@ -958,10 +1138,12 @@ describe("providers and usage in an embed", () => {
       phase: "succeeded",
       version: "1.0.0",
       executablePath: "/work/bin/codex",
+      message: "Installed in /work/bin",
     } as unknown as ProviderInstallState;
     expect(filterProviderInstallForSubject(embed)(install)).toEqual({
       phase: "succeeded",
       version: "1.0.0",
+      message: null,
     });
     expect(filterProviderInstallForSubject("owner")(install)).toBe(install);
   });
@@ -1045,4 +1227,47 @@ describe("providers and usage in an embed", () => {
     expect(filterServerConfigEventForSubject("owner")(usage)).toBe(usage);
     expect(decodeEvent(encodeEvent(filterServerConfigEventForSubject(embed)(usage)))).toBeDefined();
   });
+
+  it.effect("matches a hub's accounts again when a provider's own usage changes", () =>
+    Effect.gen(function* () {
+      const limits = { checkedAt, windows };
+      const hub = { id: "hub", kind: "cliproxy", label: "Hub", checkedAt };
+      const accounts = [
+        { id: "a", driver: "codex", email: "me@host.example", usageLimits: limits },
+        { id: "b", driver: "codex", email: "team@host.example", usageLimits: limits },
+      ];
+      const usage = {
+        version: 1,
+        type: "usageLimitSourcesUpdated",
+        payload: { sources: [{ ...hub, accounts }] },
+      };
+      const statuses = (of: ServerProvider) => ({
+        version: 1,
+        type: "providerStatuses",
+        payload: { providers: [of] },
+      });
+      const probing = provider("codex", "codex");
+      const events = [
+        statuses(probing),
+        usage,
+        statuses(probing),
+        statuses(signedIn),
+        statuses(signedIn),
+        statuses(probing),
+      ] as unknown as ReadonlyArray<ServerConfigStreamEvent>;
+      const read = (subject: string) =>
+        Stream.fromIterable(events).pipe(
+          filterServerConfigStreamForSubject(subject),
+          Stream.runCollect,
+        );
+      const shown = (yield* read(embed)).map((event) =>
+        event.type === "usageLimitSourcesUpdated"
+          ? event.payload.sources[0]!.accounts.length
+          : event.type,
+      );
+      const status = "providerStatuses";
+      expect(shown).toEqual([status, 2, status, status, 1, status, status, 2]);
+      expect(yield* read("owner")).toEqual(events);
+    }),
+  );
 });

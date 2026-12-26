@@ -729,7 +729,10 @@ const make = Effect.gen(function* () {
   ) {
     if (
       bundle.sourceEnvironmentId !== (yield* environment.getEnvironmentId) ||
-      !thread.messages.some(hasWithheldMention)
+      ![
+        ...thread.messages,
+        ...thread.turnItems.filter((item) => item.type === "user_message"),
+      ].some(hasWithheldMention)
     ) {
       return thread;
     }

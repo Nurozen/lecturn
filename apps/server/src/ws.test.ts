@@ -1496,7 +1496,7 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
     const contextual = yield* call(WS_METHODS.contextualStatus, { threadId: "thread" });
     assert.deepEqual(contextual.exit.value, { hostName: "this host", preparation: null });
     const install = yield* call(WS_METHODS.providerInstallSubscribe, { instanceId });
-    assert.deepEqual(install.values, [{ phase: "succeeded" }]);
+    assert.deepEqual(install.values, [{ phase: "succeeded", message: null }]);
     yield* server.write(0, { _tag: "Ack", requestId: install.requestId });
     assert.equal((yield* Queue.take(responses))._tag, "Exit");
 

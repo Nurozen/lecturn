@@ -13,13 +13,13 @@ import type {
 } from "@lecturn/contracts";
 
 import {
-  WITHHELD,
   outsideMessage,
   outsideSubagent,
   outsideThreadProjection,
   outsideTurnItem,
   withPayload,
   withoutFields,
+  withoutFolder,
   type MessageRecord,
 } from "../orchestration-v2/outsideView.ts";
 
@@ -194,11 +194,6 @@ function guestSubagent(subagent: OrchestrationV2Subagent): OrchestrationV2Subage
 const guestRun = (run: OrchestrationV2Run): OrchestrationV2Run =>
   withoutFields(run, ["sourcePlanRef", "workspacePreparation"]);
 
-const withoutFolder = <Value extends { readonly cwd: string }>(record: Value): Value => ({
-  ...record,
-  cwd: WITHHELD,
-});
-
 const guestProviderThread = (
   thread: OrchestrationV2ProviderThread,
   ownThreadId: ThreadId,
@@ -224,8 +219,6 @@ export function guestThreadProjection<Projection extends OrchestrationV2ThreadPr
     providerThreads: projection.providerThreads.map((thread) =>
       guestProviderThread(thread, projection.thread.id),
     ),
-    providerSessions: projection.providerSessions.map(withoutFolder),
-    checkpointScopes: projection.checkpointScopes.map(withoutFolder),
     contextHandoffs: [],
     contextTransfers: [],
   };

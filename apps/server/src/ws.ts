@@ -3465,7 +3465,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
             ...(clone !== null && clone.destinationPath === project.value.workspaceRoot
               ? { projectCheckout: clone.phase === "done" ? "cloned" : "pending" }
               : {}),
-          });
+          }).pipe(Effect.map(AppStreamFilter.filterAssetForSubject(currentSession.subject)));
         }
         const thread = yield* threadManagement.getThreadRecords(input.resource.threadId, []).pipe(
           Effect.mapError(
@@ -3834,9 +3834,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
               { resolve: () => Fiber.join(directResult) },
               environmentChanges,
             ),
-          ).pipe(
-            Stream.map(AppStreamFilter.filterServerConfigEventForSubject(currentSession.subject)),
-          );
+          ).pipe(AppStreamFilter.filterServerConfigStreamForSubject(currentSession.subject));
         }),
       ),
     [WS_METHODS.subscribeServerLifecycle]: (_input) =>
