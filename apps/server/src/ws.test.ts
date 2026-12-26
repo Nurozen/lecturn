@@ -1959,35 +1959,38 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
           }),
       }),
     );
-    const server = yield* RpcServer.makeNoSerialization(
-      RpcGroup.make(WsSubscribeServerConfigRpc, WsServerRefreshProvidersRpc),
-      {
-        ...WS_RPC_SERVER_OPTIONS,
-        onFromServer: (response) =>
-          response._tag === "Chunk"
-            ? Effect.forEach(response.values, (value) => Queue.offer(responses, value), {
-                discard: true,
-              })
-            : response._tag === "Exit" && response.exit._tag === "Success"
-              ? Queue.offer(responses, response.exit.value)
-              : Effect.void,
-      },
-    ).pipe(
-      Effect.provide(
-        layerWsRpc(
-          {
-            sessionId: AuthSessionId.make("config-test"),
-            subject: "config-test",
-            method: "browser-session-cookie",
-            scopes: [],
-          },
-          {},
-          yield* ServerBrowser.ServerBrowser,
-          () => Effect.void,
-          { secretReferences: true },
-        ).pipe(Layer.provide(configRpcServices)),
-      ),
-    );
+    const serverBrowser = yield* ServerBrowser.ServerBrowser;
+    const serverFor = (subject: string) =>
+      RpcServer.makeNoSerialization(
+        RpcGroup.make(WsSubscribeServerConfigRpc, WsServerRefreshProvidersRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(response.values, (value) => Queue.offer(responses, value), {
+                  discard: true,
+                })
+              : response._tag === "Exit" && response.exit._tag === "Success"
+                ? Queue.offer(responses, response.exit.value)
+                : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("config-test"),
+              subject,
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            {},
+            serverBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(configRpcServices)),
+        ),
+      );
+    const server = yield* serverFor("config-test");
     const configRequest = RpcMessage.RequestId("config");
     yield* server.write(0, {
       _tag: "Request",
@@ -2197,6 +2200,49 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     });
     assert.lengthOf(loaded.providers[0]?.workspaceSnapshots ?? [], 1);
     yield* server.write(0, { _tag: "Interrupt", requestId: lightRequest, interruptors: [] });
+
+    // An embed session gets the same digest from both, and no skill's folder from either.
+    registryProviders = [{ ...heavy, workspaceSnapshots: [{ ...heavy, cwd: "/b" }] }];
+    const embed = yield* serverFor(
+      formatEmbedSubject(AppId.make("dev.example.app"), ProjectId.make("project")),
+    );
+    const onDemand = { workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true };
+    const providerFor = Effect.fnUntraced(function* (id: string, tag: string, payload: object) {
+      const requestId = RpcMessage.RequestId(id);
+      yield* embed.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: tag as never,
+        payload: { ...onDemand, ...payload } as never,
+        headers: Headers.empty,
+      });
+      const response = (yield* Queue.take(responses)) as {
+        readonly config?: { readonly providers: ReadonlyArray<ServerProvider> };
+        readonly providers?: ReadonlyArray<ServerProvider>;
+      };
+      if (response.config) {
+        yield* embed.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+      }
+      const [shown] = response.config?.providers ?? response.providers ?? [];
+      assert.notInclude(JSON.stringify(shown), "/home/user");
+      return shown;
+    });
+    const config = WS_METHODS.subscribeServerConfig;
+    const refresh = WS_METHODS.serverRefreshProviders;
+    const digested = yield* providerFor("embed-digest", config, { providerCatalogDigests: true });
+    const named = yield* providerFor("embed-names", config, {});
+    const machine = yield* providerFor("embed-machine", refresh, {
+      instanceId,
+      cwd: "/b",
+      machineCatalog: true,
+    });
+    assert.equal(digested?.catalogDigest, digest);
+    assert.equal(machine?.catalogDigest, digest);
+    assert.match(named?.skills[0]?.path ?? "", /^withheld/);
+    assert.deepEqual(machine?.skills, named?.skills);
+    assert.equal(machine?.workspaceSnapshots?.[0]?.skills[0]?.path, named?.skills[0]?.path);
+    const everything = yield* providerFor("embed-refresh", refresh, {});
+    assert.equal(everything?.skills[0]?.path, named?.skills[0]?.path);
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

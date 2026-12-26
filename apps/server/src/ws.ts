@@ -2873,36 +2873,43 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
           return { providers: [] };
         }
-        providers = AppStreamFilter.filterProvidersForSubject(currentSession.subject)(providers);
-        if (input.workspaceSnapshotsOnDemand !== true && !isAppSession) return { providers };
+        // Last, as in the config stream: a digest made of filtered lists would not match its digest.
+        const filterProviders = AppStreamFilter.filterProvidersForSubject(currentSession.subject);
+        if (input.workspaceSnapshotsOnDemand !== true && !isAppSession) {
+          return { providers: filterProviders(providers) };
+        }
         const commandProviders =
           input.usageLimitsCommand === true
             ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
             : providers;
         if (instanceId === undefined || cwd === undefined) {
-          return { providers: withoutWorkspaceSnapshots(commandProviders) };
+          return { providers: filterProviders(withoutWorkspaceSnapshots(commandProviders)) };
         }
         const catalogOnDemand =
           input.providerCatalogsOnDemand === true &&
           (yield* providerInstances.getInstance(instanceId))?.snapshotForCwd !== undefined;
         return {
-          providers: commandProviders
-            .filter((provider) => provider.instanceId === instanceId)
-            .map((provider) => {
-              const catalog =
-                catalogOnDemand && input.machineCatalog === true
-                  ? machineCatalogNames(provider)
-                  : undefined;
-              return {
-                ...provider,
-                // Callers read only the cwd snapshot; the config stream carries the rest.
-                models: [],
-                slashCommands: catalog?.slashCommands ?? [],
-                skills: catalog?.skills ?? [],
-                ...(catalog === undefined ? {} : { catalogDigest: machineCatalogDigest(provider) }),
-                workspaceSnapshots: workspaceSnapshotOrCatalog(provider, cwd, catalogOnDemand),
-              };
-            }),
+          providers: filterProviders(
+            commandProviders
+              .filter((provider) => provider.instanceId === instanceId)
+              .map((provider) => {
+                const catalog =
+                  catalogOnDemand && input.machineCatalog === true
+                    ? machineCatalogNames(provider)
+                    : undefined;
+                return {
+                  ...provider,
+                  // Callers read only the cwd snapshot; the config stream carries the rest.
+                  models: [],
+                  slashCommands: catalog?.slashCommands ?? [],
+                  skills: catalog?.skills ?? [],
+                  ...(catalog === undefined
+                    ? {}
+                    : { catalogDigest: machineCatalogDigest(provider) }),
+                  workspaceSnapshots: workspaceSnapshotOrCatalog(provider, cwd, catalogOnDemand),
+                };
+              }),
+          ),
         };
       }),
     [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),
