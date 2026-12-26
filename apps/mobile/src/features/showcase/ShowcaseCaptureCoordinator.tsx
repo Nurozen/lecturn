@@ -62,6 +62,7 @@ import * as ThreadUndo from "@lecturn/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "../home/thread-undo-notice";
 import { environmentCatalog } from "../../connection/catalog";
 import { knownConnectAccountsAtom } from "../cloud/knownAccounts";
+import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { requestDpopUpgradeProbe } from "./DpopUpgradeProbe";
 
 // Capture-only (not for merge): reset-based capture scenes ported onto the imperative coordinator.
@@ -422,6 +423,27 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
   "terminal-long-up": homeAnd(longTerminal),
   "search-empty": homeAnd(() => []),
   "no-env": homeAnd(() => []),
+  "code-jump": homeAnd((c) => [
+    threadRoute(c),
+    { name: "ThreadFile", params: { ...threadRoute(c).params, path: ["scripts", "handoff_table.py"], line: "320" } },
+  ]),
+  "command-palette": homeAnd(() => []),
+  "command-palette-end": homeAnd(() => []),
+  arrange: homeAnd(() => []),
+  "arrange-drag": homeAnd(() => []),
+  "pr-filter": homeAnd((c) => [
+    {
+      name: "PullRequestFilterSearch",
+      params: {
+        kind: "labels", environmentId: null, environmentIds: [c.environmentId],
+        suggestions: Array.from({ length: 30 }, (_, i) => `area: label ${String(i + 1).padStart(2, "0")}`),
+      },
+    },
+  ]),
+  "pr-labels": homeAnd((c) => [
+    ...pullRequestRoutes(c),
+    { name: "PullRequestLabels", params: pullRequestRoutes(c)[0]!.params },
+  ]),
   "home-accounts": homeAnd(() => []),
   "thread-swipe": homeAnd(() => []),
   "swipe-large": homeAnd(() => []),
@@ -759,6 +781,10 @@ export function installShowcaseCapture(
     if (requestedScene !== null && (requestedScene === "home-accounts") !== captureAccounts) {
       captureAccounts = requestedScene === "home-accounts";
       appAtomRegistry.set(knownConnectAccountsAtom, captureAccounts ? CAPTURE_ACCOUNTS : []);
+    }
+    const arranging = requestedScene?.startsWith("arrange") === true && flowDispatched === request;
+    if (requestedScene !== null && appAtomRegistry.get(threadArrangementOpenAtom) !== arranging) {
+      appAtomRegistry.set(threadArrangementOpenAtom, arranging);
     }
     // The taps choose the language; leaving the language scenes always ends in English.
     if (requestedScene?.startsWith("lang-es")) spanish = true;
