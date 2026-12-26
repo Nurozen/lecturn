@@ -832,6 +832,17 @@ describe("ThreadCopyService", () => {
       const [message] = copied.messages.filter((entry) => entry.text === asked);
       assert.lengthOf(message?.context?.records ?? [], 3);
       assert.include(JSON.stringify(message?.context), `"environmentId":"${vps}"`);
+      // Another app's import finds only its own threads, so the names stay withheld.
+      yield* user.run(
+        Effect.flatMap(ThreadCopyService, (copy) =>
+          copy.import(otherApp, { ...bundle, appId: otherApp }),
+        ),
+      );
+      const elsewhere = yield* user.run(
+        projectionOf(copyThreadId(otherApp, bundle.sourceEnvironmentId, copy!.sourceThreadId)),
+      );
+      assert.include(JSON.stringify(elsewhere.messages), "environment/withheld-");
+      assert.notMatch(JSON.stringify([elsewhere.messages, elsewhere.turnItems]), /vps/i);
     }),
   );
 

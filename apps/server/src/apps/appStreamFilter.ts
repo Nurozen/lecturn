@@ -8,6 +8,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import {
+  type ContextualStatusResult,
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   type OrchestrationProjectShell,
@@ -21,6 +22,7 @@ import {
   type OrchestrationV2TurnItem,
   type ProjectId,
   type ProjectSnapshot,
+  type ProviderInstallState,
   type ProviderInstanceConfig,
   type ServerConfig,
   type ServerConfigStreamEvent,
@@ -81,8 +83,15 @@ const filterShellSnapshot = (
 ): OrchestrationV2ShellSnapshot => {
   const projects = snapshot.projects.filter((project) => ownsProjectShell(subject, project));
   const visible = new Set<ProjectId>(projects.map((project) => project.id));
+  const { olderSettled } = snapshot;
   return {
     ...snapshot,
+    ...(olderSettled && {
+      olderSettled: {
+        ...olderSettled,
+        counts: olderSettled.counts.filter((row) => visible.has(row.projectId)),
+      },
+    }),
     projects,
     threads: snapshot.threads
       .filter((thread) => visible.has(thread.projectId))
@@ -104,8 +113,19 @@ export const filterShellItem = <E, R>(
   ownsProject: (projectId: ProjectId) => Effect.Effect<boolean, E, R>,
 ): Effect.Effect<Option.Option<OrchestrationV2ShellStreamItem>, E, R> => {
   switch (item.kind) {
-    case "snapshot":
-      return Effect.succeedSome({ ...item, snapshot: filterShellSnapshot(subject, item.snapshot) });
+    case "snapshot": {
+      const snapshot = filterShellSnapshot(subject, item.snapshot);
+      const roots = item.resolvedRepositoryIdentityRoots;
+      const ownRoots = new Set(snapshot.projects.map((project) => project.workspaceRoot));
+      return Effect.succeedSome({
+        ...item,
+        snapshot,
+        // Absent and empty differ to clients, so an empty list stays.
+        ...(roots && {
+          resolvedRepositoryIdentityRoots: roots.filter((root) => ownRoots.has(root)),
+        }),
+      });
+    }
     case "project.updated":
       return Effect.succeed(
         ownsProjectShell(subject, item.project) ? Option.some(item) : Option.none(),
@@ -338,14 +358,23 @@ const OPAQUE_KEY = NodeCrypto.randomBytes(32);
 const opaque = (value: string) =>
   NodeCrypto.createHmac("sha256", OPAQUE_KEY).update(value).digest("hex");
 
-/** A continuation group is named after a home folder. */
+/**
+ * A continuation group is named after a home folder, and only the settings page shows what an
+ * update printed. The account keeps its email, not the ids the host matches it by.
+ */
 const filterProvider = ({
   runtimePaths: _paths,
+  auth: { profileId: _profile, workspaceId: _workspace, ...auth },
   continuation,
+  usageLimits,
+  updateState,
   ...provider
 }: ServerProvider): ServerProvider => ({
   ...provider,
+  auth,
   ...(continuation && { continuation: { groupKey: opaque(continuation.groupKey) } }),
+  ...(usageLimits && { usageLimits: Struct.omit(usageLimits, ["credentialFingerprint"]) }),
+  ...(updateState && { updateState: { ...updateState, output: null } }),
 });
 
 /**
@@ -388,6 +417,32 @@ export const filterProvidersForSubject =
   (subject: string) =>
   (providers: ReadonlyArray<ServerProvider>): ReadonlyArray<ServerProvider> =>
     parseAppSubject(subject) === null ? providers : providers.map(filterProvider);
+
+/** Reads well where the page shows the host's name: "Collection on this host". */
+const UNNAMED_HOST = "this host";
+
+/** For a thread's Contextual status, which names the host and that of each source. */
+export const filterContextualStatusForSubject =
+  (subject: string) =>
+  (status: ContextualStatusResult): ContextualStatusResult =>
+    parseAppSubject(subject) === null
+      ? status
+      : {
+          ...status,
+          hostName: UNNAMED_HOST,
+          ...(status.permittedSources && {
+            permittedSources: status.permittedSources.map((source) => ({
+              ...source,
+              hostName: UNNAMED_HOST,
+            })),
+          }),
+        };
+
+/** For a provider's install progress, without where it is installed. */
+export const filterProviderInstallForSubject =
+  (subject: string) =>
+  (state: ProviderInstallState): ProviderInstallState =>
+    parseAppSubject(subject) === null ? state : Struct.omit(state, ["executablePath"]);
 
 /** The host's folders and addresses stay on the host; an embed knows its project's own folder. */
 const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig => {

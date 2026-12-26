@@ -1306,6 +1306,13 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
       slashCommands: [],
       skills: [],
       workspaceSnapshots: [snapshotFor("/work/rocket"), snapshotFor("/work/other")],
+      updateState: {
+        status: "failed",
+        startedAt: null,
+        finishedAt: null,
+        message: "Update failed",
+        output: "/home/me/.claude is read-only",
+      },
       runtimePaths: { homePath: "/home/me/.claude", shadowHomePath: null },
     };
     const hub: UsageLimitSourceSnapshot = {
@@ -1400,6 +1407,13 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
         namedProjectsRoot: "/work/named",
       }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ContextualService)({
+        status: () => Effect.succeed({ hostName: "box.tailnet", preparation: null } as never),
+      }),
+      Layer.mock(ProviderInstallation.ProviderInstallation)({
+        subscribe: () =>
+          Stream.make({ phase: "succeeded", executablePath: "/home/me/bin/codex" } as never),
+      }),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getEnvironmentId: Effect.succeed(ownEnvironmentId),
         getDescriptor: Effect.succeed(environment),
@@ -1424,6 +1438,7 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
       resolveAppForProject: () => Effect.succeedSome({ appId, workspaceRoot: "/work/rocket" }),
       workspaceRootForProject: () => Effect.succeedSome("/work/rocket"),
       projectHasWorktree: () => Effect.succeed(false),
+      projectIdForThread: () => Effect.succeedSome(projectId),
     } as unknown as AppAuthorization.AppAuthorizationDeps);
     const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
       ...WS_RPC_SERVER_OPTIONS,
@@ -1477,6 +1492,13 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
     assert.equal(other.exit._tag, "Failure");
     assert.deepEqual(refreshedFolders, ["/work/rocket"]);
     assert.deepEqual(scannedFor, [projectId]);
+
+    const contextual = yield* call(WS_METHODS.contextualStatus, { threadId: "thread" });
+    assert.deepEqual(contextual.exit.value, { hostName: "this host", preparation: null });
+    const install = yield* call(WS_METHODS.providerInstallSubscribe, { instanceId });
+    assert.deepEqual(install.values, [{ phase: "succeeded" }]);
+    yield* server.write(0, { _tag: "Ack", requestId: install.requestId });
+    assert.equal((yield* Queue.take(responses))._tag, "Exit");
 
     const welcome = yield* call(WS_METHODS.subscribeServerLifecycle, {});
     assert.equal(welcome.values[0].type, "welcome");

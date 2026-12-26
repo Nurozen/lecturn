@@ -5,6 +5,7 @@ import {
   AppId,
   AuthOrchestrationReadScope,
   AuthSessionId,
+  type ContextualStatusResult,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -20,7 +21,12 @@ import {
   ServerConfig,
   type ServerConfigStreamEvent,
   ServerConfigStreamEvent as ServerConfigStreamEventSchema,
-  type ServerProvider,
+  OrchestrationV2ShellSnapshot as ShellSnapshotSchema,
+  OrchestrationV2ShellStreamItem as ShellStreamItemSchema,
+  type ProviderInstallState,
+  ServerProvider,
+  ServerProviderAuth,
+  ServerProviderUsageLimits,
   ServerSettings,
 } from "@lecturn/contracts";
 import { derive } from "@lecturn/provider-core/server/IdAllocator";
@@ -34,7 +40,9 @@ import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
+  filterContextualStatusForSubject,
   filterProjectSnapshotForSubject,
+  filterProviderInstallForSubject,
   filterProvidersForSubject,
   filterServerConfigEventForSubject,
   filterShellItem,
@@ -137,6 +145,70 @@ describe("app shell filter", () => {
       expect(forEmbed.snapshotSequence).toBe(7);
     }),
   );
+
+  it.effect("names only the subject's projects next to the snapshot too", () =>
+    Effect.gen(function* () {
+      const roots = snapshot.projects.map((row) => row.workspaceRoot);
+      const olderSettled = {
+        before: "2026-12-01T00:00:00.000Z",
+        asOfSequence: 7,
+        counts: snapshot.projects.map((row) => ({ projectId: row.id, count: 2 })),
+      };
+      const shown = (subject: AppSubject, resolved?: ReadonlyArray<string>) =>
+        filterShellItem(
+          subject,
+          {
+            kind: "snapshot",
+            snapshot: { ...snapshot, olderSettled },
+            ...(resolved && { resolvedRepositoryIdentityRoots: resolved }),
+          },
+          ownedByRocketwright,
+        ).pipe(
+          Effect.map(Option.getOrThrow),
+          Effect.map((item) => (item.kind === "snapshot" ? item : expect.fail("not a snapshot"))),
+        );
+      const forEmbed = yield* shown(embedSubject, roots);
+      expect(forEmbed.resolvedRepositoryIdentityRoots).toEqual([`/work/${rocketProject}`]);
+      expect(forEmbed.snapshot.olderSettled).toEqual({
+        ...olderSettled,
+        counts: [{ projectId: rocketProject, count: 2 }],
+      });
+      expect(JSON.stringify(forEmbed)).not.toMatch(/normal-|other-/);
+      const forApp = yield* shown(appSubject, roots);
+      expect(forApp.resolvedRepositoryIdentityRoots).toHaveLength(2);
+      // Clients read an absent list as a full snapshot and an empty one as a refresh.
+      expect((yield* shown(embedSubject, [])).resolvedRepositoryIdentityRoots).toEqual([]);
+      expect(yield* shown(embedSubject)).not.toHaveProperty("resolvedRepositoryIdentityRoots");
+    }),
+  );
+
+  // A new field fails here until the filter narrows it or it is known to name no project.
+  it("has a decision for every field of a shell item", () => {
+    expect(Object.keys(ShellSnapshotSchema.fields).toSorted()).toEqual([
+      "archivedThreads",
+      "olderSettled",
+      "projects",
+      "schemaVersion",
+      "snapshotSequence",
+      "threads",
+    ]);
+    expect(
+      Object.fromEntries(
+        ShellStreamItemSchema.members.map(({ fields: { kind, ...fields } }) => [
+          kind.literal,
+          Object.keys(fields).toSorted(),
+        ]),
+      ),
+    ).toEqual({
+      synchronized: [],
+      "snapshot-required": [],
+      snapshot: ["resolvedRepositoryIdentityRoots", "snapshot"],
+      "project.updated": ["project", "sequence"],
+      "project.removed": ["projectId", "sequence"],
+      "thread.updated": ["location", "sequence", "thread"],
+      "thread.removed": ["location", "sequence", "threadId"],
+    });
+  });
 
   it.effect("drops updates for foreign projects", () =>
     Effect.gen(function* () {
@@ -755,6 +827,61 @@ const WITHHELD_CONFIG = [
   "usageLimitSources",
 ];
 
+/** The continuation group is made opaque; auth, usage and the update state are listed apart. */
+const SHOWN_PROVIDER: ReadonlyArray<string> = [
+  "accentColor",
+  "availability",
+  "badgeLabel",
+  "checkedAt",
+  "compatibilityAdvisory",
+  "configurableProviders",
+  "continuation",
+  "conversationFork",
+  "conversationForkRequiresAnchor",
+  "discovery",
+  "displayName",
+  "driver",
+  "enabled",
+  "externalSessions",
+  "iconUrl",
+  "installed",
+  "installedVersion",
+  "instanceId",
+  "message",
+  "models",
+  "nativeSessions",
+  "reportsContextWindow",
+  "setup",
+  "showInteractionModeToggle",
+  "skills",
+  "slashCommands",
+  "status",
+  "supportedRuntimeModes",
+  "supportsConversationRollback",
+  "supportsTextGeneration",
+  "unavailableReason",
+  "updateRequiredModels",
+  "version",
+  "versionAdvisory",
+  "workspaceSnapshots",
+];
+const SHOWN_PROVIDER_AUTH: ReadonlyArray<string> = [
+  "action",
+  "canLogout",
+  "email",
+  "label",
+  "status",
+  "subscriptionSharing",
+  "type",
+];
+const SHOWN_PROVIDER_USAGE: ReadonlyArray<string> = [
+  "checkedAt",
+  "externalUsage",
+  "resetCredits",
+  "unavailable",
+  "windows",
+];
+
 describe("providers and usage in an embed", () => {
   const embed = formatEmbedSubject(rocketwright, rocketProject);
   const checkedAt = "2026-12-26T00:00:00.000Z";
@@ -786,6 +913,57 @@ describe("providers and usage in an embed", () => {
     expect(third).not.toBe(first);
     expect(fourth).toBeUndefined();
     expect(filterProvidersForSubject("owner")(providers)).toBe(providers);
+  });
+
+  // A new field fails here until someone decides who may read it.
+  it("has a decision for every field of a provider", () => {
+    const every = (schema: { readonly fields: object }) =>
+      Object.fromEntries(Object.keys(schema.fields).map((key) => [key, `host:${key}`]));
+    const [shown] = filterProvidersForSubject(embed)([
+      {
+        ...every(ServerProvider),
+        auth: every(ServerProviderAuth),
+        usageLimits: every(ServerProviderUsageLimits),
+        continuation: { groupKey: "codex:home:/work/.codex" },
+        updateState: { status: "failed", message: "Update failed", output: "/work/bin/codex" },
+      } as unknown as ServerProvider,
+    ]);
+    const { auth, usageLimits, updateState, ...rest } = shown!;
+    const missing = (schema: { readonly fields: object }, of: object) =>
+      Object.keys(schema.fields).filter((key) => !(key in of));
+    expect(Object.keys(rest).toSorted()).toEqual(SHOWN_PROVIDER);
+    expect(missing(ServerProvider, shown!)).toEqual(["runtimePaths"]);
+    expect(Object.keys(auth).toSorted()).toEqual(SHOWN_PROVIDER_AUTH);
+    expect(missing(ServerProviderAuth, auth)).toEqual(["profileId", "workspaceId"]);
+    expect(Object.keys(usageLimits!).toSorted()).toEqual(SHOWN_PROVIDER_USAGE);
+    expect(missing(ServerProviderUsageLimits, usageLimits!)).toEqual(["credentialFingerprint"]);
+    expect(updateState).toEqual({ status: "failed", message: "Update failed", output: null });
+    expect(JSON.stringify(shown)).not.toContain("/work/");
+  });
+
+  it("leaves the host's name and folders out of what a thread asks for", () => {
+    const status = {
+      permittedSources: [{ id: "slack:1", label: "Team notes", hostName: "me-mac.local" }],
+      hostName: "me-mac.local",
+      preparation: null,
+    } as unknown as ContextualStatusResult;
+    expect(filterContextualStatusForSubject(embed)(status)).toEqual({
+      permittedSources: [{ id: "slack:1", label: "Team notes", hostName: "this host" }],
+      hostName: "this host",
+      preparation: null,
+    });
+    expect(filterContextualStatusForSubject("owner")(status)).toBe(status);
+
+    const install = {
+      phase: "succeeded",
+      version: "1.0.0",
+      executablePath: "/work/bin/codex",
+    } as unknown as ProviderInstallState;
+    expect(filterProviderInstallForSubject(embed)(install)).toEqual({
+      phase: "succeeded",
+      version: "1.0.0",
+    });
+    expect(filterProviderInstallForSubject("owner")(install)).toBe(install);
   });
 
   it("shows a hub's numbers without whose they are", () => {

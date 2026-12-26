@@ -723,6 +723,7 @@ const make = Effect.gen(function* () {
 
   /** A bundle that comes back to the environment it left finds its withheld ids in the source. */
   const withOwnMentionIds = Effect.fn("ThreadCopyService.withOwnMentionIds")(function* (
+    appId: AppId,
     bundle: ConnectedAppThreadBundleV1,
     thread: ConnectedAppThreadBundleThread,
   ) {
@@ -732,7 +733,15 @@ const make = Effect.gen(function* () {
     ) {
       return thread;
     }
-    // A source that is gone leaves the copy as an import elsewhere would.
+    // A source that is gone or not the app's leaves the copy as an import elsewhere would.
+    const [owner] = yield* sql<{ readonly projectId: ProjectId }>`
+      SELECT project_id AS "projectId"
+      FROM orchestration_v2_projection_threads
+      WHERE thread_id = ${thread.sourceThreadId}
+    `;
+    if (owner === undefined) return thread;
+    const project = yield* projects.get(owner.projectId, { includeDeleted: true });
+    if (!Option.exists(project, (row) => row.appBinding?.appId === appId)) return thread;
     const source = yield* Effect.option(readHistory(thread.sourceThreadId));
     if (Option.isNone(source)) return thread;
     const stored = [...source.value.messages, ...source.value.items];
@@ -1015,7 +1024,7 @@ const make = Effect.gen(function* () {
           appId,
           bundle,
           projectId,
-          thread: yield* withOwnMentionIds(bundle, thread),
+          thread: yield* withOwnMentionIds(appId, bundle, thread),
           stagingDir,
           assets,
         };

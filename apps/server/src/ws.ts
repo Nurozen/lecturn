@@ -2309,7 +2309,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     ...staveRpcHandlers,
     ...appsRpcHandlers,
     ...squireRpcHandlers,
-    [WS_METHODS.contextualStatus]: (input) => contextual.status(input),
+    [WS_METHODS.contextualStatus]: (input) =>
+      contextual
+        .status(input)
+        .pipe(Effect.map(AppStreamFilter.filterContextualStatusForSubject(currentSession.subject))),
     [WS_METHODS.contextualProjectSettings]: (input) => contextual.projectSettings(input),
     [WS_METHODS.contextualUpdateProjectSettings]: (input) =>
       contextual.updateProjectSettings(input),
@@ -3040,7 +3043,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     [WS_METHODS.providerAuthSubscribe]: (input) => providerAuth.subscribe(input, currentSessionId),
     [WS_METHODS.providerInstallStart]: (input) => providerInstallation.start(input),
     [WS_METHODS.providerInstallCancel]: (input) => providerInstallation.cancel(input),
-    [WS_METHODS.providerInstallSubscribe]: (input) => providerInstallation.subscribe(input),
+    [WS_METHODS.providerInstallSubscribe]: (input) =>
+      providerInstallation
+        .subscribe(input)
+        .pipe(Stream.map(AppStreamFilter.filterProviderInstallForSubject(currentSession.subject))),
     [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
     [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
     [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
