@@ -1,3 +1,5 @@
+import { asLaunchingThread } from "@lecturn/client-runtime/state/thread-inbox";
+import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import { resolveThreadPullRequestRef } from "@lecturn/client-runtime/state/threadPullRequests";
 import { threadKey as entityThreadKey } from "@lecturn/client-runtime/state/entities";
 import { accountByEnvironmentIdAtom } from "../cloud/connectAccounts";
@@ -116,11 +118,8 @@ import { isDesktopLocalConnectionTarget, isWslConnectionTarget } from "../connec
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
 import { isElectron } from "../env";
 import { useStableCallback } from "../hooks/useStableCallback";
-import { useTerminalFocus } from "../hooks/useTerminalFocus";
 import { useOpenPrLink } from "../lib/openPullRequestLink";
 import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
-import { isTerminalFocused } from "../lib/terminalFocus";
-import { isPreviewFocused } from "../lib/previewFocus";
 import { isMacPlatform } from "../lib/utils";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
@@ -136,8 +135,6 @@ import {
   waitForProjectRemoval,
 } from "../state/entities";
 import { readForkAtLatestTurn, useForkThread } from "../hooks/useForkThread";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useThreadDiscoveredPorts } from "../portDiscoveryState";
 import { openDiscoveredPort } from "./preview/openDiscoveredPort";
@@ -156,15 +153,13 @@ import {
 import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
-  shouldShowThreadJumpHintsForModifiers,
   threadJumpCommandForIndex,
   threadJumpIndexFromCommand,
   threadTraversalDirectionFromCommand,
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { useShortcutModifierState } from "../shortcutModifierState";
 import { ensureLocalApi, readLocalApi } from "../localApi";
-import { useComposerDraftStore } from "../composerDraftStore";
+import { useComposerDraftStore, usePromotingDraftThreadKeys } from "../composerDraftStore";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useDesktopUpdateState } from "../state/desktopUpdate";
 
@@ -247,6 +242,7 @@ import {
   sortProjectsForSidebar,
   useSidebarRowSubscriptionLease,
   setFileDragActive,
+  threadShortcutContext,
   useThreadJumpHintsVisible,
   ThreadStatusPill,
 } from "./Sidebar.logic";
@@ -351,7 +347,6 @@ function projectGroupingModeDescription(mode: SidebarProjectGroupingMode): strin
 function buildThreadJumpLabelMap(input: {
   keybindings: ResolvedKeybindingsConfig;
   platform: string;
-  terminalOpen: boolean;
   threadJumpCommandByKey: ReadonlyMap<
     string,
     NonNullable<ReturnType<typeof threadJumpCommandForIndex>>
@@ -365,7 +360,7 @@ function buildThreadJumpLabelMap(input: {
     platform: input.platform,
     context: {
       terminalFocus: false,
-      terminalOpen: input.terminalOpen,
+      terminalOpen: false,
     },
   } as const;
   const mapping = new Map<string, string>();
@@ -407,11 +402,7 @@ interface SidebarThreadRowProps {
     position: { x: number; y: number },
   ) => Promise<void>;
   clearSelection: () => void;
-  commitRename: (
-    threadRef: ScopedThreadRef,
-    newTitle: string,
-    originalTitle: string,
-  ) => Promise<void>;
+  commitRename: (threadRef: ScopedThreadRef, newTitle: string) => Promise<void>;
   cancelRename: () => void;
   attemptArchiveThread: (threadRef: ScopedThreadRef) => Promise<void>;
   openPrLink: (
@@ -466,8 +457,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     attemptArchiveThread,
     openPrLink,
     onFileDropThreads,
-    thread,
   } = props;
+  const listedThreadKey = scopedThreadKey(
+    scopeThreadRef(props.thread.environmentId, props.thread.id),
+  );
+  const isLaunching = usePromotingDraftThreadKeys().includes(listedThreadKey);
+  const thread = isLaunching ? asLaunchingThread(props.thread) : props.thread;
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canOperatePreview = useEnvironmentScope(thread.environmentId, AuthPreviewOperateScope);
   const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
@@ -479,8 +474,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   useRevealActiveThread(borderRow, isActive);
   const [borderVisible, setBorderVisible] = useState(false);
   const attachRow = (node: HTMLElement | null) => {
-    rowRef(node);
+    const releaseLease = rowRef(node);
     setBorderRow(node);
+    if (!releaseLease) return undefined;
+    return () => {
+      releaseLease();
+      setBorderRow(null);
+    };
   };
   const sidebarStatus = resolveSidebarThreadStatus(thread);
   // Worktree setup was part of "working" before it got its own status.
@@ -713,7 +713,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     if (event.key === "Enter") {
       event.preventDefault();
       renamingCommittedRef.current = true;
-      void commitRename(threadRef, renamingTitle, thread.title);
+      void commitRename(threadRef, renamingTitle);
     } else if (event.key === "Escape") {
       event.preventDefault();
       renamingCommittedRef.current = true;
@@ -722,7 +722,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   };
   const handleRenameInputBlur = () => {
     if (!renamingCommittedRef.current) {
-      void commitRename(threadRef, renamingTitle, thread.title);
+      void commitRename(threadRef, renamingTitle);
     }
   };
   // Stop dblclick propagation so word selection cannot restart rename and discard edits.
@@ -765,6 +765,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       ref={attachRow}
       className="w-full"
       data-thread-item
+      data-stave-space={threadProject?.stave ? "" : undefined}
       style={sidebarAccountStyle([thread.environmentId])}
       {...fileDropHandlers}
       onMouseLeave={handleMouseLeave}
@@ -1051,11 +1052,7 @@ interface SidebarProjectThreadListProps {
     position: { x: number; y: number },
   ) => Promise<void>;
   clearSelection: () => void;
-  commitRename: (
-    threadRef: ScopedThreadRef,
-    newTitle: string,
-    originalTitle: string,
-  ) => Promise<void>;
+  commitRename: (threadRef: ScopedThreadRef, newTitle: string) => Promise<void>;
   cancelRename: () => void;
   attemptArchiveThread: (threadRef: ScopedThreadRef) => Promise<void>;
   openPrLink: (
@@ -1515,6 +1512,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     SidebarProjectGroupingMode | "inherit"
   >("inherit");
   const renamingCommittedRef = useRef(false);
+  const renamingOriginalTitleRef = useRef("");
   const renamingInputRef = useRef<HTMLInputElement | null>(null);
   const confirmArchiveButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const {
@@ -2276,14 +2274,12 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     if (!threadRef || !checkTaskPermission(threadRef.environmentId)) return;
     setRenamingThreadKey(threadKey);
     setRenamingTitle(title);
+    renamingOriginalTitleRef.current = title;
     renamingCommittedRef.current = false;
   };
 
-  const commitRename = async (
-    threadRef: ScopedThreadRef,
-    newTitle: string,
-    originalTitle: string,
-  ) => {
+  const commitRename = async (threadRef: ScopedThreadRef, newTitle: string) => {
+    const originalTitle = renamingOriginalTitleRef.current;
     const threadKey = scopedThreadKey(threadRef);
     const finishRename = () => {
       setRenamingThreadKey((current) => {
@@ -2550,7 +2546,10 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   return (
     <>
-      <div className="lecturn-project-header group/project-header relative">
+      <div
+        className="lecturn-project-header group/project-header relative"
+        data-stave-space={project.stave ? "" : undefined}
+      >
         {project.stave?.isSaga ? (
           <div className="flex items-center gap-1 pr-8">
             {isManualProjectSorting && dragHandleProps ? (
@@ -3710,14 +3709,6 @@ export default function LegacySidebar({ routeReveal }: { routeReveal: SidebarRou
   );
   const routeThreadRef = resolveActiveThreadRouteRef(routeTarget, routeDraftThread);
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
-  const routeTerminalOpen = useTerminalUiStateStore((state) =>
-    routeThreadRef
-      ? selectThreadTerminalUiState(state.terminalUiStateByThreadKey, routeThreadRef).terminalOpen
-      : false,
-  );
-  const routePreviewOpen = useRightPanelStore(
-    (state) => selectActiveRightPanel(state.byThreadKey, routeThreadRef) === "preview",
-  );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [expandedThreadListsByProject, setExpandedThreadListsByProject] = useState<
     ReadonlySet<string>
@@ -3730,8 +3721,6 @@ export default function LegacySidebar({ routeReveal }: { routeReveal: SidebarRou
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
   const platform = navigator.platform;
-  const shortcutModifiers = useShortcutModifierState();
-  const terminalFocused = useTerminalFocus();
   const {
     projectsLength,
     orderedProjects,
@@ -3882,50 +3871,25 @@ export default function LegacySidebar({ routeReveal }: { routeReveal: SidebarRou
   };
 
   const isManualProjectSorting = sidebarProjectSortOrder === "manual";
-  // Build before modifier-dependent context to give the compiler a separate cache used by every row.
   const threadJumpLabelByKey = buildThreadJumpLabelMap({
     keybindings,
     platform,
-    terminalOpen: routeTerminalOpen,
     threadJumpCommandByKey,
   });
-  const sidebarShortcutContext = {
-    terminalFocus: terminalFocused,
-    terminalOpen: routeTerminalOpen,
-    previewFocus: isPreviewFocused(),
-    previewOpen: routePreviewOpen,
-    modelPickerOpen: isModelPickerOpen(),
-  };
-  const shouldShowThreadJumpHintsNow = shouldShowThreadJumpHintsForModifiers(
-    shortcutModifiers,
-    keybindings,
-    {
-      platform,
-      context: sidebarShortcutContext,
-    },
-  );
-  const showThreadJumpHints = useThreadJumpHintsVisible(shouldShowThreadJumpHintsNow);
+  const showThreadJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
   const visibleThreadJumpLabelByKey = showThreadJumpHints
     ? threadJumpLabelByKey
     : EMPTY_THREAD_JUMP_LABELS;
   const orderedSidebarThreadKeys = visibleSidebarThreadKeys;
 
   const onWindowKeyDown = useEffectEvent((event: globalThis.KeyboardEvent) => {
-    const shortcutContext = {
-      terminalFocus: isTerminalFocused(),
-      terminalOpen: routeTerminalOpen,
-      previewFocus: isPreviewFocused(),
-      previewOpen: routePreviewOpen,
-      modelPickerOpen: isModelPickerOpen(),
-    };
-
     if (event.defaultPrevented || event.repeat || isCommandPaletteOpen() || isModelPickerOpen()) {
       return;
     }
 
     const command = resolveShortcutCommand(event, keybindings, {
       platform,
-      context: shortcutContext,
+      context: threadShortcutContext(routeThreadRef),
     });
     const traversalDirection = threadTraversalDirectionFromCommand(command);
     if (traversalDirection !== null) {
@@ -4109,50 +4073,52 @@ export default function LegacySidebar({ routeReveal }: { routeReveal: SidebarRou
       {prewarmedSidebarThreadRefs.map((threadRef) => (
         <SidebarThreadDetailPrewarmer key={scopedThreadKey(threadRef)} threadRef={threadRef} />
       ))}
-      <SidebarChromeHeader isElectron={isElectron} />
+      <SidebarFolderDrop>
+        <SidebarChromeHeader isElectron={isElectron} />
 
-      <SidebarProjectsContent
-        showArm64IntelBuildWarning={showArm64IntelBuildWarning}
-        arm64IntelBuildWarningDescription={arm64IntelBuildWarningDescription}
-        desktopUpdateButtonAction={desktopUpdateButtonAction}
-        desktopUpdateButtonDisabled={desktopUpdateButtonDisabled}
-        desktopUpdateActionPending={desktopUpdateActionPending}
-        handleDesktopUpdateButtonClick={handleDesktopUpdateButtonClick}
-        projectSortOrder={sidebarProjectSortOrder}
-        threadSortOrder={sidebarThreadSortOrder}
-        threadPreviewCount={sidebarThreadPreviewCount}
-        openAddProject={openAddProjectCommandPalette}
-        isManualProjectSorting={isManualProjectSorting}
-        projectDnDSensors={projectDnDSensors}
-        projectCollisionDetection={projectCollisionDetection}
-        handleProjectDragStart={handleProjectDragStart}
-        handleProjectDragEnd={handleProjectDragEnd}
-        handleProjectDragCancel={handleProjectDragCancel}
-        handleNewThread={handleNewThread}
-        archiveThread={archiveThread}
-        deleteThread={deleteThread}
-        markThreadUnread={markThreadUnread}
-        sortedProjects={sortedProjects}
-        nestedProjectKeys={nestedProjectKeys}
-        sagaBadgesByProject={sagaBadgesByProject}
-        sortedProjectKeys={sortedProjectKeys}
-        expandedThreadListsByProject={expandedThreadListsByProject}
-        activeRouteProjectKey={activeRouteProjectKey}
-        routeThreadKey={routeThreadKey}
-        openPullRequestsInRightPanel={routeThreadRef !== null}
-        newThreadShortcutLabel={newThreadShortcutLabel}
-        commandPaletteShortcutLabel={commandPaletteShortcutLabel}
-        threadJumpLabelByKey={visibleThreadJumpLabelByKey}
-        attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
-        expandThreadListForProject={expandThreadListForProject}
-        collapseThreadListForProject={collapseThreadListForProject}
-        dragInProgressRef={dragInProgressRef}
-        suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
-        suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
-        attachProjectListAutoAnimateRef={attachProjectListAutoAnimateRef}
-        projectsLength={projectsLength}
-      />
-      <SidebarChromeFooter />
+        <SidebarProjectsContent
+          showArm64IntelBuildWarning={showArm64IntelBuildWarning}
+          arm64IntelBuildWarningDescription={arm64IntelBuildWarningDescription}
+          desktopUpdateButtonAction={desktopUpdateButtonAction}
+          desktopUpdateButtonDisabled={desktopUpdateButtonDisabled}
+          desktopUpdateActionPending={desktopUpdateActionPending}
+          handleDesktopUpdateButtonClick={handleDesktopUpdateButtonClick}
+          projectSortOrder={sidebarProjectSortOrder}
+          threadSortOrder={sidebarThreadSortOrder}
+          threadPreviewCount={sidebarThreadPreviewCount}
+          openAddProject={openAddProjectCommandPalette}
+          isManualProjectSorting={isManualProjectSorting}
+          projectDnDSensors={projectDnDSensors}
+          projectCollisionDetection={projectCollisionDetection}
+          handleProjectDragStart={handleProjectDragStart}
+          handleProjectDragEnd={handleProjectDragEnd}
+          handleProjectDragCancel={handleProjectDragCancel}
+          handleNewThread={handleNewThread}
+          archiveThread={archiveThread}
+          deleteThread={deleteThread}
+          markThreadUnread={markThreadUnread}
+          sortedProjects={sortedProjects}
+          nestedProjectKeys={nestedProjectKeys}
+          sagaBadgesByProject={sagaBadgesByProject}
+          sortedProjectKeys={sortedProjectKeys}
+          expandedThreadListsByProject={expandedThreadListsByProject}
+          activeRouteProjectKey={activeRouteProjectKey}
+          routeThreadKey={routeThreadKey}
+          openPullRequestsInRightPanel={routeThreadRef !== null}
+          newThreadShortcutLabel={newThreadShortcutLabel}
+          commandPaletteShortcutLabel={commandPaletteShortcutLabel}
+          threadJumpLabelByKey={visibleThreadJumpLabelByKey}
+          attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
+          expandThreadListForProject={expandThreadListForProject}
+          collapseThreadListForProject={collapseThreadListForProject}
+          dragInProgressRef={dragInProgressRef}
+          suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
+          suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
+          attachProjectListAutoAnimateRef={attachProjectListAutoAnimateRef}
+          projectsLength={projectsLength}
+        />
+        <SidebarChromeFooter />
+      </SidebarFolderDrop>
     </RevealActiveRowContext>
   );
 }

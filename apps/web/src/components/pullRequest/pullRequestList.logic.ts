@@ -302,7 +302,8 @@ function remotePullRequestKey(entry: PullRequestListEntry): string {
   return JSON.stringify([
     entry.provider,
     entry.host.toLowerCase(),
-    entry.repository.toLowerCase(),
+    // Azure DevOps names a repository without its project, so only the URL tells two apart.
+    (entry.provider === "azure-devops" ? entry.url : entry.repository).toLowerCase(),
     entry.number,
   ]);
 }
@@ -561,9 +562,9 @@ export function mergePullRequestLists(
 ): MergedPullRequestList | null {
   if (answers.length === 0) return null;
   const viewers: Record<string, string> = {};
-  const truncatedEnvironments: string[] = [];
+  const truncatedEnvironments = new Set<string>();
   const providers = new Map<string, PullRequestListResult["providers"][number]>();
-  const entries: EnvironmentPullRequestEntry[] = [];
+  const entriesByEnvironment = new Map<string, EnvironmentPullRequestEntry>();
   const errors: EnvironmentPullRequestError[] = [];
   const nextCursors: Record<string, PullRequestListCursors> = {};
   let truncated = false;
@@ -585,16 +586,22 @@ export function mergePullRequestLists(
             },
       );
     }
-    entries.push(...answer.entries.map((entry) => ({ ...entry, environmentId })));
+    for (const entry of answer.entries) {
+      const key = JSON.stringify([environmentId, remotePullRequestKey(entry)]);
+      const held = entriesByEnvironment.get(key);
+      if (held === undefined || entry.updatedAt > held.updatedAt) {
+        entriesByEnvironment.set(key, { ...entry, environmentId });
+      }
+    }
     errors.push(...answer.errors.map((error) => ({ ...error, environmentId })));
     truncated ||= answer.truncated;
-    if (answer.truncated) truncatedEnvironments.push(environmentId);
+    if (answer.truncated) truncatedEnvironments.add(environmentId);
     if (Object.keys(answer.nextCursors).length > 0) {
-      nextCursors[environmentId] = answer.nextCursors;
+      nextCursors[environmentId] = { ...nextCursors[environmentId], ...answer.nextCursors };
     }
   }
   const uniqueEntries = new Map<string, EnvironmentPullRequestEntry>();
-  for (const entry of entries) {
+  for (const entry of entriesByEnvironment.values()) {
     const key = remotePullRequestKey(entry);
     const held = uniqueEntries.get(key);
     // Deterministic ownership preserves the row's actual project and credentials.
@@ -620,7 +627,7 @@ export function mergePullRequestLists(
     errors,
     truncated,
     nextCursors,
-    truncatedEnvironments,
+    truncatedEnvironments: [...truncatedEnvironments],
   };
 }
 

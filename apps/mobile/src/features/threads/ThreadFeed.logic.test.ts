@@ -89,6 +89,14 @@ describe("groupSquireUpdates", () => {
   it("drops a lone quiet wake, with no row in its place", () => {
     const quiet = [message("ask", "r0", "user", "user"), wake("wake-1", "r1", [])];
     expect(ids(groupSquireUpdates(quiet, null))).toEqual(["ask"]);
+    const images: ThreadFeedEntry = {
+      type: "viewed-images",
+      id: "images",
+      createdAt: "2026-11-05T00:00:00.000Z",
+      runId: run("r1"),
+      paths: ["/tmp/shot.png"],
+    };
+    expect(ids(groupSquireUpdates([...quiet, images], null))).toEqual(["ask"]);
   });
 
   it("keeps a wake still being worked visible", () => {

@@ -160,6 +160,17 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
           executable: true,
         }),
       ).toBe("sudo /opt/lecturn/lecturn browser setup");
+
+      // A standalone executable started directly (systemd, no launcher) is still this install.
+      expect(
+        yield* rootCommand({
+          node: "/opt/lecturn/lecturn",
+          entry: "/opt/lecturn/lecturn",
+          executable: true,
+          path: yield* pathWithLecturn,
+        }),
+      ).toBe("sudo /opt/lecturn/lecturn browser setup");
+
       expect(
         yield* rootCommand({ ...desktop, env: { LECTURN_CLI_PATH: path.join(home, "gone") } }),
       ).toBe('sudo env "PATH=$PATH" lecturn browser setup');

@@ -26,6 +26,7 @@ import {
   type ThreadNoteId,
   type WsRpcGroup,
 } from "@lecturn/contracts";
+import { formatHostForUrl, isWildcardHost } from "@lecturn/shared/hostClassification";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -48,7 +49,6 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { formatHostForUrl, isWildcardHost } from "../startupAccess.ts";
 import { appHttpRouteFor } from "./appHttpAuthorization.ts";
 import * as AppStreamFilter from "./appStreamFilter.ts";
 import { AppAuthorization, AppProjectService } from "./services.ts";

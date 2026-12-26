@@ -71,6 +71,7 @@ export function squireUpdateRole(
       return (entry.message.createdBy ?? "user") === "user" ? "user" : "update";
     case "run-fold":
     case "work-toggle":
+    case "viewed-images":
       return "update";
     default:
       return "keep";

@@ -72,6 +72,11 @@ describe("connected-app migrations on a divergent ledger", () => {
           [97, "DropOrchestrationEventCorrelationIndex"],
           [98, "DelegatedRecoveryIndexes"],
           [99, "ScheduledTaskThreadMode"],
+          [100, "ProjectionMessageSearchText"],
+          [101, "TurnItemConversationIndex"],
+          [102, "CommandReadIndexes"],
+          [103, "LastExecutedRunIndex"],
+          [104, "TurnItemCounts"],
           [79, "AppRegistrations"],
           [80, "ProjectionProjectsAppBinding"],
         ]);
@@ -98,6 +103,11 @@ describe("connected-app migrations on a divergent ledger", () => {
           { migration_id: 97, name: "DropOrchestrationEventCorrelationIndex" },
           { migration_id: 98, name: "DelegatedRecoveryIndexes" },
           { migration_id: 99, name: "ScheduledTaskThreadMode" },
+          { migration_id: 100, name: "ProjectionMessageSearchText" },
+          { migration_id: 101, name: "TurnItemConversationIndex" },
+          { migration_id: 102, name: "CommandReadIndexes" },
+          { migration_id: 103, name: "LastExecutedRunIndex" },
+          { migration_id: 104, name: "TurnItemCounts" },
         ]);
         // Every later start repairs again; the SQL is idempotent, so that is a no-op.
         yield* runMigrations();
@@ -155,6 +165,11 @@ describe("connected-app migrations on a divergent ledger", () => {
         [97, "DropOrchestrationEventCorrelationIndex"],
         [98, "DelegatedRecoveryIndexes"],
         [99, "ScheduledTaskThreadMode"],
+        [100, "ProjectionMessageSearchText"],
+        [101, "TurnItemConversationIndex"],
+        [102, "CommandReadIndexes"],
+        [103, "LastExecutedRunIndex"],
+        [104, "TurnItemCounts"],
         [79, "AppRegistrations"],
       ]);
       yield* assertAppSchema;

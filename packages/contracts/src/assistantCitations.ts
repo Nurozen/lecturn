@@ -4,6 +4,8 @@ import { EnvironmentId, MessageId, NonNegativeInt, ThreadId } from "./baseSchema
 export const ASSISTANT_CITATION_MAX_TEXT_LENGTH = 8_000;
 export const ASSISTANT_CITATION_MAX_COMMENT_LENGTH = 8_000;
 export const ASSISTANT_CITATION_CONTEXT_LENGTH = 32;
+// Provider message IDs nest and re-encode their thread and turn IDs, so they outgrow a few hundred characters.
+export const ASSISTANT_CITATION_MAX_ID_LENGTH = 4_096;
 
 /**
  * Positions are rendered UTF-16 offsets unless coordinateSpace is raw-message.
@@ -11,9 +13,9 @@ export const ASSISTANT_CITATION_CONTEXT_LENGTH = 32;
  */
 export const AssistantCitation = Schema.Struct({
   version: Schema.Literal(1),
-  environmentId: EnvironmentId.check(Schema.isMaxLength(512)),
-  threadId: ThreadId.check(Schema.isMaxLength(512)),
-  messageId: MessageId.check(Schema.isMaxLength(512)),
+  environmentId: EnvironmentId.check(Schema.isMaxLength(ASSISTANT_CITATION_MAX_ID_LENGTH)),
+  threadId: ThreadId.check(Schema.isMaxLength(ASSISTANT_CITATION_MAX_ID_LENGTH)),
+  messageId: MessageId.check(Schema.isMaxLength(ASSISTANT_CITATION_MAX_ID_LENGTH)),
   coordinateSpace: Schema.optional(Schema.Literal("raw-message")),
   text: Schema.String.check(
     Schema.isNonEmpty(),

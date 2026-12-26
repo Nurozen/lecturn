@@ -73,7 +73,9 @@ package() {
 
   install -Dm755 /dev/stdin "$pkgdir/usr/bin/lecturn" <<'EOF'
 #!/bin/sh
-exec /opt/lecturn-bin/AppRun "$@"
+# AppRun computes APPDIR but doesn't export it. The server's AppImage env scrub needs it
+# to keep /opt/lecturn-bin/usr/lib etc. out of terminal and agent shells.
+exec env APPDIR=/opt/lecturn-bin /opt/lecturn-bin/AppRun "$@"
 EOF
   ln -s lecturn "$pkgdir/usr/bin/lecturn-desktop"
 
@@ -94,7 +96,7 @@ TryExec=lecturn
 Terminal=false
 Type=Application
 Icon=lecturn
-StartupWMClass=lecturn
+StartupWMClass=com.cloudgatherer.lecturn
 Categories=Development;
 MimeType=x-scheme-handler/lecturn;
 EOF

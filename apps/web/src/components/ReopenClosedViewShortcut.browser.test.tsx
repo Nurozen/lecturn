@@ -279,6 +279,7 @@ describe("root reopen shortcut", () => {
       expect.objectContaining({ command: "sidebar.toggleApps" }),
       expect.objectContaining({ command: "rightPanel.toggle" }),
       expect.objectContaining({ command: "preview.focusUrl" }),
+      expect.objectContaining({ command: "preview.find" }),
     ]);
   });
   it("forwards address-bar focus from a focused desktop page", async () => {

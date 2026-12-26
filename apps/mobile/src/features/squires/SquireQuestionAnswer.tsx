@@ -1,4 +1,4 @@
-import { UnknownUnionMember, type EnvironmentId } from "@lecturn/contracts";
+import { UnknownUnionMember, type EnvironmentId, type ThreadId } from "@lecturn/contracts";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -46,11 +46,12 @@ export function SquireQuestionAnswer(props: {
       </View>
     );
   }
-  return <UserInputAnswer {...props} request={request} />;
+  return <UserInputAnswer {...props} threadId={props.payload.threadId} request={request} />;
 }
 
 function UserInputAnswer(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
   readonly request: SquireUserInputRequest;
   readonly title: string;
   readonly disabled: boolean;
@@ -64,6 +65,9 @@ function UserInputAnswer(props: {
     <View className="gap-3">
       <PendingUserInputQuestionList
         environmentId={props.environmentId}
+        threadId={props.threadId}
+        // The file route resolves a relative path in the thread's own folder.
+        workspaceRoot={null}
         questions={questions}
         drafts={shown}
         disabled={props.disabled}

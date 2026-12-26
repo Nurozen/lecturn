@@ -68,6 +68,19 @@ describe("guestTurnItem", () => {
     const remote = item({ type: "subagent", remoteChild: { label: "VPS" }, prompt: "Check" });
     expect(guestTurnItem(remote)).toEqual(item({ type: "subagent", prompt: "Check" }));
   });
+
+  it("drops the linked sender of a message, which names a thread on another machine", () => {
+    const linkedSender = { environmentId: "vps", threadId: "thread-2", title: "Private" };
+    const sent = { id: "item-1", type: "user_message", text: "Hi" };
+    expect(guestTurnItem({ ...sent, linkedSender })).toEqual(sent);
+
+    const message = { id: "message-1", text: "Hi" };
+    const event = {
+      type: "message.updated",
+      payload: { ...message, linkedSender },
+    } as unknown as OrchestrationV2DomainEvent;
+    expect(guestDomainEvent(event)?.payload).toEqual(message);
+  });
 });
 
 describe("guestThreadModel", () => {
