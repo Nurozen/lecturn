@@ -234,11 +234,15 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
     }
     const rest = unscanned.slice(index + marker.length);
     unscanned = "";
-    updating = !updating;
-    if (updating) {
+    if (!updating) {
+      updating = true;
       watchForUpdate(rest);
       return;
     }
+    finishUpdate();
+  };
+  const finishUpdate = () => {
+    updating = false;
     deadline = Date.now() + timeoutMs;
     stopWatchingForUpdate();
   };
@@ -322,6 +326,8 @@ export async function startSidecar(input: StartSidecarInput): Promise<SidecarHan
         // crashed earlier sidecar's leftover or the live winner of a start
         // race, whose record can land before this child exits 78.
         if (state !== null && state.pid === child.pid) {
+          // The record can be read before the line that ends the update arrives.
+          if (updating) finishUpdate();
           await unlessAborted(
             waitUntilHttpReady(state.origin, Math.max(1, deadline - Date.now()), signal),
           );

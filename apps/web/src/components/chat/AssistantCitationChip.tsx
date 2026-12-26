@@ -7,6 +7,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { PencilIcon, QuoteIcon } from "lucide-react";
 import {
+  use,
   useEffect,
   useEffectEvent,
   useRef,
@@ -22,6 +23,8 @@ import {
   assistantCitationNavigation,
   assistantCitationRoute,
 } from "../../lib/assistantCitationNavigation";
+import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
+import { embedThreadLocation } from "../../embed/embedNavigation";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell } from "~/state/entities";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
@@ -29,23 +32,36 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { AssistantCitationCommentEditor } from "./AssistantCitationCommentEditor";
 import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCommentDismissal";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
+import { CitationLinksContext } from "./citationLinksContext";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { textDirection } from "~/textDirection";
 
+/** Null where the source cannot be opened: a guest page, or outside the embedded project. */
 function useCitationSourceLinkProps(citation: AssistantCitation) {
   const navigate = useNavigate();
-  const sourceThread = useQuietThreadShell(
-    scopeThreadRef(citation.environmentId, citation.threadId),
-  );
+  const linksEnabled = use(CitationLinksContext);
+  const embed = useEmbedPresentation();
+  const sourceRef = scopeThreadRef(citation.environmentId, citation.threadId);
+  const sourceShell = useQuietThreadShell(sourceRef);
+  if (!linksEnabled) return null;
+  const embedLocation =
+    embed && embedThreadLocation(embed, sourceRef, sourceShell?.projectId ?? null);
+  if (embed !== null && embedLocation === null) return null;
+  // The embed has no side chat tabs, so there a side chat's quote opens on its own thread.
+  const sourceThread = embed === null ? sourceShell : null;
   return {
     ...assistantCitationRoute(citation, sourceThread),
+    ...embedLocation,
     "data-markdown-copy": serializeAssistantCitation(citation),
     onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
         return;
       }
       event.preventDefault();
-      void navigate(assistantCitationNavigation(citation, sourceThread));
+      void navigate({
+        ...assistantCitationNavigation(citation, sourceThread),
+        ...embedLocation,
+      });
     },
   };
 }
@@ -78,31 +94,51 @@ function ResponseCard({
   trailing: boolean;
 }) {
   const linkProps = useCitationSourceLinkProps(citation);
+  // The message's markdown styles colour and underline links; a card is neither.
+  const cardClassName =
+    "block min-w-0 rounded-lg bg-black/10 px-2.5 py-1.5 text-start text-sm text-muted-foreground! no-underline! wrap-break-word dark:bg-black/35";
+  const card = (
+    <>
+      {title ? (
+        <span className="block truncate text-xs font-medium text-foreground/80" dir="auto">
+          {title}
+        </span>
+      ) : null}
+      <span className="line-clamp-2" dir={textDirection(citation.text)}>
+        {preview}
+      </span>
+    </>
+  );
   return (
     // One copy boundary for the card and its comment, so a copied card carries the comment once.
     <span
       data-markdown-copy={copyMarkdown}
       className={cn("block", !leading && "mt-[0.65rem]", !trailing && "mb-[0.65rem]")}
     >
-      <Link
-        {...linkProps}
-        // A selection inside the card's boundary copies the card here and the comment as text.
-        data-markdown-copy={cardCopyMarkdown}
-        // The response is findable in its own message; here it is clamped and mostly hidden.
-        data-thread-find-ignore
-        aria-label={label}
-        // The message's markdown styles colour and underline links; a card is neither.
-        className="block min-w-0 rounded-lg bg-black/10 px-2.5 py-1.5 text-start text-sm text-muted-foreground! no-underline! wrap-break-word hover:bg-black/14 focus-visible:outline-2 focus-visible:outline-ring dark:bg-black/35 dark:hover:bg-black/50"
-      >
-        {title ? (
-          <span className="block truncate text-xs font-medium text-foreground/80" dir="auto">
-            {title}
-          </span>
-        ) : null}
-        <span className="line-clamp-2" dir={textDirection(citation.text)}>
-          {preview}
+      {linkProps === null ? (
+        <span
+          data-markdown-copy={cardCopyMarkdown}
+          data-thread-find-ignore
+          className={cardClassName}
+        >
+          {card}
         </span>
-      </Link>
+      ) : (
+        <Link
+          {...linkProps}
+          // A selection inside the card's boundary copies the card here and the comment as text.
+          data-markdown-copy={cardCopyMarkdown}
+          // The response is findable in its own message; here it is clamped and mostly hidden.
+          data-thread-find-ignore
+          aria-label={label}
+          className={cn(
+            cardClassName,
+            "hover:bg-black/14 focus-visible:outline-2 focus-visible:outline-ring dark:hover:bg-black/50",
+          )}
+        >
+          {card}
+        </Link>
+      )}
       {comment ? (
         <span className="mt-1.5 block whitespace-pre-wrap" dir={textDirection(comment)}>
           {comment}
@@ -252,18 +288,28 @@ export function AssistantCitationChip({
       }
     : undefined;
   const label = assistantCitationLabel(citation);
-  const composerSourceLink = (
-    <Link
-      {...sourceLinkProps}
-      className="inline-flex h-full min-w-0 items-center gap-[0.33em] rounded-sm text-inherit no-underline focus-visible:outline-2 focus-visible:outline-foreground redesign:h-auto redesign:gap-[0.2em] redesign:self-baseline redesign:focus-visible:-outline-offset-2 redesign:focus-visible:outline-current"
-      aria-label={`View cited assistant text: ${label}`}
-    >
+  const sourceClassName =
+    "inline-flex h-full min-w-0 items-center gap-[0.33em] rounded-sm text-inherit no-underline focus-visible:outline-2 focus-visible:outline-foreground redesign:h-auto redesign:gap-[0.2em] redesign:self-baseline redesign:focus-visible:-outline-offset-2 redesign:focus-visible:outline-current";
+  const sourceText = (
+    <>
       <QuoteIcon aria-hidden="true" />
       <ContextChipLabel className="max-w-[16em]" dir={textDirection(label)}>
         {label}
       </ContextChipLabel>
-    </Link>
+    </>
   );
+  const composerSourceLink =
+    sourceLinkProps === null ? (
+      <span className={sourceClassName}>{sourceText}</span>
+    ) : (
+      <Link
+        {...sourceLinkProps}
+        className={sourceClassName}
+        aria-label={`View cited assistant text: ${label}`}
+      >
+        {sourceText}
+      </Link>
+    );
   return (
     <ContextChip
       kind="citation"

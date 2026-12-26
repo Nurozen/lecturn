@@ -2312,6 +2312,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       nativeChildWork.getNativeChildWork(input),
     [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
       threadManagement.getTurnItem(input).pipe(
+        Effect.map(AppStreamFilter.filterTurnItemForSubject(currentSession.subject)),
         Effect.mapError(
           (cause) =>
             new OrchestrationV2GetThreadProjectionError({

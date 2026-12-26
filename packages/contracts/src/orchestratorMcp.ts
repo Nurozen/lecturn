@@ -358,8 +358,9 @@ export const OrchestratorMcpThreadPullRequest = Schema.Struct({
   url: TrimmedNonEmptyString,
   source: ThreadPullRequestLinkSource,
   state: Schema.NullOr(PullRequestState),
-  watching: Schema.Boolean,
-  watchStartedAt: Schema.NullOr(IsoDateTime),
+  // Linked environments and the CLI may read an older server's answer, which has neither.
+  watching: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  watchStartedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type OrchestratorMcpThreadPullRequest = typeof OrchestratorMcpThreadPullRequest.Type;
 
@@ -715,7 +716,8 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   enabled: Schema.Boolean,
   projectId: ProjectId,
   boundThreadId: Schema.NullOr(ThreadId),
-  freshSession: Schema.Boolean,
+  // A linked environment on 0.0.51 leaves it out.
+  freshSession: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,

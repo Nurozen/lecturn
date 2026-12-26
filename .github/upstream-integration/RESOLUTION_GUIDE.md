@@ -2282,6 +2282,14 @@ pull requests, launcher protocol 4.
   ready)`: a saved value wins, else the host is ready or is GitHub. Upstream offers only GitHub.
 - **Reply (D124, #33124).** The fork's `responseContext` capability gates it; keep it set in
   `ServerEnvironment.ts`. Older servers drop the quoted text without an error.
+- **Quoted response cards (#33124).** In `AssistantCitationChip.tsx` the link goes through
+  `embedThreadLocation` under /embed and is absent on /guest (`CitationLinksContext`).
+- **Answers of older servers (#34895).** A new field in an `OrchestratorMcp*` result needs a
+  decoding default or `optional`: linked servers and the CLI decode it strictly.
+- **Unknown tool arguments (#26721).** An agent gets a refusal; `withNewerLecturnCallers` drops them
+  for a linked environment and the CLI, which may be newer.
+- **Message fields that name other machines' threads** (`linkedSender`, a reply's `subagents`) are
+  dropped in `orchestration-v2/outsideView.ts` for guests, apps and embeds. Add new ones there.
 - **Leftover worktree folder (D125, #35194).** Before a restore it is renamed to
   `<path>.leftover-<stamp>` and a notice in the thread names it; upstream deletes it.
 - **Attachments (#34879).** `getThreadAttachmentIds` lists every file a thread shows. Only a

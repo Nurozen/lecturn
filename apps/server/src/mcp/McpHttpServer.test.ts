@@ -170,13 +170,17 @@ const recordSpans = () => {
   return { tracer, spans, order };
 };
 
-const callTool = (name: string, args: Record<string, unknown>) =>
+const callTool = (
+  name: string,
+  args: Record<string, unknown>,
+  scope: McpInvocationContext.McpInvocationScope = invocation,
+) =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     return yield* server
       .callTool({ name, arguments: args })
       .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provideService(McpSchema.McpServerClient, client),
       );
   });
@@ -643,6 +647,30 @@ it.effect("rejects arguments a tool does not declare instead of dropping them", 
     expect(calls).toEqual([]);
     expect(launch.message).toContain('Unknown argument "prompt"');
     expect(wait.message).toContain('Unknown argument "timeout"');
+  }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
+
+it.effect("drops an undeclared argument of a newer linked environment or CLI", () => {
+  const calls: Array<unknown> = [];
+  const clientScope = (fields: { readonly label: string; readonly linked?: boolean }) => ({
+    ...invocation,
+    thread: undefined,
+    client: { sessionId: "session", access: "full-access" as const, ...fields },
+  });
+  return Effect.gen(function* () {
+    const read = (scope: McpInvocationContext.McpInvocationScope) =>
+      callTool("lecturn_thread_read", { threadId: "thread-1", addedLater: true }, scope);
+    for (const scope of [
+      clientScope({ label: "Laptop", linked: true }),
+      clientScope({ label: McpInvocationContext.THREAD_CLI_LABEL, linked: false }),
+    ]) {
+      yield* read(scope);
+      expect(calls.pop()).toEqual({ threadId: "thread-1" });
+    }
+    // An agent outside Lecturn reads the refusal as a local one does.
+    const refused = yield* Effect.flip(read(clientScope({ label: "Claude Code", linked: false })));
+    expect(refused.message).toContain('Unknown argument "addedLater"');
+    expect(calls).toEqual([]);
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 

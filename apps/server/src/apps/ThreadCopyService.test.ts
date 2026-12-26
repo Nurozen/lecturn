@@ -19,6 +19,7 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationMessageContext,
+  type OrchestrationV2LinkedSender,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
   type ProjectId,
@@ -279,6 +280,7 @@ const writeTurn = (
     readonly card?: boolean;
     readonly userText?: string;
     readonly context?: OrchestrationMessageContext;
+    readonly linkedSender?: OrchestrationV2LinkedSender;
     /** Another thread's upload and card, referenced as a forged history would. */
     readonly borrowed?: { readonly image: ChatAttachment; readonly cardId: string };
   } = {},
@@ -341,6 +343,7 @@ const writeTurn = (
     const user = {
       ...message("user", options.userText ?? `question ${turn}`),
       ...(options.context === undefined ? {} : { context: options.context }),
+      ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
     };
     const assistant = message("assistant", `answer ${turn}`);
     const events: Array<OrchestrationV2DomainEvent> = [
@@ -367,6 +370,7 @@ const writeTurn = (
           inputIntent: "turn_start",
           text: user.text,
           ...(options.context === undefined ? {} : { context: options.context }),
+          ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
           attachments,
         },
       },
@@ -1605,6 +1609,28 @@ describe("thread copy ownership", () => {
         assert.notStrictEqual(copied.cardId, borrowed.cardId);
         assert.deepEqual((yield* user.run(exportAll)).assets, []);
       }),
+  );
+
+  it.effect("exports no thread of another machine that a message names", () =>
+    Effect.gen(function* () {
+      const user = yield* startEnvironment("user");
+      const own = yield* user.run(createSourceThread("/work/rocket", "Thread"));
+      yield* user.run(
+        writeTurn(own.threadId, 1, {
+          linkedSender: {
+            environmentId: EnvironmentId.make("vps"),
+            threadId: ThreadId.make("vps-thread"),
+            title: "Private",
+          },
+        }),
+      );
+
+      const stored = yield* user.run(projectionOf(own.threadId));
+      assert.strictEqual(stored.messages[0]?.linkedSender?.title, "Private");
+      const [thread] = (yield* user.run(exportAll)).projects.flatMap((row) => row.threads);
+      assert.strictEqual(thread?.messages[0]?.text, "question 1");
+      assert.notInclude(JSON.stringify([thread?.messages, thread?.turnItems]), "Private");
+    }),
   );
 
   it.effect("exports only the files the app's own threads hold", () =>

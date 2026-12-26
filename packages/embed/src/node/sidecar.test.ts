@@ -111,11 +111,12 @@ if (mode === "owned") {
     process.stdout.write(started.slice(5) + ".\n");
     await wait(Number(process.env.FAKE_UPDATE_MS));
     if (process.env.FAKE_UPDATE_EXIT) process.exit(Number(process.env.FAKE_UPDATE_EXIT));
-    process.stdout.write("INFO: " + finished + ".\n");
+    if (finished) process.stdout.write("INFO: " + finished + ".\n");
     await wait(500);
   }
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
     if (request.url === "/.well-known/lecturn/environment") {
+      await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_ANSWER_MS ?? 0)));
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({ environmentId: "env-sidecar" }));
     } else {
@@ -332,6 +333,24 @@ describe("startSidecar", () => {
 
     const handle = spawned(
       await start("updating", { FAKE_UPDATE_MS: "3000" }, { readyTimeoutMs: 1_500 }),
+    );
+
+    expect(handle.environmentId).toBe("env-sidecar");
+  });
+
+  it("gives a server whose record comes before the update's last line the full timeout", async () => {
+    const { start } = await fixture();
+
+    const handle = spawned(
+      await start(
+        "updating",
+        {
+          FAKE_UPDATE_LINES: `${SERVER_DATA_UPDATE_STARTED}|`,
+          FAKE_UPDATE_MS: "2000",
+          FAKE_ANSWER_MS: "300",
+        },
+        { readyTimeoutMs: 1_500 },
+      ),
     );
 
     expect(handle.environmentId).toBe("env-sidecar");

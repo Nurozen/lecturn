@@ -20,10 +20,12 @@ import {
   type ThreadId,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -150,6 +152,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -454,8 +457,11 @@ const make = Effect.gen(function* () {
       )
         return sent;
       // The message id there is the send's, so a retry that reached the same send records once.
-      const commandId = CommandId.make(
-        `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
+      // Hashed: the task id is made from it, and a guest of this thread receives that id.
+      const key = [parentThreadId, environmentId, sent.messageId].map(encodeURIComponent).join(":");
+      const commandId = yield* digest.digest(Digest.sha256, new TextEncoder().encode(key)).pipe(
+        Effect.map((hash) => CommandId.make(`command:remote-followup:${Hex.encode(hash)}`)),
+        Effect.orDie,
       );
       const recorded = yield* threads
         .dispatch({

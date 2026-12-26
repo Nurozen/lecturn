@@ -9,6 +9,12 @@ import type {
   ServerProvider,
 } from "@lecturn/contracts";
 
+import {
+  outsideMessage,
+  outsideThreadProjection,
+  outsideTurnItem,
+} from "../orchestration-v2/outsideView.ts";
+
 /**
  * Lecturn: the thread fields a guest receives, the ones upstream's thread record has. Everything
  * the fork adds stays with the owner: palette queries (`opens`), Lecturn Apps metadata, the
@@ -107,27 +113,18 @@ function withoutRemoteChild<Value extends { readonly remoteChild?: unknown }>(
   return rest as Value;
 }
 
-/** Drops `linkedSender`: it names a thread on another of the owner's machines. */
-function withoutLinkedSender<Value extends { readonly linkedSender?: unknown }>(
-  record: Value,
-): Value {
-  if (!Object.hasOwn(record, "linkedSender")) return record;
-  const { linkedSender: _linkedSender, ...rest } = record;
-  return rest as Value;
-}
-
 /** A turn item as a guest receives it, or null when it is withheld. */
 export function guestTurnItem<
   Item extends {
     readonly type: string;
     readonly remoteChild?: unknown;
     readonly linkedSender?: unknown;
+    readonly context?: unknown;
   },
 >(item: Item): Item | null {
   if (!Object.hasOwn(GUEST_TURN_ITEM_TYPES, item.type)) return null;
   if (!GUEST_TURN_ITEM_TYPES[item.type as OrchestrationV2TurnItem["type"]]) return null;
-  if (item.type === "user_message") return withoutLinkedSender(item);
-  return item.type === "subagent" ? withoutRemoteChild(item) : item;
+  return item.type === "subagent" ? withoutRemoteChild(item) : outsideTurnItem(item);
 }
 
 /** A subagent record as a guest receives it. */
@@ -138,22 +135,10 @@ function guestSubagent(subagent: OrchestrationV2Subagent): OrchestrationV2Subage
 export function guestThreadProjection<Projection extends OrchestrationV2ThreadProjection>(
   projection: Projection,
 ): Projection {
-  // One result per item, so a visible row and its turn item stay the same object.
-  const shared = new Map<OrchestrationV2TurnItem, OrchestrationV2TurnItem | null>();
-  const share = (item: OrchestrationV2TurnItem) => {
-    if (!shared.has(item)) shared.set(item, guestTurnItem(item));
-    return shared.get(item) ?? null;
-  };
   return {
-    ...projection,
+    ...outsideThreadProjection(projection, guestTurnItem),
     thread: guestThread(projection.thread),
-    messages: projection.messages.map(withoutLinkedSender),
     subagents: projection.subagents.map(guestSubagent),
-    turnItems: projection.turnItems.flatMap((item) => share(item) ?? []),
-    visibleTurnItems: projection.visibleTurnItems.flatMap((row) => {
-      const item = share(row.item);
-      return item === null ? [] : [item === row.item ? row : { ...row, item }];
-    }),
   };
 }
 
@@ -196,7 +181,7 @@ const isThreadRecordEvent = (event: OrchestrationV2DomainEvent): event is Thread
 /**
  * A wire event as a guest receives it, or null when it is withheld: a thread record goes through
  * `guestThread`, a turn item through `guestTurnItem`, a subagent through `guestSubagent`, and a
- * message loses its linked sender.
+ * message through `outsideMessage`.
  */
 export function guestDomainEvent(
   event: OrchestrationV2DomainEvent,
@@ -211,7 +196,7 @@ export function guestDomainEvent(
     return subagent === event.payload ? event : { ...event, payload: subagent };
   }
   if (event.type === "message.updated") {
-    const message = withoutLinkedSender(event.payload);
+    const message = outsideMessage(event.payload);
     return message === event.payload ? event : { ...event, payload: message };
   }
   return event;
