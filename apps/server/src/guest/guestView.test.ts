@@ -1,11 +1,20 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
 import { describe, expect, it } from "@effect/vitest";
-import { OrchestrationV2AppThread, type OrchestrationV2DomainEvent } from "@lecturn/contracts";
+import {
+  OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadProjection,
+  ThreadId,
+} from "@lecturn/contracts";
 
 import {
   GUEST_THREAD_FIELDS,
   guestDomainEvent,
   guestThread,
   guestThreadModel,
+  guestThreadProjection,
   guestTurnItem,
 } from "./guestView.ts";
 
@@ -56,17 +65,216 @@ describe("guestThread", () => {
 });
 
 describe("guestTurnItem", () => {
+  const shared = ThreadId.make("shared");
+
   it("withholds link requests and item types it does not know, and drops remote task targets", () => {
     const item = (fields: { readonly type: string } & Record<string, unknown>) => ({
       id: "item-1",
       ...fields,
     });
-    expect(guestTurnItem(item({ type: "link_request", url: "https://vps.example" }))).toBeNull();
-    expect(guestTurnItem(item({ type: "machine_from_the_future" }))).toBeNull();
+    expect(
+      guestTurnItem(item({ type: "link_request", url: "https://vps.example" }), shared),
+    ).toBeNull();
+    expect(guestTurnItem(item({ type: "machine_from_the_future" }), shared)).toBeNull();
     const message = item({ type: "assistant_message", text: "Done" });
-    expect(guestTurnItem(message)).toBe(message);
+    expect(guestTurnItem(message, shared)).toBe(message);
     const remote = item({ type: "subagent", remoteChild: { label: "VPS" }, prompt: "Check" });
-    expect(guestTurnItem(remote)).toEqual(item({ type: "subagent", prompt: "Check" }));
+    expect(guestTurnItem(remote, shared)).toEqual(item({ type: "subagent", prompt: "Check" }));
+  });
+
+  it("points an inherited fork row at the shared thread, not at the thread it came from", () => {
+    const inherited = {
+      id: "fork",
+      type: "fork",
+      threadId: "parent",
+      targetThreadId: "elsewhere",
+      source: { type: "run", threadId: "earlier", runId: "run-1" },
+    };
+    expect(guestTurnItem(inherited, shared)).toEqual({
+      ...inherited,
+      targetThreadId: "shared",
+      source: { type: "run", threadId: "shared", runId: "run-1" },
+    });
+  });
+});
+
+describe("other threads and host folders", () => {
+  const see = (budget: string, box: string) =>
+    `See [Budget](t3-context://v1/thread/${budget}) on [Box](t3-context://v1/environment/${box})`;
+  const mention = { kind: "thread", contextId: "thread_other-mention", label: "Budget" };
+  const box = { kind: "environment", contextId: "environment_other-env", label: "Box" };
+  const withheld = (id: string) =>
+    `withheld-${NodeCrypto.createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
+  const budgetShown = withheld(mention.contextId);
+  const boxShown = withheld(box.contextId);
+  const ask = {
+    id: "ask",
+    type: "user_message",
+    threadId: "shared",
+    text: see(mention.contextId, box.contextId),
+    senderThreadId: "other-sender",
+    context: {
+      version: 1,
+      records: [
+        { ...mention, environmentId: "other-env", threadId: "other-mention" },
+        { ...box, environmentId: "other-env" },
+        { kind: "file", label: "notes.md" },
+      ],
+    },
+  };
+  const question = {
+    id: "question",
+    threadId: "shared",
+    text: "The task asks something. Read it with threadId other-child.",
+    notification: {
+      source: { kind: "delegated_task", taskIds: ["task"], childThreadId: "other-child" },
+      outcome: "updated",
+      summary: "Delegated task has a question",
+    },
+  };
+  const items = [
+    ask,
+    { id: "task", type: "subagent", threadId: "shared", childThreadId: "other-child" },
+    {
+      id: "done",
+      type: "notification",
+      threadId: "shared",
+      source: { kind: "subagent", childThreadId: "other-child" },
+    },
+    {
+      id: "fork",
+      type: "fork",
+      threadId: "shared",
+      targetThreadId: "other-fork",
+      source: { type: "run", threadId: "other-source", runId: "run-1" },
+    },
+    { id: "new", type: "thread_created", threadId: "shared", targetThreadId: "other-new" },
+  ];
+  const projection = {
+    thread: {
+      id: "shared",
+      worktreePath: "/Users/me/wt",
+      lineage: {
+        parentThreadId: "other-parent",
+        rootThreadId: "other-root",
+        relationshipToParent: "fork",
+      },
+      forkedFrom: { type: "run", threadId: "other-parent", runId: "run-0" },
+    },
+    runs: [
+      {
+        id: "run-1",
+        sourcePlanRef: { threadId: "other-plan", planId: "plan" },
+        workspacePreparation: { type: "existing_worktree", worktreePath: "/Users/me/wt" },
+      },
+    ],
+    messages: [ask, question],
+    subagents: [
+      {
+        id: "task",
+        childThreadId: "other-child",
+        workflow: {
+          runHandles: { transcriptDir: "/Users/me/.claude" },
+          phases: [],
+          agents: [{ index: 0, label: "Reviewer", childThreadId: "other-agent" }],
+        },
+      },
+    ],
+    providerThreads: [
+      {
+        id: "own",
+        appThreadId: "shared",
+        pendingBackgroundTasks: [
+          {
+            kind: "subagent",
+            taskId: "t",
+            sourceThreadId: "other-src",
+            childThreadId: "other-child",
+          },
+        ],
+      },
+      { id: "child", appThreadId: "other-child" },
+    ],
+    providerSessions: [{ id: "session", status: "ready", cwd: "/Users/me/wt" }],
+    checkpointScopes: [{ id: "scope", cwd: "/Users/me/wt" }],
+    contextHandoffs: [{ id: "handoff", threadId: "other-parent" }],
+    contextTransfers: [{ id: "transfer", sourceThreadId: "other-parent" }],
+    turnItems: items,
+    visibleTurnItems: items.map((item) => ({ visibility: "local", item })),
+  } as unknown as OrchestrationV2ThreadProjection;
+
+  it("stay out of the guest's snapshot, which keeps what the page draws", () => {
+    const shared = guestThreadProjection(projection);
+    expect(JSON.stringify(shared)).not.toMatch(/other-|Users/);
+    expect(shared.visibleTurnItems.map((row) => row.item.id)).toEqual(items.map(({ id }) => id));
+    expect(shared.turnItems[0]).toEqual({
+      id: "ask",
+      type: "user_message",
+      threadId: "shared",
+      text: see(budgetShown, boxShown),
+      context: {
+        version: 1,
+        records: [
+          {
+            ...mention,
+            contextId: budgetShown,
+            environmentId: "withheld",
+            threadId: "withheld",
+          },
+          { ...box, contextId: boxShown, environmentId: "withheld" },
+          { kind: "file", label: "notes.md" },
+        ],
+      },
+    });
+    expect(shared.messages[1]).toMatchObject({
+      text: "Delegated task has a question",
+      notification: {
+        source: { kind: "delegated_task", taskIds: ["task"] },
+        outcome: "updated",
+        summary: "Delegated task has a question",
+      },
+    });
+    expect(shared.thread.lineage).toEqual({
+      parentThreadId: null,
+      rootThreadId: "shared",
+      relationshipToParent: "fork",
+    });
+    expect(shared.providerThreads.map((thread) => thread.appThreadId)).toEqual(["shared", null]);
+    expect(shared.providerSessions[0]?.status).toBe("ready");
+    expect(shared.subagents[0]?.workflow?.agents[0]?.label).toBe("Reviewer");
+  });
+
+  it("leaves a reply as the agent wrote it, in the message and its row alike", () => {
+    const text = see(mention.contextId, box.contextId);
+    const reply = { id: "reply", role: "assistant", text };
+    const message = { type: "message.updated", threadId: "shared", payload: reply };
+    expect(guestDomainEvent(message as unknown as OrchestrationV2DomainEvent)).toBe(message);
+    const row = { id: "reply", type: "assistant_message", text };
+    expect(guestTurnItem(row, ThreadId.make("shared"))).toBe(row);
+  });
+
+  it("stay out of every live event", () => {
+    const records: ReadonlyArray<readonly [string, ReadonlyArray<unknown>]> = [
+      ["thread.metadata-updated", [projection.thread]],
+      ["run.created", projection.runs],
+      ["run.updated", projection.runs],
+      ["message.updated", projection.messages],
+      ["subagent.updated", projection.subagents],
+      ["provider-thread.updated", projection.providerThreads],
+      ["provider-session.attached", projection.providerSessions],
+      ["provider-session.updated", projection.providerSessions],
+      ["checkpoint-scope.created", projection.checkpointScopes],
+      ["context-handoff.updated", projection.contextHandoffs],
+      ["context-transfer.created", projection.contextTransfers],
+      ["context-transfer.updated", projection.contextTransfers],
+      ["turn-item.updated", items],
+    ];
+    for (const [type, payloads] of records) {
+      for (const payload of payloads) {
+        const event = { type, threadId: "shared", payload } as OrchestrationV2DomainEvent;
+        expect(JSON.stringify(guestDomainEvent(event)), type).not.toMatch(/other-|Users/);
+      }
+    }
   });
 });
 

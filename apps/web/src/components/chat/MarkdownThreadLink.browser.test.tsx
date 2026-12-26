@@ -5,15 +5,19 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
+import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
+import { ThreadContextChip } from "../ThreadContextChip";
 import { MarkdownThreadLink } from "./MarkdownThreadLink";
 
 const state = vi.hoisted(() => ({
   reply: null as unknown,
   remote: null as unknown,
+  lookups: 0,
 }));
 vi.mock(import("../../state/entities"), () => ({
   useThreadShell: ((ref: { environmentId: string } | null) =>
     ref?.environmentId === "remote" ? state.remote : null) as never,
+  readThreadShell: () => null,
   useThreadRefs: (enabled = true) =>
     enabled
       ? [{ environmentId: EnvironmentId.make("remote"), threadId: ThreadId.make("older-thread") }]
@@ -32,10 +36,16 @@ vi.mock(import("../contextChipParts"), () => ({
   UnresolvedChip: ({ label }: { label: string }) => <span>{label}</span>,
 }));
 vi.mock(import("../../state/orchestration"), () => ({
-  orchestrationEnvironment: { threadLinkMetadata: () => state.reply } as never,
+  orchestrationEnvironment: {
+    threadLinkMetadata: () => {
+      state.lookups += 1;
+      return state.reply;
+    },
+  } as never,
 }));
 
 function setup() {
+  state.lookups = 0;
   const reply = Atom.make<
     AsyncResult.AsyncResult<Record<string, { title: string; projectId: ProjectId | null }>, string>
   >(AsyncResult.initial());
@@ -132,3 +142,33 @@ it.each([
     }
   },
 );
+
+it("asks the server about an unknown thread only in the app", async () => {
+  const environmentId = EnvironmentId.make("environment");
+  const threadId = ThreadId.make("older-thread");
+  const chips = (
+    <>
+      <MarkdownThreadLink
+        environmentId={environmentId}
+        link={{ environmentId, threadId }}
+        label="Linked"
+      />
+      <ThreadContextChip record={{ environmentId, threadId, title: "Mentioned" }} />
+    </>
+  );
+  const projectRef = { environmentId, projectId: ProjectId.make("essay-project") };
+  for (const asks of [true, false]) {
+    const presentation = asks ? null : { projectRef };
+    const { registry } = setup();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <EmbedPresentationContext value={presentation}>{chips}</EmbedPresentationContext>
+      </RegistryContext>,
+    );
+    await expect.element(screen.getByText("Linked")).toBeVisible();
+    await expect.element(screen.getByText("Mentioned")).toBeVisible();
+    expect(state.lookups > 0).toBe(asks);
+    expect(screen.container.querySelectorAll("a")).toHaveLength(asks ? 2 : 0);
+  }
+});

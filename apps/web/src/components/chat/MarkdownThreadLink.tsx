@@ -7,6 +7,7 @@ import {
   unknownThreadLinkLabel,
 } from "@lecturn/shared/threadLinks";
 
+import { useAppPagesLinkable } from "../../embed/appLinks";
 import { configuredHostedAppUrl } from "../../hostedPairing";
 import { useThreadRefs, useThreadShell } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -23,8 +24,10 @@ export function MarkdownThreadLink(props: {
   const candidates = threadLinkCandidates(props.link, props.environmentId);
   const writtenRef = candidates[0]!;
   const written = useThreadShell(writtenRef);
+  // Embeds and guests may read no thread beyond the shells they have.
+  const mayLookUp = useAppPagesLinkable();
   const lookup = useEnvironmentQuery(
-    written === null
+    mayLookUp && written === null
       ? orchestrationEnvironment.threadLinkMetadata({
           environmentId: writtenRef.environmentId,
           input: { threadIds: candidates.map((ref) => ref.threadId) },

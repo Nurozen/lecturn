@@ -837,6 +837,30 @@ export function withUsageLimitsCommands(
   });
 }
 
+/** Leaves out the hub accounts whose usage a signed-in provider already reports. */
+export function withoutNativeAccounts(
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+): UsageLimitSourceSnapshots {
+  const enabled = providers.filter((provider) => provider.enabled);
+  const resolveKey = accountKeyResolver([
+    ...enabled.map(nativeReport),
+    ...sources.flatMap((source) => source.accounts),
+  ]);
+  const native = new Set(
+    enabled
+      .filter(({ usageLimits }) => usageLimits && limitsNotice(usageLimits) === null)
+      .map((provider) => resolveKey(nativeReport(provider))),
+  );
+  return sources.map((source) => ({
+    ...source,
+    accounts: source.accounts.filter((account) => {
+      const key = resolveKey(account);
+      return key === null || !native.has(key);
+    }),
+  }));
+}
+
 export function collectProviderUsageLimits(
   instanceId: ProviderInstanceId,
   providers: readonly ServerProvider[],

@@ -1,7 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
 import {
   AppId,
   AuthOrchestrationReadScope,
   AuthSessionId,
+  type ContextualStatusResult,
+  EnvironmentId,
+  MessageId,
   ProjectId,
   ThreadId,
   type OrchestrationProjectShell,
@@ -12,8 +18,18 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type ProjectSnapshot,
+  ServerConfig,
+  type ServerConfigStreamEvent,
+  ServerConfigStreamEvent as ServerConfigStreamEventSchema,
+  OrchestrationV2ShellSnapshot as ShellSnapshotSchema,
+  OrchestrationV2ShellStreamItem as ShellStreamItemSchema,
+  type ProviderInstallState,
+  ServerProvider,
+  ServerProviderAuth,
+  ServerProviderUsageLimits,
   ServerSettings,
 } from "@lecturn/contracts";
+import { derive } from "@lecturn/provider-core/server/IdAllocator";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -24,17 +40,24 @@ import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
+  filterContextualStatusForSubject,
   filterProjectSnapshotForSubject,
-  filterServerSettingsForSubject,
+  filterProviderInstallForSubject,
+  filterProvidersForSubject,
+  filterServerConfigEventForSubject,
   filterShellItem,
   filterShellSnapshotForSubject,
   filterThreadProjectionForSubject,
   filterThreadStream,
+  filterTimelineForSubject,
+  filterTurnItemForSubject,
   filterShellStream,
 } from "./appStreamFilter.ts";
+import { outsideMessage, withMentionIds } from "../orchestration-v2/outsideView.ts";
 import { AppAuthorization } from "./services.ts";
 import { type AppSubject, formatAppSubject, formatEmbedSubject } from "./subjects.ts";
 
+const own = EnvironmentId.make("own-environment");
 const rocketwright = AppId.make("dev.rocketwright.app");
 const otherApp = AppId.make("dev.other.app");
 const rocketProject = ProjectId.make("rocket-project");
@@ -77,6 +100,8 @@ const snapshot: OrchestrationV2ShellSnapshot = {
 
 const decodeSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeSettings = Schema.encodeSync(ServerSettings);
+const decodeEvent = Schema.decodeUnknownSync(ServerConfigStreamEventSchema);
+const encodeEvent = Schema.encodeSync(ServerConfigStreamEventSchema);
 
 const appSubject: AppSubject = { kind: "app", appId: rocketwright };
 const embedSubject: AppSubject = { kind: "embed", appId: rocketwright, projectId: rocketProject };
@@ -120,6 +145,70 @@ describe("app shell filter", () => {
       expect(forEmbed.snapshotSequence).toBe(7);
     }),
   );
+
+  it.effect("names only the subject's projects next to the snapshot too", () =>
+    Effect.gen(function* () {
+      const roots = snapshot.projects.map((row) => row.workspaceRoot);
+      const olderSettled = {
+        before: "2026-12-01T00:00:00.000Z",
+        asOfSequence: 7,
+        counts: snapshot.projects.map((row) => ({ projectId: row.id, count: 2 })),
+      };
+      const shown = (subject: AppSubject, resolved?: ReadonlyArray<string>) =>
+        filterShellItem(
+          subject,
+          {
+            kind: "snapshot",
+            snapshot: { ...snapshot, olderSettled },
+            ...(resolved && { resolvedRepositoryIdentityRoots: resolved }),
+          },
+          ownedByRocketwright,
+        ).pipe(
+          Effect.map(Option.getOrThrow),
+          Effect.map((item) => (item.kind === "snapshot" ? item : expect.fail("not a snapshot"))),
+        );
+      const forEmbed = yield* shown(embedSubject, roots);
+      expect(forEmbed.resolvedRepositoryIdentityRoots).toEqual([`/work/${rocketProject}`]);
+      expect(forEmbed.snapshot.olderSettled).toEqual({
+        ...olderSettled,
+        counts: [{ projectId: rocketProject, count: 2 }],
+      });
+      expect(JSON.stringify(forEmbed)).not.toMatch(/normal-|other-/);
+      const forApp = yield* shown(appSubject, roots);
+      expect(forApp.resolvedRepositoryIdentityRoots).toHaveLength(2);
+      // Clients read an absent list as a full snapshot and an empty one as a refresh.
+      expect((yield* shown(embedSubject, [])).resolvedRepositoryIdentityRoots).toEqual([]);
+      expect(yield* shown(embedSubject)).not.toHaveProperty("resolvedRepositoryIdentityRoots");
+    }),
+  );
+
+  // A new field fails here until the filter narrows it or it is known to name no project.
+  it("has a decision for every field of a shell item", () => {
+    expect(Object.keys(ShellSnapshotSchema.fields).toSorted()).toEqual([
+      "archivedThreads",
+      "olderSettled",
+      "projects",
+      "schemaVersion",
+      "snapshotSequence",
+      "threads",
+    ]);
+    expect(
+      Object.fromEntries(
+        ShellStreamItemSchema.members.map(({ fields: { kind, ...fields } }) => [
+          kind.literal,
+          Object.keys(fields).toSorted(),
+        ]),
+      ),
+    ).toEqual({
+      synchronized: [],
+      "snapshot-required": [],
+      snapshot: ["resolvedRepositoryIdentityRoots", "snapshot"],
+      "project.updated": ["project", "sequence"],
+      "project.removed": ["projectId", "sequence"],
+      "thread.updated": ["location", "sequence", "thread"],
+      "thread.removed": ["location", "sequence", "threadId"],
+    });
+  });
 
   it.effect("drops updates for foreign projects", () =>
     Effect.gen(function* () {
@@ -218,6 +307,10 @@ describe("palette picks", () => {
   };
   const projection = {
     thread: picked("t", rocketProject),
+    messages: [],
+    subagents: [],
+    turnItems: [],
+    visibleTurnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
   const visited = {
     type: "thread.visited",
@@ -265,25 +358,206 @@ describe("palette picks", () => {
   it.effect("stays out of an embed session's thread stream and projections", () =>
     Effect.gen(function* () {
       const embed = formatEmbedSubject(rocketwright, rocketProject);
-      const [first, second, third, fourth] = yield* filterThreadStream(session(embed))(
-        Stream.fromIterable(threadItems),
-      ).pipe(Stream.runCollect);
+      const [first, second, third, fourth] = yield* filterThreadStream(
+        session(embed),
+        own,
+      )(Stream.fromIterable(threadItems)).pipe(Stream.runCollect);
       expect(first?.kind === "snapshot" && first.projection.thread.opens).toEqual(scrubbed);
       expect(second?.kind === "event" && second.event.payload).toMatchObject({ opens: scrubbed });
       expect(third).toEqual(threadItems[2]);
       expect(fourth).toEqual({ kind: "synchronized" });
-      expect(filterThreadProjectionForSubject(embed)(projection).thread.opens).toEqual(scrubbed);
+      expect(filterThreadProjectionForSubject(embed, own)(projection).thread.opens).toEqual(
+        scrubbed,
+      );
     }),
   );
 
   it("leaves other sessions' thread payloads untouched", () => {
     const source = Stream.fromIterable(threadItems);
-    expect(filterThreadStream(session("owner"))(source)).toBe(source);
-    expect(filterThreadProjectionForSubject("owner")(projection)).toBe(projection);
+    expect(filterThreadStream(session("owner"), own)(source)).toBe(source);
+    expect(filterThreadProjectionForSubject("owner", own)(projection)).toBe(projection);
+  });
+});
+
+describe("linked machines", () => {
+  const remoteChild = { environmentId: "vps", threadId: "vps-thread", label: "VPS" };
+  const linked = {
+    ...thread("t", rocketProject),
+    lineage: { rootThreadId: "t", parentThreadId: null, relationshipToParent: null },
+    delegatedFrom: { environmentId: "vps", threadId: "vps-parent", title: "Private" },
+    linkOrigin: { sessionId: "session", label: "VPS" },
+  } as unknown as OrchestrationV2ThreadShell;
+  const threadMention = (contextId: string, environmentId: string, threadId: string) => ({
+    version: 1,
+    kind: "thread",
+    contextId,
+    label: "Budget",
+    environmentId,
+    threadId,
+    title: "Budget",
+  });
+  const mention = (box: string, budget: string, environmentId: string, threadId: string) => ({
+    id: "ask",
+    type: "user_message",
+    text: `Deploy [Budget](t3-context://v1/thread/${budget}) and [Here](t3-context://v1/thread/thread_t-here) on [Box](t3-context://v1/environment/${box})`,
+    context: {
+      version: 1,
+      records: [
+        { version: 1, kind: "environment", contextId: box, label: "Box", environmentId },
+        threadMention(budget, environmentId, threadId),
+        threadMention("thread_t-here", own, "t-here"),
+      ],
+    },
+  });
+  const asked = mention("environment_vps", "thread_vps-thread", "vps", "vps-thread");
+  const withheld = (id: string) =>
+    `withheld-${NodeCrypto.createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
+  const shownAsk = mention(
+    withheld("environment_vps"),
+    withheld("thread_vps-thread"),
+    "withheld",
+    "withheld",
+  );
+  const linkAnswer = (outcome: string, summary: string, text: string) => {
+    const notification = { source: { kind: "background_task" }, outcome, summary };
+    const messageId = MessageId.make("message:link-request:turn-item:link-request:t:n:k");
+    return {
+      message: { id: messageId, text, notification },
+      item: { id: derive.userTurnItem({ messageId }), type: "notification", ...notification },
+    };
+  };
+  const answers = [
+    linkAnswer("completed", "Linked VPS", "The user linked VPS. Pass environmentId vps."),
+    linkAnswer("failed", "Could not link https://vps.example", "Linking https://vps failed."),
+    linkAnswer("cancelled", "Declined to link vps", "The user declined to link vps."),
+  ];
+  const shownAnswers = [
+    ["completed", "Linked another environment"],
+    ["failed", "Could not link another environment"],
+    ["cancelled", "Declined to link another environment"],
+  ].map(([outcome, text]) => linkAnswer(outcome!, text!, text!));
+  const plan = { id: "plan", type: "proposed_plan" };
+  const task = { id: "task", type: "subagent", childThreadId: null, prompt: "Check" };
+  const workflow = { phases: [], agents: [] };
+  const items = [
+    asked,
+    { ...task, remoteChild },
+    { id: "link", type: "link_request", url: "https://vps.example" },
+    ...answers.map((answer) => answer.item),
+    plan,
+  ];
+  const shownItems = [shownAsk, task, ...shownAnswers.map((answer) => answer.item), plan];
+  const rows = (of: ReadonlyArray<object>) => of.map((item) => ({ visibility: "local", item }));
+  const runHandles = { transcriptDir: "/home/me/.claude/x", scriptPath: "/home/me/x.js" };
+  const projection = {
+    thread: linked,
+    messages: [asked, ...answers.map((answer) => answer.message)],
+    subagents: [{ ...task, remoteChild, workflow: { ...workflow, runHandles } }],
+    turnItems: items,
+    visibleTurnItems: rows(items),
+  } as unknown as OrchestrationV2ThreadProjection;
+  const shown = {
+    thread: thread("t", rocketProject),
+    messages: [shownAsk, ...shownAnswers.map((answer) => answer.message)],
+    subagents: [{ ...task, workflow }],
+    turnItems: shownItems,
+    visibleTurnItems: rows(shownItems),
+  };
+  const streamItems = [
+    { kind: "snapshot", snapshotSequence: 1, projection },
+    ...[
+      ["thread.visited", linked],
+      ...projection.messages.map((message) => ["message.updated", message]),
+      ["subagent.updated", projection.subagents[0]],
+      ...items.map((item) => ["turn-item.updated", item]),
+    ].map(([type, payload], index) => ({
+      kind: "event",
+      sequence: index + 2,
+      event: { type, payload },
+    })),
+  ] as unknown as ReadonlyArray<OrchestrationV2ThreadStreamItem>;
+  const outsiders = [
+    formatAppSubject(rocketwright),
+    formatEmbedSubject(rocketwright, rocketProject),
+  ];
+
+  it.effect("are not named to an app or embed session, wherever it reads the thread", () =>
+    Effect.gen(function* () {
+      for (const subject of outsiders) {
+        expect(filterThreadProjectionForSubject(subject, own)(projection)).toMatchObject(shown);
+        const [first, ...events] = yield* filterThreadStream(
+          session(subject),
+          own,
+        )(Stream.fromIterable(streamItems)).pipe(Stream.runCollect);
+        expect(first?.kind === "snapshot" && first.projection).toMatchObject(shown);
+        expect(events.map((item) => item.kind === "event" && item.event.payload)).toMatchObject([
+          shown.thread,
+          ...shown.messages,
+          ...shown.subagents,
+          ...shownItems,
+        ]);
+        const read = (item: object) =>
+          filterTurnItemForSubject(subject, own)({ item } as never).item;
+        expect(items.map(read)).toEqual([...shownItems.slice(0, 2), null, ...shownItems.slice(2)]);
+        const timeline = filterTimelineForSubject(subject, own)({ items: rows(items) as never });
+        expect(timeline.items).toEqual(rows(shownItems));
+        const wire = JSON.stringify([first, events, timeline]);
+        for (const kept of ["vps", "VPS", "/home/me", "Private"]) expect(wire).not.toContain(kept);
+      }
+      const update = yield* filterShellItem(
+        embedSubject,
+        { kind: "thread.updated", sequence: 9, location: "active", thread: linked },
+        ownedByRocketwright,
+      );
+      expect(JSON.stringify(update)).not.toMatch(/vps|VPS|Private/);
+      const shell = filterShellSnapshotForSubject(outsiders[1]!)({
+        ...snapshot,
+        threads: [linked],
+      });
+      expect(shell.threads).toHaveLength(1);
+      expect(JSON.stringify(shell)).not.toMatch(/vps|VPS|Private/);
+    }),
+  );
+
+  it("come back from the stored message when a reader sends its copy back", () => {
+    const other = mention("environment_nas", "thread_nas-thread", "nas", "nas-thread");
+    const stored = [{ ...other, id: "earlier" }, asked];
+    // Any order and any selection of chips finds its own ids, and new text stays.
+    const [box, budget, here] = shownAsk.context.records;
+    const edited = {
+      text: `Now ${shownAsk.text}`,
+      context: { version: 1, records: [here!, budget!, box!] },
+    };
+    const [askedBox, askedBudget, askedHere] = asked.context.records;
+    expect(withMentionIds(edited, stored)).toEqual({
+      text: `Now ${asked.text}`,
+      context: { version: 1, records: [askedHere, askedBudget, askedBox] },
+    });
+    expect(withMentionIds(outsideMessage(other, own), stored)).toEqual(other);
+    // A mention of another thread's message has nothing to come back from.
+    expect(withMentionIds(shownAsk, [other])).toEqual({
+      ...shownAsk,
+      context: { version: 1, records: [askedHere] },
+    });
+    expect(withMentionIds(asked, stored)).toBe(asked);
+  });
+
+  it("stay on what the owner's sessions read", () => {
+    expect(filterThreadProjectionForSubject("owner", own)(projection)).toBe(projection);
+    const result = { item: items[2] } as never;
+    expect(filterTurnItemForSubject("owner", own)(result)).toBe(result);
+    const timeline = { items: rows(items) as never };
+    expect(filterTimelineForSubject("owner", own)(timeline)).toBe(timeline);
   });
 });
 
 describe("app server settings filter", () => {
+  const settingsFor = (subject: string, settings: ServerSettings) => {
+    const event = { version: 1, type: "settingsUpdated", payload: { settings } } as const;
+    const shown = filterServerConfigEventForSubject(subject)(event);
+    if (shown.type !== "settingsUpdated") throw new Error("expected settings");
+    return shown.payload.settings;
+  };
   const script = (id: string) => ({
     id,
     name: id,
@@ -305,18 +579,54 @@ describe("app server settings filter", () => {
     projectAgentBrowserAccessOverrides: { [normalProject]: true },
     deviceHosts: [{ id: "lab", label: "Lab Mac", target: "me@lab.example" }],
     textGenerators: { router: { kind: "openaiCompatible", baseUrl: "http://10.0.0.8:8000/v1" } },
+    worktreesDirectory: "/work/worktrees",
+    previousWorktreesDirectories: ["/work/old-worktrees"],
+    addProjectBaseDirectory: "/work/projects",
+    simlockDeviceHosts: [
+      { kind: "simlock", id: "farm", label: "Farm", gatewayUrl: "https://farm.host.example" },
+    ],
+    observability: { otlpTracesUrl: "https://traces.host.example" },
+    stave: { enabled: true, binaryPath: "/work/bin/stave", configPath: "/work/stave.yaml" },
+    defaultProjectScripts: [{ ...script("everywhere"), command: "ssh host.example" }],
+    sourceControlHosts: {
+      github: { tokens: { "git.host.example": "" }, email: "me@host.example" },
+    },
+    branchNamePrefix: "me@host.example",
+    speechProjectCustomWords: [{ term: "host.example", aliases: [] }],
+    threadTitleInstructions: "Name host.example",
+    providerInstances: {
+      codex_work: {
+        driver: "codex",
+        displayName: "Work",
+        environment: [{ name: "PROXY", value: "http://proxy.host.example", sensitive: false }],
+        config: {
+          enabled: true,
+          binaryPath: "/work/bin/codex",
+          homePath: "/work/.codex",
+          customModels: ["gpt-house"],
+        },
+      },
+    },
   });
 
   it("shows an embed only its own project's settings and no saved SSH hosts", () => {
-    const forEmbed = filterServerSettingsForSubject(
-      formatEmbedSubject(rocketwright, rocketProject),
-    )(hostSettings);
+    const forEmbed = settingsFor(formatEmbedSubject(rocketwright, rocketProject), hostSettings);
     expect(Object.keys(forEmbed.projectSettingsOverrides)).toEqual([rocketProject]);
     expect(Object.keys(forEmbed.projectScriptOverrides)).toEqual([rocketProject]);
     expect(Object.keys(forEmbed.projectAutoPullOverrides)).toEqual([rocketProject]);
     expect(forEmbed.projectAgentBrowserAccessOverrides).toEqual({});
     expect(forEmbed.deviceHosts).toEqual([]);
     expect(forEmbed.textGenerators).toEqual({});
+    expect(JSON.stringify(forEmbed)).not.toMatch(/\/work\/|host\.example/);
+    // What the page draws a provider from, and whether Stave is on.
+    expect(forEmbed.providerInstances).toEqual({
+      codex_work: {
+        driver: "codex",
+        displayName: "Work",
+        config: { enabled: true, customModels: ["gpt-house"] },
+      },
+    });
+    expect(forEmbed.stave).toMatchObject({ enabled: true, binaryPath: "", configPath: "" });
     // The embed's chat view resolves its project exactly as before.
     expect(resolveProjectSettings(forEmbed, rocketProject).overrides).toEqual(
       resolveProjectSettings(hostSettings, rocketProject).overrides,
@@ -325,10 +635,414 @@ describe("app server settings filter", () => {
     // Clients decode the narrowed settings as they decode the full ones.
     expect(decodeSettings(encodeSettings(forEmbed))).toEqual(forEmbed);
 
-    const forApp = filterServerSettingsForSubject(formatAppSubject(rocketwright))(hostSettings);
+    const forApp = settingsFor(formatAppSubject(rocketwright), hostSettings);
     expect(forApp.projectSettingsOverrides).toEqual({});
     expect(forApp.deviceHosts).toEqual([]);
     expect(forApp.textGenerators).toEqual({});
-    expect(filterServerSettingsForSubject("owner")(hostSettings)).toBe(hostSettings);
+    expect(settingsFor("owner", hostSettings)).toBe(hostSettings);
+  });
+
+  // A new setting, config field or event fails here until someone decides who may read it.
+  it("has a decision for every setting, config field and event", () => {
+    const every = (schema: { readonly fields: object }, value: (key: string) => unknown) =>
+      Object.fromEntries(Object.keys(schema.fields).map((key) => [key, value(key)]));
+    const embed = formatEmbedSubject(rocketwright, rocketProject);
+    const marked = {
+      ...hostSettings,
+      ...every(ServerSettings, (key) =>
+        ["projectSettingsOverrides", "providerInstances", "stave"].includes(key) ||
+        /^project.*Overrides$/.test(key)
+          ? hostSettings[key as keyof ServerSettings]
+          : `host:${key}`,
+      ),
+    } as unknown as ServerSettings;
+    const settings = settingsFor(embed, marked);
+    const shownKeys = (of: object) =>
+      Object.entries(of).flatMap(([key, value]) => (value === `host:${key}` ? [key] : []));
+    expect(shownKeys(settings).toSorted()).toEqual(SHOWN_SETTINGS);
+    expect(
+      Object.keys(ServerSettings.fields)
+        .filter((key) => !SHOWN_SETTINGS.includes(key))
+        .toSorted(),
+    ).toEqual([...NARROWED_SETTINGS, ...WITHHELD_SETTINGS].toSorted());
+
+    const config = {
+      ...every(ServerConfig, (key) => `host:${key}`),
+      providers: [],
+      settings: hostSettings,
+      observability: { logsDirectoryPath: "/work/logs", otlpTracesUrl: "https://host.example" },
+    } as unknown as ServerConfig;
+    const snapshotEvent = filterServerConfigEventForSubject(embed)({
+      version: 1,
+      type: "snapshot",
+      config,
+    });
+    if (snapshotEvent.type !== "snapshot") throw new Error("expected a snapshot");
+    expect(shownKeys(snapshotEvent.config).toSorted()).toEqual(SHOWN_CONFIG);
+    expect(
+      Object.keys(ServerConfig.fields)
+        .filter((key) => !SHOWN_CONFIG.includes(key))
+        .toSorted(),
+    ).toEqual([...NARROWED_CONFIG, ...WITHHELD_CONFIG].toSorted());
+    for (const key of WITHHELD_CONFIG) expect(snapshotEvent.config).not.toHaveProperty(key);
+
+    expect(
+      ServerConfigStreamEventSchema.members.map((member) => member.fields.type.literal).toSorted(),
+    ).toEqual([
+      "environmentThemesUpdated",
+      "keybindingsUpdated",
+      "providerStatuses",
+      "settingsUpdated",
+      "snapshot",
+      "usageLimitSourcesUpdated",
+    ]);
+  });
+});
+
+/** Plain preferences: switches, numbers, model choices and names of the owner's own making. */
+const SHOWN_SETTINGS: ReadonlyArray<string> = [
+  "autoResumeLimitedThreads",
+  "automaticGitFetchInterval",
+  "backgroundActivity",
+  "backgroundActivityProfile",
+  "branchNamingMode",
+  "compactIdleThreads",
+  "continueThreadsAfterServerUpdate",
+  "defaultAutoPull",
+  "defaultModelSelection",
+  "defaultRuntimeMode",
+  "defaultTheme",
+  "defaultThemeSetAt",
+  "defaultThreadEnvMode",
+  "deviceOnboardingCompleted",
+  "enableAgentBrowserAccess",
+  "enableAgentDeviceAccess",
+  "enableDeviceSupport",
+  "enableProviderUpdateChecks",
+  "environmentIcon",
+  "fallbackModelSelection",
+  "fastWorktreeCheckout",
+  "favorites",
+  "ghqCloneLayout",
+  "guestSharingEnabled",
+  "hiddenThreadTags",
+  "hideTaggedThreads",
+  "idleCompaction",
+  "linkedEnvironmentsEnabled",
+  "newWorktreesStartFromOrigin",
+  "projectSettingsFolded",
+  "promptSuggestionsEnabled",
+  "providerHealthRefreshInterval",
+  "providerModelPreferences",
+  "pullRequestMergeMethod",
+  "removeAgentCreditsOnMerge",
+  "responseStreamingMode",
+  "reviewGuideModelSelection",
+  "reviewGuidesEnabled",
+  "sidebarAutoSettleAfterDays",
+  "sidebarAutoSettleKeepPullRequests",
+  "sidebarAutoSettleOnMerge",
+  "simlockDeviceHostsEnabled",
+  "snoozeLimitedThreads",
+  "snoozePresets",
+  "sourceControlWriterModelSelection",
+  "speechAcceleration",
+  "speechModelId",
+  "speechModelUnloadTimeout",
+  "speechPostProcessingModelSelection",
+  "squire",
+  "storageCleanup",
+  "textGenerationModelSelection",
+  "worktreeCleanup",
+  "worktreeSubmodules",
+];
+/** Cut down to the embed's own project, or to the parts the page reads. */
+const NARROWED_SETTINGS = [
+  "projectAgentBrowserAccessOverrides",
+  "projectAutoPullOverrides",
+  "projectScriptOverrides",
+  "projectSettingsOverrides",
+  "providerInstances",
+  "stave",
+];
+const WITHHELD_SETTINGS = [
+  "addProjectBaseDirectory",
+  "branchNameInstructions",
+  "branchNamePrefix",
+  "cloudSpeechCredentials",
+  "defaultProjectScripts",
+  "deviceHosts",
+  "easDeviceHosts",
+  "observability",
+  "previousWorktreesDirectories",
+  "reviewGuideInstructions",
+  "secretProviders",
+  "simlockDeviceHosts",
+  "sourceControlHosts",
+  "sourceControlWritingStyle",
+  "speechProjectCustomWords",
+  "textGenerators",
+  "threadTitleInstructions",
+  "usageLimitSources",
+  "usageModelAliases",
+  "usageModelFilter",
+  "usagePriceOverrides",
+  "worktreesDirectory",
+];
+const SHOWN_CONFIG: ReadonlyArray<string> = [
+  "auth",
+  "availableEditors",
+  "environment",
+  "environmentThemes",
+  "keybindings",
+  "lastEventLoopStall",
+  "secretProviderSettings",
+  "secretReferences",
+  "secretRequestReferences",
+  "shellOlderSettled",
+  "shellResumeCompletionMarker",
+  "shellRevealInFileManager",
+  "shellRevealInFileManagerKind",
+  "shellThreadFamilies",
+  "threadFind",
+  "threadFindProgressive",
+  "threadLinkMetadata",
+  "threadResumeCompletionMarker",
+  "threadSnapshotPagination",
+];
+const NARROWED_CONFIG = [
+  "cwd",
+  "issues",
+  "keybindingsConfigPath",
+  "observability",
+  "providers",
+  "settings",
+];
+const WITHHELD_CONFIG = [
+  "directEndpoints",
+  "managedPolicy",
+  "newProjectsRoot",
+  "remoteOpenTargets",
+  "scratchWorkspaceRoot",
+  "usageLimitSources",
+];
+
+/** The continuation group is made opaque; auth, usage and the update state are listed apart. */
+const SHOWN_PROVIDER: ReadonlyArray<string> = [
+  "accentColor",
+  "availability",
+  "badgeLabel",
+  "checkedAt",
+  "compatibilityAdvisory",
+  "configurableProviders",
+  "continuation",
+  "conversationFork",
+  "conversationForkRequiresAnchor",
+  "discovery",
+  "displayName",
+  "driver",
+  "enabled",
+  "externalSessions",
+  "iconUrl",
+  "installed",
+  "installedVersion",
+  "instanceId",
+  "message",
+  "models",
+  "nativeSessions",
+  "reportsContextWindow",
+  "setup",
+  "showInteractionModeToggle",
+  "skills",
+  "slashCommands",
+  "status",
+  "supportedRuntimeModes",
+  "supportsConversationRollback",
+  "supportsTextGeneration",
+  "unavailableReason",
+  "updateRequiredModels",
+  "version",
+  "versionAdvisory",
+  "workspaceSnapshots",
+];
+const SHOWN_PROVIDER_AUTH: ReadonlyArray<string> = [
+  "action",
+  "canLogout",
+  "email",
+  "label",
+  "status",
+  "subscriptionSharing",
+  "type",
+];
+const SHOWN_PROVIDER_USAGE: ReadonlyArray<string> = [
+  "checkedAt",
+  "externalUsage",
+  "resetCredits",
+  "unavailable",
+  "windows",
+];
+
+describe("providers and usage in an embed", () => {
+  const embed = formatEmbedSubject(rocketwright, rocketProject);
+  const checkedAt = "2026-12-26T00:00:00.000Z";
+  const windows = [{ id: "five_hour", kind: "session", label: "5 hours", usedPercent: 40 }];
+  const provider = (instanceId: string, groupKey: string, fields: object = {}) =>
+    ({
+      instanceId,
+      driver: "codex",
+      enabled: true,
+      auth: { status: "authenticated", email: "me@host.example" },
+      continuation: { groupKey },
+      ...fields,
+    }) as unknown as ServerProvider;
+  const signedIn = provider("codex", "codex:home:/work/.codex", {
+    usageLimits: { checkedAt, windows },
+  });
+
+  it("compares continuation groups without their folder", () => {
+    const providers = [
+      signedIn,
+      provider("codex_work", "codex:home:/work/.codex"),
+      provider("codex_other", "codex:home:/work/.other"),
+      { ...signedIn, continuation: undefined },
+    ];
+    const shown = filterProvidersForSubject(embed)(providers);
+    const [first, second, third, fourth] = shown.map((entry) => entry.continuation?.groupKey);
+    expect(JSON.stringify(shown)).not.toContain("/work/");
+    expect(first).toBe(second);
+    expect(third).not.toBe(first);
+    expect(fourth).toBeUndefined();
+    expect(filterProvidersForSubject("owner")(providers)).toBe(providers);
+  });
+
+  // A new field fails here until someone decides who may read it.
+  it("has a decision for every field of a provider", () => {
+    const every = (schema: { readonly fields: object }) =>
+      Object.fromEntries(Object.keys(schema.fields).map((key) => [key, `host:${key}`]));
+    const [shown] = filterProvidersForSubject(embed)([
+      {
+        ...every(ServerProvider),
+        auth: every(ServerProviderAuth),
+        usageLimits: every(ServerProviderUsageLimits),
+        continuation: { groupKey: "codex:home:/work/.codex" },
+        updateState: { status: "failed", message: "Update failed", output: "/work/bin/codex" },
+      } as unknown as ServerProvider,
+    ]);
+    const { auth, usageLimits, updateState, ...rest } = shown!;
+    const missing = (schema: { readonly fields: object }, of: object) =>
+      Object.keys(schema.fields).filter((key) => !(key in of));
+    expect(Object.keys(rest).toSorted()).toEqual(SHOWN_PROVIDER);
+    expect(missing(ServerProvider, shown!)).toEqual(["runtimePaths"]);
+    expect(Object.keys(auth).toSorted()).toEqual(SHOWN_PROVIDER_AUTH);
+    expect(missing(ServerProviderAuth, auth)).toEqual(["profileId", "workspaceId"]);
+    expect(Object.keys(usageLimits!).toSorted()).toEqual(SHOWN_PROVIDER_USAGE);
+    expect(missing(ServerProviderUsageLimits, usageLimits!)).toEqual(["credentialFingerprint"]);
+    expect(updateState).toEqual({ status: "failed", message: "Update failed", output: null });
+    expect(JSON.stringify(shown)).not.toContain("/work/");
+  });
+
+  it("leaves the host's name and folders out of what a thread asks for", () => {
+    const status = {
+      permittedSources: [{ id: "slack:1", label: "Team notes", hostName: "me-mac.local" }],
+      hostName: "me-mac.local",
+      preparation: null,
+    } as unknown as ContextualStatusResult;
+    expect(filterContextualStatusForSubject(embed)(status)).toEqual({
+      permittedSources: [{ id: "slack:1", label: "Team notes", hostName: "this host" }],
+      hostName: "this host",
+      preparation: null,
+    });
+    expect(filterContextualStatusForSubject("owner")(status)).toBe(status);
+
+    const install = {
+      phase: "succeeded",
+      version: "1.0.0",
+      executablePath: "/work/bin/codex",
+    } as unknown as ProviderInstallState;
+    expect(filterProviderInstallForSubject(embed)(install)).toEqual({
+      phase: "succeeded",
+      version: "1.0.0",
+    });
+    expect(filterProviderInstallForSubject("owner")(install)).toBe(install);
+  });
+
+  it("shows a hub's numbers without whose they are", () => {
+    const account = (id: string, email: string, fields: object = {}) => ({
+      id,
+      driver: "codex",
+      email,
+      plan: "Pro",
+      workspaceId: "ws-host.example",
+      usageLimits: {
+        checkedAt,
+        windows,
+        credentialFingerprint: "print-host.example",
+        resetCredits: { availableCount: 2, nextExpiresAt: checkedAt, nextCreditId: "credit-1" },
+      },
+      ...fields,
+    });
+    const usage = {
+      version: 1,
+      type: "usageLimitSourcesUpdated",
+      payload: {
+        sources: [
+          {
+            id: "hub-of-host.example",
+            kind: "cliproxy",
+            label: "host.example",
+            checkedAt,
+            accounts: [
+              account("codex-me@host.example.json", "me@host.example", { workspaceId: undefined }),
+              account("codex-team@host.example.json", "team@host.example"),
+              account("codex-old@host.example.json", "old@host.example", {
+                usageLimits: {
+                  checkedAt,
+                  windows: [],
+                  unavailable: { reason: "probeFailed", message: "host.example refused" },
+                },
+              }),
+            ],
+          },
+          {
+            id: "down",
+            kind: "cliproxy",
+            label: "Down",
+            checkedAt,
+            accounts: [],
+            error: "Could not reach http://10.0.0.9:8317",
+          },
+        ],
+      },
+    } as unknown as ServerConfigStreamEvent;
+    const read = () => {
+      const filter = filterServerConfigEventForSubject(embed);
+      filter({ version: 1, type: "providerStatuses", payload: { providers: [signedIn] } });
+      const event = filter(usage);
+      if (event.type !== "usageLimitSourcesUpdated") throw new Error("expected usage");
+      return event.payload.sources;
+    };
+    const [hub, down] = read();
+    expect(JSON.stringify([hub, down])).not.toMatch(/host\.example|10\.0\.0|credit-1/);
+    // The signed-in account is on its provider already; the panel can no longer tell.
+    expect(hub).toMatchObject({ id: "hub-1", label: "Usage hub 1" });
+    expect(hub?.accounts).toEqual([
+      {
+        id: expect.stringMatching(/^Account [0-9a-f]{6}$/),
+        driver: "codex",
+        plan: "Pro",
+        usageLimits: {
+          checkedAt,
+          windows,
+          resetCredits: { availableCount: 2, nextExpiresAt: checkedAt },
+        },
+      },
+      expect.objectContaining({
+        usageLimits: { checkedAt, windows: [], unavailable: { reason: "probeFailed" } },
+      }),
+    ]);
+    expect(down).toMatchObject({ accounts: [], error: "Usage could not be read." });
+    expect(read()).toEqual([hub, down]);
+    expect(filterServerConfigEventForSubject("owner")(usage)).toBe(usage);
+    expect(decodeEvent(encodeEvent(filterServerConfigEventForSubject(embed)(usage)))).toBeDefined();
   });
 });

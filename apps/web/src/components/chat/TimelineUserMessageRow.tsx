@@ -16,6 +16,7 @@ import {
 } from "@lecturn/contracts";
 import { resolveUserMessagePresentation } from "@lecturn/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
+import { useAppPagesLinkable, useThreadLocation } from "../../embed/appLinks";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -288,6 +289,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
   const { text, scheduledTaskId } = resolveUserMessagePresentation(row.message);
+  const appPagesLinkable = useAppPagesLinkable();
   const summary =
     useScheduledTaskTitle(ctx.activeThreadEnvironmentId, scheduledTaskId) ??
     text.trim().split(/\r?\n/, 1)[0] ??
@@ -338,7 +340,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
       {expanded ? (
         <div className="flex w-full max-w-[80%] items-center justify-end pe-1 text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100">
           <div className="flex shrink-0 items-center gap-2">
-            {scheduledTaskId ? (
+            {scheduledTaskId && appPagesLinkable ? (
               <Link
                 to="/settings/scheduled-tasks"
                 search={{ environmentId: ctx.activeThreadEnvironmentId, taskId: scheduledTaskId }}
@@ -474,11 +476,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     setOpenedCitationKey(citationKey);
     if (citationKey !== null) setExpanded(true);
   }
-  const senderShell = useQuietThreadShell(
+  const senderRef =
     folded && senderThreadId
       ? { environmentId: ctx.activeThreadEnvironmentId, threadId: senderThreadId }
-      : null,
-  );
+      : null;
+  const senderShell = useQuietThreadShell(senderRef);
+  const threadLocation = useThreadLocation();
+  const senderOpens =
+    senderRef !== null && threadLocation(senderRef, senderShell?.projectId ?? null) !== null;
   const senderLabel = senderShell?.title.trim() || "Agent";
   const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
   const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
@@ -801,7 +806,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         floatActions ? "flex-wrap" : "shrink-0",
       )}
     >
-      {folded && senderThreadId ? (
+      {senderOpens && senderThreadId ? (
         <InlineButton onClick={() => ctx.onOpenThread(senderThreadId)} tone="muted">
           Open thread
         </InlineButton>

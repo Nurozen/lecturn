@@ -27,6 +27,9 @@ import {
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerProvider,
+  type OrchestrationV2ThreadProjection,
+  UsageLimitSourceId,
+  type UsageLimitSourceSnapshot,
 } from "@lecturn/contracts";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -49,6 +52,9 @@ import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
+import * as AppAuthorization from "./apps/appAuthorization.ts";
+import * as AppRpcAuthorization from "./apps/appRpcAuthorization.ts";
+import { filterThreadProjectionForSubject } from "./apps/appStreamFilter.ts";
 import * as AppServices from "./apps/services.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
@@ -172,6 +178,7 @@ import {
   withLateConfigDiscovery,
 } from "./ws.ts";
 
+const ownEnvironmentId = EnvironmentId.make("own-environment");
 const snapshotConfig = (fields: Partial<ServerConfig>) =>
   ({ availableEditors: [], settings: {}, ...fields }) as unknown as ServerConfig;
 
@@ -1003,6 +1010,7 @@ it.effect.each([
         }),
         Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
         Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(ownEnvironmentId),
           getDescriptor: Effect.succeed({
             environmentId: EnvironmentId.make("config-test"),
             label: "Config test",
@@ -1219,6 +1227,7 @@ it.effect("advertises thread families only to sessions that may read them", () =
                   }),
                   Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
                   Layer.mock(ServerEnvironment.ServerEnvironment)({
+                    getEnvironmentId: Effect.succeed(ownEnvironmentId),
                     getDescriptor: Effect.succeed({
                       environmentId: EnvironmentId.make("config-test"),
                       label: "Config test",
@@ -1273,36 +1282,306 @@ it.effect("advertises thread families only to sessions that may read them", () =
   ),
 );
 
-it.effect("keeps palette picks out of an embed session's thread RPCs", () =>
+it.effect("scopes an embed session's config, refresh and welcome to its own project", () =>
+  Effect.gen(function* () {
+    const appId = AppId.make("dev.example.app");
+    const projectId = ProjectId.make("project");
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const snapshotFor = (cwd: string) => ({
+      cwd,
+      checkedAt: "2026-12-25T00:00:00.000Z",
+      slashCommands: [],
+      skills: [],
+    });
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-25T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+      workspaceSnapshots: [snapshotFor("/work/rocket"), snapshotFor("/work/other")],
+      updateState: {
+        status: "failed",
+        startedAt: null,
+        finishedAt: null,
+        message: "Update failed",
+        output: "/home/me/.claude is read-only",
+      },
+      runtimePaths: { homePath: "/home/me/.claude", shadowHomePath: null },
+    };
+    const hub: UsageLimitSourceSnapshot = {
+      id: UsageLimitSourceId.make("hub"),
+      kind: "cliproxy",
+      label: "box.tailnet",
+      checkedAt: "2026-12-25T00:00:00.000Z",
+      accounts: [
+        {
+          id: "claude-me@box.tailnet.json",
+          driver: provider.driver,
+          email: "me@box.tailnet",
+          usageLimits: { checkedAt: "2026-12-25T00:00:00.000Z", windows: [] },
+        },
+      ],
+    };
+    const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
+    const pulled = yield* Queue.unbounded<void>();
+    const environment = {
+      environmentId: EnvironmentId.make("config-test"),
+      label: "Config test",
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "0.0.0",
+      capabilities: { repositoryIdentity: false },
+    } as const;
+    const refreshedFolders: Array<string> = [];
+    const scannedFor: Array<ProjectId | undefined> = [];
+    const responses = yield* Queue.unbounded<any>();
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([provider]),
+        subscribeChanges: Effect.succeed(
+          Stream.fromQueue(providerChanges).pipe(Stream.tap(() => Queue.offer(pulled, undefined))),
+        ),
+        refresh: () => Effect.succeed([provider]),
+        refreshWorkspaceSnapshot: ({ cwd }) =>
+          Effect.sync(() => {
+            refreshedFolders.push(cwd);
+            return [provider];
+          }),
+      }),
+      Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        listInstances: Effect.succeed([]),
+      }),
+      Layer.mock(ProjectService.ProjectService)({
+        workspaceScanDirectory: (cwd, forProject) =>
+          Effect.sync(() => {
+            scannedFor.push(forProject);
+            return cwd;
+          }),
+      }),
+      Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
+        stream: Stream.never,
+        snapshot: Effect.succeed({
+          sequence: 1,
+          events: [
+            {
+              version: 1,
+              sequence: 1,
+              type: "welcome",
+              payload: {
+                environment,
+                cwd: "/work/other",
+                projectName: "other",
+                bootstrapStatus: "complete",
+                bootstrapProjectId: ProjectId.make("other-project"),
+                bootstrapThreadId: ThreadId.make("other-thread"),
+              },
+            },
+          ],
+        }),
+      }),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({
+        current: Effect.succeed([hub]),
+        refresh: Effect.void,
+        streamChanges: Stream.make([hub]),
+      }),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+        resolveTargets: () => Effect.succeed([{ kind: "tailscale", host: "box.tailnet" }]),
+      }),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({
+        resolve: () => Effect.succeed([{ kind: "lan", httpBaseUrl: "http://10.0.0.5:3773" }]),
+        resolveAvailable: () => Effect.succeed([]),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        scratchRoot: Effect.succeedSome("/work/scratch"),
+        namedProjectsRoot: "/work/named",
+      }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ContextualService)({
+        status: () => Effect.succeed({ hostName: "box.tailnet", preparation: null } as never),
+      }),
+      Layer.mock(ProviderInstallation.ProviderInstallation)({
+        subscribe: () =>
+          Stream.make({ phase: "succeeded", executablePath: "/home/me/bin/codex" } as never),
+      }),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(ownEnvironmentId),
+        getDescriptor: Effect.succeed(environment),
+      }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+        getDescriptor: () =>
+          Effect.succeed({
+            policy: "loopback-browser",
+            bootstrapMethods: [],
+            sessionMethods: ["browser-session-cookie"],
+            sessionCookieName: "config-test-session",
+          }),
+      }),
+    );
+    const session = {
+      sessionId: AuthSessionId.make("embed-session"),
+      subject: formatEmbedSubject(appId, projectId),
+      method: "bearer-access-token" as const,
+      scopes: AppAuthorization.EMBED_TOKEN_SCOPES,
+    };
+    const authorization = AppAuthorization.makeWith({
+      resolveAppForProject: () => Effect.succeedSome({ appId, workspaceRoot: "/work/rocket" }),
+      workspaceRootForProject: () => Effect.succeedSome("/work/rocket"),
+      projectHasWorktree: () => Effect.succeed(false),
+      projectIdForThread: () => Effect.succeedSome(projectId),
+    } as unknown as AppAuthorization.AppAuthorizationDeps);
+    const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) => Queue.offer(responses, response),
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(session, {}, yield* ServerBrowser.ServerBrowser, () => Effect.void, {
+          secretReferences: true,
+        }).pipe(
+          Layer.provide(services),
+          Layer.merge(
+            AppRpcAuthorization.layer(session).pipe(
+              Layer.provide(Layer.succeed(AppServices.AppAuthorization, authorization)),
+            ),
+          ),
+        ),
+      ),
+    );
+    const call = Effect.fnUntraced(function* (tag: string, payload: object) {
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId(`${tag}:${JSON.stringify(payload)}`),
+        tag: tag as never,
+        payload,
+        headers: Headers.empty,
+      });
+      return yield* Queue.take(responses);
+    });
+
+    // The host's folders and addresses, and the folder of another project.
+    const hostOnly = /\/work\/|\/home\/me|tailnet|10\.0\.0\.5/;
+    const got = yield* call(WS_METHODS.serverGetConfig, {});
+    assert.notMatch(JSON.stringify(got.exit.value), hostOnly);
+    assert.notEqual(got.exit.value.cwd, process.cwd());
+
+    // Neither an absent cwd nor an absent on-demand flag widens the reply.
+    const all = yield* call(WS_METHODS.serverRefreshProviders, {});
+    assert.lengthOf(all.exit.value.providers, 1);
+    assert.notMatch(JSON.stringify(all.exit.value), hostOnly);
+    const own = yield* call(WS_METHODS.serverRefreshProviders, {
+      instanceId,
+      cwd: "/work/rocket",
+    });
+    assert.deepEqual(own.exit.value.providers[0].workspaceSnapshots, [snapshotFor("/work/rocket")]);
+    assert.notMatch(JSON.stringify(own.exit.value), /\/home\/me/);
+    const other = yield* call(WS_METHODS.serverRefreshProviders, {
+      instanceId,
+      cwd: "/work/other",
+      workspaceSnapshotsOnDemand: true,
+    });
+    assert.equal(other.exit._tag, "Failure");
+    assert.deepEqual(refreshedFolders, ["/work/rocket"]);
+    assert.deepEqual(scannedFor, [projectId]);
+
+    const contextual = yield* call(WS_METHODS.contextualStatus, { threadId: "thread" });
+    assert.deepEqual(contextual.exit.value, { hostName: "this host", preparation: null });
+    const install = yield* call(WS_METHODS.providerInstallSubscribe, { instanceId });
+    assert.deepEqual(install.values, [{ phase: "succeeded" }]);
+    yield* server.write(0, { _tag: "Ack", requestId: install.requestId });
+    assert.equal((yield* Queue.take(responses))._tag, "Exit");
+
+    const welcome = yield* call(WS_METHODS.subscribeServerLifecycle, {});
+    assert.equal(welcome.values[0].type, "welcome");
+    assert.equal(welcome.values[0].payload.bootstrapStatus, "complete");
+    assert.notMatch(JSON.stringify(welcome.values), /other/);
+
+    const first = yield* call(WS_METHODS.subscribeServerConfig, {});
+    assert.equal(first.values[0].type, "snapshot");
+    assert.notMatch(JSON.stringify(first.values), hostOnly);
+    yield* server.write(0, { _tag: "Ack", requestId: first.requestId });
+    // What the host resolves after the first snapshot comes in another one.
+    const later = yield* Queue.take(responses);
+    assert.equal(later.values[0].type, "snapshot");
+    assert.notMatch(JSON.stringify(later.values), hostOnly);
+    yield* server.write(0, { _tag: "Ack", requestId: first.requestId });
+    yield* Queue.offer(providerChanges, [{ ...provider, version: "1.0.1" }]);
+    yield* Queue.take(pulled);
+    yield* TestClock.adjust("1 second");
+    const update = yield* Queue.take(responses);
+    assert.equal(update.values[0].type, "providerStatuses");
+    assert.equal(update.values[0].payload.providers[0].version, "1.0.1");
+    assert.notMatch(JSON.stringify(update.values), hostOnly);
+
+    // What a real page asks for: usage as well, on the stream and as a command.
+    const page = { usageLimitSources: true, usageLimitsCommand: true };
+    const withCommand = yield* call(WS_METHODS.serverRefreshProviders, page);
+    assert.include(JSON.stringify(withCommand.exit.value), "usage-limits");
+    assert.notMatch(JSON.stringify(withCommand.exit.value), hostOnly);
+    const opened = yield* call(WS_METHODS.subscribeServerConfig, page);
+    const events: Array<any> = [...opened.values];
+    while (!events.some((event) => event.type === "usageLimitSourcesUpdated")) {
+      yield* server.write(0, { _tag: "Ack", requestId: opened.requestId });
+      const response = yield* Queue.take(responses);
+      if (response.requestId === opened.requestId) events.push(...response.values);
+    }
+    assert.notMatch(JSON.stringify(events), hostOnly);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+    Effect.scoped,
+  ),
+);
+
+const emptyProjection = {
+  runs: [],
+  attempts: [],
+  nodes: [],
+  subagents: [],
+  providerSessions: [],
+  providerThreads: [],
+  providerTurns: [],
+  runtimeRequests: [],
+  messages: [],
+  plans: [],
+  turnItems: [],
+  checkpointScopes: [],
+  checkpoints: [],
+  contextHandoffs: [],
+  contextTransfers: [],
+  visibleTurnItems: [],
+};
+
+it.effect("keeps palette picks and linked machines out of an embed session's thread RPCs", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread-picks");
     const opens = { openedAt: 1, score: 2, picks: [{ query: "secret plan", at: 1 }] };
     const scrubbed = { ...opens, picks: [] };
     const appThread = { id: threadId, projectId: "project", opens };
-    const projection = {
-      thread: appThread,
-      runs: [],
-      attempts: [],
-      nodes: [],
-      subagents: [],
-      providerSessions: [],
-      providerThreads: [],
-      providerTurns: [],
-      runtimeRequests: [],
-      messages: [],
-      plans: [],
-      turnItems: [],
-      checkpointScopes: [],
-      checkpoints: [],
-      contextHandoffs: [],
-      contextTransfers: [],
-      visibleTurnItems: [],
-    };
+    const projection = { ...emptyProjection, thread: appThread };
     const responses = yield* Queue.unbounded<any>();
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
       Layer.mock(ThreadManagement.ThreadManagementService)({
         ensureLegacyTranscript: () => Effect.void,
+        getTurnItem: () =>
+          Effect.succeed({
+            item: { id: "task", type: "subagent", remoteChild: { label: "VPS" }, prompt: "Check" },
+          } as never),
         getThreadSnapshot: () => Effect.succeed({ projection, snapshotSequence: 1 } as never),
         getThreadSnapshotWindow: () =>
           Effect.succeed({ projection, snapshotSequence: 1, truncated: false } as never),
@@ -1325,7 +1604,9 @@ it.effect("keeps palette picks out of an embed session's thread RPCs", () =>
       Layer.mock(UsageLimitSources.UsageLimitSources)({}),
       Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(ownEnvironmentId),
+      }),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
     const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
@@ -1363,6 +1644,11 @@ it.effect("keeps palette picks out of an embed session's thread RPCs", () =>
     const got = yield* Queue.take(responses);
     assert.deepEqual(got.exit.value.thread.opens, scrubbed);
 
+    yield* call("item", ORCHESTRATION_V2_WS_METHODS.getTurnItem, { threadId, itemId: "task" });
+    assert.deepEqual((yield* Queue.take(responses)).exit.value, {
+      item: { id: "task", type: "subagent", prompt: "Check" },
+    });
+
     yield* call("launch", ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId: "command",
       projectId: "project",
@@ -1381,6 +1667,135 @@ it.effect("keeps palette picks out of an embed session's thread RPCs", () =>
     }
     assert.deepEqual(items[0].projection.thread.opens, scrubbed);
     assert.deepEqual(items[1].event.payload.opens, scrubbed);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+    Effect.scoped,
+  ),
+);
+
+it.effect("keeps the stored mentions of a message an embed session sends back", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread-mentions");
+    const mention = {
+      version: 1,
+      kind: "environment",
+      contextId: "environment_box",
+      label: "Box",
+      environmentId: "box",
+    };
+    const stored = {
+      id: "queued",
+      role: "user",
+      text: "Deploy on [Box](t3-context://v1/environment/environment_box)",
+      context: { version: 1, records: [mention] },
+    };
+    const projection = { ...emptyProjection, thread: { id: threadId }, messages: [stored] };
+    const received: Array<any> = [];
+    const responses = yield* Queue.unbounded<any>();
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadProjection: () => Effect.succeed(projection as never),
+        dispatch: (command) =>
+          Effect.sync(() => {
+            received.push(command);
+            return { sequence: 1, replayed: true, storedEvents: [] } as never;
+          }),
+      }),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: ({ initialMessage }) =>
+          Effect.sync(() => {
+            received.push(initialMessage);
+            return { threadId, projection, resumed: true } as never;
+          }),
+      }),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+        enqueueCommand: (command) => command,
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: process.cwd(),
+      }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(ownEnvironmentId),
+      }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const subject = formatEmbedSubject(AppId.make("dev.example.app"), ProjectId.make("project"));
+    const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) => Queue.offer(responses, response),
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("embed-session"),
+            subject,
+            method: "bearer-access-token",
+            scopes: [],
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(services),
+          Layer.merge(Layer.succeed(RpcScopeAuthorization)((effect) => effect)),
+        ),
+      ),
+    );
+    const call = Effect.fnUntraced(function* (tag: string, payload: { readonly type?: string }) {
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId(`${tag}:${payload.type}`),
+        tag: tag as never,
+        payload,
+        headers: Headers.empty,
+      });
+      const { exit } = yield* Queue.take(responses);
+      assert.equal(exit._tag, "Success");
+    });
+
+    const { text, context } = filterThreadProjectionForSubject(
+      subject,
+      ownEnvironmentId,
+    )(projection as unknown as OrchestrationV2ThreadProjection).messages[0]!;
+    assert.notInclude(JSON.stringify({ text, context }), "environment_box");
+    const sent = { commandId: "command", threadId, text: `${text} today`, context };
+    yield* call(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+      ...sent,
+      type: "queued-run.edit",
+      runId: "run",
+    } as never);
+    yield* call(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+      ...sent,
+      type: "message.dispatch",
+      attachments: [],
+    } as never);
+    yield* call(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      commandId: "launch",
+      projectId: "project",
+      threadId,
+      reuseExistingThread: true,
+      workspaceStrategy: { type: "root" },
+      initialMessage: { text: sent.text, context, attachments: [] },
+    } as never);
+    assert.lengthOf(received, 3);
+    for (const message of received) {
+      assert.equal(message.text, `${stored.text} today`);
+      assert.deepEqual(message.context, stored.context);
+    }
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -1477,6 +1892,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(ownEnvironmentId),
         getDescriptor: Effect.succeed({
           environmentId: EnvironmentId.make("config-test"),
           label: "Config test",
@@ -1741,7 +2157,9 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
         namedProjectsRoot: process.cwd(),
       }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(ownEnvironmentId),
+      }),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
     const server = yield* RpcServer.makeNoSerialization(
@@ -1835,7 +2253,9 @@ it.effect("a publish whose push fails still refreshes the new remote", () =>
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(ownEnvironmentId),
+      }),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
     const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {

@@ -7,6 +7,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowUpRightIcon, PencilIcon, QuoteIcon } from "lucide-react";
 import {
+  use,
   useEffect,
   useEffectEvent,
   useRef,
@@ -21,6 +22,8 @@ import {
   assistantCitationNavigation,
   assistantCitationRoute,
 } from "../../lib/assistantCitationNavigation";
+import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
+import { embedThreadLocation } from "../../embed/embedNavigation";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell } from "~/state/entities";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
@@ -31,9 +34,40 @@ import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import { AssistantCitationCommentEditor } from "./AssistantCitationCommentEditor";
 import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCommentDismissal";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
+import { CitationLinksContext } from "./citationLinksContext";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { observeResize } from "~/lib/observeResize";
 import { textDirection } from "~/textDirection";
+
+/** Null where the source cannot be opened: a guest page, or outside the embedded project. */
+function useCitationSourceLinkProps(citation: AssistantCitation) {
+  const navigate = useNavigate();
+  const linksEnabled = use(CitationLinksContext);
+  const embed = useEmbedPresentation();
+  const sourceRef = scopeThreadRef(citation.environmentId, citation.threadId);
+  const sourceShell = useQuietThreadShell(sourceRef);
+  if (!linksEnabled) return null;
+  const embedLocation =
+    embed && embedThreadLocation(embed, sourceRef, sourceShell?.projectId ?? null);
+  if (embed !== null && embedLocation === null) return null;
+  // The embed has no side chat tabs, so there a side chat's quote opens on its own thread.
+  const sourceThread = embed === null ? sourceShell : null;
+  return {
+    ...assistantCitationRoute(citation, sourceThread),
+    ...embedLocation,
+    "data-markdown-copy": serializeAssistantCitation(citation),
+    onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      event.preventDefault();
+      void navigate({
+        ...assistantCitationNavigation(citation, sourceThread),
+        ...embedLocation,
+      });
+    },
+  };
+}
 
 export function AssistantCitationChip({
   citation,
@@ -53,10 +87,7 @@ export function AssistantCitationChip({
     onRestoreFocus?: () => void;
   };
 }) {
-  const navigate = useNavigate();
-  const sourceThread = useQuietThreadShell(
-    scopeThreadRef(citation.environmentId, citation.threadId),
-  );
+  const sourceLinkProps = useCitationSourceLinkProps(citation);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const commentPopupRef = useRef<HTMLDivElement>(null);
   const draftCommentRef = useRef<string | null>(null);
@@ -116,29 +147,28 @@ export function AssistantCitationChip({
       }
     : undefined;
   const label = assistantCitationLabel(citation);
-  const sourceLinkProps = {
-    ...assistantCitationRoute(citation, sourceThread),
-    "data-markdown-copy": serializeAssistantCitation(citation),
-    onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-        return;
-      }
-      event.preventDefault();
-      void navigate(assistantCitationNavigation(citation, sourceThread));
-    },
-  };
-  const composerSourceLink = (
-    <Link
-      {...sourceLinkProps}
-      className="inline-flex h-full min-w-0 items-center gap-[0.33em] rounded-sm text-inherit no-underline focus-visible:outline-2 focus-visible:outline-foreground redesign:h-auto redesign:gap-[0.2em] redesign:self-baseline redesign:focus-visible:-outline-offset-2 redesign:focus-visible:outline-current"
-      aria-label={`View cited assistant text: ${label}`}
-    >
+  const sourceClassName =
+    "inline-flex h-full min-w-0 items-center gap-[0.33em] rounded-sm text-inherit no-underline focus-visible:outline-2 focus-visible:outline-foreground redesign:h-auto redesign:gap-[0.2em] redesign:self-baseline redesign:focus-visible:-outline-offset-2 redesign:focus-visible:outline-current";
+  const sourceText = (
+    <>
       <QuoteIcon aria-hidden="true" />
       <ContextChipLabel className="max-w-[16em]" dir={textDirection(label)}>
         {label}
       </ContextChipLabel>
-    </Link>
+    </>
   );
+  const composerSourceLink =
+    sourceLinkProps === null ? (
+      <span className={sourceClassName}>{sourceText}</span>
+    ) : (
+      <Link
+        {...sourceLinkProps}
+        className={sourceClassName}
+        aria-label={`View cited assistant text: ${label}`}
+      >
+        {sourceText}
+      </Link>
+    );
   if (!composer) {
     return (
       <ContextChipPopover
@@ -150,12 +180,14 @@ export function AssistantCitationChip({
       >
         <div className="flex max-h-[calc(var(--available-height)_-_1rem_-_2px)] flex-col items-start gap-3 p-1 text-sm">
           <AssistantCitationQuote citation={citation} />
-          <PopoverClose
-            render={<Button variant="outline" size="sm" render={<Link {...sourceLinkProps} />} />}
-          >
-            <ArrowUpRightIcon aria-hidden="true" />
-            Go to source
-          </PopoverClose>
+          {sourceLinkProps === null ? null : (
+            <PopoverClose
+              render={<Button variant="outline" size="sm" render={<Link {...sourceLinkProps} />} />}
+            >
+              <ArrowUpRightIcon aria-hidden="true" />
+              Go to source
+            </PopoverClose>
+          )}
         </div>
       </ContextChipPopover>
     );

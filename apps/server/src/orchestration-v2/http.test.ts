@@ -36,6 +36,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as OrchestrationHttp from "./http.ts";
 import { EventSinkV2 } from "./EventSink.ts";
+import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -76,7 +77,8 @@ const thread = Schema.decodeSync(OrchestrationV2AppThread)({
   lastVisitedAt: null,
   deletedAt: null,
 });
-const items = Schema.decodeUnknownSync(Schema.Array(OrchestrationV2TurnItem))(
+const decodeItems = Schema.decodeUnknownSync(Schema.Array(OrchestrationV2TurnItem));
+const items = decodeItems(
   Array.from({ length: 200 }, (_, position) => ({
     id: `item-${position}`,
     threadId: "source-thread",
@@ -199,6 +201,76 @@ it.effect("keeps palette picks out of an embed session's thread snapshots", () =
     }
     subject = "owner";
     expect(yield* readOpens("/bounded")).toEqual(opens);
+  }),
+);
+
+it.effect("keeps linked machines out of an embed session's thread reads", () =>
+  Effect.gen(function* () {
+    let subject = formatEmbedSubject(AppId.make("dev.example.app"), thread.projectId);
+    const { eventSink, handler } = yield* makeThreadRoutes(() => ({
+      subject,
+      scopes: new Set<AuthEnvironmentScope>(["orchestration:read"]),
+    }));
+    const { input: _input, output: _output, ...base } = items[0] as Record<string, unknown>;
+    const written = decodeItems([
+      {
+        ...base,
+        id: "link",
+        type: "link_request",
+        url: "https://vps.example",
+        reason: "Deploy there",
+        hint: "vps",
+        linkStatus: "pending",
+      },
+      {
+        ...base,
+        id: "task",
+        type: "subagent",
+        ordinal: 1,
+        subagentId: "node:task",
+        origin: "app_owned",
+        driver: "codex",
+        providerInstanceId: "codex",
+        childThreadId: null,
+        remoteChild: { environmentId: "vps", threadId: "vps-thread", label: "vps" },
+        prompt: "Check the health endpoint",
+        result: null,
+      },
+      { ...items[2] },
+    ]);
+    yield* eventSink.write({
+      events: written.map((item) => ({
+        id: EventId.make(`create-${item.id}`),
+        type: "turn-item.updated" as const,
+        threadId: thread.id,
+        occurredAt: now,
+        payload: item,
+      })),
+    });
+    const cursor = encodeThreadHistoryCursor({
+      snapshotSequence: 4,
+      sourceThreadId: thread.id,
+      sourceItemId: written[2]!.id,
+      position: 2,
+    });
+    const read = (suffix: string) =>
+      Effect.promise(async () => {
+        const response = await handler(
+          new Request(`http://localhost/api/orchestration/threads/${thread.id}${suffix}`, {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          }),
+        );
+        expect(response.status).toBe(200);
+        return response.text();
+      });
+    const reads = ["", "/bounded", "/transcript", `/history?cursor=${cursor}`];
+    for (const suffix of reads) {
+      const body = yield* read(suffix);
+      expect(body).toContain("Check the health endpoint");
+      expect(body).not.toContain("vps");
+    }
+    subject = "owner";
+    for (const suffix of reads) expect(yield* read(suffix)).toContain("https://vps.example");
   }),
 );
 

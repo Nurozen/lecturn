@@ -41,6 +41,7 @@ import {
 } from "../ui/combobox";
 import { ModelEsque } from "./providerIconUtils";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { useAppPagesLinkable } from "../../embed/appLinks";
 import { registerModelPickerContent } from "../../modelPickerVisibility";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import {
@@ -208,6 +209,7 @@ function ModelPickerProviderNotices({
   onOpenProviderSetup: ((instanceId: ProviderInstanceId) => void) | undefined;
 }) {
   const navigate = useNavigate();
+  const appPagesLinkable = useAppPagesLinkable();
   return (
     <>
       {setupEntries.length > 0 ? (
@@ -238,14 +240,16 @@ function ModelPickerProviderNotices({
           className="shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground"
         >
           {notice}{" "}
-          <InlineButton
-            onClick={() => {
-              onRequestClose?.();
-              void navigate({ to: "/settings/providers" });
-            }}
-          >
-            Provider settings
-          </InlineButton>
+          {appPagesLinkable ? (
+            <InlineButton
+              onClick={() => {
+                onRequestClose?.();
+                void navigate({ to: "/settings/providers" });
+              }}
+            >
+              Provider settings
+            </InlineButton>
+          ) : null}
         </p>
       ))}
     </>
@@ -494,7 +498,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const lockedProvider = props.lockedProvider;
   const lockedContinuationGroupKey = props.lockedContinuationGroupKey;
   const lockedInstanceId = props.lockedInstanceId;
-  const canOpenProviderSetup = onOpenProviderSetup !== undefined;
+  // Provider setup is a settings page, which the embed's composer cannot open.
+  const appPagesLinkable = useAppPagesLinkable();
+  const canOpenProviderSetup = onOpenProviderSetup !== undefined && appPagesLinkable;
 
   const entryByInstanceId = new Map(instanceEntries.map((entry) => [entry.instanceId, entry]));
   const matchesLockedProvider = (

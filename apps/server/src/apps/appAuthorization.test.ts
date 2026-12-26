@@ -123,6 +123,8 @@ const fakeDeps: AppAuthorizationDeps = {
   },
   projectIdForNote: (noteId) => Effect.succeed(Option.fromUndefinedOr(noteProjects.get(noteId))),
   worktreePathForThread: () => Effect.succeedNone,
+  projectHasWorktree: (projectId, path) =>
+    Effect.succeed(projectId === rocketProject && path === "/worktrees/rocket-1"),
   // A disk with no links, where every path exists; the real one is tested on disk below.
   canonicalPath: (target, from) =>
     Effect.succeedSome(from === undefined || target.startsWith("/") ? target : `${from}/${target}`),
@@ -670,6 +672,25 @@ describe("app RPC allowlist", () => {
       expect(yield* search("/work/rocket/")).toBe(true);
       expect(yield* search("/work/rocket-2")).toBe(false);
       expect(yield* search("/")).toBe(false);
+    }),
+  );
+
+  it.effect("limits an embed's provider refresh to its project's folders", () =>
+    Effect.gen(function* () {
+      const refresh = (input: Record<string, unknown>) =>
+        allowed(embedSession, W.serverRefreshProviders, input);
+      const instanceId = "claudeAgent";
+      expect(yield* refresh({})).toBe(true);
+      expect(yield* refresh({ instanceId, refreshModels: true })).toBe(true);
+      expect(yield* refresh({ modelCatalogOnly: true })).toBe(true);
+      expect(yield* refresh({ instanceId, cwd: "/work/rocket" })).toBe(true);
+      expect(yield* refresh({ instanceId, cwd: "/worktrees/rocket-1" })).toBe(true);
+      expect(yield* refresh({ instanceId, cwd: "/work/rocket-2" })).toBe(false);
+      expect(yield* refresh({ instanceId, cwd: "/worktrees/other-1" })).toBe(false);
+      expect(yield* refresh({ instanceId, cwd: "/work/rocket/../rocket-2" })).toBe(false);
+      // Without an instance the folder still names whose model cache is dropped.
+      expect(yield* refresh({ cwd: "/work/rocket-2", refreshModels: true })).toBe(false);
+      expect(yield* refresh({ reloadSecrets: true })).toBe(false);
     }),
   );
 

@@ -179,6 +179,7 @@ import {
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@lecturn/shared/orchestrationV2DedupedBodies";
+import * as OutsideView from "./orchestration-v2/outsideView.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
@@ -1685,6 +1686,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+  const environmentId = yield* serverEnvironment.getEnvironmentId;
   const squireSwitch = yield* SquireSwitch.SquireSwitch;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -2064,6 +2066,49 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       ),
     );
 
+  // Workspace snapshots name every folder a provider scanned, so these sessions get one only
+  // for the folder they ask about, which app authorization has checked.
+  const appSubject = parseAppSubject(currentSession.subject);
+  const isAppSession = appSubject !== null;
+
+  /** An embed sends a message back as it was shown it, so the thread's own copy fills the ids in. */
+  const withStoredMentionIds = <Message extends object>(threadId: ThreadId, message: Message) =>
+    isAppSession && OutsideView.hasWithheldMention(message)
+      ? threadManagement
+          .getThreadProjection(threadId)
+          .pipe(
+            Effect.map(({ messages, visibleTurnItems }) =>
+              OutsideView.withMentionIds(message, [
+                ...messages,
+                ...visibleTurnItems.map((row) => row.item),
+              ]),
+            ),
+          )
+      : Effect.succeed(message);
+  const dispatchWithMentionIds = (command: OrchestrationV2Command) =>
+    command.type === "message.dispatch" || command.type === "queued-run.edit"
+      ? withStoredMentionIds(command.threadId, command).pipe(
+          Effect.flatMap(ThreadMessageIntake.dispatchCommand),
+        )
+      : ThreadMessageIntake.dispatchCommand(command);
+  const launchWithMentionIds = (input: ThreadLaunchService.ThreadLaunchInput) =>
+    input.threadId === undefined || input.initialMessage === undefined
+      ? ThreadMessageIntake.launchThread(input)
+      : withStoredMentionIds(input.threadId, input.initialMessage).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationV2ThreadLaunchError({
+                commandId: input.commandId,
+                projectId: input.projectId,
+                message: "Failed to read the thread",
+                cause,
+              }),
+          ),
+          Effect.flatMap((initialMessage) =>
+            ThreadMessageIntake.launchThread({ ...input, initialMessage }),
+          ),
+        );
+
   const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (options: {
     readonly usageLimitsCommand: boolean;
     readonly workspaceSnapshotsOnDemand: boolean;
@@ -2075,14 +2120,13 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     const commandProviders = options.usageLimitsCommand
       ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
       : currentProviders;
-    const providers = options.workspaceSnapshotsOnDemand
-      ? withoutWorkspaceSnapshots(commandProviders, options.catalogsPerCwd)
-      : commandProviders;
-    const settings = AppStreamFilter.filterServerSettingsForSubject(currentSession.subject)(
-      ServerSettings.redactServerSettingsForClient(
-        yield* serverSettings.getSettings,
-        settingsClient,
-      ),
+    const providers =
+      options.workspaceSnapshotsOnDemand || isAppSession
+        ? withoutWorkspaceSnapshots(commandProviders, options.catalogsPerCwd)
+        : commandProviders;
+    const settings = ServerSettings.redactServerSettingsForClient(
+      yield* serverSettings.getSettings,
+      settingsClient,
     );
     const environment = yield* serverEnvironment.getDescriptor;
     const auth = yield* serverAuth.getDescriptor();
@@ -2138,14 +2182,13 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       },
       settings,
       // Lecturn: connected apps and embeds get no administrator policy document.
-      ...(serverSettings.managedPolicy === undefined ||
-      parseAppSubject(currentSession.subject) !== null
+      ...(serverSettings.managedPolicy === undefined || isAppSession
         ? {}
         : { managedPolicy: serverSettings.managedPolicy }),
       shellResumeCompletionMarker: true,
       // Lecturn: app and embed sessions cannot call getThreadFamily or getOlderSettledThreads,
       // so their shells stay whole.
-      ...(parseAppSubject(currentSession.subject) === null
+      ...(!isAppSession
         ? { shellThreadFamilies: true, threadLinkMetadata: true, shellOlderSettled: true }
         : {}),
       threadResumeCompletionMarker: true,
@@ -2266,7 +2309,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     ...staveRpcHandlers,
     ...appsRpcHandlers,
     ...squireRpcHandlers,
-    [WS_METHODS.contextualStatus]: (input) => contextual.status(input),
+    [WS_METHODS.contextualStatus]: (input) =>
+      contextual
+        .status(input)
+        .pipe(Effect.map(AppStreamFilter.filterContextualStatusForSubject(currentSession.subject))),
     [WS_METHODS.contextualProjectSettings]: (input) => contextual.projectSettings(input),
     [WS_METHODS.contextualUpdateProjectSettings]: (input) =>
       contextual.updateProjectSettings(input),
@@ -2360,7 +2406,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
                 .enqueueCommand(
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
-                    : ThreadMessageIntake.dispatchCommand(
+                    : dispatchWithMentionIds(
                         ThreadManagementService.withCreationProvenance(command, {
                           createdBy: "user",
                           creationSource:
@@ -2404,6 +2450,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       nativeChildWork.getNativeChildWork(input),
     [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
       threadManagement.getTurnItem(input).pipe(
+        Effect.map(AppStreamFilter.filterTurnItemForSubject(currentSession.subject, environmentId)),
         Effect.mapError(
           (cause) =>
             new OrchestrationV2GetThreadProjectionError({
@@ -2521,7 +2568,12 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
                     snapshotSequence: snapshot.snapshotSequence,
                   }).projection,
               ),
-              Effect.map(AppStreamFilter.filterThreadProjectionForSubject(currentSession.subject)),
+              Effect.map(
+                AppStreamFilter.filterThreadProjectionForSubject(
+                  currentSession.subject,
+                  environmentId,
+                ),
+              ),
               Effect.mapError(
                 (cause) =>
                   new OrchestrationV2GetThreadProjectionError({
@@ -2541,7 +2593,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         Effect.andThen(
           startup
             .enqueueCommand(
-              ThreadMessageIntake.launchThread({
+              launchWithMentionIds({
                 commandId: input.commandId,
                 ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
                 ...(input.reuseExistingThread === undefined
@@ -2598,6 +2650,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
                 ...result,
                 projection: AppStreamFilter.filterThreadProjectionForSubject(
                   currentSession.subject,
+                  environmentId,
                 )(projectThreadProjectionForWire(result.projection)),
               })),
               Effect.catchTags({
@@ -2648,7 +2701,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
           Effect.andThen(subscribeOrchestrationV2Thread(input)),
         ),
-      ).pipe(AppStreamFilter.filterThreadStream(currentSession)),
+      ).pipe(AppStreamFilter.filterThreadStream(currentSession, environmentId)),
     [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
       Stream.unwrap(
         Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
@@ -2698,7 +2751,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         usageLimitsCommand: false,
         workspaceSnapshotsOnDemand: false,
         deferNetworkDiscovery: false,
-      }),
+      }).pipe(Effect.map(AppStreamFilter.filterServerConfigForSubject(currentSession.subject))),
     [WS_METHODS.serverSearchAcpRegistry]: (input) =>
       acpRegistryCatalog
         .search(input)
@@ -2825,7 +2878,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
           ? providerRegistry.refreshWorkspaceSnapshot({
               instanceId: input.instanceId,
               cwd: input.cwd,
-              scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
+              scanCwd: yield* projectService.workspaceScanDirectory(
+                input.cwd,
+                appSubject?.kind === "embed" ? appSubject.projectId : undefined,
+              ),
               fresh: input.fresh === true,
             })
           : input.reloadSecrets === true
@@ -2860,7 +2916,8 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
             providers = yield* providerRegistry.refreshInstance(instance.instanceId);
           }
         }
-        if (input.workspaceSnapshotsOnDemand !== true) return { providers };
+        providers = AppStreamFilter.filterProvidersForSubject(currentSession.subject)(providers);
+        if (input.workspaceSnapshotsOnDemand !== true && !isAppSession) return { providers };
         const commandProviders =
           input.usageLimitsCommand === true
             ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
@@ -2986,7 +3043,10 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     [WS_METHODS.providerAuthSubscribe]: (input) => providerAuth.subscribe(input, currentSessionId),
     [WS_METHODS.providerInstallStart]: (input) => providerInstallation.start(input),
     [WS_METHODS.providerInstallCancel]: (input) => providerInstallation.cancel(input),
-    [WS_METHODS.providerInstallSubscribe]: (input) => providerInstallation.subscribe(input),
+    [WS_METHODS.providerInstallSubscribe]: (input) =>
+      providerInstallation
+        .subscribe(input)
+        .pipe(Stream.map(AppStreamFilter.filterProviderInstallForSubject(currentSession.subject))),
     [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
     [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
     [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
@@ -3623,7 +3683,8 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       Stream.unwrap(
         Effect.gen(function* () {
           const usageLimitsCommand = input.usageLimitsCommand === true;
-          const workspaceSnapshotsOnDemand = input.workspaceSnapshotsOnDemand === true;
+          const workspaceSnapshotsOnDemand =
+            input.workspaceSnapshotsOnDemand === true || isAppSession;
           // Only providers that can scan a cwd answer the client's on-demand catalog fetch.
           // Read per update, since a replaced instance can change that.
           const currentCatalogsPerCwd =
@@ -3734,7 +3795,6 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
             Stream.map((settings) =>
               ServerSettings.redactServerSettingsForClient(settings, settingsClient),
             ),
-            Stream.map(AppStreamFilter.filterServerSettingsForSubject(currentSession.subject)),
             Stream.map((settings) => ({
               version: 1 as const,
               type: "settingsUpdated" as const,
@@ -3774,6 +3834,8 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
               { resolve: () => Fiber.join(directResult) },
               environmentChanges,
             ),
+          ).pipe(
+            Stream.map(AppStreamFilter.filterServerConfigEventForSubject(currentSession.subject)),
           );
         }),
       ),
@@ -3796,7 +3858,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
           );
           return Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
         }),
-      ),
+      ).pipe(Stream.map(AppStreamFilter.filterLifecycleEventForSubject(currentSession.subject))),
     [WS_METHODS.subscribeAuthAccess]: (_input) =>
       Stream.unwrap(
         Effect.gen(function* () {

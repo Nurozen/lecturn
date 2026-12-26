@@ -28,6 +28,7 @@ import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref 
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
+import { useAppPagesLinkable, useThreadLocation } from "../../embed/appLinks";
 import { useQuietThreadShell, useThreadProjection } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatMessage } from "../../types";
@@ -417,14 +418,18 @@ function QueuedMessage(props: {
   const presentation = props.message ? resolveUserMessagePresentation(props.message) : null;
   const attribution = presentation?.attribution ?? null;
   const scheduledTaskId = presentation?.scheduledTaskId;
+  const appPagesLinkable = useAppPagesLinkable();
   const senderThreadId = props.message?.senderThreadId;
   const [expanded, setExpanded] = useState(false);
   const taskTitle = useScheduledTaskTitle(props.environmentId, scheduledTaskId);
-  const senderShell = useQuietThreadShell(
+  const senderRef =
     attribution === "agent" && senderThreadId
       ? { environmentId: props.environmentId, threadId: senderThreadId }
-      : null,
-  );
+      : null;
+  const senderShell = useQuietThreadShell(senderRef);
+  const threadLocation = useThreadLocation();
+  const senderOpens =
+    senderRef !== null && threadLocation(senderRef, senderShell?.projectId ?? null) !== null;
   const fold =
     attribution === "automation"
       ? {
@@ -508,12 +513,12 @@ function QueuedMessage(props: {
       <div className="flex items-center gap-0.5 pe-1 text-xs text-muted-foreground">
         {props.message ? (
           <span className="me-1 flex items-center gap-2 px-1 opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100">
-            {attribution === "agent" && senderThreadId ? (
+            {senderOpens && senderThreadId ? (
               <InlineButton tone="muted" onClick={() => props.onOpenThread(senderThreadId)}>
                 Open thread
               </InlineButton>
             ) : null}
-            {scheduledTaskId ? (
+            {scheduledTaskId && appPagesLinkable ? (
               <InlineButton
                 tone="muted"
                 render={

@@ -66,6 +66,7 @@ const allowlistAuthorization = Layer.succeed(AppAuthorization)(
     workspaceRootForProject: unused,
     projectIdForThread: unused,
     worktreePathForThread: unused,
+    projectHasWorktree: unused,
     canonicalPath: unused,
     threadIdForAttachment: unused,
     projectIdForNote: unused,

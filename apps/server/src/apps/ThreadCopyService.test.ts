@@ -14,6 +14,7 @@ import {
   ConnectedAppThreadBundleV1,
   DEFAULT_MODEL,
   DEFAULT_RUNTIME_MODE,
+  ComposerContextId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -33,6 +34,7 @@ import {
   TurnItemId,
   WS_METHODS,
 } from "@lecturn/contracts";
+import { threadContextRecord } from "@lecturn/shared/composerContextReferences";
 import type { ProviderInstance } from "@lecturn/provider-core/server/driver";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
@@ -726,6 +728,121 @@ describe("ThreadCopyService", () => {
           assert.deepEqual(appReferenceLabelsFromRecords(item.context?.records ?? []), expected);
         }),
       );
+    }),
+  );
+
+  it.effect("exports a thread without the owner's linked machines", () =>
+    Effect.gen(function* () {
+      const user = yield* startEnvironment("user");
+      const vps = EnvironmentId.make("environment-vps");
+      const bundle = yield* user.run(
+        Effect.gen(function* () {
+          const { threadId } = yield* createSourceThread("/work/rocket", "Fin study");
+          yield* writeTurn(threadId, 1, {
+            userText: "Deploy on [Box](t3-context://v1/environment/environment_vps)",
+            context: {
+              version: 1,
+              records: [
+                {
+                  version: 1,
+                  kind: "environment",
+                  contextId: ComposerContextId.make("environment_vps"),
+                  label: "Box",
+                  environmentId: vps,
+                },
+                threadContextRecord(
+                  { environmentId: vps, threadId: ThreadId.make("thread:on-the-vps") },
+                  "Budget",
+                ),
+                threadContextRecord({ environmentId: user.environmentId, threadId }, "Plan"),
+              ],
+            },
+          });
+          const sink = yield* EventSink.EventSinkV2;
+          const time = at(40);
+          const base = {
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            title: null,
+            status: "completed" as const,
+            startedAt: time,
+            completedAt: time,
+            updatedAt: time,
+          };
+          yield* sink.write({
+            events: [
+              {
+                ...base,
+                id: TurnItemId.make("item:link"),
+                ordinal: 20,
+                type: "link_request" as const,
+                url: "https://vps.example",
+                reason: "Deploy there",
+                hint: "vps",
+                linkStatus: "linked" as const,
+              },
+              {
+                ...base,
+                id: TurnItemId.make("item:task"),
+                ordinal: 21,
+                type: "subagent" as const,
+                subagentId: NodeId.make("node:task"),
+                origin: "app_owned" as const,
+                driver,
+                providerInstanceId: instanceId,
+                childThreadId: null,
+                remoteChild: {
+                  environmentId: vps,
+                  threadId: ThreadId.make("thread:on-the-vps"),
+                  label: "Hetzner VPS",
+                },
+                prompt: "Check the health endpoint",
+                result: null,
+              },
+            ].map((payload) => ({
+              id: EventId.make(`event:${payload.id}`),
+              type: "turn-item.updated" as const,
+              threadId,
+              occurredAt: time,
+              payload,
+            })),
+          });
+          return yield* exportAll;
+        }),
+      );
+      const wire = JSON.stringify(bundle.projects);
+      assert.include(wire, "Deploy on [Box](t3-context://v1/environment/withheld-");
+      assert.include(wire, "Check the health endpoint");
+      // A mentioned thread on the exporting machine keeps its ids, for the import to follow.
+      assert.include(wire, `"environmentId":"${user.environmentId}"`);
+      assert.notMatch(wire, /vps/i);
+      // Back where it came from, the copy names the machine as its source does.
+      yield* user.run(importBundle(bundle));
+      const [copy] = bundle.projects[0]!.threads;
+      const copied = yield* user.run(
+        projectionOf(copyThreadId(app, bundle.sourceEnvironmentId, copy!.sourceThreadId)),
+      );
+      const asked = "Deploy on [Box](t3-context://v1/environment/environment_vps)";
+      assert.include(transcript(copied), asked);
+      const [message] = copied.messages.filter((entry) => entry.text === asked);
+      assert.lengthOf(message?.context?.records ?? [], 3);
+      assert.include(JSON.stringify(message?.context), `"environmentId":"${vps}"`);
+      // Another app's import finds only its own threads, so the names stay withheld.
+      yield* user.run(
+        Effect.flatMap(ThreadCopyService, (copy) =>
+          copy.import(otherApp, { ...bundle, appId: otherApp }),
+        ),
+      );
+      const elsewhere = yield* user.run(
+        projectionOf(copyThreadId(otherApp, bundle.sourceEnvironmentId, copy!.sourceThreadId)),
+      );
+      assert.include(JSON.stringify(elsewhere.messages), "environment/withheld-");
+      assert.notMatch(JSON.stringify([elsewhere.messages, elsewhere.turnItems]), /vps/i);
     }),
   );
 
@@ -1885,6 +2002,77 @@ describe("copied card assets", () => {
             ),
           ),
         ),
+      );
+    }),
+  );
+});
+
+describe("embed provider refresh", () => {
+  it.effect("reaches a removed worktree only through the embed's own project", () =>
+    Effect.gen(function* () {
+      const user = yield* startEnvironment("user");
+      yield* user.run(
+        Effect.gen(function* () {
+          const { worktreesDir } = yield* ServerConfig.ServerConfig;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projects = yield* ProjectService.ProjectService;
+          const { projectId: rocket } = yield* createSourceThread("/work/rocket", "Rocket");
+          const { projectId: glider } = yield* createSourceThread("/work/glider", "Glider");
+          const start = Effect.fn(function* (projectId: ProjectId, folder: string) {
+            const threadId = ThreadId.make(`thread:${projectId}:${folder}`);
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`${threadId}:create`),
+              threadId,
+              projectId,
+              title: folder,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: folder,
+              worktreePath: NodePath.join(worktreesDir, "repo", folder),
+            });
+            return threadId;
+          });
+          const archived = yield* start(rocket, "archived");
+          yield* orchestrator.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make("archive"),
+            threadId: archived,
+          });
+          yield* start(glider, "gliders-own");
+          // One folder that threads of both projects ran in.
+          yield* start(rocket, "shared");
+          yield* start(glider, "shared");
+
+          const authorization = yield* AppAuthorization;
+          const mayRefresh = (projectId: ProjectId, folder: string) =>
+            authorization
+              .authorizeRpc(
+                sessionFor(formatEmbedSubject(app, projectId)),
+                WS_METHODS.serverRefreshProviders,
+                { instanceId, cwd: NodePath.join(worktreesDir, "repo", folder) },
+              )
+              .pipe(
+                Effect.as(true),
+                Effect.catchTags({ EnvironmentAuthorizationError: () => Effect.succeed(false) }),
+              );
+          assert.isTrue(yield* mayRefresh(rocket, "archived"));
+          assert.isFalse(yield* mayRefresh(rocket, "gliders-own"));
+          assert.isFalse(yield* mayRefresh(glider, "archived"));
+
+          const shared = NodePath.join(worktreesDir, "repo", "shared");
+          assert.strictEqual(
+            yield* projects.workspaceScanDirectory(shared, rocket),
+            "/work/rocket",
+          );
+          assert.strictEqual(
+            yield* projects.workspaceScanDirectory(shared, glider),
+            "/work/glider",
+          );
+        }).pipe(Effect.provide(authorizationLayer)),
       );
     }),
   );

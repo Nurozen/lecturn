@@ -67,6 +67,8 @@ export type AccessTarget =
   | { readonly threadId: ThreadId }
   /** A filesystem path that must be the embed token's project root. */
   | { readonly projectRoot: string }
+  /** A folder that must be the embed token's project root or a worktree of its threads. */
+  | { readonly projectFolder: string }
   /**
    * A file path that must stay inside the embed token's project root, through any links.
    * A relative path is read from `relativeTo`'s workspace when given, else the root.
@@ -224,6 +226,13 @@ const assetTargets = ({ resource }: AssetCreateUrlInput): ReadonlyArray<AccessTa
   }
 };
 
+/** The folder is checked even without an instance: it also names the model caches to drop. */
+const refreshTargets = ({
+  cwd,
+  reloadSecrets,
+}: PayloadByMethod[typeof W.serverRefreshProviders]): ReadonlyArray<AccessTarget> | null =>
+  reloadSecrets === true ? null : cwd === undefined ? [] : [{ projectFolder: cwd }];
+
 const app = { app: true, embed: false } as const;
 const embed = { app: false, embed: true } as const;
 
@@ -286,17 +295,18 @@ const APP_RPC_RULES: AppRpcTable = {
     ...embed,
   },
   // The web client's connection handshake: it opens on the config stream and probes with
-  // server.probe, so an embed that can read the config needs both. Its settings carry only
-  // the token's own project (AppStreamFilter.filterServerSettingsForSubject).
+  // server.probe, so an embed that can read the config needs both. AppStreamFilter's config
+  // filter drops other projects and the host's folders, addresses and settings the page never
+  // reads; providers, their accounts and usage, and the host's label remain.
   [W.serverGetConfig]: { resolve: "none", ...embed },
   [W.subscribeServerConfig]: { resolve: "none", ...embed },
   [W.serverProbe]: { resolve: "none", ...embed },
-  [W.serverRefreshProviders]: { resolve: "none", ...embed },
+  [W.serverRefreshProviders]: { resolve: refreshTargets, ...embed },
   [W.providerInstallSubscribe]: { resolve: "none", ...embed },
   [W.serverReportClientActivity]: { resolve: "none", ...embed },
   [W.projectsSearchEntries]: { resolve: ({ cwd }) => [{ projectRoot: cwd }], ...embed },
   [W.assetsCreateUrl]: { resolve: assetTargets, ...embed },
-  // The welcome event carries no project data beyond what serverGetConfig already shows.
+  // The welcome event drops the server's own project (AppStreamFilter.filterLifecycleEventForSubject).
   [W.subscribeServerLifecycle]: { resolve: "none", ...embed },
   [W.subscribeVcsStatus]: { resolve: ({ cwd }) => [{ projectRoot: cwd }], ...embed },
   // Without a project the list spans every project.
@@ -407,6 +417,11 @@ export interface AppAuthorizationDeps {
   readonly worktreePathForThread: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<string>, AppsError>;
+  /** Whether a thread of the project runs in the worktree at `path`. */
+  readonly projectHasWorktree: (
+    projectId: ProjectId,
+    path: string,
+  ) => Effect.Effect<boolean, AppsError>;
   /** Where `path`, read from `from`, really is after its links; `None` when it does not resolve. */
   readonly canonicalPath: (path: string, from?: string) => Effect.Effect<Option.Option<string>>;
   readonly issueEmbedSession: (input: {
@@ -455,6 +470,15 @@ export const makeWith = (deps: AppAuthorizationDeps): AppAuthorization["Service"
         Option.exists((own) => withoutTrailingSlashes(own) === withoutTrailingSlashes(root)),
       ),
     );
+
+  const ownsProjectFolder = Effect.fnUntraced(function* (subject: AppSubject, folder: string) {
+    if (yield* ownsProjectRoot(subject, folder)) return true;
+    return (
+      subject.kind === "embed" &&
+      (yield* ownsProject(subject, subject.projectId)) &&
+      (yield* deps.projectHasWorktree(subject.projectId, folder))
+    );
+  });
 
   /**
    * The asset service signs whatever file a path's links lead to, so the path must stay inside
@@ -514,11 +538,13 @@ export const makeWith = (deps: AppAuthorizationDeps): AppAuthorization["Service"
         ? ownsThread(subject, target.threadId)
         : "projectRoot" in target
           ? ownsProjectRoot(subject, target.projectRoot)
-          : "projectPath" in target
-            ? ownsProjectPath(subject, target)
-            : "noteId" in target
-              ? ownsNote(subject, target.noteId)
-              : ownsAttachment(subject, target.attachmentId);
+          : "projectFolder" in target
+            ? ownsProjectFolder(subject, target.projectFolder)
+            : "projectPath" in target
+              ? ownsProjectPath(subject, target)
+              : "noteId" in target
+                ? ownsNote(subject, target.noteId)
+                : ownsAttachment(subject, target.attachmentId);
 
   const ownsAll = (subject: AppSubject, targets: ReadonlyArray<AccessTarget>) =>
     Effect.forEach(targets, (target) => ownsTarget(subject, target)).pipe(
@@ -712,6 +738,14 @@ export const layer = Layer.effect(
           Effect.map((shell) => Option.fromNullOr(shell?.worktreePath ?? null)),
           Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeedNone }),
           Effect.mapError(() => unavailable("Thread lookup failed.")),
+        ),
+      projectHasWorktree: (projectId, worktreePath) =>
+        projections.readShellSnapshot({ worktreePath }).pipe(
+          Effect.flatten,
+          Effect.map(({ threads, archivedThreads }) =>
+            [...threads, ...archivedThreads].some((thread) => thread.projectId === projectId),
+          ),
+          Effect.mapError(() => unavailable("Worktree lookup failed.")),
         ),
       canonicalPath,
       issueEmbedSession: ({ subject, ttl, label }) =>
