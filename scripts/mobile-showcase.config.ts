@@ -10,7 +10,7 @@ export { SHOWCASE_SCENES };
 export type { ShowcaseScene };
 
 // Capture-only (batch-112b85): scenes added for the components/ui split and the native cluster.
-const CAPTURE_B112_SCENES: ReadonlyArray<ShowcaseScene> = ["catalog", "catalog-forms", "catalog-feedback", "catalog-dialog", "catalog-prompt", "catalog-sheet", "pr-review", "scheduled-thread", "code-file-select", "image-open", "feed", "feed-up", "feed-expand", "feed-collapse", "composer-model", "composer-at", "terminal-menu", "terminal-select", "home-search", "thread-snooze", "thread-autosettle", "snooze-custom", "nav-flip", "thread-kb", "thread-kb-closed", "composer-chips", "message-chips", "dpop-upgrade", "dpop-relaunch", "svg-marker", "voice-env", "voice-method", "snooze-duration", "split-button", "split-menu", "pdf-file", "pdf-zoom", "pdf-open", "files-sheet", "files-scroll", "tool-commands", "tool-command-open", "usage-large", "rail-sidebar", "add-project-stave", "stave-space", "stave-saga"];
+const CAPTURE_B112_SCENES: ReadonlyArray<ShowcaseScene> = ["catalog", "catalog-forms", "catalog-feedback", "catalog-dialog", "catalog-prompt", "catalog-sheet", "pr-review", "scheduled-thread", "code-file-select", "image-open", "feed", "feed-up", "feed-expand", "feed-collapse", "composer-model", "composer-at", "terminal-menu", "terminal-select", "home-search", "thread-snooze", "thread-autosettle", "snooze-custom", "nav-flip", "thread-kb", "thread-kb-closed", "composer-chips", "message-chips", "dpop-upgrade", "dpop-relaunch", "svg-marker", "voice-env", "voice-method", "snooze-duration", "split-button", "split-menu", "pdf-file", "pdf-zoom", "pdf-open", "files-sheet", "files-scroll", "tool-commands", "tool-command-open", "usage-large", "rail-sidebar", "add-project-stave", "stave-space", "stave-saga", "lang-page", "lang-es-page", "lang-es-settings", "lang-es-fork", "lang-en", "settings-source-control", "compact-notice", "compact-kept", "question-preview", "question-preview-end", "terminal-long", "terminal-long-up", "search-empty", "no-env", "home-accounts", "thread-swipe", "swipe-large", "pr-review-end"];
 
 export type ShowcaseAppearance = "light" | "dark";
 
@@ -93,14 +93,14 @@ const config: ShowcaseConfig = {
       simulatorDeviceType: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max",
       appearance: "dark",
       theme: DEFAULT_SHOWCASE_THEME,
-      scenes: ["thread", "terminal", "review", "threads", "apps", "environments", "pulls", "settings", "usage", "pull-request", "usage-tab", "composer-long", "thread-open", "composer-open", "agent-activity", "settings-appearance", "settings-notifications", "settings-threads", "settings-providers", "settings-about", "settings-navigation", "settings-projects", "settings-search", "settings-select", "settings-back", "git-sheet", "draft-long", "settings-end", "settings-threads-end", "settings-general", "settings-labs", "settings-microphone", "settings-environments", "connections", "zip", "settings-labs-on", "connections-end", "new-task", "draft", "undo", "environment-detail", "pr-actions", "thread-menu", "app-threads", "settings-voice", "thread-actions", "thread-git", "thread-settings", "pr-files", "add-environment", "review-files", "pr-reviewers", "code-thread", "code-file", "code-file-py", "contextual", "decisions", "review-comment", "md-thread", "md-media", "md-image", "review-switch", "home-pill", "home-pill-closed", "pulls-pill", "pulls-pill-closed", "settings-scheduled-new", "plan-thread", ...CAPTURE_B112_SCENES],
+      scenes: ["thread", "terminal", "review", "threads", "apps", "environments", "pulls", "settings", "usage", "pull-request", "usage-tab", "composer-long", "thread-open", "composer-open", "agent-activity", "settings-appearance", "settings-notifications", "settings-threads", "settings-providers", "settings-about", "settings-navigation", "settings-projects", "settings-search", "settings-select", "settings-back", "git-sheet", "draft-long", "settings-end", "settings-threads-end", "settings-general", "settings-labs", "settings-microphone", "settings-environments", "connections", "zip", "settings-labs-on", "connections-end", "new-task", "draft", "undo", "environment-detail", "pr-actions", "thread-menu", "app-threads", "settings-voice", "thread-actions", "thread-git", "thread-settings", "pr-files", "add-environment", "review-files", "pr-reviewers", "code-thread", "code-file", "code-file-py", "contextual", "decisions", "review-comment", "md-thread", "md-media", "md-image", "review-switch", "home-pill", "home-pill-closed", "pulls-pill", "pulls-pill-closed", "settings-scheduled-new", "plan-thread", "add-project", ...CAPTURE_B112_SCENES],
       storeAsset: {
         store: "apple",
         directory: "apple/iphone-6.9",
         width: 1320,
         height: 2868,
         minimumUploadCount: 1,
-        maximumUploadCount: 90,
+        maximumUploadCount: 200,
       },
     },
     {
@@ -150,7 +150,7 @@ const config: ShowcaseConfig = {
       orientation: "landscape",
       // Lock screens ignore app rotation; headless landscape captures would be sideways.
       // Capture-only (batch-93ac95): iPad gets the draft, git sheet, fork page, Voice and thread bar menu scenes.
-      scenes: ["thread", "terminal", "review", "threads", "environments", "settings", "draft", "git-sheet", "app-threads", "settings-voice", "thread-actions", "thread-git", "thread-settings", "pr-files", "add-environment", "review-files", "pr-reviewers", "code-thread", "code-file", "code-file-py", "contextual", "decisions", "review-comment", "composer-long", "settings-appearance", "usage", "settings-threads", "settings-labs", "pr-actions", "apps", "pulls", "usage-tab", "pull-request", "draft-long", "composer-mic", "md-thread", "md-media", "md-image", "review-switch", "home-pill", "home-pill-closed", "pulls-pill", "pulls-pill-closed", "settings-scheduled-new", "plan-thread", "settings-search", "thread-menu", "zip", "connections", ...CAPTURE_B112_SCENES],
+      scenes: ["thread", "terminal", "review", "threads", "environments", "settings", "draft", "git-sheet", "app-threads", "settings-voice", "thread-actions", "thread-git", "thread-settings", "pr-files", "add-environment", "review-files", "pr-reviewers", "code-thread", "code-file", "code-file-py", "contextual", "decisions", "review-comment", "composer-long", "settings-appearance", "usage", "settings-threads", "settings-labs", "pr-actions", "apps", "pulls", "usage-tab", "pull-request", "draft-long", "composer-mic", "md-thread", "md-media", "md-image", "review-switch", "home-pill", "home-pill-closed", "pulls-pill", "pulls-pill-closed", "settings-scheduled-new", "plan-thread", "settings-search", "thread-menu", "zip", "connections", "add-project", "settings-source-control", ...CAPTURE_B112_SCENES],
       storeAsset: {
         store: "apple",
         directory: "apple/ipad-13",
@@ -158,7 +158,7 @@ const config: ShowcaseConfig = {
         height: 2064,
         minimumUploadCount: 1,
         // Capture-only (batch-93ac95): evidence runs exceed the store cap of 10.
-        maximumUploadCount: 90,
+        maximumUploadCount: 200,
       },
     },
     {
@@ -267,7 +267,7 @@ const config: ShowcaseConfig = {
         width: 1080,
         height: 1920,
         minimumUploadCount: 2,
-        maximumUploadCount: 90,
+        maximumUploadCount: 200,
         maximumFileSizeBytes: 8 * 1024 * 1024,
       },
     },
@@ -290,7 +290,7 @@ const config: ShowcaseConfig = {
         width: 1080,
         height: 1920,
         minimumUploadCount: 4,
-        maximumUploadCount: 90,
+        maximumUploadCount: 200,
         maximumFileSizeBytes: 8 * 1024 * 1024,
       },
     },
@@ -398,7 +398,7 @@ const config: ShowcaseConfig = {
         width: 1440,
         height: 2560,
         minimumUploadCount: 4,
-        maximumUploadCount: 90,
+        maximumUploadCount: 200,
         maximumFileSizeBytes: 8 * 1024 * 1024,
       },
     },

@@ -74,6 +74,8 @@ permissions:
 
 env:
   NODE_OPTIONS: --max-old-space-size=8192
+  # Capture-only: the fixture seeds extra rows only for scenes that need them.
+  CAPTURE_SCENES: ${{ inputs.scenes }}
 
 jobs:
   ios:

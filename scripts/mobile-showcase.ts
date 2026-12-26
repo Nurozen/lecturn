@@ -603,9 +603,20 @@ exec /bin/cat
   return shellPath;
 }
 
+// Capture-only (batch-e41a7c): extra fixture rows only when a requested scene needs them, so other scene lists keep their frames.
+const captureWants = (pattern: RegExp) => pattern.test(NodeProcess.env.CAPTURE_SCENES ?? "");
+
 async function createShowcaseLabelProbe(baseDir: string, label: string): Promise<string> {
   const binDirectory = NodePath.join(baseDir, "showcase-bin");
   await NodeFSP.mkdir(binDirectory, { recursive: true });
+  if (label === "Suspense Station" && captureWants(/compact-/)) {
+    // The compaction notice needs an installed Claude; this one only answers the version question.
+    await NodeFSP.writeFile(
+      NodePath.join(binDirectory, "claude"),
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.210 (Claude Code)"; exit 0; fi\nif [ "$1" = "auth" ]; then echo "{}"; exit 0; fi\nexit 1\n`,
+      { mode: 0o755 },
+    );
+  }
   const probeScript = `#!/bin/sh
 if [ "$1" = "--get" ] && [ "$2" = "ComputerName" ]; then
   printf '%s\\n' ${JSON.stringify(label)}
@@ -699,8 +710,36 @@ export async function startShowcaseEnvironments(
     await stopProcess(server);
     const start = () =>
       startShowcaseServer(baseDir, workspaceRoot, port, shellPath, labelProbeDirectory);
-    track(start());
+    let running = start();
+    track(running);
     await waitForPort(port, `${environment.label} seeded server`);
+    if (environment.label === "Suspense Station" && captureWants(/compact-/)) {
+      // The shell list is read at startup, so the thread's provider changes while the server is down.
+      await seedCaptureRows("claude thread", baseDir, "hydration-haikus", async (database, item) => {
+        await stopProcess(running);
+        const selection = { instanceId: "claudeAgent", model: "claude-opus-5-5" };
+        database
+          .prepare("UPDATE orchestration_v2_projection_threads SET default_provider = 'claudeAgent', active_provider_thread_id = 'capture-claude-thread', payload_json = json_set(payload_json, '$.modelSelection', json(?), '$.providerInstanceId', 'claudeAgent', '$.activeProviderThreadId', 'capture-claude-thread') WHERE thread_id = ?")
+          .run(JSON.stringify(selection), item.thread_id);
+      });
+      running = start();
+      track(running);
+      await waitForPort(port, `${environment.label} Claude server`);
+      await seedCaptureRows("claude context", baseDir, "hydration-haikus", async (database, item) => {
+        const at = new Date(Date.now() - 5 * 3_600_000).toISOString();
+        insertCaptureRow(database, "orchestration_v2_projection_provider_threads", {
+          provider_thread_id: "capture-claude-thread", thread_id: item.thread_id, provider: "claudeAgent", driver: "claudeAgent",
+          provider_instance_id: "claudeAgent", status: "active", updated_at: at,
+          payload_json: JSON.stringify({
+            id: "capture-claude-thread", driver: "claudeAgent", providerInstanceId: "claudeAgent", providerSessionId: null,
+            appThreadId: item.thread_id, ownerNodeId: null, nativeThreadRef: null, nativeConversationHeadRef: null, status: "active",
+            firstRunOrdinal: null, lastRunOrdinal: null, handoffIds: [], forkedFrom: null,
+            contextUsage: { usedTokens: 412_000, maxTokens: 1_000_000 }, createdAt: at, updatedAt: at,
+          }),
+        });
+      });
+    }
+    if (environment.label === "Suspense Station" && captureWants(/question-/)) await seedQuestion(baseDir);
     // The server begins listening before the ServerEnvironment layer
     // persists the environment id, so poll rather than read once.
     const environmentId = await waitForFileContent(
@@ -809,6 +848,71 @@ async function seedToolCommands(baseDir: string): Promise<void> {
   } finally {
     database.close();
   }
+}
+
+// Capture-only (batch-e41a7c): V2 rows for scenes the V1 fixture cannot express.
+type CaptureItem = { thread_id: string; turn_item_id: string; payload_json: string; ordinal: number };
+function insertCaptureRow(database: NodeSqlite.DatabaseSync, table: string, row: Record<string, string | number | null>): void {
+  const known = new Set((database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name));
+  const names = Object.keys(row).filter((name) => known.has(name));
+  database.prepare(`INSERT OR REPLACE INTO ${table} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`).run(...names.map((name) => row[name] ?? null));
+}
+async function seedCaptureRows(
+  label: string,
+  baseDir: string,
+  threadId: string,
+  write: (database: NodeSqlite.DatabaseSync, last: CaptureItem) => Promise<void> | void,
+): Promise<void> {
+  const database = new NodeSqlite.DatabaseSync(NodePath.join(baseDir, "userdata", "statev2.sqlite"), { timeout: 30_000 });
+  try {
+    let last: CaptureItem | undefined;
+    for (let i = 0; last === undefined && i < 60; i += 1) {
+      if (i > 0) await delay(1_000);
+      last = database
+        .prepare("SELECT thread_id, turn_item_id, payload_json, ordinal FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'assistant_message' ORDER BY ordinal DESC LIMIT 1")
+        .get(threadId) as CaptureItem | undefined;
+    }
+    if (last === undefined) throw new Error("the imported answer is missing");
+    await write(database, last);
+    NodeProcess.stdout.write(`showcase ${label} seeded\n`);
+  } catch (error) {
+    NodeProcess.stdout.write(`showcase ${label} not seeded: ${String(error)}\n`);
+  } finally {
+    database.close();
+  }
+}
+const CAPTURE_QUESTIONS = [
+  {
+    id: "shell",
+    header: "Shell",
+    question: "Which shell should paint first? The notes are in [README.md](README.md).",
+    options: [
+      { label: "Static shell", description: "Header and navigation only", preview: "```tsx\n<Shell>\n  <Header />\n  <Suspense fallback={<Rows count={8} />}>\n    <Feed />\n  </Suspense>\n</Shell>\n```" },
+      { label: "Streamed shell", description: "Header, navigation and the first rows", preview: "First byte in **80 ms**\nRows follow in order\n\n- keeps scroll position\n- needs one more boundary" },
+      { label: "Keep it as it is", description: "No change to the first paint" },
+    ],
+    multiSelect: false,
+  },
+];
+async function seedQuestion(baseDir: string): Promise<void> {
+  await seedCaptureRows("question", baseDir, "streaming-shell", (database, last) => {
+    const { messageId: _messageId, text: _text, streaming: _streaming, context: _context, ...base } = JSON.parse(last.payload_json) as Record<string, unknown>;
+    const at = String(base.updatedAt);
+    const ordinal = last.ordinal + 1;
+    insertCaptureRow(database, "orchestration_v2_projection_runtime_requests", {
+      runtime_request_id: "capture-question", thread_id: last.thread_id, node_id: "capture-question-node", kind: "user_input",
+      status: "pending", created_at: at,
+      payload_json: JSON.stringify({
+        id: "capture-question", nodeId: "capture-question-node", providerTurnId: null, nativeRequestRef: null, kind: "user_input",
+        status: "pending", responseCapability: { type: "message" }, createdAt: at, resolvedAt: null,
+      }),
+    });
+    insertCaptureRow(database, "orchestration_v2_projection_turn_items", {
+      turn_item_id: "capture-question-item", thread_id: last.thread_id, ordinal, type: "user_input_request", status: "waiting", updated_at: at,
+      payload_json: JSON.stringify({ ...base, id: "capture-question-item", ordinal, status: "waiting", completedAt: null, type: "user_input_request", requestId: "capture-question", questions: CAPTURE_QUESTIONS, responseMode: "message" }),
+    });
+    insertCaptureRow(database, "orchestration_v2_turn_item_positions", { thread_id: last.thread_id, turn_item_id: "capture-question-item", ordinal });
+  });
 }
 
 let relaunchPairingUrls: (() => Promise<ReadonlyArray<string>>) | null = null;
@@ -2012,7 +2116,7 @@ async function captureIos(
       if ((scene as string) !== "feed-collapse") iosRetap = runIosSteps;
     }
     await delay(
-      scene === "review" || (scene as string) === "composer-long" || /^(?:code|md|feed|image|svg|terminal|pdf|files|tool|stave)/.test(scene as string)
+      scene === "review" || (scene as string) === "composer-long" || /^(?:code|md|feed|image|svg|terminal|pdf|files|tool|stave|question|compact)/.test(scene as string)
         ? Math.max(config.settleDelayMs, (scene as string) === "composer-long" ? 10_000 : 8_000)
         : config.settleDelayMs,
     );
@@ -2386,7 +2490,7 @@ async function captureAndroid(
       Math.max(
         config.settleDelayMs,
         // Capture-only (batch-a6f2ac): code scenes wait for the lexer like review does.
-        scene === "review" || /^(?:code|md|feed|image|svg|terminal|pdf|files|tool|stave)/.test(scene as string) ? 8_000 : (scene as string) === "composer-long" ? 10_000 : 5_000,
+        scene === "review" || /^(?:code|md|feed|image|svg|terminal|pdf|files|tool|stave|question|compact)/.test(scene as string) ? 8_000 : (scene as string) === "composer-long" ? 10_000 : 5_000,
       ),
     );
     if (scene === "threads" && sceneIndex > 0) {
@@ -2740,7 +2844,7 @@ async function captureAndroid(
     }
     // Capture-only (batch-112b85): run the scene's steps by text, description or screen fraction.
     const captureSteps = CAPTURE_STEPS[scene as string];
-    type AndroidHit = { readonly x: number; readonly y: number; readonly label: string };
+    type AndroidHit = { readonly x: number; readonly y: number; readonly label: string; readonly left?: number; readonly right?: number };
     const androidHits = async (pattern: RegExp, fieldsOnly: boolean): Promise<AndroidHit[]> => {
       let xml = "";
       for (let attempt = 0; attempt < 4 && !xml.includes("<node"); attempt += 1) {
@@ -2757,7 +2861,7 @@ async function captureAndroid(
         const label = labels.find((l) => (fieldsOnly || l !== "") && pattern.test(l));
         const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(n)?.slice(1).map(Number);
         if (label === undefined || !b || b[2]! <= b[0]! || b[3]! <= b[1]!) return [];
-        return [{ x: Math.round((b[0]! + b[2]!) / 2), y: Math.round((b[1]! + b[3]!) / 2), label }];
+        return [{ x: Math.round((b[0]! + b[2]!) / 2), y: Math.round((b[1]! + b[3]!) / 2), label, left: b[0]!, right: b[2]! }];
       });
       if (hits.length === 0) {
         const seen = nodes.map((n) => / text="([^"]+)"/.exec(n)?.[1] ?? / content-desc="([^"]+)"/.exec(n)?.[1]).filter(Boolean);
@@ -2770,7 +2874,7 @@ async function captureAndroid(
     let acted = (captureSteps?.steps.length ?? 0) === 0;
     for (const step of captureSteps?.steps ?? []) {
       if (step.only === "ios") continue;
-      const pattern = step.tap ?? step.press ?? step.field;
+      const pattern = step.tap ?? step.press ?? step.field ?? step.drag;
       let at: AndroidHit | undefined;
       if (step.pressAt) at = { x: Math.round(viewport.width * step.pressAt[0]), y: Math.round(viewport.height * step.pressAt[1]), label: "point" };
       else if (pattern) {
@@ -2796,6 +2900,10 @@ async function captureAndroid(
       else if (step.swipe) {
         const [x1, y1, x2, y2] = step.swipe;
         await runAdb(serial, ["shell", "input", "swipe", String(Math.round(viewport.width * x1)), String(Math.round(viewport.height * y1)), String(Math.round(viewport.width * x2)), String(Math.round(viewport.height * y2)), "500"]);
+      } else if (at && step.drag) {
+        const right = (at.right ?? at.x) - 16;
+        const to = Math.round(right - (right - (at.left ?? 0)) * 0.45);
+        await runAdb(serial, ["shell", "input", "swipe", String(right), String(at.y), String(to), String(at.y), "450"]);
       } else if (at && (step.press || step.pressAt)) {
         await runAdb(serial, ["shell", "input", "swipe", String(at.x), String(at.y), String(at.x), String(at.y), "1200"]);
       } else if (at) await runAdb(serial, ["shell", "input", "tap", String(at.x), String(at.y)]);
@@ -2885,6 +2993,8 @@ type CaptureStep = {
   readonly dy?: number;
   /** Android back key; with the keyboard up it only hides the keyboard. */
   readonly back?: boolean;
+  /** Android: drags the matched row left by 45% of its width. */
+  readonly drag?: RegExp;
 };
 const CAPTURE_THREAD_ROW = /^Make remote coding feel local/;
 const CAPTURE_STEPS: Partial<
@@ -2947,6 +3057,16 @@ Object.assign(CAPTURE_STEPS, {
   "tool-command-open": { steps: [{ tap: /^Worked for/ }, { tap: /^Ran \d+ command/, last: true }, { tap: /for f in boot-log|git log --oneline/ }] },
   "usage-large": { steps: [{ tap: /^Cost$/ }] },
   "rail-sidebar": { steps: [{ tap: /^(?:Show sidebar|Show thread sidebar)$/ }], close: /^Hide sidebar$/ },
+  // Capture-only (batch-e41a7c).
+  "lang-es-page": { steps: [{ tap: /^Español$/ }] },
+  "lang-en": { steps: [{ tap: /^English$/ }] },
+  "compact-kept": { steps: [{ tap: /^Keep the full history$/ }] },
+  "question-preview-end": { steps: [{ swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
+  "terminal-long-up": { steps: Array.from({ length: 10 }, () => ({ swipe: [0.6, 0.3, 0.6, 0.75] as const })) },
+  "search-empty": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "zzqqxx" }] },
+  "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
+  "swipe-large": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
+  "pr-review-end": { steps: [{ swipe: [0.6, 0.75, 0.6, 0.3] }, { swipe: [0.6, 0.75, 0.6, 0.3] }] },
   "add-project-stave": { steps: [{ swipe: [0.7, 0.75, 0.7, 0.25] }, { swipe: [0.7, 0.75, 0.7, 0.25] }, { swipe: [0.7, 0.75, 0.7, 0.25] }] },
 } satisfies typeof CAPTURE_STEPS);
 

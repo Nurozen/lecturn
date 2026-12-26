@@ -60,6 +60,8 @@ import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
 import * as ThreadUndo from "@lecturn/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "../home/thread-undo-notice";
+import { environmentCatalog } from "../../connection/catalog";
+import { knownConnectAccountsAtom } from "../cloud/knownAccounts";
 import { requestDpopUpgradeProbe } from "./DpopUpgradeProbe";
 
 // Capture-only (not for merge): reset-based capture scenes ported onto the imperative coordinator.
@@ -80,9 +82,25 @@ const SHOWCASE_SCENE_DRAFTS: Partial<Record<string, string>> = {
   "composer-at": "",
   "composer-chips": "Ask model:claudeAgent/claude-opus-5-5 and model:githubCopilot/gpt-5.4 to check what model:codex/gpt-5.4 wrote.",
 };
+// Capture-only (batch-e41a7c): useAccountSections assigns environments to accounts with this id prefix.
+const CAPTURE_ACCOUNTS = [
+  { accountId: "showcase-a", email: "alex@lumen.test", label: "Lumen", preset: "teal", signedIn: true },
+  { accountId: "showcase-b", email: "alex@home.test", label: "Home lab", preset: "violet", signedIn: true },
+];
+function setCaptureEnvironments(environmentIds: ReadonlyArray<string>, enabled: boolean): void {
+  for (const environmentId of environmentIds) {
+    void runAtomCommand(
+      appAtomRegistry,
+      environmentCatalog.setEnabled,
+      { environmentId: environmentId as never, enabled },
+      { reportFailure: false },
+    );
+  }
+}
 const SHOWCASE_SEARCH_TABS: Partial<Record<string, string>> = {
   "home-search": "threads",
   "settings-search": "settings",
+  "search-empty": "threads",
 };
 
 type ShowcaseTabs = { readonly selectedTab: string; readonly dispatch: (action: never) => void };
@@ -119,6 +137,25 @@ const settingsPage =
   (page?: string) =>
   (c: CaptureFlowContext): NavigationAction =>
     CommonActions.reset(settingsNavigationState(c.rootState, page as never) as never);
+// Main has no language page: it shows the settings list instead.
+const languagePage = (c: CaptureFlowContext): NavigationAction =>
+  settingsPage(c.rootState.routeNames.includes("SettingsLanguage") ? "SettingsLanguage" : undefined)(c);
+// Suspense Station holds the question and the stale Claude thread.
+const suspenseThread = (c: CaptureFlowContext, threadId: string) => ({
+  name: "Thread",
+  params: {
+    environmentId: String(
+      appAtomRegistry
+        .get(environmentThreadShells.threadShellsAtom)
+        .find((thread) => String(thread.id) === threadId)?.environmentId ?? c.environmentId,
+    ),
+    threadId,
+  },
+});
+const longTerminal = (c: CaptureFlowContext) => {
+  const params = { environmentId: c.environmentId, threadId: "pocket-command-center" };
+  return [{ name: "Thread", params }, { name: "ThreadTerminal", params: { ...params, terminalId: "term-1" } }];
+};
 const threadRoute = (c: CaptureFlowContext) => ({
   name: "Thread",
   params: { environmentId: c.environmentId, threadId: SHOWCASE_THREAD_ID },
@@ -370,6 +407,28 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
   "add-project-stave": homeAnd(() => [{ name: "AddProject" }]),
   "stave-space": homeAnd((c) => [{ name: "AddProject" }, { name: "AddProjectStaveSpace", params: { environmentId: cabin(c) } }]),
   "stave-saga": homeAnd((c) => [{ name: "AddProject" }, { name: "AddProjectStaveSaga", params: { environmentId: cabin(c) } }]),
+  // Capture-only (batch-e41a7c).
+  "lang-page": languagePage,
+  "lang-es-page": languagePage,
+  "lang-es-settings": settingsPage(),
+  "lang-es-fork": settingsPage("SettingsLabs"),
+  "lang-en": languagePage,
+  "settings-source-control": settingsPage("SettingsEnvironmentSourceControl"),
+  "compact-notice": homeAnd((c) => [suspenseThread(c, "hydration-haikus")]),
+  "compact-kept": homeAnd((c) => [suspenseThread(c, "hydration-haikus")]),
+  "question-preview": homeAnd((c) => [suspenseThread(c, "streaming-shell")]),
+  "question-preview-end": homeAnd((c) => [suspenseThread(c, "streaming-shell")]),
+  "terminal-long": homeAnd(longTerminal),
+  "terminal-long-up": homeAnd(longTerminal),
+  "search-empty": homeAnd(() => []),
+  "no-env": homeAnd(() => []),
+  "home-accounts": homeAnd(() => []),
+  "thread-swipe": homeAnd(() => []),
+  "swipe-large": homeAnd(() => []),
+  "pr-review-end": homeAnd((c) => [
+    ...pullRequestRoutes(c),
+    { name: "PullRequestReview", params: { ...pullRequestRoutes(c)[0]!.params, mode: "review" } },
+  ]),
   squire: homeAnd((c) => [{ name: "Squire", params: { environmentId: c.environmentId, squireId: "showcase-squire" } }]),
   "squire-room": homeAnd((c) => [
     { name: "SquireRoom", params: { environmentId: c.environmentId, roomId: "showcase-room" } },
@@ -416,7 +475,7 @@ const CAPTURE_TABS: Partial<Record<string, string>> = {
   "pulls-pill-closed": "pullRequests",
 };
 const SETTINGS_FLOW = (scene: string) =>
-  scene === "usage" || scene === "environment-detail" || /^(?:settings|voice-|usage-large)/.test(scene);
+  scene === "usage" || scene === "environment-detail" || /^(?:settings|voice-|lang-|usage-large)/.test(scene);
 
 const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 // Native launch requests (pairing links, scene switches) have no change event.
@@ -507,6 +566,10 @@ export function installShowcaseCapture(
   let draftScene: string | null = null;
   let openSearch: string | null = null;
   let appearanceFlipped = false;
+  let captureAccounts = false;
+  let environmentsOff: ReadonlyArray<string> = [];
+  let fixtureSeen = false;
+  let spanish = false;
   const isCancelled = (run?: Run) => () => disposed || run?.cancelled === true;
 
   const devMenu = requireOptionalNativeModule<{
@@ -692,6 +755,25 @@ export function installShowcaseCapture(
       const themeMode = appearanceFlipped ? (Appearance.getColorScheme() === "dark" ? "light" : "dark") : "system";
       appAtomRegistry.set(updateMobilePreferencesAtom, { themeMode });
     }
+    // Capture-only (batch-e41a7c): two synthetic accounts for the grouped Home list.
+    if (requestedScene !== null && (requestedScene === "home-accounts") !== captureAccounts) {
+      captureAccounts = requestedScene === "home-accounts";
+      appAtomRegistry.set(knownConnectAccountsAtom, captureAccounts ? CAPTURE_ACCOUNTS : []);
+    }
+    // The taps choose the language; leaving the language scenes always ends in English.
+    if (requestedScene?.startsWith("lang-es")) spanish = true;
+    else if (requestedScene !== null && spanish && !requestedScene.startsWith("lang-") && storedPreferences) {
+      spanish = false;
+      if ((storedPreferences as { language?: string }).language === "es") {
+        console.warn("[showcase] language was still es after lang-en");
+        appAtomRegistry.set(updateMobilePreferencesAtom, { language: "en" } as never);
+      }
+    }
+    // The empty sidebar turns every environment off; any later scene turns them on again.
+    if (environmentsOff.length > 0 && requestedScene !== "no-env") {
+      setCaptureEnvironments(environmentsOff, true);
+      environmentsOff = [];
+    }
     // Capture-only (batch-112b85): a search scene must not leave its query in the list.
     if (openSearch !== null && requestedScene !== openSearch) {
       showcaseTabs?.dispatch({ type: "cancel", tab: SHOWCASE_SEARCH_TABS[openSearch] } as never);
@@ -708,7 +790,11 @@ export function installShowcaseCapture(
       projects.length >= 3 &&
       showcaseThread !== undefined;
     if (hasServerFixture && pendingTasks === null) seedPendingTasks();
-    const hasFixture = hasServerFixture && pendingTasks?.done === true;
+    if (hasServerFixture && pendingTasks?.done === true) fixtureSeen = true;
+    const hasFixture =
+      requestedScene === "no-env" && environmentsOff.length > 0
+        ? fixtureSeen
+        : hasServerFixture && pendingTasks?.done === true;
 
     const navigationReady = rootNavigationRef.isReady();
     const rootState = navigationReady ? rootNavigationRef.getRootState() : undefined;
@@ -764,6 +850,10 @@ export function installShowcaseCapture(
           if (tab !== undefined) tabs?.dispatch({ type: "select", tab } as never);
           else if (!SETTINGS_FLOW(requestedScene)) {
             tabs?.dispatch({ type: "select", tab: "threads" } as never);
+          }
+          if (requestedScene === "no-env") {
+            environmentsOff = [...new Set(threads.map((thread) => String(thread.environmentId)))];
+            setCaptureEnvironments(environmentsOff, false);
           }
           if (requestedScene === "undo") {
             showThreadUndoNotice({

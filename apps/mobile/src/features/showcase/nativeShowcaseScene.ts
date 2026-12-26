@@ -105,6 +105,8 @@ const SHOWCASE_SCENES = [
   "catalog", "catalog-forms", "catalog-feedback", "catalog-dialog", "catalog-prompt", "catalog-sheet", "pr-review", "scheduled-thread", "code-file-select", "image-open", "feed", "feed-up", "feed-expand", "feed-collapse", "composer-model", "composer-at", "terminal-menu", "terminal-select", "home-search", "thread-snooze", "thread-autosettle", "snooze-custom", "nav-flip", "thread-kb", "thread-kb-closed", "composer-chips", "message-chips", "dpop-upgrade", "dpop-relaunch", "svg-marker",
   // Capture-only (batch-7c1d58): voice picker, split button, PDF, Files sheet, tool commands, large text, Stave.
   "voice-env", "voice-method", "snooze-duration", "split-button", "split-menu", "pdf-file", "pdf-zoom", "pdf-open", "files-sheet", "files-scroll", "tool-commands", "tool-command-open", "usage-large", "rail-sidebar", "add-project-stave", "stave-space", "stave-saga",
+  // Capture-only (batch-e41a7c): settings language, compaction, question previews, long terminal, empty sidebar, accounts, swipe labels.
+  "lang-page", "lang-es-page", "lang-es-settings", "lang-es-fork", "lang-en", "settings-source-control", "compact-notice", "compact-kept", "question-preview", "question-preview-end", "terminal-long", "terminal-long-up", "search-empty", "no-env", "home-accounts", "thread-swipe", "swipe-large", "pr-review-end",
 ] as const;
 export type ShowcaseScene = (typeof SHOWCASE_SCENES)[number];
 
