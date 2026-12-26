@@ -295,8 +295,9 @@ const APP_RPC_RULES: AppRpcTable = {
     ...embed,
   },
   // The web client's connection handshake: it opens on the config stream and probes with
-  // server.probe, so an embed that can read the config needs both. It names no other project
-  // or folder (AppStreamFilter.filterServerConfigForSubject).
+  // server.probe, so an embed that can read the config needs both. AppStreamFilter's config
+  // filter drops other projects and the host's folders, addresses and settings the page never
+  // reads; providers, their accounts and usage, and the host's label remain.
   [W.serverGetConfig]: { resolve: "none", ...embed },
   [W.subscribeServerConfig]: { resolve: "none", ...embed },
   [W.serverProbe]: { resolve: "none", ...embed },

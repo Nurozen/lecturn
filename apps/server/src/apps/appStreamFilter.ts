@@ -4,27 +4,33 @@
  * point returns its input untouched for other sessions: their payloads stay
  * byte-identical and pay no per-item work.
  */
-import type {
-  EnvironmentId,
-  OrchestrationProjectShell,
-  OrchestrationV2DomainEvent,
-  OrchestrationV2GetTurnItemResult,
-  OrchestrationV2ShellSnapshot,
-  OrchestrationV2ShellStreamItem,
-  OrchestrationV2ThreadOpens,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ThreadStreamItem,
-  OrchestrationV2TurnItem,
-  ProjectId,
-  ProjectSnapshot,
-  ServerConfig,
-  ServerLifecycleStreamEvent,
-  ServerSettings,
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type EnvironmentId,
+  type OrchestrationProjectShell,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2GetTurnItemResult,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadOpens,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
+  type ProjectId,
+  type ProjectSnapshot,
+  type ProviderInstanceConfig,
+  type ServerConfig,
+  type ServerConfigStreamEvent,
+  type ServerLifecycleStreamEvent,
+  type ServerProvider,
+  type ServerSettings,
 } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
@@ -254,44 +260,136 @@ export const filterProjectSnapshotForSubject =
   };
 
 /**
- * Settings are host-wide, but the embed's chat view reads only its own project's overrides.
- * Other projects' overrides and scripts, the host's project and worktree folders, the saved SSH
- * device hosts, and the text generators' API addresses stay on the host.
+ * Settings an embed's page never reads: the host's folders and addresses, and what only the
+ * settings pages, voice input, scripts and usage reports use, all closed to connected apps.
  */
-export const filterServerSettingsForSubject = (subject: string) => {
-  const app = parseAppSubject(subject);
-  if (app === null) return (settings: ServerSettings) => settings;
+const HOST_ONLY_SETTINGS = [
+  "worktreesDirectory",
+  "previousWorktreesDirectories",
+  "addProjectBaseDirectory",
+  "deviceHosts",
+  "easDeviceHosts",
+  "simlockDeviceHosts",
+  "textGenerators",
+  "usageLimitSources",
+  "secretProviders",
+  "observability",
+  "defaultProjectScripts",
+  "speechProjectCustomWords",
+  "threadTitleInstructions",
+  "branchNameInstructions",
+  "reviewGuideInstructions",
+  "sourceControlWritingStyle",
+  "usagePriceOverrides",
+  "usageModelAliases",
+] as const satisfies ReadonlyArray<keyof ServerSettings>;
+
+/** The parts of a provider's config that the page reads for its models and icon. */
+const SHOWN_PROVIDER_CONFIG = ["enabled", "customModels", "source", "agentId", "registryIconUrl"];
+
+/** Without the instance's variables, binary and home folders. */
+const filterProviderInstance = ({
+  environment: _environment,
+  config,
+  ...instance
+}: ProviderInstanceConfig): ProviderInstanceConfig =>
+  Predicate.isObject(config)
+    ? {
+        ...instance,
+        config: Object.fromEntries(
+          Object.entries(config).filter(([key]) => SHOWN_PROVIDER_CONFIG.includes(key)),
+        ),
+      }
+    : instance;
+
+/** Settings are host-wide, but the embed's chat view reads only its own project's overrides. */
+const filterServerSettings = (app: AppSubject, settings: ServerSettings): ServerSettings => {
   const ownEntry = <V>(byProject: Readonly<Record<ProjectId, V>>): Record<ProjectId, V> =>
     app.kind === "embed" && Object.hasOwn(byProject, app.projectId)
       ? ({ [app.projectId]: byProject[app.projectId] } as Record<ProjectId, V>)
       : {};
-  return (settings: ServerSettings): ServerSettings => ({
+  return {
     ...settings,
+    ...Struct.pick(DEFAULT_SERVER_SETTINGS, HOST_ONLY_SETTINGS),
     projectSettingsOverrides: ownEntry(settings.projectSettingsOverrides),
     projectScriptOverrides: ownEntry(settings.projectScriptOverrides),
     projectAutoPullOverrides: ownEntry(settings.projectAutoPullOverrides),
     projectAgentBrowserAccessOverrides: ownEntry(settings.projectAgentBrowserAccessOverrides),
-    worktreesDirectory: "",
-    previousWorktreesDirectories: [],
-    addProjectBaseDirectory: "",
-    deviceHosts: [],
-    textGenerators: {},
-  });
+    providerInstances: Record.map(settings.providerInstances, filterProviderInstance),
+    stave: { ...settings.stave, binaryPath: "", configPath: "" },
+  };
 };
 
-/** The host's folders stay on the host; an embed knows its project's own from the shell. */
+const filterProvider = ({ runtimePaths: _paths, ...provider }: ServerProvider): ServerProvider =>
+  provider;
+
+/** For the answer to a provider refresh. */
+export const filterProvidersForSubject =
+  (subject: string) =>
+  (providers: ReadonlyArray<ServerProvider>): ReadonlyArray<ServerProvider> =>
+    parseAppSubject(subject) === null ? providers : providers.map(filterProvider);
+
+/** The host's folders and addresses stay on the host; an embed knows its project's own folder. */
+const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig => {
+  const {
+    scratchWorkspaceRoot: _scratch,
+    newProjectsRoot: _projects,
+    remoteOpenTargets: _ssh,
+    directEndpoints: _endpoints,
+    ...rest
+  } = config;
+  const { localTracingEnabled, otlpTracesEnabled, otlpMetricsEnabled, otlpLogsEnabled } =
+    config.observability;
+  return {
+    ...rest,
+    cwd: WITHHELD,
+    keybindingsConfigPath: WITHHELD,
+    // An issue quotes the owner's keybindings file, which only the owner can mend.
+    issues: [],
+    providers: config.providers.map(filterProvider),
+    observability: {
+      logsDirectoryPath: WITHHELD,
+      localTracingEnabled,
+      otlpTracesEnabled,
+      otlpMetricsEnabled,
+      otlpLogsEnabled,
+    },
+    settings: filterServerSettings(app, config.settings),
+  };
+};
+
 export const filterServerConfigForSubject =
   (subject: string) =>
   (config: ServerConfig): ServerConfig => {
-    if (parseAppSubject(subject) === null) return config;
-    const { scratchWorkspaceRoot: _scratch, newProjectsRoot: _projects, ...rest } = config;
-    return {
-      ...rest,
-      cwd: WITHHELD,
-      keybindingsConfigPath: WITHHELD,
-      observability: { ...config.observability, logsDirectoryPath: WITHHELD },
-    };
+    const app = parseAppSubject(subject);
+    return app === null ? config : filterServerConfig(app, config);
   };
+
+/** For the config stream, whose later snapshots add what the server found out meanwhile. */
+export const filterServerConfigEventForSubject = (subject: string) => {
+  const app = parseAppSubject(subject);
+  return (event: ServerConfigStreamEvent): ServerConfigStreamEvent => {
+    if (app === null) return event;
+    switch (event.type) {
+      case "snapshot":
+        return { ...event, config: filterServerConfig(app, event.config) };
+      case "settingsUpdated":
+        return {
+          ...event,
+          payload: { settings: filterServerSettings(app, event.payload.settings) },
+        };
+      case "keybindingsUpdated":
+        return { ...event, payload: { ...event.payload, issues: [] } };
+      case "providerStatuses":
+        return {
+          ...event,
+          payload: { providers: event.payload.providers.map(filterProvider) },
+        };
+      default:
+        return event;
+    }
+  };
+};
 
 /** The welcome event describes the project the server was started in, whoever owns it. */
 export const filterLifecycleEventForSubject =

@@ -28,7 +28,7 @@ import * as Stream from "effect/Stream";
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
   filterProjectSnapshotForSubject,
-  filterServerSettingsForSubject,
+  filterServerConfigEventForSubject,
   filterShellItem,
   filterShellSnapshotForSubject,
   filterThreadProjectionForSubject,
@@ -439,6 +439,12 @@ describe("linked machines", () => {
 });
 
 describe("app server settings filter", () => {
+  const settingsFor = (subject: string, settings: ServerSettings) => {
+    const event = { version: 1, type: "settingsUpdated", payload: { settings } } as const;
+    const shown = filterServerConfigEventForSubject(subject)(event);
+    if (shown.type !== "settingsUpdated") throw new Error("expected settings");
+    return shown.payload.settings;
+  };
   const script = (id: string) => ({
     id,
     name: id,
@@ -463,19 +469,47 @@ describe("app server settings filter", () => {
     worktreesDirectory: "/work/worktrees",
     previousWorktreesDirectories: ["/work/old-worktrees"],
     addProjectBaseDirectory: "/work/projects",
+    simlockDeviceHosts: [
+      { kind: "simlock", id: "farm", label: "Farm", gatewayUrl: "https://farm.host.example" },
+    ],
+    observability: { otlpTracesUrl: "https://traces.host.example" },
+    stave: { enabled: true, binaryPath: "/work/bin/stave", configPath: "/work/stave.yaml" },
+    defaultProjectScripts: [{ ...script("everywhere"), command: "ssh host.example" }],
+    speechProjectCustomWords: [{ term: "host.example", aliases: [] }],
+    threadTitleInstructions: "Name host.example",
+    providerInstances: {
+      codex_work: {
+        driver: "codex",
+        displayName: "Work",
+        environment: [{ name: "PROXY", value: "http://proxy.host.example", sensitive: false }],
+        config: {
+          enabled: true,
+          binaryPath: "/work/bin/codex",
+          homePath: "/work/.codex",
+          customModels: ["gpt-house"],
+        },
+      },
+    },
   });
 
   it("shows an embed only its own project's settings and no saved SSH hosts", () => {
-    const forEmbed = filterServerSettingsForSubject(
-      formatEmbedSubject(rocketwright, rocketProject),
-    )(hostSettings);
+    const forEmbed = settingsFor(formatEmbedSubject(rocketwright, rocketProject), hostSettings);
     expect(Object.keys(forEmbed.projectSettingsOverrides)).toEqual([rocketProject]);
     expect(Object.keys(forEmbed.projectScriptOverrides)).toEqual([rocketProject]);
     expect(Object.keys(forEmbed.projectAutoPullOverrides)).toEqual([rocketProject]);
     expect(forEmbed.projectAgentBrowserAccessOverrides).toEqual({});
     expect(forEmbed.deviceHosts).toEqual([]);
     expect(forEmbed.textGenerators).toEqual({});
-    expect(JSON.stringify(forEmbed)).not.toContain("/work/");
+    expect(JSON.stringify(forEmbed)).not.toMatch(/\/work\/|host\.example/);
+    // What the page draws a provider from, and whether Stave is on.
+    expect(forEmbed.providerInstances).toEqual({
+      codex_work: {
+        driver: "codex",
+        displayName: "Work",
+        config: { enabled: true, customModels: ["gpt-house"] },
+      },
+    });
+    expect(forEmbed.stave).toMatchObject({ enabled: true, binaryPath: "", configPath: "" });
     // The embed's chat view resolves its project exactly as before.
     expect(resolveProjectSettings(forEmbed, rocketProject).overrides).toEqual(
       resolveProjectSettings(hostSettings, rocketProject).overrides,
@@ -484,10 +518,10 @@ describe("app server settings filter", () => {
     // Clients decode the narrowed settings as they decode the full ones.
     expect(decodeSettings(encodeSettings(forEmbed))).toEqual(forEmbed);
 
-    const forApp = filterServerSettingsForSubject(formatAppSubject(rocketwright))(hostSettings);
+    const forApp = settingsFor(formatAppSubject(rocketwright), hostSettings);
     expect(forApp.projectSettingsOverrides).toEqual({});
     expect(forApp.deviceHosts).toEqual([]);
     expect(forApp.textGenerators).toEqual({});
-    expect(filterServerSettingsForSubject("owner")(hostSettings)).toBe(hostSettings);
+    expect(settingsFor("owner", hostSettings)).toBe(hostSettings);
   });
 });

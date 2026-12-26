@@ -1302,6 +1302,7 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
       slashCommands: [],
       skills: [],
       workspaceSnapshots: [snapshotFor("/work/rocket"), snapshotFor("/work/other")],
+      runtimePaths: { homePath: "/home/me/.claude", shadowHomePath: null },
     };
     const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
     const pulled = yield* Queue.unbounded<void>();
@@ -1364,9 +1365,11 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
         refresh: Effect.void,
         streamChanges: Stream.make([]),
       }),
-      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({ resolveTargets: () => Effect.succeed([]) }),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+        resolveTargets: () => Effect.succeed([{ kind: "tailscale", host: "box.tailnet" }]),
+      }),
       Layer.mock(DirectEndpoints.DirectEndpoints)({
-        resolve: () => Effect.succeed([]),
+        resolve: () => Effect.succeed([{ kind: "lan", httpBaseUrl: "http://10.0.0.5:3773" }]),
         resolveAvailable: () => Effect.succeed([]),
       }),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -1427,19 +1430,22 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
       return yield* Queue.take(responses);
     });
 
+    // The host's folders and addresses, and the folder of another project.
+    const hostOnly = /\/work\/|\/home\/me|tailnet|10\.0\.0\.5/;
     const got = yield* call(WS_METHODS.serverGetConfig, {});
-    assert.notInclude(JSON.stringify(got.exit.value), "/work/");
+    assert.notMatch(JSON.stringify(got.exit.value), hostOnly);
     assert.notEqual(got.exit.value.cwd, process.cwd());
 
     // Neither an absent cwd nor an absent on-demand flag widens the reply.
     const all = yield* call(WS_METHODS.serverRefreshProviders, {});
     assert.lengthOf(all.exit.value.providers, 1);
-    assert.notInclude(JSON.stringify(all.exit.value), "/work/");
+    assert.notMatch(JSON.stringify(all.exit.value), hostOnly);
     const own = yield* call(WS_METHODS.serverRefreshProviders, {
       instanceId,
       cwd: "/work/rocket",
     });
     assert.deepEqual(own.exit.value.providers[0].workspaceSnapshots, [snapshotFor("/work/rocket")]);
+    assert.notMatch(JSON.stringify(own.exit.value), /\/home\/me/);
     const other = yield* call(WS_METHODS.serverRefreshProviders, {
       instanceId,
       cwd: "/work/other",
@@ -1455,7 +1461,12 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
 
     const first = yield* call(WS_METHODS.subscribeServerConfig, {});
     assert.equal(first.values[0].type, "snapshot");
-    assert.notInclude(JSON.stringify(first.values), "/work/");
+    assert.notMatch(JSON.stringify(first.values), hostOnly);
+    yield* server.write(0, { _tag: "Ack", requestId: first.requestId });
+    // What the host resolves after the first snapshot comes in another one.
+    const later = yield* Queue.take(responses);
+    assert.equal(later.values[0].type, "snapshot");
+    assert.notMatch(JSON.stringify(later.values), hostOnly);
     yield* server.write(0, { _tag: "Ack", requestId: first.requestId });
     yield* Queue.offer(providerChanges, [{ ...provider, version: "1.0.1" }]);
     yield* Queue.take(pulled);
@@ -1463,7 +1474,7 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
     const update = yield* Queue.take(responses);
     assert.equal(update.values[0].type, "providerStatuses");
     assert.equal(update.values[0].payload.providers[0].version, "1.0.1");
-    assert.notInclude(JSON.stringify(update.values), "/work/");
+    assert.notMatch(JSON.stringify(update.values), hostOnly);
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

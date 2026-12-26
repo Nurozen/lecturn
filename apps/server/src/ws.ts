@@ -2084,11 +2084,9 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       options.workspaceSnapshotsOnDemand || isAppSession
         ? withoutWorkspaceSnapshots(commandProviders, options.catalogsPerCwd)
         : commandProviders;
-    const settings = AppStreamFilter.filterServerSettingsForSubject(currentSession.subject)(
-      ServerSettings.redactServerSettingsForClient(
-        yield* serverSettings.getSettings,
-        settingsClient,
-      ),
+    const settings = ServerSettings.redactServerSettingsForClient(
+      yield* serverSettings.getSettings,
+      settingsClient,
     );
     const environment = yield* serverEnvironment.getDescriptor;
     const auth = yield* serverAuth.getDescriptor();
@@ -2105,7 +2103,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         : directEndpoints.resolve(),
     });
 
-    return AppStreamFilter.filterServerConfigForSubject(currentSession.subject)({
+    return {
       environment,
       auth,
       cwd: config.cwd,
@@ -2166,7 +2164,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       }),
       newProjectsRoot: managedFolders.namedProjectsRoot,
       ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
-    });
+    };
   });
 
   const refreshGitStatus = (cwd: string) =>
@@ -2710,7 +2708,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         usageLimitsCommand: false,
         workspaceSnapshotsOnDemand: false,
         deferNetworkDiscovery: false,
-      }),
+      }).pipe(Effect.map(AppStreamFilter.filterServerConfigForSubject(currentSession.subject))),
     [WS_METHODS.serverSearchAcpRegistry]: (input) =>
       acpRegistryCatalog
         .search(input)
@@ -2872,6 +2870,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
             providers = yield* providerRegistry.refreshInstance(instance.instanceId);
           }
         }
+        providers = AppStreamFilter.filterProvidersForSubject(currentSession.subject)(providers);
         if (input.workspaceSnapshotsOnDemand !== true && !isAppSession) return { providers };
         const commandProviders =
           input.usageLimitsCommand === true
@@ -3747,7 +3746,6 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
             Stream.map((settings) =>
               ServerSettings.redactServerSettingsForClient(settings, settingsClient),
             ),
-            Stream.map(AppStreamFilter.filterServerSettingsForSubject(currentSession.subject)),
             Stream.map((settings) => ({
               version: 1 as const,
               type: "settingsUpdated" as const,
@@ -3787,6 +3785,8 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
               { resolve: () => Fiber.join(directResult) },
               environmentChanges,
             ),
+          ).pipe(
+            Stream.map(AppStreamFilter.filterServerConfigEventForSubject(currentSession.subject)),
           );
         }),
       ),
