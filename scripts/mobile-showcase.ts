@@ -2101,7 +2101,8 @@ async function captureIos(
         else if (step.swipe) {
           const [x1, y1, x2, y2] = step.swipe;
           await runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(screen.width * x1)), "--start-y", String(Math.round(screen.height * y1)), "--end-x", String(Math.round(screen.width * x2)), "--end-y", String(Math.round(screen.height * y2)), "--duration", "0.5"]).catch(() => undefined);
-        } else if (step.pressAt) await iosTouch(screen.width * step.pressAt[0], screen.height * step.pressAt[1]);
+        } else if (step.tapAt) await runAxe(simulator.udid, ["tap", "-x", String(Math.round(screen.width * step.tapAt[0])), "-y", String(Math.round(screen.height * step.tapAt[1]))]).catch(() => undefined);
+        else if (step.pressAt) await iosTouch(screen.width * step.pressAt[0], screen.height * step.pressAt[1]);
         else if (step.field) {
           let field = await iosField(step.field);
           if (!field && (await iosTapNode((await iosLabelled(step.field))[0], "field-opener"))) field = await iosField(step.field);
@@ -3014,6 +3015,8 @@ type CaptureStep = {
   /** Prefers matches in the page beside the settings list, which repeats the environment names. */
   readonly detail?: true;
   readonly doubleTap?: readonly [number, number];
+  /** iOS: a short tap at a point, such as the feed's margin to close the keyboard. */
+  readonly tapAt?: readonly [number, number];
   readonly last?: boolean;
   readonly only?: "ios" | "android";
   /** Points added to the tap on iOS, for an image above its caption. */
@@ -3051,7 +3054,7 @@ const CAPTURE_STEPS: Partial<
   "feed-collapse": { steps: [{ tap: /^Worked for/, last: true }, { tap: /^Worked for/, last: true }] },
   "composer-at": { steps: [{ field: /.*/, last: true }, { type: "@re" }] },
   "thread-kb": { steps: [{ field: /.*/, last: true }] },
-  "thread-kb-closed": { steps: [{ field: /.*/, last: true }, { back: true, only: "android" }] },
+  "thread-kb-closed": { steps: [{ field: /.*/, last: true }, { back: true, only: "android" }, { tapAt: [0.02, 0.3], only: "ios" }] },
   "terminal-menu": { steps: [{ pressAt: [0.6, 0.3] }], close: "dismiss" },
   "terminal-select": { steps: [{ pressAt: [0.6, 0.3] }, { tap: /^Select Text$/ }], close: /^Done$/ },
   "home-search": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "hand" }] },
