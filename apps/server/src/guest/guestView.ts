@@ -20,7 +20,7 @@ import {
   outsideThreadProjection,
   outsideTurnItem,
   withPayload,
-  withoutAddressUsers,
+  withPlainAddresses,
   withoutFields,
   withoutFolder,
   type MessageRecord,
@@ -286,7 +286,7 @@ export function guestDomainEvent(
     case "provider-session.updated":
       return withPayload(event, outsideProviderSession(event.payload));
     case "thread.pull-request-link-updated":
-      return withPayload(event, withoutAddressUsers(event.payload));
+      return withPayload(event, withPlainAddresses(event.payload));
     case "checkpoint-scope.created":
       return withPayload(event, withoutFolder(event.payload));
     // They tie threads together for the owner's context view, which a guest does not have.

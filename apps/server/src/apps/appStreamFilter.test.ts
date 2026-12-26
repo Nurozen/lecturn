@@ -417,6 +417,49 @@ describe("app shell filter", () => {
     expect(filterVcsStatusForSubject("owner")(whole)).toBe(whole);
   });
 
+  it("shows a script's preview address in plain form and its command as written", () => {
+    const script = (previewUrl: string) => ({
+      id: "dev",
+      command: "curl https://a:b@localhost:3000/?c=d",
+      previewUrl,
+    });
+    const own = {
+      ...project(rocketProject, rocketwright),
+      title: "https://a:b@git.example",
+      scripts: [
+        script("http://a:b@localhost:3000/app?c=d#e"),
+        script("http://a:b/c@localhost:3000/app"),
+      ],
+    } as unknown as OrchestrationProjectShell;
+    const { projects } = filterShellSnapshotForSubject(
+      formatEmbedSubject(rocketwright, rocketProject),
+    )({ ...snapshot, projects: [own] });
+    expect(projects).toEqual([
+      { ...own, scripts: [script("http://localhost:3000/app"), script("withheld")] },
+    ]);
+  });
+
+  it.each([
+    ["host", "a:b@git.example:8443", "git.example:8443"],
+    ["host", "a:b:git.example", "withheld"],
+    ["host", "git.example", "git.example"],
+    ["url", "https://git.example/team/app/pull/1?c=d#e", "https://git.example/team/app/pull/1"],
+    ["url", "//a:b@git.example/team/app", "//git.example/team/app"],
+    ["url", "https://a:b/c@git.example/team/app", "withheld"],
+    ["avatarUrl", "https://a:b@img.example/1?v=4", "https://img.example/1?v=4"],
+    ["avatarUrl", "https://a:b/c@img.example/1?v=4", "withheld"],
+  ])("shows a pull request's %s %s as %s", (field, value, shown) => {
+    const linked = (address: string) =>
+      ({
+        ...thread("rocket-thread", rocketProject),
+        pullRequests: [{ title: "https://a:b@git.example", snapshot: { [field]: address } }],
+      }) as unknown as OrchestrationV2ThreadShell;
+    const { threads } = filterShellSnapshotForSubject(
+      formatEmbedSubject(rocketwright, rocketProject),
+    )({ ...snapshot, threads: [linked(value)] });
+    expect(threads).toEqual([linked(shown)]);
+  });
+
   it("shows a thread's failure when it is known to be from its own run", () => {
     const failed = (fields: object) =>
       ({
@@ -1172,7 +1215,7 @@ describe("providers and usage in an embed", () => {
     ].map((state) => provider("codex", "codex", { ...state, message: "/work/bin/codex failed" }));
     const messages = filterProvidersForSubject(embed)(states).map(({ message }) => message);
     expect(messages).toEqual([
-      "Install it, or correct its path in Settings, on this environment's computer, then check again.",
+      undefined,
       "Sign in on this environment's computer, then check again.",
       "This provider is unavailable. Check it on this environment's computer.",
       "This provider has limited availability.",

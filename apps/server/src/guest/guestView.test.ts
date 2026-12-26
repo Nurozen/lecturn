@@ -318,6 +318,42 @@ describe("a shared session and a link", () => {
     expect(event("thread.pull-request-link-updated", link("a:b@"))).toEqual(link(""));
   });
 
+  it("show an attached page without its user part and its text as written", () => {
+    const text = "curl https://a:b@git.example";
+    const ask = (...pageUrls: ReadonlyArray<string>) => ({
+      id: "ask",
+      type: "user_message",
+      text,
+      context: {
+        version: 1,
+        records: pageUrls.map((pageUrl) => ({
+          kind: "element",
+          contextId: "element-1",
+          pageUrl,
+          htmlPreview: text,
+        })),
+      },
+    });
+    const kept = [
+      "https://git.example/@team/app?c=d#e",
+      "http://localhost:3000/",
+      "",
+      "about:blank",
+    ];
+    const whole = ask(...kept);
+    expect(guestTurnItem(whole, ThreadId.make("shared"))).toBe(whole);
+    const shown = guestTurnItem(
+      ask(
+        "https://a:b@git.example/app?c=d",
+        "https://a/b@git.example/app",
+        "https://a?b@git.example/app",
+        "https://a%3Ab%40git.example/app",
+      ),
+      ThreadId.make("shared"),
+    );
+    expect(shown).toEqual(ask("https://git.example/app?c=d", "withheld", "withheld", "withheld"));
+  });
+
   it("leaves the notice of a usage limit, which the run's own failure carries", () => {
     const failure = { class: "usage_limit", message: "Limit reached", code: null, resetAt: null };
     const at = DateTime.makeUnsafe(0);

@@ -47,10 +47,7 @@
     ]
   },
   "addresses": {
-    "the user part is removed; a page keeps the query it was attached with": [
-      "context.records[]{element}.pageUrl",
-      "context.records[]{preview-annotation}.pageUrl",
-      "records[]{preview-annotation}.elements[].pageUrl",
+    "in its plain form: scheme, host and path": [
       "records[]{review-comment}.pullRequest.url",
       "local.sourceControlProvider.baseUrl",
       "projects[].repositoryIdentity.webUrl",
@@ -60,12 +57,18 @@
       "repos[].repositoryIdentity.webUrl",
       "repositoryIdentity.locator.remoteUrl",
       "repositoryIdentity.origin.remoteUrl",
-      "snapshot.author.avatarUrl",
       "thread.linkedPullRequest.host",
       "thread.linkedPullRequest.url",
       "thread.pullRequests[].host",
       "thread.pullRequests[].repositoryWebUrl",
       "thread.pullRequests[].url"
+    ],
+    "without its user part; the page or picture is loaded with the rest": [
+      "context.records[]{element}.pageUrl",
+      "context.records[]{preview-annotation}.pageUrl",
+      "records[]{preview-annotation}.elements[].pageUrl",
+      "snapshot.author.avatarUrl",
+      "providerInstances.*.config.registryIconUrl"
     ],
     "the app's own, or made for it by this server": [
       "apps/mintEmbedToken.url",

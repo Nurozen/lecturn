@@ -54,22 +54,58 @@ export function withoutFields<Value extends object>(
   ) as Value;
 }
 
-// Bounded, so a long text without an address is read once.
-const ADDRESS_USER = /\b([a-z][a-z0-9+.-]{0,20}:\/\/)[^\s/?#]+@/gi;
+const ADDRESS_START = /^((?:[a-z0-9-]+::)?[a-z][a-z0-9+.-]*:\/\/|\/+)?/i;
+/** A path part such as `/@scope`, which a page's address may have. */
+const SCOPE = /\/(?:@|%40)[\w-]+(?=\/|$)/gi;
 
-/** Gives every address in the record without its user part. */
-export function withoutAddressUsers<Value>(value: Value): Value;
-export function withoutAddressUsers(value: unknown): unknown {
-  if (typeof value === "string") return value.replace(ADDRESS_USER, "$1");
+/**
+ * An address in its plain form: scheme, host and path. `loaded` is for a page or picture, which
+ * can need its query and fragment too. An address without such a form is withheld.
+ */
+export const plainAddress = (address: string, loaded = false): string => {
+  const [start = ""] = ADDRESS_START.exec(address) ?? [];
+  const named = start + address.slice(start.length).replace(/^[^\s/?#]+@/, "");
+  const [plain = ""] = named.split(loaded ? /[?#]/ : /[?#;]/, 1);
+  const [host = ""] = named.slice(start.length).split("/", 1);
+  const checked = loaded ? host + plain.replace(SCOPE, "") : named;
+  const isUnclear =
+    plain === "" || /@|%40/i.test(checked) || (plain.includes("://") && !URL.canParse(plain));
+  return isUnclear ? WITHHELD : loaded ? named : plain;
+};
+
+const plainHost = (host: string): string => {
+  const address = plainAddress(`https://${host}`);
+  return address === WITHHELD ? address : address.slice("https://".length);
+};
+const loadedAddress = (address: string) => address && plainAddress(address, true);
+
+/** The address fields of the records an outside reader gets, by name. */
+const ADDRESS_FIELDS: Readonly<Record<string, (address: string) => string>> = {
+  avatarUrl: loadedAddress,
+  baseUrl: plainAddress,
+  host: plainHost,
+  pageUrl: loadedAddress,
+  previewUrl: plainAddress,
+  registryIconUrl: loadedAddress,
+  repositoryWebUrl: plainAddress,
+  url: plainAddress,
+};
+
+/** The record with its address fields as an outside reader gets them; other text stays as it is. */
+export function withPlainAddresses<Value>(value: Value): Value;
+export function withPlainAddresses(value: unknown): unknown {
   if (Array.isArray(value)) {
-    const shown = value.map((entry: unknown) => withoutAddressUsers(entry));
+    const shown = value.map((entry: unknown) => withPlainAddresses(entry));
     return shown.some((entry, index) => entry !== value[index]) ? shown : value;
   }
   if (!Predicate.isObject(value) || Object.getPrototypeOf(value) !== Object.prototype) return value;
-  const shown = Object.entries(value).map(([key, entry]) => [key, withoutAddressUsers(entry)]);
-  return shown.some(([key, entry]) => entry !== value[key as string])
-    ? Object.fromEntries(shown)
-    : value;
+  let shown: Record<string, unknown> | undefined;
+  for (const [field, entry] of Object.entries(value)) {
+    const plain = Object.hasOwn(ADDRESS_FIELDS, field) ? ADDRESS_FIELDS[field] : undefined;
+    const next = plain && typeof entry === "string" ? plain(entry) : withPlainAddresses(entry);
+    if (next !== entry) (shown ??= { ...value })[field] = next;
+  }
+  return shown ?? value;
 }
 
 /** Where a message's text places a chip; clients build the chip's id from what it mentions. */
@@ -91,7 +127,7 @@ const withChipIds = (text: string, chipIdFor: (chipId: string) => string): strin
 
 /**
  * Withholds the ids of mentioned machines and of threads that are not on `ownEnvironmentId`, and
- * the user part of a page's or pull request's address.
+ * shows the address of a page or pull request as `ADDRESS_FIELDS` says.
  */
 function withoutMentionIds<Value extends MessageRecord>(
   message: Value,
@@ -100,7 +136,8 @@ function withoutMentionIds<Value extends MessageRecord>(
   // Only a person's message has chips; a reply is shown as the agent wrote it.
   const hasChips = message.role === undefined || message.role === "user";
   const whole = message.context?.records ?? [];
-  const records = withoutAddressUsers(whole);
+  if (!hasChips && whole.length === 0) return message;
+  const records = withPlainAddresses(whole);
   const isWithheld = (record: ContextRecord) =>
     record.kind === "environment" ||
     (record.kind === "thread" && record.environmentId !== ownEnvironmentId);
@@ -228,7 +265,7 @@ export function outsideThread<Thread extends object>(thread: Thread & ThreadReco
   if (!importedFrom && !guestShare && links.length === 0) return shown;
   return {
     ...shown,
-    ...Object.fromEntries(links.map((field) => [field, withoutAddressUsers(thread[field])])),
+    ...Object.fromEntries(links.map((field) => [field, withPlainAddresses(thread[field])])),
     ...(importedFrom && {
       importedFrom: { ...importedFrom, cwd: WITHHELD, sessionId: WITHHELD, title: "" },
     }),

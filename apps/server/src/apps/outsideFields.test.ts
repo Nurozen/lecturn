@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
 import * as AST from "effect/SchemaAST";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import * as GuestView from "../guest/guestView.ts";
 import { outsideMessage, outsideTurnItem } from "../orchestration-v2/outsideView.ts";
@@ -47,15 +48,38 @@ const tagOf = (ast: AST.AST) =>
 const ADDRESS_FIELD =
   /(?:url|uri|href|link|remote|origin|host|hostname|endpoint|address)s?(?:\[\])?$/i;
 
-/** One value per variant of a schema; a text reads `<<struct.field>>`, an address gets a user part. */
+/** An address with a user part and a query, and three that no parser reads as one. */
+const addresses = (marker: string) => [
+  `https://user@host/${marker}?query`,
+  `https://us/er@host/${marker}`,
+  `https:/user@host/${marker}`,
+  `user@host/${marker}`,
+];
+
+const textAt = (path: string) =>
+  ADDRESS_FIELD.test(path) ? addresses(`<<${path}>>`) : [`<<${path}>>`];
+
+/** One value per variant of a schema; a text reads `<<struct.field>>`. */
 const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Array<any> => {
   switch (ast._tag) {
     case "String":
     case "TemplateLiteral":
-    case "Unknown":
     case "Any":
     case "ObjectKeyword":
-      return [ADDRESS_FIELD.test(path) ? `https://user@host/<<${path}>>` : `<<${path}>>`];
+      return textAt(path);
+    case "Unknown": {
+      // A provider's config is open, and the filter names the keys it keeps.
+      if (!path.endsWith("providerInstances.*.config")) return textAt(path);
+      const keys = ["other", ...Filter.SHOWN_PROVIDER_CONFIG];
+      return Array.from({ length: 4 }, (_, index) =>
+        Object.fromEntries(
+          keys.map((key) => {
+            const values = textAt(`${path}.${key}`);
+            return [key, values[index % values.length]];
+          }),
+        ),
+      );
+    }
     case "Number":
     case "Boolean":
       return [1];
@@ -117,6 +141,8 @@ const shownFields = (values: ReadonlyArray<unknown>) => {
  * `outsideReasons.json` is written by hand. A folder without a reason there counts as another
  * project's, and an address without one is not checked to be plain.
  */
+const PLAIN = "in its plain form: scheme, host and path";
+const LOADED = "without its user part; the page or picture is loaded with the rest";
 const FOLDER_FIELD = /(?:cwd|path|root|dir|directory|folder)s?(?:\[\])?$/i;
 const fieldsLike = (name: RegExp, ...shown: ReadonlyArray<Readonly<Record<string, string>>>) => {
   const all = shown
@@ -227,6 +253,7 @@ it.effect("sends outside readers the declared fields and no others", () =>
         rest,
         item?.projection && GuestView.guestThreadProjection(item.projection),
         item?.event && GuestView.guestDomainEvent(item.event),
+        item && Struct.omit(item, ["projection", "event"]),
       ]),
       filled(OrchestrationV2TurnItem, "item").map((item) => GuestView.guestTurnItem(item, own)),
       filled(OrchestrationV2ThreadHistoryPage, "history").map(({ items, ...page }) => [
@@ -244,12 +271,11 @@ it.effect("sends outside readers the declared fields and no others", () =>
     const named = (reasons: object) => Object.values(reasons).flat().toSorted();
     expect(fieldsLike(FOLDER_FIELD, shown.app, shown.guest)).toEqual(named(folders));
     expect(fieldsLike(ADDRESS_FIELD, shown.app, shown.guest)).toEqual(named(addresses));
-    const withUser = [...JSON.stringify([app, guest]).matchAll(/user@host\/<<(.*?)>>/g)];
-    expect([...new Set(withUser.map(([, field]) => field!))].toSorted()).toEqual(
-      named({
-        ...addresses,
-        "the user part is removed; a page keeps the query it was attached with": [],
-      }),
-    );
+    const sent = JSON.stringify([app, guest]);
+    const addressesWith = (pattern: RegExp) =>
+      [...new Set([...sent.matchAll(pattern)].map(([, field]) => field!))].toSorted();
+    const { [PLAIN]: _plain, [LOADED]: loaded, ...asIs } = addresses;
+    expect(addressesWith(/us\/?er@host\/<<(.*?)>>/g)).toEqual(named(asIs));
+    expect(addressesWith(/<<([^<>]*?)>>\?query/g)).toEqual(named({ ...asIs, loaded }));
   }),
 );

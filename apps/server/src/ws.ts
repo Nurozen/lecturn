@@ -3421,28 +3421,65 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       agentSessionImporter.importRecentAgentThreads(input),
     [WS_METHODS.assetsCreateUrl]:
       /* Request instrumentation already owns the span; keep this helper in that context. */
-      Effect.fnUntraced(function* (input) {
-        const path = yield* Path.Path;
-        if (
-          input.resource._tag === "attachment" ||
-          input.resource._tag === "native-app-icon" ||
-          input.resource._tag === "tool-output-image" ||
-          input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
-          // A network path is served only from the thread's project, looked up below.
-          (input.resource._tag === "media-file" &&
-            path.isAbsolute(input.resource.path) &&
-            !isNetworkPath(input.resource.path))
-        ) {
-          return yield* issueAssetUrl({ resource: input.resource });
-        }
-        if (input.resource._tag === "draft-workspace-file") {
-          return yield* issueAssetUrl({
-            resource: input.resource,
-            workspaceRoot: input.resource.cwd,
-          });
-        }
-        if (input.resource._tag === "project-favicon") {
-          const project = yield* projectStore.findActiveByWorkspaceRoot(input.resource.cwd).pipe(
+      Effect.fnUntraced(
+        function* (input) {
+          const path = yield* Path.Path;
+          if (
+            input.resource._tag === "attachment" ||
+            input.resource._tag === "native-app-icon" ||
+            input.resource._tag === "tool-output-image" ||
+            input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
+            // A network path is served only from the thread's project, looked up below.
+            (input.resource._tag === "media-file" &&
+              path.isAbsolute(input.resource.path) &&
+              !isNetworkPath(input.resource.path))
+          ) {
+            return yield* issueAssetUrl({ resource: input.resource });
+          }
+          if (input.resource._tag === "draft-workspace-file") {
+            return yield* issueAssetUrl({
+              resource: input.resource,
+              workspaceRoot: input.resource.cwd,
+            });
+          }
+          if (input.resource._tag === "project-favicon") {
+            const project = yield* projectStore.findActiveByWorkspaceRoot(input.resource.cwd).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AssetWorkspaceContextResolutionError({
+                    resource: input.resource,
+                    cause,
+                  }),
+              ),
+            );
+            if (Option.isNone(project)) {
+              return yield* new AssetWorkspaceContextNotFoundError({
+                resource: input.resource,
+              });
+            }
+            // A cloned project exists before its files do. Clients ask again
+            // when the clone lands (see createProjectFaviconUrlAtomFamily).
+            const clone = yield* projectCloneTracker.get(project.value.projectId);
+            return yield* issueAssetUrl({
+              resource: input.resource,
+              ...(project.value.faviconPath
+                ? { projectFaviconPath: project.value.faviconPath }
+                : {}),
+              ...(clone !== null && clone.destinationPath === project.value.workspaceRoot
+                ? { projectCheckout: clone.phase === "done" ? "cloned" : "pending" }
+                : {}),
+            });
+          }
+          const thread = yield* threadManagement.getThreadRecords(input.resource.threadId, []).pipe(
+            Effect.mapError(
+              (cause) =>
+                new AssetWorkspaceContextResolutionError({
+                  resource: input.resource,
+                  cause,
+                }),
+            ),
+          );
+          const project = yield* projectService.getById(thread.thread.projectId).pipe(
             Effect.mapError(
               (cause) =>
                 new AssetWorkspaceContextResolutionError({
@@ -3456,45 +3493,13 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
               resource: input.resource,
             });
           }
-          // A cloned project exists before its files do. Clients ask again
-          // when the clone lands (see createProjectFaviconUrlAtomFamily).
-          const clone = yield* projectCloneTracker.get(project.value.projectId);
           return yield* issueAssetUrl({
             resource: input.resource,
-            ...(project.value.faviconPath ? { projectFaviconPath: project.value.faviconPath } : {}),
-            ...(clone !== null && clone.destinationPath === project.value.workspaceRoot
-              ? { projectCheckout: clone.phase === "done" ? "cloned" : "pending" }
-              : {}),
-          }).pipe(Effect.map(AppStreamFilter.filterAssetForSubject(currentSession.subject)));
-        }
-        const thread = yield* threadManagement.getThreadRecords(input.resource.threadId, []).pipe(
-          Effect.mapError(
-            (cause) =>
-              new AssetWorkspaceContextResolutionError({
-                resource: input.resource,
-                cause,
-              }),
-          ),
-        );
-        const project = yield* projectService.getById(thread.thread.projectId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new AssetWorkspaceContextResolutionError({
-                resource: input.resource,
-                cause,
-              }),
-          ),
-        );
-        if (Option.isNone(project)) {
-          return yield* new AssetWorkspaceContextNotFoundError({
-            resource: input.resource,
+            workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
           });
-        }
-        return yield* issueAssetUrl({
-          resource: input.resource,
-          workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
-        });
-      }),
+        },
+        Effect.map(AppStreamFilter.filterAssetForSubject(currentSession.subject)),
+      ),
     [WS_METHODS.assetsPersistChatAttachments]: (input) =>
       persistChatAttachments(input).pipe(Effect.map((attachments) => ({ attachments }))),
     [WS_METHODS.subscribeVcsBranch]: (input) => vcsStatusBroadcaster.streamBranchStatus(input),

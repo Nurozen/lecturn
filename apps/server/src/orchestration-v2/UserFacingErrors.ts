@@ -148,12 +148,21 @@ const OWN_ERRORS = new RegExp(
  * Whether the whole cause chain is ours, so its text is written for the caller. An earlier
  * rejection is stored as text alone, so what caused it is no longer known.
  */
-export function isWrittenByServer(cause: unknown): boolean {
-  if (cause === undefined || cause === null || typeof cause === "string") return true;
-  if (userFacingDatabaseErrorMessage(cause) !== undefined) return true;
-  if (!Predicate.isObject(cause) || typeof cause._tag !== "string") return false;
-  if (!OWN_ERRORS.test(cause._tag) || cause._tag.includes("PreviouslyRejected")) return false;
-  return isWrittenByServer(cause.cause);
+export function isWrittenByServer(value: unknown, seen = new Set<unknown>()): boolean {
+  if (value === undefined || value === null || typeof value === "string") return true;
+  if (seen.has(value)) return true;
+  seen.add(value);
+  if (Array.isArray(value)) return value.every((entry) => isWrittenByServer(entry, seen));
+  if (databaseErrorMessage(value) !== undefined) return true;
+  if (!Predicate.isObject(value) || typeof value._tag !== "string") return false;
+  const { _tag: tag, cause, error, errors } = value;
+  const isOwn = OWN_ERRORS.test(tag) && !tag.includes("PreviouslyRejected");
+  // The text for a database error replaces that of the errors around it.
+  const isDatabase =
+    error === undefined &&
+    errors === undefined &&
+    userFacingDatabaseErrorMessage(value) !== undefined;
+  return (isOwn || isDatabase) && [cause, error, errors].every((e) => isWrittenByServer(e, seen));
 }
 
 export function userFacingDispatchErrorMessage(cause: unknown): string | undefined {

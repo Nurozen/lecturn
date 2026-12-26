@@ -102,7 +102,13 @@ describe("isWrittenByServer", () => {
     ]) {
       assert.isTrue(isWrittenByServer(cause));
     }
+    const looped: { _tag: string; cause?: unknown } = { _tag: "OrchestratorCommandRejectedError" };
+    looped.cause = looped;
+    assert.isTrue(isWrittenByServer(looped));
     for (const cause of [
+      { ...rejected(), error: new Error("host") },
+      { ...rejected(), errors: [refused(), new Error("host")] },
+      { ...rejected(sql), errors: [new Error("host")] },
       new Error("host"),
       rejected(new Error("host")),
       rejected(refused(new Error("host"))),

@@ -59,8 +59,9 @@ import {
   outsideThread,
   outsideThreadProjection,
   outsideTurnItem,
+  plainAddress,
   withPayload,
-  withoutAddressUsers,
+  withPlainAddresses,
   withoutFields,
   withoutFolder,
 } from "../orchestration-v2/outsideView.ts";
@@ -100,15 +101,6 @@ const filterThreadShell = (thread: OrchestrationV2ThreadShell): OrchestrationV2T
   ...filterThreadRecord(thread),
   ...(thread.lastError && !thread.lastErrorClass && { lastError: null }),
 });
-
-/** A clone address in its plain form: scheme, host and path. One without such a form is withheld. */
-const plainAddress = (address: string): string => {
-  const named = address.replace(/^([a-z][a-z0-9+.-]*:\/\/|\/+)?[^\s/?#]+@/i, "$1");
-  const plain = named.replace(/[?#;].*$/s, "");
-  const isUnclear =
-    plain === "" || /@|%40/i.test(named) || (plain.includes("://") && !URL.canParse(plain));
-  return isUnclear ? WITHHELD : plain;
-};
 
 type RemoteFields = Partial<
   Pick<RepositoryIdentity, "displayName" | "name" | "owner" | "webUrl"> & { remoteUrl: string }
@@ -152,14 +144,14 @@ const isOutside = (root: string, path: string): boolean => {
 
 /** Clients only compare an icon's path, so one from outside the project keeps its file type. */
 const filterProject = <
-  Row extends Pick<Project, "faviconPath" | "repositoryIdentity" | "workspaceRoot">,
+  Row extends Pick<Project, "faviconPath" | "repositoryIdentity" | "scripts" | "workspaceRoot">,
 >(
-  whole: Row,
+  project: Row,
 ): Row => {
-  const project = withoutAddressUsers(whole);
-  const { faviconPath, repositoryIdentity, workspaceRoot } = project;
+  const { faviconPath, repositoryIdentity, scripts, workspaceRoot } = project;
   return {
     ...project,
+    ...(scripts && { scripts: withPlainAddresses(scripts) }),
     ...(repositoryIdentity && { repositoryIdentity: filterRepository(repositoryIdentity) }),
     ...(faviconPath &&
       isOutside(workspaceRoot, faviconPath) && {
@@ -326,7 +318,7 @@ const filterThreadEvent = (
     case "provider-session.updated":
       return withPayload(event, outsideProviderSession(event.payload));
     case "thread.pull-request-link-updated":
-      return withPayload(event, withoutAddressUsers(event.payload));
+      return withPayload(event, withPlainAddresses(event.payload));
     case "checkpoint-scope.created":
       return withPayload(event, withoutFolder(event.payload));
     // Thread events carry the whole thread as their payload; no other payload has its fields.
@@ -450,7 +442,13 @@ const HOST_ONLY_SETTINGS = [
 ] as const satisfies ReadonlyArray<keyof ServerSettings>;
 
 /** The parts of a provider's config that the page reads for its models and icon. */
-const SHOWN_PROVIDER_CONFIG = ["enabled", "customModels", "source", "agentId", "registryIconUrl"];
+export const SHOWN_PROVIDER_CONFIG = [
+  "enabled",
+  "customModels",
+  "source",
+  "agentId",
+  "registryIconUrl",
+];
 
 /** Without the instance's variables, binary and home folders. */
 const filterProviderInstance = ({
@@ -461,8 +459,10 @@ const filterProviderInstance = ({
   Predicate.isObject(config)
     ? {
         ...instance,
-        config: Object.fromEntries(
-          Object.entries(config).filter(([key]) => SHOWN_PROVIDER_CONFIG.includes(key)),
+        config: withPlainAddresses(
+          Object.fromEntries(
+            Object.entries(config).filter(([key]) => SHOWN_PROVIDER_CONFIG.includes(key)),
+          ),
         ),
       }
     : instance;
@@ -474,10 +474,9 @@ const filterServerSettings = (
 ): ServerSettings => {
   const ownEntry = <V>(byProject: Readonly<Record<ProjectId, V>>): Record<ProjectId, V> =>
     app.kind === "embed" && Object.hasOwn(byProject, app.projectId)
-      ? ({ [app.projectId]: byProject[app.projectId] } as Record<ProjectId, V>)
+      ? ({ [app.projectId]: withPlainAddresses(byProject[app.projectId]) } as Record<ProjectId, V>)
       : {};
-  // A project script can name a preview address.
-  return withoutAddressUsers({
+  return {
     ...settings,
     ...Struct.pick(DEFAULT_SERVER_SETTINGS, HOST_ONLY_SETTINGS),
     projectSettingsOverrides: ownEntry(settings.projectSettingsOverrides),
@@ -486,7 +485,7 @@ const filterServerSettings = (
     projectAgentBrowserAccessOverrides: ownEntry(settings.projectAgentBrowserAccessOverrides),
     providerInstances: Record.map(settings.providerInstances, filterProviderInstance),
     stave: { ...settings.stave, binaryPath: "", configPath: "" },
-  });
+  };
 };
 
 const OPAQUE_KEY = NodeCrypto.randomBytes(32);
@@ -528,9 +527,8 @@ const filterSkill = (skill: ServerProviderSkill): ServerProviderSkill => {
 
 /** What the page says about a provider; the host's own message can quote its folders. */
 const providerMessage = ({ installed, auth, status }: ServerProvider): string | undefined => {
-  if (status === "ready" || status === "disabled") return undefined;
-  if (!installed)
-    return "Install it, or correct its path in Settings, on this environment's computer, then check again.";
+  // The page names a provider that is not installed and says how to go on.
+  if (status === "ready" || status === "disabled" || !installed) return undefined;
   if (auth.status === "unauthenticated") {
     return "Sign in on this environment's computer, then check again.";
   }
@@ -621,7 +619,7 @@ export const filterAssetForSubject =
 export const filterVcsStatusForSubject =
   (subject: string) =>
   (status: VcsStatusStreamEvent): VcsStatusStreamEvent =>
-    parseAppSubject(subject) === null ? status : withoutAddressUsers(status);
+    parseAppSubject(subject) === null ? status : withPlainAddresses(status);
 
 /** For a thread's Contextual status, which names the host and that of each source. */
 export const filterContextualStatusForSubject =
