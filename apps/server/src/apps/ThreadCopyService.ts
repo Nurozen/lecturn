@@ -59,7 +59,12 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { interactionModeRank, runtimeModeRank } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import { outsideMessage, outsideTurnItem } from "../orchestration-v2/outsideView.ts";
+import {
+  hasWithheldMention,
+  outsideMessage,
+  outsideTurnItem,
+  withMentionIds,
+} from "../orchestration-v2/outsideView.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
@@ -716,6 +721,30 @@ const make = Effect.gen(function* () {
     ...(thread.subtitle === null ? {} : { appSubtitle: thread.subtitle }),
   });
 
+  /** A bundle that comes back to the environment it left finds its withheld ids in the source. */
+  const withOwnMentionIds = Effect.fn("ThreadCopyService.withOwnMentionIds")(function* (
+    bundle: ConnectedAppThreadBundleV1,
+    thread: ConnectedAppThreadBundleThread,
+  ) {
+    if (
+      bundle.sourceEnvironmentId !== (yield* environment.getEnvironmentId) ||
+      !thread.messages.some(hasWithheldMention)
+    ) {
+      return thread;
+    }
+    // A source that is gone leaves the copy as an import elsewhere would.
+    const source = yield* Effect.option(readHistory(thread.sourceThreadId));
+    if (Option.isNone(source)) return thread;
+    const stored = [...source.value.messages, ...source.value.items];
+    return {
+      ...thread,
+      messages: thread.messages.map((message) => withMentionIds(message, stored)),
+      turnItems: thread.turnItems.map((item) =>
+        item.type === "user_message" ? withMentionIds(item, stored) : item,
+      ),
+    };
+  });
+
   const importThread = Effect.fn("ThreadCopyService.importThread")(function* (input: {
     readonly appId: AppId;
     readonly bundle: ConnectedAppThreadBundleV1;
@@ -982,7 +1011,14 @@ const make = Effect.gen(function* () {
           skipped += 1;
           continue;
         }
-        const target = { appId, bundle, projectId, thread, stagingDir, assets };
+        const target = {
+          appId,
+          bundle,
+          projectId,
+          thread: yield* withOwnMentionIds(bundle, thread),
+          stagingDir,
+          assets,
+        };
         // A copy the user continued after planning is kept, and its newer
         // history becomes a thread of its own, as planning would have decided.
         if (!(yield* importThread({ ...target, plan })) && plan.type === "replace") {

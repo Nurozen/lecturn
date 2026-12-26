@@ -816,11 +816,22 @@ describe("ThreadCopyService", () => {
         }),
       );
       const wire = JSON.stringify(bundle.projects);
-      assert.include(wire, "Deploy on [Box](t3-context://v1/environment/withheld-0)");
+      assert.include(wire, "Deploy on [Box](t3-context://v1/environment/withheld-");
       assert.include(wire, "Check the health endpoint");
       // A mentioned thread on the exporting machine keeps its ids, for the import to follow.
       assert.include(wire, `"environmentId":"${user.environmentId}"`);
       assert.notMatch(wire, /vps/i);
+      // Back where it came from, the copy names the machine as its source does.
+      yield* user.run(importBundle(bundle));
+      const [copy] = bundle.projects[0]!.threads;
+      const copied = yield* user.run(
+        projectionOf(copyThreadId(app, bundle.sourceEnvironmentId, copy!.sourceThreadId)),
+      );
+      const asked = "Deploy on [Box](t3-context://v1/environment/environment_vps)";
+      assert.include(transcript(copied), asked);
+      const [message] = copied.messages.filter((entry) => entry.text === asked);
+      assert.lengthOf(message?.context?.records ?? [], 3);
+      assert.include(JSON.stringify(message?.context), `"environmentId":"${vps}"`);
     }),
   );
 

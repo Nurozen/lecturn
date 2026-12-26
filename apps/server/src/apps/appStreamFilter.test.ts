@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
 import {
   AppId,
   AuthOrchestrationReadScope,
@@ -14,6 +17,10 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type ProjectSnapshot,
+  ServerConfig,
+  type ServerConfigStreamEvent,
+  ServerConfigStreamEvent as ServerConfigStreamEventSchema,
+  type ServerProvider,
   ServerSettings,
 } from "@lecturn/contracts";
 import { derive } from "@lecturn/provider-core/server/IdAllocator";
@@ -28,6 +35,7 @@ import * as Stream from "effect/Stream";
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
   filterProjectSnapshotForSubject,
+  filterProvidersForSubject,
   filterServerConfigEventForSubject,
   filterShellItem,
   filterShellSnapshotForSubject,
@@ -37,6 +45,7 @@ import {
   filterTurnItemForSubject,
   filterShellStream,
 } from "./appStreamFilter.ts";
+import { outsideMessage, withMentionIds } from "../orchestration-v2/outsideView.ts";
 import { AppAuthorization } from "./services.ts";
 import { type AppSubject, formatAppSubject, formatEmbedSubject } from "./subjects.ts";
 
@@ -83,6 +92,8 @@ const snapshot: OrchestrationV2ShellSnapshot = {
 
 const decodeSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeSettings = Schema.encodeSync(ServerSettings);
+const decodeEvent = Schema.decodeUnknownSync(ServerConfigStreamEventSchema);
+const encodeEvent = Schema.encodeSync(ServerConfigStreamEventSchema);
 
 const appSubject: AppSubject = { kind: "app", appId: rocketwright };
 const embedSubject: AppSubject = { kind: "embed", appId: rocketwright, projectId: rocketProject };
@@ -327,7 +338,14 @@ describe("linked machines", () => {
     },
   });
   const asked = mention("environment_vps", "thread_vps-thread", "vps", "vps-thread");
-  const shownAsk = mention("withheld-0", "withheld-1", "withheld", "withheld");
+  const withheld = (id: string) =>
+    `withheld-${NodeCrypto.createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
+  const shownAsk = mention(
+    withheld("environment_vps"),
+    withheld("thread_vps-thread"),
+    "withheld",
+    "withheld",
+  );
   const linkAnswer = (outcome: string, summary: string, text: string) => {
     const notification = { source: { kind: "background_task" }, outcome, summary };
     const messageId = MessageId.make("message:link-request:turn-item:link-request:t:n:k");
@@ -429,6 +447,29 @@ describe("linked machines", () => {
     }),
   );
 
+  it("come back from the stored message when a reader sends its copy back", () => {
+    const other = mention("environment_nas", "thread_nas-thread", "nas", "nas-thread");
+    const stored = [{ ...other, id: "earlier" }, asked];
+    // Any order and any selection of chips finds its own ids, and new text stays.
+    const [box, budget, here] = shownAsk.context.records;
+    const edited = {
+      text: `Now ${shownAsk.text}`,
+      context: { version: 1, records: [here!, budget!, box!] },
+    };
+    const [askedBox, askedBudget, askedHere] = asked.context.records;
+    expect(withMentionIds(edited, stored)).toEqual({
+      text: `Now ${asked.text}`,
+      context: { version: 1, records: [askedHere, askedBudget, askedBox] },
+    });
+    expect(withMentionIds(outsideMessage(other, own), stored)).toEqual(other);
+    // A mention of another thread's message has nothing to come back from.
+    expect(withMentionIds(shownAsk, [other])).toEqual({
+      ...shownAsk,
+      context: { version: 1, records: [askedHere] },
+    });
+    expect(withMentionIds(asked, stored)).toBe(asked);
+  });
+
   it("stay on what the owner's sessions read", () => {
     expect(filterThreadProjectionForSubject("owner", own)(projection)).toBe(projection);
     const result = { item: items[2] } as never;
@@ -475,6 +516,10 @@ describe("app server settings filter", () => {
     observability: { otlpTracesUrl: "https://traces.host.example" },
     stave: { enabled: true, binaryPath: "/work/bin/stave", configPath: "/work/stave.yaml" },
     defaultProjectScripts: [{ ...script("everywhere"), command: "ssh host.example" }],
+    sourceControlHosts: {
+      github: { tokens: { "git.host.example": "" }, email: "me@host.example" },
+    },
+    branchNamePrefix: "me@host.example",
     speechProjectCustomWords: [{ term: "host.example", aliases: [] }],
     threadTitleInstructions: "Name host.example",
     providerInstances: {
@@ -523,5 +568,303 @@ describe("app server settings filter", () => {
     expect(forApp.deviceHosts).toEqual([]);
     expect(forApp.textGenerators).toEqual({});
     expect(settingsFor("owner", hostSettings)).toBe(hostSettings);
+  });
+
+  // A new setting, config field or event fails here until someone decides who may read it.
+  it("has a decision for every setting, config field and event", () => {
+    const every = (schema: { readonly fields: object }, value: (key: string) => unknown) =>
+      Object.fromEntries(Object.keys(schema.fields).map((key) => [key, value(key)]));
+    const embed = formatEmbedSubject(rocketwright, rocketProject);
+    const marked = {
+      ...hostSettings,
+      ...every(ServerSettings, (key) =>
+        ["projectSettingsOverrides", "providerInstances", "stave"].includes(key) ||
+        /^project.*Overrides$/.test(key)
+          ? hostSettings[key as keyof ServerSettings]
+          : `host:${key}`,
+      ),
+    } as unknown as ServerSettings;
+    const settings = settingsFor(embed, marked);
+    const shownKeys = (of: object) =>
+      Object.entries(of).flatMap(([key, value]) => (value === `host:${key}` ? [key] : []));
+    expect(shownKeys(settings).toSorted()).toEqual(SHOWN_SETTINGS);
+    expect(
+      Object.keys(ServerSettings.fields)
+        .filter((key) => !SHOWN_SETTINGS.includes(key))
+        .toSorted(),
+    ).toEqual([...NARROWED_SETTINGS, ...WITHHELD_SETTINGS].toSorted());
+
+    const config = {
+      ...every(ServerConfig, (key) => `host:${key}`),
+      providers: [],
+      settings: hostSettings,
+      observability: { logsDirectoryPath: "/work/logs", otlpTracesUrl: "https://host.example" },
+    } as unknown as ServerConfig;
+    const snapshotEvent = filterServerConfigEventForSubject(embed)({
+      version: 1,
+      type: "snapshot",
+      config,
+    });
+    if (snapshotEvent.type !== "snapshot") throw new Error("expected a snapshot");
+    expect(shownKeys(snapshotEvent.config).toSorted()).toEqual(SHOWN_CONFIG);
+    expect(
+      Object.keys(ServerConfig.fields)
+        .filter((key) => !SHOWN_CONFIG.includes(key))
+        .toSorted(),
+    ).toEqual([...NARROWED_CONFIG, ...WITHHELD_CONFIG].toSorted());
+    for (const key of WITHHELD_CONFIG) expect(snapshotEvent.config).not.toHaveProperty(key);
+
+    expect(
+      ServerConfigStreamEventSchema.members.map((member) => member.fields.type.literal).toSorted(),
+    ).toEqual([
+      "environmentThemesUpdated",
+      "keybindingsUpdated",
+      "providerStatuses",
+      "settingsUpdated",
+      "snapshot",
+      "usageLimitSourcesUpdated",
+    ]);
+  });
+});
+
+/** Plain preferences: switches, numbers, model choices and names of the owner's own making. */
+const SHOWN_SETTINGS: ReadonlyArray<string> = [
+  "autoResumeLimitedThreads",
+  "automaticGitFetchInterval",
+  "backgroundActivity",
+  "backgroundActivityProfile",
+  "branchNamingMode",
+  "compactIdleThreads",
+  "continueThreadsAfterServerUpdate",
+  "defaultAutoPull",
+  "defaultModelSelection",
+  "defaultRuntimeMode",
+  "defaultTheme",
+  "defaultThemeSetAt",
+  "defaultThreadEnvMode",
+  "deviceOnboardingCompleted",
+  "enableAgentBrowserAccess",
+  "enableAgentDeviceAccess",
+  "enableDeviceSupport",
+  "enableProviderUpdateChecks",
+  "environmentIcon",
+  "fallbackModelSelection",
+  "fastWorktreeCheckout",
+  "favorites",
+  "ghqCloneLayout",
+  "guestSharingEnabled",
+  "hiddenThreadTags",
+  "hideTaggedThreads",
+  "idleCompaction",
+  "linkedEnvironmentsEnabled",
+  "newWorktreesStartFromOrigin",
+  "projectSettingsFolded",
+  "promptSuggestionsEnabled",
+  "providerHealthRefreshInterval",
+  "providerModelPreferences",
+  "pullRequestMergeMethod",
+  "removeAgentCreditsOnMerge",
+  "responseStreamingMode",
+  "reviewGuideModelSelection",
+  "reviewGuidesEnabled",
+  "sidebarAutoSettleAfterDays",
+  "sidebarAutoSettleKeepPullRequests",
+  "sidebarAutoSettleOnMerge",
+  "simlockDeviceHostsEnabled",
+  "snoozeLimitedThreads",
+  "snoozePresets",
+  "sourceControlWriterModelSelection",
+  "speechAcceleration",
+  "speechModelId",
+  "speechModelUnloadTimeout",
+  "speechPostProcessingModelSelection",
+  "squire",
+  "storageCleanup",
+  "textGenerationModelSelection",
+  "worktreeCleanup",
+  "worktreeSubmodules",
+];
+/** Cut down to the embed's own project, or to the parts the page reads. */
+const NARROWED_SETTINGS = [
+  "projectAgentBrowserAccessOverrides",
+  "projectAutoPullOverrides",
+  "projectScriptOverrides",
+  "projectSettingsOverrides",
+  "providerInstances",
+  "stave",
+];
+const WITHHELD_SETTINGS = [
+  "addProjectBaseDirectory",
+  "branchNameInstructions",
+  "branchNamePrefix",
+  "cloudSpeechCredentials",
+  "defaultProjectScripts",
+  "deviceHosts",
+  "easDeviceHosts",
+  "observability",
+  "previousWorktreesDirectories",
+  "reviewGuideInstructions",
+  "secretProviders",
+  "simlockDeviceHosts",
+  "sourceControlHosts",
+  "sourceControlWritingStyle",
+  "speechProjectCustomWords",
+  "textGenerators",
+  "threadTitleInstructions",
+  "usageLimitSources",
+  "usageModelAliases",
+  "usageModelFilter",
+  "usagePriceOverrides",
+  "worktreesDirectory",
+];
+const SHOWN_CONFIG: ReadonlyArray<string> = [
+  "auth",
+  "availableEditors",
+  "environment",
+  "environmentThemes",
+  "keybindings",
+  "lastEventLoopStall",
+  "secretProviderSettings",
+  "secretReferences",
+  "secretRequestReferences",
+  "shellOlderSettled",
+  "shellResumeCompletionMarker",
+  "shellRevealInFileManager",
+  "shellRevealInFileManagerKind",
+  "shellThreadFamilies",
+  "threadFind",
+  "threadFindProgressive",
+  "threadLinkMetadata",
+  "threadResumeCompletionMarker",
+  "threadSnapshotPagination",
+];
+const NARROWED_CONFIG = [
+  "cwd",
+  "issues",
+  "keybindingsConfigPath",
+  "observability",
+  "providers",
+  "settings",
+];
+const WITHHELD_CONFIG = [
+  "directEndpoints",
+  "managedPolicy",
+  "newProjectsRoot",
+  "remoteOpenTargets",
+  "scratchWorkspaceRoot",
+  "usageLimitSources",
+];
+
+describe("providers and usage in an embed", () => {
+  const embed = formatEmbedSubject(rocketwright, rocketProject);
+  const checkedAt = "2026-12-26T00:00:00.000Z";
+  const windows = [{ id: "five_hour", kind: "session", label: "5 hours", usedPercent: 40 }];
+  const provider = (instanceId: string, groupKey: string, fields: object = {}) =>
+    ({
+      instanceId,
+      driver: "codex",
+      enabled: true,
+      auth: { status: "authenticated", email: "me@host.example" },
+      continuation: { groupKey },
+      ...fields,
+    }) as unknown as ServerProvider;
+  const signedIn = provider("codex", "codex:home:/work/.codex", {
+    usageLimits: { checkedAt, windows },
+  });
+
+  it("compares continuation groups without their folder", () => {
+    const providers = [
+      signedIn,
+      provider("codex_work", "codex:home:/work/.codex"),
+      provider("codex_other", "codex:home:/work/.other"),
+      { ...signedIn, continuation: undefined },
+    ];
+    const shown = filterProvidersForSubject(embed)(providers);
+    const [first, second, third, fourth] = shown.map((entry) => entry.continuation?.groupKey);
+    expect(JSON.stringify(shown)).not.toContain("/work/");
+    expect(first).toBe(second);
+    expect(third).not.toBe(first);
+    expect(fourth).toBeUndefined();
+    expect(filterProvidersForSubject("owner")(providers)).toBe(providers);
+  });
+
+  it("shows a hub's numbers without whose they are", () => {
+    const account = (id: string, email: string, fields: object = {}) => ({
+      id,
+      driver: "codex",
+      email,
+      plan: "Pro",
+      workspaceId: "ws-host.example",
+      usageLimits: {
+        checkedAt,
+        windows,
+        credentialFingerprint: "print-host.example",
+        resetCredits: { availableCount: 2, nextExpiresAt: checkedAt, nextCreditId: "credit-1" },
+      },
+      ...fields,
+    });
+    const usage = {
+      version: 1,
+      type: "usageLimitSourcesUpdated",
+      payload: {
+        sources: [
+          {
+            id: "hub-of-host.example",
+            kind: "cliproxy",
+            label: "host.example",
+            checkedAt,
+            accounts: [
+              account("codex-me@host.example.json", "me@host.example", { workspaceId: undefined }),
+              account("codex-team@host.example.json", "team@host.example"),
+              account("codex-old@host.example.json", "old@host.example", {
+                usageLimits: {
+                  checkedAt,
+                  windows: [],
+                  unavailable: { reason: "probeFailed", message: "host.example refused" },
+                },
+              }),
+            ],
+          },
+          {
+            id: "down",
+            kind: "cliproxy",
+            label: "Down",
+            checkedAt,
+            accounts: [],
+            error: "Could not reach http://10.0.0.9:8317",
+          },
+        ],
+      },
+    } as unknown as ServerConfigStreamEvent;
+    const read = () => {
+      const filter = filterServerConfigEventForSubject(embed);
+      filter({ version: 1, type: "providerStatuses", payload: { providers: [signedIn] } });
+      const event = filter(usage);
+      if (event.type !== "usageLimitSourcesUpdated") throw new Error("expected usage");
+      return event.payload.sources;
+    };
+    const [hub, down] = read();
+    expect(JSON.stringify([hub, down])).not.toMatch(/host\.example|10\.0\.0|credit-1/);
+    // The signed-in account is on its provider already; the panel can no longer tell.
+    expect(hub).toMatchObject({ id: "hub-1", label: "Usage hub 1" });
+    expect(hub?.accounts).toEqual([
+      {
+        id: expect.stringMatching(/^Account [0-9a-f]{6}$/),
+        driver: "codex",
+        plan: "Pro",
+        usageLimits: {
+          checkedAt,
+          windows,
+          resetCredits: { availableCount: 2, nextExpiresAt: checkedAt },
+        },
+      },
+      expect.objectContaining({
+        usageLimits: { checkedAt, windows: [], unavailable: { reason: "probeFailed" } },
+      }),
+    ]);
+    expect(down).toMatchObject({ accounts: [], error: "Usage could not be read." });
+    expect(read()).toEqual([hub, down]);
+    expect(filterServerConfigEventForSubject("owner")(usage)).toBe(usage);
+    expect(decodeEvent(encodeEvent(filterServerConfigEventForSubject(embed)(usage)))).toBeDefined();
   });
 });

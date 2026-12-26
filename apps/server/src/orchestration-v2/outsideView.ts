@@ -1,8 +1,11 @@
+// @effect-diagnostics nodeBuiltinImport:off
 /**
  * Lecturn: thread content as a reader outside the owner's own sessions gets it: a guest, a
  * connected app or its embed. One place, so the readers cannot drift apart. Each function returns
  * its input when there is nothing to drop.
  */
+import * as NodeCrypto from "node:crypto";
+
 import type {
   EnvironmentId,
   OrchestrationV2ConversationMessage,
@@ -32,6 +35,7 @@ type NotificationRecord = {
 export interface MessageRecord {
   readonly id?: unknown;
   readonly messageId?: unknown;
+  readonly role?: unknown;
   readonly text?: unknown;
   readonly context?: { readonly records: ReadonlyArray<ContextRecord> } | undefined;
   readonly notification?: NotificationRecord | undefined;
@@ -50,27 +54,38 @@ export function withoutFields<Value extends object>(
 /** Where a message's text places a chip; clients build the chip's id from what it mentions. */
 const MENTION_LINK = /(t3-context:\/\/v1\/(?:thread|environment)\/)([a-z0-9_-]+)/gi;
 
+/** The same for a mention wherever it is shown, so `withMentionIds` can find it again. */
+const withheldChipId = (contextId: unknown): string => {
+  const chipId = String(contextId);
+  if (chipId.startsWith(WITHHELD)) return chipId;
+  const digest = NodeCrypto.createHash("sha256").update(chipId).digest("hex");
+  return `${WITHHELD}-${digest.slice(0, 32)}`;
+};
+
+const withChipIds = (text: string, chipIdFor: (chipId: string) => string): string =>
+  text.replace(
+    MENTION_LINK,
+    (_link, start: string, chipId: string) => `${start}${chipIdFor(chipId)}`,
+  );
+
 /** Withholds the ids of mentioned machines and of threads that are not on `ownEnvironmentId`. */
 function withoutMentionIds<Value extends MessageRecord>(
   message: Value,
   ownEnvironmentId: EnvironmentId | null,
 ): Value {
+  // Only a person's message has chips; a reply is shown as the agent wrote it.
+  if (message.role !== undefined && message.role !== "user") return message;
   const records = message.context?.records ?? [];
   const isWithheld = (record: ContextRecord) =>
     record.kind === "environment" ||
     (record.kind === "thread" && record.environmentId !== ownEnvironmentId);
-  const chipIds = new Map(
-    records.map((record, index) => [
-      record.contextId,
-      isWithheld(record) ? `${WITHHELD}-${index}` : record.contextId,
-    ]),
+  const shownIds = new Set(
+    records.flatMap((record) => (isWithheld(record) ? [] : [record.contextId])),
   );
   const text =
     typeof message.text === "string"
-      ? message.text.replace(
-          MENTION_LINK,
-          (_link, start: string, chipId: string) =>
-            `${start}${String(chipIds.get(chipId) ?? WITHHELD)}`,
+      ? withChipIds(message.text, (chipId) =>
+          shownIds.has(chipId) ? chipId : withheldChipId(chipId),
         )
       : message.text;
   if (text === message.text && !records.some(isWithheld)) return message;
@@ -78,7 +93,7 @@ function withoutMentionIds<Value extends MessageRecord>(
     isWithheld(record)
       ? {
           ...record,
-          contextId: chipIds.get(record.contextId),
+          contextId: withheldChipId(record.contextId),
           environmentId: WITHHELD,
           ...("threadId" in record ? { threadId: WITHHELD } : {}),
         }
@@ -88,6 +103,51 @@ function withoutMentionIds<Value extends MessageRecord>(
     ...message,
     text,
     ...(message.context && { context: { ...message.context, records: shown } }),
+  };
+}
+
+const isWithheldChip = (record: ContextRecord) => String(record.contextId).startsWith(WITHHELD);
+
+/** Whether an outside reader sent back a mention whose ids `outsideMessage` had withheld. */
+export const hasWithheldMention = (message: MessageRecord): boolean =>
+  (message.context?.records ?? []).some(isWithheldChip) ||
+  (typeof message.text === "string" && message.text.includes(`/${WITHHELD}`));
+
+/**
+ * Undoes `outsideMessage` on a message sent back, from the `stored` ones it was copied from. A
+ * mention found in none loses its record: the agent then reads it as unavailable, not as an id.
+ */
+export function withMentionIds<Value extends MessageRecord>(
+  message: Value,
+  stored: ReadonlyArray<object>,
+): Value {
+  if (!hasWithheldMention(message)) return message;
+  const chipIds = new Map<string, string>();
+  const storedRecords = new Map<string, ContextRecord>();
+  for (const { text, context } of stored as ReadonlyArray<MessageRecord>) {
+    for (const [, , chipId = ""] of String(text ?? "").matchAll(MENTION_LINK)) {
+      chipIds.set(withheldChipId(chipId), chipId);
+    }
+    for (const record of context?.records ?? []) {
+      chipIds.set(withheldChipId(record.contextId), String(record.contextId));
+      storedRecords.set(withheldChipId(record.contextId), record);
+    }
+  }
+  const records = message.context?.records.flatMap((record) =>
+    isWithheldChip(record) ? (storedRecords.get(String(record.contextId)) ?? []) : record,
+  );
+  return {
+    ...message,
+    ...(typeof message.text === "string" && {
+      text: withChipIds(message.text, (chipId) => chipIds.get(chipId) ?? chipId),
+    }),
+    ...(records && {
+      // A context with two records of one id does not decode.
+      context: {
+        ...message.context,
+        records: [...new Map(records.map((record) => [record.contextId, record])).values()],
+      },
+    }),
   };
 }
 

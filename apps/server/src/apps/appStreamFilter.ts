@@ -1,9 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off
 /**
  * Server-side filtering of shell data and settings for `app:` and `embed:` sessions, so a
  * connected app never learns about projects it does not own. Every entry
  * point returns its input untouched for other sessions: their payloads stay
  * byte-identical and pay no per-item work.
  */
+import * as NodeCrypto from "node:crypto";
+
 import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
@@ -24,7 +27,10 @@ import {
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   type ServerSettings,
+  UsageLimitSourceId,
+  type UsageLimitSourceSnapshots,
 } from "@lecturn/contracts";
+import { withoutNativeAccounts } from "@lecturn/shared/usageLimits";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -282,6 +288,9 @@ const HOST_ONLY_SETTINGS = [
   "sourceControlWritingStyle",
   "usagePriceOverrides",
   "usageModelAliases",
+  "sourceControlHosts",
+  "cloudSpeechCredentials",
+  "branchNamePrefix",
 ] as const satisfies ReadonlyArray<keyof ServerSettings>;
 
 /** The parts of a provider's config that the page reads for its models and icon. */
@@ -303,7 +312,10 @@ const filterProviderInstance = ({
     : instance;
 
 /** Settings are host-wide, but the embed's chat view reads only its own project's overrides. */
-const filterServerSettings = (app: AppSubject, settings: ServerSettings): ServerSettings => {
+const filterServerSettings = (
+  app: AppSubject,
+  { usageModelFilter: _filter, ...settings }: ServerSettings,
+): ServerSettings => {
   const ownEntry = <V>(byProject: Readonly<Record<ProjectId, V>>): Record<ProjectId, V> =>
     app.kind === "embed" && Object.hasOwn(byProject, app.projectId)
       ? ({ [app.projectId]: byProject[app.projectId] } as Record<ProjectId, V>)
@@ -320,8 +332,56 @@ const filterServerSettings = (app: AppSubject, settings: ServerSettings): Server
   };
 };
 
-const filterProvider = ({ runtimePaths: _paths, ...provider }: ServerProvider): ServerProvider =>
-  provider;
+const OPAQUE_KEY = NodeCrypto.randomBytes(32);
+
+/** Equal for equal values while the server runs, which is all a page compares them for. */
+const opaque = (value: string) =>
+  NodeCrypto.createHmac("sha256", OPAQUE_KEY).update(value).digest("hex");
+
+/** A continuation group is named after a home folder. */
+const filterProvider = ({
+  runtimePaths: _paths,
+  continuation,
+  ...provider
+}: ServerProvider): ServerProvider => ({
+  ...provider,
+  ...(continuation && { continuation: { groupKey: opaque(continuation.groupKey) } }),
+});
+
+/**
+ * The numbers the usage panel shows. Accounts and hubs lose their names, so what the panel would
+ * have matched to a signed-in provider by email is left out here instead.
+ */
+const filterUsageLimitSources = (
+  providers: ReadonlyArray<ServerProvider>,
+  sources: UsageLimitSourceSnapshots,
+): UsageLimitSourceSnapshots =>
+  withoutNativeAccounts(providers, sources).map(({ kind, checkedAt, accounts, error }, index) => ({
+    id: UsageLimitSourceId.make(`hub-${index + 1}`),
+    kind,
+    label: `Usage hub ${index + 1}`,
+    checkedAt,
+    accounts: accounts.map(({ id, driver, plan, usageLimits }) => {
+      const { windows, resetCredits, unavailable } = usageLimits;
+      return {
+        id: `Account ${opaque(id).slice(0, 6)}`,
+        driver,
+        ...(plan && { plan }),
+        usageLimits: {
+          checkedAt: usageLimits.checkedAt,
+          windows,
+          ...(resetCredits && {
+            resetCredits: {
+              availableCount: resetCredits.availableCount,
+              ...(resetCredits.nextExpiresAt && { nextExpiresAt: resetCredits.nextExpiresAt }),
+            },
+          }),
+          ...(unavailable && { unavailable: { reason: unavailable.reason } }),
+        },
+      };
+    }),
+    ...(error && { error: "Usage could not be read." }),
+  }));
 
 /** For the answer to a provider refresh. */
 export const filterProvidersForSubject =
@@ -336,6 +396,9 @@ const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig
     newProjectsRoot: _projects,
     remoteOpenTargets: _ssh,
     directEndpoints: _endpoints,
+    managedPolicy: _policy,
+    // Sent as an event of its own, never in a snapshot.
+    usageLimitSources: _sources,
     ...rest
   } = config;
   const { localTracingEnabled, otlpTracesEnabled, otlpMetricsEnabled, otlpLogsEnabled } =
@@ -368,10 +431,13 @@ export const filterServerConfigForSubject =
 /** For the config stream, whose later snapshots add what the server found out meanwhile. */
 export const filterServerConfigEventForSubject = (subject: string) => {
   const app = parseAppSubject(subject);
+  // The stream opens with a snapshot, so these are known before any usage arrives.
+  let providers: ReadonlyArray<ServerProvider> = [];
   return (event: ServerConfigStreamEvent): ServerConfigStreamEvent => {
     if (app === null) return event;
     switch (event.type) {
       case "snapshot":
+        providers = event.config.providers;
         return { ...event, config: filterServerConfig(app, event.config) };
       case "settingsUpdated":
         return {
@@ -381,11 +447,15 @@ export const filterServerConfigEventForSubject = (subject: string) => {
       case "keybindingsUpdated":
         return { ...event, payload: { ...event.payload, issues: [] } };
       case "providerStatuses":
+        providers = event.payload.providers;
+        return { ...event, payload: { providers: providers.map(filterProvider) } };
+      case "usageLimitSourcesUpdated":
         return {
           ...event,
-          payload: { providers: event.payload.providers.map(filterProvider) },
+          payload: { sources: filterUsageLimitSources(providers, event.payload.sources) },
         };
-      default:
+      // The palettes the page can be drawn in.
+      case "environmentThemesUpdated":
         return event;
     }
   };

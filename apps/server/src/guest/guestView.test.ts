@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
 import { describe, expect, it } from "@effect/vitest";
 import {
   OrchestrationV2AppThread,
@@ -100,6 +103,10 @@ describe("other threads and host folders", () => {
     `See [Budget](t3-context://v1/thread/${budget}) on [Box](t3-context://v1/environment/${box})`;
   const mention = { kind: "thread", contextId: "thread_other-mention", label: "Budget" };
   const box = { kind: "environment", contextId: "environment_other-env", label: "Box" };
+  const withheld = (id: string) =>
+    `withheld-${NodeCrypto.createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
+  const budgetShown = withheld(mention.contextId);
+  const boxShown = withheld(box.contextId);
   const ask = {
     id: "ask",
     type: "user_message",
@@ -204,17 +211,17 @@ describe("other threads and host folders", () => {
       id: "ask",
       type: "user_message",
       threadId: "shared",
-      text: see("withheld-0", "withheld-1"),
+      text: see(budgetShown, boxShown),
       context: {
         version: 1,
         records: [
           {
             ...mention,
-            contextId: "withheld-0",
+            contextId: budgetShown,
             environmentId: "withheld",
             threadId: "withheld",
           },
-          { ...box, contextId: "withheld-1", environmentId: "withheld" },
+          { ...box, contextId: boxShown, environmentId: "withheld" },
           { kind: "file", label: "notes.md" },
         ],
       },
@@ -235,6 +242,15 @@ describe("other threads and host folders", () => {
     expect(shared.providerThreads.map((thread) => thread.appThreadId)).toEqual(["shared", null]);
     expect(shared.providerSessions[0]?.status).toBe("ready");
     expect(shared.subagents[0]?.workflow?.agents[0]?.label).toBe("Reviewer");
+  });
+
+  it("leaves a reply as the agent wrote it, in the message and its row alike", () => {
+    const text = see(mention.contextId, box.contextId);
+    const reply = { id: "reply", role: "assistant", text };
+    const message = { type: "message.updated", threadId: "shared", payload: reply };
+    expect(guestDomainEvent(message as unknown as OrchestrationV2DomainEvent)).toBe(message);
+    const row = { id: "reply", type: "assistant_message", text };
+    expect(guestTurnItem(row, ThreadId.make("shared"))).toBe(row);
   });
 
   it("stay out of every live event", () => {

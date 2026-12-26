@@ -179,6 +179,7 @@ import {
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@lecturn/shared/orchestrationV2DedupedBodies";
+import * as OutsideView from "./orchestration-v2/outsideView.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
@@ -2070,6 +2071,44 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
   const appSubject = parseAppSubject(currentSession.subject);
   const isAppSession = appSubject !== null;
 
+  /** An embed sends a message back as it was shown it, so the thread's own copy fills the ids in. */
+  const withStoredMentionIds = <Message extends object>(threadId: ThreadId, message: Message) =>
+    isAppSession && OutsideView.hasWithheldMention(message)
+      ? threadManagement
+          .getThreadProjection(threadId)
+          .pipe(
+            Effect.map(({ messages, visibleTurnItems }) =>
+              OutsideView.withMentionIds(message, [
+                ...messages,
+                ...visibleTurnItems.map((row) => row.item),
+              ]),
+            ),
+          )
+      : Effect.succeed(message);
+  const dispatchWithMentionIds = (command: OrchestrationV2Command) =>
+    command.type === "message.dispatch" || command.type === "queued-run.edit"
+      ? withStoredMentionIds(command.threadId, command).pipe(
+          Effect.flatMap(ThreadMessageIntake.dispatchCommand),
+        )
+      : ThreadMessageIntake.dispatchCommand(command);
+  const launchWithMentionIds = (input: ThreadLaunchService.ThreadLaunchInput) =>
+    input.threadId === undefined || input.initialMessage === undefined
+      ? ThreadMessageIntake.launchThread(input)
+      : withStoredMentionIds(input.threadId, input.initialMessage).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationV2ThreadLaunchError({
+                commandId: input.commandId,
+                projectId: input.projectId,
+                message: "Failed to read the thread",
+                cause,
+              }),
+          ),
+          Effect.flatMap((initialMessage) =>
+            ThreadMessageIntake.launchThread({ ...input, initialMessage }),
+          ),
+        );
+
   const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (options: {
     readonly usageLimitsCommand: boolean;
     readonly workspaceSnapshotsOnDemand: boolean;
@@ -2364,7 +2403,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
                 .enqueueCommand(
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
-                    : ThreadMessageIntake.dispatchCommand(
+                    : dispatchWithMentionIds(
                         ThreadManagementService.withCreationProvenance(command, {
                           createdBy: "user",
                           creationSource:
@@ -2551,7 +2590,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         Effect.andThen(
           startup
             .enqueueCommand(
-              ThreadMessageIntake.launchThread({
+              launchWithMentionIds({
                 commandId: input.commandId,
                 ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
                 ...(input.reuseExistingThread === undefined
