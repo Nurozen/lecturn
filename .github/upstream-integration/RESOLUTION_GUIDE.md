@@ -2403,7 +2403,9 @@ a worker thread, visit events, messages an agent sends to the user.
   `__T3_SETUP_DONE__` and `notT3` escape the sweep.
 - **Tests.** `makeCodexReplayHarness` has one more parameter here (`promptSuggestionsAllowed`, before
   `onNotification`). The "Show more" test of the settled shelf needs `sidebarNestSagas` off.
-  `apps/web`, `apps/desktop` and `apps/marketing` have no `typecheck` script; check them by hand.
+  `apps/web`, `apps/desktop` and `apps/marketing` define `typecheck` as a task in `vite.config.ts`,
+  not as a package script. After any late mobile edit run `reactCompilerCoverage.test.ts`: the
+  React Compiler skips a file that uses `??=`.
 
 ## Recurring mechanical conflicts
 

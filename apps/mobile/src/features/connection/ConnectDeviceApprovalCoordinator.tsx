@@ -170,10 +170,12 @@ function EnvironmentApprovalWatcher(props: {
       accountWaitEndsAt.current = null;
       return offerPrompts(pairingLinks, accountEmail);
     }
-    accountWaitEndsAt.current ??= performance.now() + ACCOUNT_WAIT_MS;
+    // The React Compiler cannot compile `??=` yet.
+    const endsAt = accountWaitEndsAt.current ?? performance.now() + ACCOUNT_WAIT_MS;
+    accountWaitEndsAt.current = endsAt;
     const timer = setTimeout(
       () => offerPrompts(pairingLinks, accountEmail),
-      Math.max(0, accountWaitEndsAt.current - performance.now()),
+      Math.max(0, endsAt - performance.now()),
     );
     return () => clearTimeout(timer);
   }, [pairingLinks, accountEmail, accountPending]);

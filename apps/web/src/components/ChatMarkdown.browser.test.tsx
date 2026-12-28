@@ -756,6 +756,25 @@ describe("ChatMarkdown Windows file links", () => {
   });
 });
 
+describe("ChatMarkdown file link pill", () => {
+  it("centers its label and icon", async () => {
+    setup();
+    await using screen = await renderText("The roster is in [roster.md](/tmp/project/roster.md).", {
+      cwd: "/tmp/project",
+      environmentId: EnvironmentId.make("env-pill"),
+    });
+    const pill = screen.container.querySelector(".chat-markdown-file-link")!;
+    const middle = (element: Element) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return (top + bottom) / 2;
+    };
+    const label = pill.querySelector('[data-slot="context-chip-label"]')!;
+    expect(Math.abs(middle(label) - middle(pill))).toBeLessThan(0.4);
+    const icon = pill.querySelector("svg, img")!;
+    expect(Math.abs(middle(icon) - middle(pill))).toBeLessThan(0.4);
+  });
+});
+
 describe("ChatMarkdown host media", () => {
   it("explains a host video the connection cannot read instead of offering a retry", async () => {
     setup();

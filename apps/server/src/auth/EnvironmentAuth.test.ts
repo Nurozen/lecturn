@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import { issueAppCredential } from "../apps/appCredential.ts";
@@ -650,6 +651,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           "ServerAuthInvalidCredentialError",
         );
       }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect.each(["expired", "spent"] as const)(
+      "a deny of an approved request that is already %s still removes the device",
+      (kind) =>
+        Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+          const mint = serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          const exchange = (credential: string) =>
+            serverAuth.exchangeBootstrapCredentialForAccessToken(
+              credential,
+              undefined,
+              requestMetadata,
+              { proofKeyThumbprint: deviceKey },
+            );
+          const waiting = yield* mint;
+          yield* exchange(waiting.credential).pipe(Effect.flip);
+          const [request] = yield* serverAuth.listPairingLinks();
+          yield* serverAuth.approveConnectDevice(request!.id);
+          yield* exchange(kind === "spent" ? waiting.credential : (yield* mint).credential);
+          if (kind === "expired") yield* TestClock.adjust("11 minutes");
+          expect(yield* serverAuth.listSessions()).toHaveLength(1);
+
+          expect(yield* serverAuth.revokePairingLink(request!.id)).toBe(true);
+          expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+          expect(yield* serverAuth.listSessions()).toEqual([]);
+          expect(yield* serverAuth.revokePairingLink(request!.id)).toBe(false);
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
     it.effect.each(["revoke", "deny"] as const)(

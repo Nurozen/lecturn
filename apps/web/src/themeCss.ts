@@ -41,7 +41,8 @@ export function pageAllowsThemeCss(pathname: string): boolean {
 // app keeps its path in the hash.
 function firstPagePath(): string {
   if (!isElectron) return window.location.pathname;
-  return window.location.hash.split("#")[1]?.split("?")[0] || "/";
+  const path = window.location.hash.split("#")[1]?.split("?")[0] ?? "";
+  return path.startsWith("/") ? path : `/${path}`;
 }
 
 let pageAllowed = typeof window === "undefined" || pageAllowsThemeCss(firstPagePath());
