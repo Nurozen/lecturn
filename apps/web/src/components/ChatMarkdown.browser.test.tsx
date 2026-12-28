@@ -9,6 +9,7 @@ import { act, render } from "../../test/render";
 import "../index.css";
 
 import { filesystemEnvironment } from "../state/filesystem";
+import { getSyntaxHighlighterPromise } from "../lib/syntaxHighlighting";
 import { useRightPanelStore } from "../rightPanelStore";
 import { remarkEnableOrderedListNumbers } from "@lecturn/shared/markdownPipeline";
 import { setMarkdownTaskChecked } from "@lecturn/shared/markdownTaskList";
@@ -316,6 +317,8 @@ it("reuses the parse of a remounted message that has stable extra plugins", asyn
 
 it("highlights a code block's own source when an earlier block of the same length was cached", async () => {
   setup();
+  // On a loaded CI runner, fetching the highlighter's chunks can outlast waitFor.
+  await getSyntaxHighlighterPromise("ts");
   const highlightedText = (container: HTMLElement) =>
     container.querySelector(".chat-markdown-shiki")?.textContent?.trim();
   // These two lines share a 32-bit FNV-1a hash and a length.
