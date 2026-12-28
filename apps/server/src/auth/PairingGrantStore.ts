@@ -273,6 +273,10 @@ export class PairingGrantStore extends Context.Service<
     readonly approveConnectRequest: (
       pairingLinkId: string,
     ) => Effect.Effect<boolean, BootstrapCredentialInternalError>;
+    /** The device key of an approved request that its device has not spent yet. */
+    readonly approvedConnectKeyOf: (
+      pairingLinkId: string,
+    ) => Effect.Effect<Option.Option<string>, BootstrapCredentialInternalError>;
     readonly isConnectDeviceTrusted: (
       proofKeyThumbprint: string,
     ) => Effect.Effect<boolean, BootstrapCredentialInternalError>;
@@ -801,6 +805,21 @@ const make = Effect.gen(function* () {
     return true;
   });
 
+  const approvedConnectKeyOf: PairingGrantStore["Service"]["approvedConnectKeyOf"] = Effect.fn(
+    "PairingGrantStore.approvedConnectKeyOf",
+  )(
+    function* (id) {
+      const now = yield* DateTime.now;
+      const row = yield* pairingLinks.getActiveById({ id, now });
+      return Option.flatMap(row, (link) =>
+        link.requiresConnectApproval === 1 && link.connectApproved === 1
+          ? Option.fromNullishOr(link.proofKeyThumbprint)
+          : Option.none(),
+      );
+    },
+    Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })),
+  );
+
   const isConnectDeviceTrusted: PairingGrantStore["Service"]["isConnectDeviceTrusted"] = (
     proofKeyThumbprint,
   ) =>
@@ -859,6 +878,7 @@ const make = Effect.gen(function* () {
     findPendingConnect,
     recordConnectRequestClient,
     approveConnectRequest,
+    approvedConnectKeyOf,
     isConnectDeviceTrusted,
     trustConnectDevice,
     listConnectDevices,

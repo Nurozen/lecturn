@@ -167,6 +167,12 @@ it.effect(
       const added = () => process.listeners("SIGTERM").filter((entry) => !before.includes(entry));
       const messages: Array<unknown> = [];
       const seen: Array<number> = [];
+      const signalAt = (ms: number) => {
+        const clock = vi.spyOn(performance, "now").mockReturnValue(ms);
+        for (const listener of added()) listener("SIGTERM");
+        clock.mockRestore();
+        seen.push(kill.mock.calls.length);
+      };
       let stop = () => {};
       // The span of the pending migration opens inside its transaction.
       const tracer = Tracer.make({
@@ -174,10 +180,10 @@ it.effect(
           if (options.name.startsWith("Migrator ")) {
             assert.equal(recordedId(), latestId - 1);
             stop();
-            for (const listener of added()) listener("SIGTERM");
-            seen.push(kill.mock.calls.length);
-            for (const listener of added()) listener("SIGTERM");
-            seen.push(kill.mock.calls.length);
+            signalAt(50);
+            // npx passes on the Ctrl+C that the terminal sent as well.
+            signalAt(51);
+            signalAt(1_050);
           }
           return new Tracer.NativeSpan(options);
         },
@@ -202,7 +208,8 @@ it.effect(
 
       assert.isTrue(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause));
       assert.equal(recordedId(), latestId);
-      assert.deepEqual(seen, [0, 1]);
+      assert.deepEqual(seen, [0, 0, 1]);
+      assert.equal(stderr.mock.calls.length, 1);
       assert.deepEqual(kill.mock.calls, [[process.pid, "SIGKILL"]]);
       // The desktop app and the service stop the server for good 5 s after the first signal.
       assert.include(
@@ -260,6 +267,9 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
            import * as Layer from "effect/Layer";
            import * as Tracer from "effect/Tracer";
            import * as SqlitePersistence from ${JSON.stringify(new URL("./Sqlite.ts", import.meta.url).href)};
+           // A second between two signals passes at once.
+           const now = performance.now.bind(performance);
+           performance.now = () => now() * 1e6;
            class Span extends Tracer.NativeSpan {
              attribute(key, value) {
                super.attribute(key, value);

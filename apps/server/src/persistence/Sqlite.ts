@@ -51,16 +51,23 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     }),
   });
 
+// npx forwards the Ctrl+C that the terminal also sends, so one press arrives as two signals.
+const SAME_PRESS_MS = 1_000;
+
 // SSH launchers up to 0.0.52 send SIGTERM after 60 s without readiness, at every launch. The first
-// signal waits for the update, or a slow one would never finish. The second kills this process:
+// signal waits for the update, or a slow one would never finish. The next press kills this process:
 // process.exit would wait for the statement of the writer thread, up to minutes. That rolls back
 // only the running migration, and the next start goes on from there.
 const holdFirstStopSignal = Effect.acquireRelease(
   Effect.sync(() => {
-    let signals = 0;
+    let firstAt: number | null = null;
     const onSignal = () => {
-      signals += 1;
-      if (signals > 1) process.kill(process.pid, "SIGKILL");
+      const now = performance.now();
+      if (firstAt !== null) {
+        if (now - firstAt >= SAME_PRESS_MS) process.kill(process.pid, "SIGKILL");
+        return;
+      }
+      firstAt = now;
       process.stderr.write(
         "Lecturn finishes the update of your data before it stops. Press Ctrl+C again to stop now. If it is stopped before the update is done, the next start continues it.\n",
       );

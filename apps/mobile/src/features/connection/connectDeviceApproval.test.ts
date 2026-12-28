@@ -151,6 +151,24 @@ describe("createApprovalPromptQueue", () => {
     expect(shown).toEqual(["a", "a"]);
   });
 
+  it("asks once when a host drops and returns while its prompt is open", () => {
+    const shown: string[] = [];
+    const answers: Array<(outcome: "done" | "retry" | "later") => void> = [];
+    const queue = createApprovalPromptQueue<{ pairingLinkId: string }>((prompt, answer) => {
+      shown.push(prompt.pairingLinkId);
+      answers.push(answer);
+    });
+
+    queue.offer([{ pairingLinkId: "a" }]);
+    queue.drop(() => true);
+    queue.offer([{ pairingLinkId: "a" }]);
+    answers.at(-1)!("retry");
+    expect(shown).toEqual(["a", "a"]);
+    answers.at(-1)!("done");
+    queue.offer([{ pairingLinkId: "a" }]);
+    expect(shown).toEqual(["a", "a"]);
+  });
+
   it("drops a host's waiting prompts so they cannot hold up other hosts", () => {
     const shown: string[] = [];
     const answers: Array<(outcome: "done" | "retry" | "later") => void> = [];

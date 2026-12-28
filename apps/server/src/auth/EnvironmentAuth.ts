@@ -1252,11 +1252,23 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.listPairingLinks"),
     );
 
-  const revokePairingLink: EnvironmentAuth["Service"]["revokePairingLink"] = (id) =>
-    bootstrapCredentials.revoke(id).pipe(
-      Effect.mapError((cause) => new ServerAuthPairingLinkRevocationError({ cause })),
-      Effect.withSpan("EnvironmentAuth.revokePairingLink"),
-    );
+  const revokePairingLink: EnvironmentAuth["Service"]["revokePairingLink"] = Effect.fn(
+    "EnvironmentAuth.revokePairingLink",
+  )(function* (id) {
+    return yield* Effect.gen(function* () {
+      const approvedKey = yield* bootstrapCredentials
+        .approvedConnectKeyOf(id)
+        .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+      const revoked = yield* bootstrapCredentials
+        .revoke(id)
+        .pipe(Effect.mapError((cause) => new ServerAuthPairingLinkRevocationError({ cause })));
+      // Approved requests are not listed, so this is a deny that arrived after an approval. It wins.
+      if (revoked && Option.isSome(approvedKey)) {
+        yield* revokeConnectDeviceLocked(approvedKey.value);
+      }
+      return revoked;
+    }).pipe(connectTrustLock.withPermits(1));
+  });
 
   const recordConnectRequest = (pairingLinkId: string, client: AuthClientMetadata | undefined) =>
     client === undefined
@@ -1336,15 +1348,19 @@ export const make = Effect.gen(function* () {
   const revokeConnectDevice: EnvironmentAuth["Service"]["revokeConnectDevice"] = Effect.fn(
     "EnvironmentAuth.revokeConnectDevice",
   )(function* (proofKeyThumbprint) {
-    return yield* Effect.gen(function* () {
-      const removed = yield* bootstrapCredentials
-        .revokeConnectDevice(proofKeyThumbprint)
-        .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
-      const revokedSessions = yield* sessions
-        .revokeByProofKey(proofKeyThumbprint)
-        .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
-      return removed || revokedSessions > 0;
-    }).pipe(connectTrustLock.withPermits(1));
+    return yield* revokeConnectDeviceLocked(proofKeyThumbprint).pipe(
+      connectTrustLock.withPermits(1),
+    );
+  });
+  // Runs under connectTrustLock, which its callers take.
+  const revokeConnectDeviceLocked = Effect.fnUntraced(function* (proofKeyThumbprint: string) {
+    const removed = yield* bootstrapCredentials
+      .revokeConnectDevice(proofKeyThumbprint)
+      .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+    const revokedSessions = yield* sessions
+      .revokeByProofKey(proofKeyThumbprint)
+      .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+    return removed || revokedSessions > 0;
   });
 
   const revokeConnectDeviceByCode: EnvironmentAuth["Service"]["revokeConnectDeviceByCode"] =

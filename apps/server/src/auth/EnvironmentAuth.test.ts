@@ -619,44 +619,82 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
-    it.effect("a revoke during an approval is not undone by it", () =>
+    it.effect("a deny that arrives after the approval still keeps the device out", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-        const devices = yield* AuthConnectDevices.AuthConnectDeviceRepository;
         const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
-        const { credential } = yield* serverAuth.issueConnectCredential({
+        const mint = serverAuth.issueConnectCredential({
           proofKeyThumbprint: deviceKey,
           requireApproval: true,
         });
-        yield* serverAuth
-          .exchangeBootstrapCredentialForAccessToken(
+        const exchange = (credential: string) =>
+          serverAuth.exchangeBootstrapCredentialForAccessToken(
             credential,
             undefined,
-            { deviceType: "desktop" },
-            {
-              proofKeyThumbprint: deviceKey,
-            },
-          )
-          .pipe(Effect.flip);
+            requestMetadata,
+            { proofKeyThumbprint: deviceKey },
+          );
+        const waiting = yield* mint;
+        yield* exchange(waiting.credential).pipe(Effect.flip);
         const [request] = yield* serverAuth.listPairingLinks();
-        const trust = devices.trust;
-        let revoke: Fiber.Fiber<boolean, EnvironmentAuth.ServerAuthInternalError> | undefined;
-        // Between the approval's read and its write: the revoke starts and gets ten queries of time.
-        const spy = vi.spyOn(devices, "trust").mockImplementation((input) =>
-          Effect.gen(function* () {
-            revoke = yield* Effect.forkDetach(serverAuth.revokeConnectDevice(deviceKey), {
-              startImmediately: true,
-            });
-            yield* Effect.repeat(devices.list(), { times: 9 });
-            yield* trust(input);
-          }),
-        );
-        yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+        yield* serverAuth.approveConnectDevice(request!.id);
+        // The trusted device comes in on a new credential; the approved one stays unspent.
+        yield* exchange((yield* mint).credential);
+        expect(yield* serverAuth.listSessions()).toHaveLength(1);
 
-        expect(yield* serverAuth.approveConnectDevice(request!.id)).toBe(true);
-        yield* Fiber.join(revoke!);
+        expect(yield* serverAuth.revokePairingLink(request!.id)).toBe(true);
         expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+        expect(yield* serverAuth.listSessions()).toEqual([]);
+        expect((yield* mint).credential).toBe(waiting.credential);
+        expect((yield* exchange(waiting.credential).pipe(Effect.flip))._tag).toBe(
+          "ServerAuthInvalidCredentialError",
+        );
       }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect.each(["revoke", "deny"] as const)(
+      "a %s during an approval is not undone by it",
+      (kind) =>
+        Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const devices = yield* AuthConnectDevices.AuthConnectDeviceRepository;
+          const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+          const { credential } = yield* serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          yield* serverAuth
+            .exchangeBootstrapCredentialForAccessToken(
+              credential,
+              undefined,
+              { deviceType: "desktop" },
+              {
+                proofKeyThumbprint: deviceKey,
+              },
+            )
+            .pipe(Effect.flip);
+          const [request] = yield* serverAuth.listPairingLinks();
+          const trust = devices.trust;
+          let revoke: Fiber.Fiber<boolean, EnvironmentAuth.ServerAuthInternalError> | undefined;
+          // Between the approval's read and its write: the revoke starts and gets ten queries of time.
+          const spy = vi.spyOn(devices, "trust").mockImplementation((input) =>
+            Effect.gen(function* () {
+              revoke = yield* Effect.forkDetach(
+                kind === "deny"
+                  ? serverAuth.revokePairingLink(request!.id)
+                  : serverAuth.revokeConnectDevice(deviceKey),
+                { startImmediately: true },
+              );
+              yield* Effect.repeat(devices.list(), { times: 9 });
+              yield* trust(input);
+            }),
+          );
+          yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+          expect(yield* serverAuth.approveConnectDevice(request!.id)).toBe(true);
+          expect(yield* Fiber.join(revoke!)).toBe(true);
+          expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
     it.effect("preserves pairing grants after rejecting scopes they do not grant", () =>

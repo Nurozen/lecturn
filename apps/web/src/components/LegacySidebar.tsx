@@ -1122,7 +1122,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
       <SidebarMenuSub
         role="presentation"
         ref={attachThreadList}
-        className="mx-0.5 my-0 w-full translate-x-0 overflow-hidden empty:hidden sm:mx-1"
+        className="relative mx-0.5 my-0 w-full translate-x-0 overflow-hidden empty:hidden sm:mx-1"
       >
         {showEmptyThreadState ? (
           <SidebarMenuSubItem className="w-full" data-thread-selection-safe>

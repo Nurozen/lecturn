@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { accountOwnerTarget } from "@lecturn/client-runtime/connection";
 import { AuthAccessWriteScope, type AuthPairingLink, type EnvironmentId } from "@lecturn/contracts";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { environmentCatalog } from "../../connection/catalog";
@@ -160,11 +160,21 @@ function EnvironmentApprovalWatcher(props: {
       approvalPrompts.drop((prompt) => prompt.environmentId === environmentId);
     };
   }, [props.environmentId]);
+  // When the first waiting request stops waiting for the accounts; a new snapshot keeps it.
+  const accountWaitEndsAt = useRef<number | null>(null);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- a new request on the access stream opens a native alert, once its account is known or the wait ends
   useEffect(() => {
     if (pairingLinks === undefined) return;
-    if (!accountPending) return offerPrompts(pairingLinks, accountEmail);
-    const timer = setTimeout(() => offerPrompts(pairingLinks, accountEmail), ACCOUNT_WAIT_MS);
+    const waiting = pairingLinks.some((link) => link.connectDeviceRequest !== undefined);
+    if (!accountPending || !waiting) {
+      accountWaitEndsAt.current = null;
+      return offerPrompts(pairingLinks, accountEmail);
+    }
+    accountWaitEndsAt.current ??= performance.now() + ACCOUNT_WAIT_MS;
+    const timer = setTimeout(
+      () => offerPrompts(pairingLinks, accountEmail),
+      Math.max(0, accountWaitEndsAt.current - performance.now()),
+    );
     return () => clearTimeout(timer);
   }, [pairingLinks, accountEmail, accountPending]);
 

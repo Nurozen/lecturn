@@ -132,6 +132,16 @@ describe("ConnectDeviceApprovalCoordinator", () => {
     expect(messages()).toHaveLength(1);
   });
 
+  it("keeps the wait of a request when the host sends another snapshot", async () => {
+    await render();
+    await act(() => vi.advanceTimersByTime(4_000));
+    mocks.links = [...mocks.links];
+    await render();
+    expect(messages()).toEqual([]);
+    await act(() => vi.advanceTimersByTime(1_000));
+    expect(messages()).toHaveLength(1);
+  });
+
   it("asks at once for a host that no account owns", async () => {
     setHost({ _tag: "BearerConnectionTarget" });
     await render();

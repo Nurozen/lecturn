@@ -2268,9 +2268,10 @@ pull requests, launcher protocol 4.
   when their schema is missing. The citation filter in 100 is `'%-citation://%'`, so links of any
   product match.
 - **First start after a schema change (D126).** `runUpdate` in `persistence/Sqlite.ts` finishes the
-  migration transaction before it obeys the first stop signal; the second kills the process
-  (`process.exit` would wait for the writer thread). Keep it: released SSH launchers send SIGTERM
-  after 60 s at every launch. The log lines
+  migration transaction before it obeys the first stop signal; a signal a second or more later kills the
+  process (`process.exit` would wait for the writer thread). An earlier one is ignored: npx sends
+  each Ctrl+C twice. Keep it: released SSH launchers send SIGTERM after 60 s at every launch. The
+  log lines
   `SERVER_DATA_UPDATE_STARTED` and `SERVER_DATA_UPDATE_FINISHED` (contracts) are read by the SSH
   launch and stop scripts, which then let the server finish, and by `DesktopBackendManager.ts`, which
   then shows "Updating your data" and not "Lecturn could not start".
@@ -2343,8 +2344,10 @@ a worker thread, visit events, messages an agent sends to the user.
   blocks every embed.
 - **Connect device approval (D136, #36419).** Ships off. Guests, embeds, apps, Squires and agent
   tools cannot list, approve or revoke devices. Every write of the trust, the approval included,
-  takes `connectTrustLock`. The controls live on `/settings/relay` and in the AppShell, not in
-  `/settings/access` and `__root`. Names that devices give themselves go through `cleanClientName`.
+  takes `connectTrustLock`, and a deny wins over an earlier approval. `/settings/access` has the
+  list of waiting and approved devices and the switch of the other hosts; `/settings/relay` has only
+  the switch of the primary host. The prompt is mounted in the AppShell, not in `__root`. Names
+  that devices give themselves go through `cleanClientName`.
 - **Settings that older hosts lack** read as their default on the client. Gate the control on
   something the host sends, such as the `connectDevices` list.
 - **Relay (D137, #36442).** Delivery attempts are kept 1 day. Cluster sizes and replicas stay ours.
@@ -2365,7 +2368,8 @@ a worker thread, visit events, messages an agent sends to the user.
   sign in, approve or pay goes into `PAGES_WITHOUT_THEME_CSS` (`themeCss.ts`).
 - **Store links (D143, #24577)** stay out of the marketing site until Lecturn has a store page.
 - **Native patches (D144).** `buildFromSource` must list a patched Expo package, or the prebuilt
-  library ships without the patch.
+  library ships without the patch. `expo-widgets` is patched and not listed: its package holds no
+  prebuilt library. Check that again when it is updated.
 - **Notifications (D145, #36527).** Routine success toasts are gone, in fork code too.
 - **Agent tool text (D147).** Report the growth in bytes; never raise the budget or add its label.
 - **New thread event types** need a decision in `ProjectionMaintenance.ts`, `guest/guestView.ts`,

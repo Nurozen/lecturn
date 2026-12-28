@@ -83,6 +83,13 @@ export function createApprovalPromptQueue<P extends { readonly pairingLinkId: st
       // Also re-shows a prompt deferred because another dialog took the screen.
       for (const prompt of prompts) {
         const { pairingLinkId } = prompt;
+        if (showing?.prompt.pairingLinkId === pairingLinkId) {
+          // A host that came back while its prompt is still open gets the answer to that prompt.
+          showing.prompt = prompt;
+          showing.dropped = false;
+          known.add(pairingLinkId);
+          continue;
+        }
         if (!known.has(pairingLinkId)) {
           known.add(pairingLinkId);
           waiting.push(prompt);
@@ -90,7 +97,6 @@ export function createApprovalPromptQueue<P extends { readonly pairingLinkId: st
         }
         const index = waiting.findIndex((entry) => entry.pairingLinkId === pairingLinkId);
         if (index >= 0) waiting[index] = prompt;
-        else if (showing?.prompt.pairingLinkId === pairingLinkId) showing.prompt = prompt;
       }
       next();
     },
