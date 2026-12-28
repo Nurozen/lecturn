@@ -164,11 +164,18 @@ export function makeCopilotAcpAdapterFlavor(
             mapError: (cause) => cause,
           })
         : runtime.getConfigOptions.pipe(
-            Effect.flatMap((configOptions) =>
-              configOptions.some((option) => option.category === "model")
-                ? runtime.setModel(modelSelection.model).pipe(Effect.as(modelSelection.model))
-                : Effect.undefined,
-            ),
+            Effect.flatMap((configOptions) => {
+              const modelOption = configOptions.find((option) => option.category === "model");
+              // Copilot reports its default as the current model without having applied it, so
+              // the write goes out even when the value already matches.
+              return modelOption === undefined
+                ? Effect.undefined
+                : runtime
+                    .setConfigOption(modelOption.id, modelSelection.model, {
+                      resendCurrentValue: true,
+                    })
+                    .pipe(Effect.as(modelSelection.model));
+            }),
           ),
     configureSessionForPolicy: ({ runtime, runtimePolicy }) =>
       applyCopilotSessionConfiguration({

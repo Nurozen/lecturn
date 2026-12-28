@@ -98,6 +98,10 @@ export function withCreationProvenance(
     case "run.interrupt":
     case "thread.stop":
       return { ...command, createdBy: provenance.createdBy };
+    case "thread.metadata.update":
+      return command.continuation === undefined
+        ? command
+        : { ...command, continuation: { ...command.continuation, ...provenance } };
     default:
       return command;
   }

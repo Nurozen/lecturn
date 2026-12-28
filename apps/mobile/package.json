@@ -50,7 +50,7 @@
     "generate:highlights": "node scripts/generate-highlights.mts",
     "generate:nitro": "cd modules/lecturn-highlights && nitrogen",
     "eas-build-on-success": "node scripts/upload-sourcemaps.mts build",
-    "test": "vp test run --project unit --project react && LECTURN_MOBILE_TEST_PLATFORM=android vp test run --project react src/components/ui/NativeHeaderPage.test.tsx",
+    "test": "vp test run --project unit --project react && LECTURN_MOBILE_TEST_PLATFORM=android vp test run --project react src/components/ui/NativeHeaderPage.test.tsx src/features/layout/workspace/AndroidWorkspaceTabsProvider.test.tsx",
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {

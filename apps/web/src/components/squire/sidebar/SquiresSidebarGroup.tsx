@@ -7,10 +7,11 @@ import {
   type SquireSnapshotEntry,
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireId } from "@lecturn/contracts";
-import { useMatch, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import { memo, type ComponentProps } from "react";
 
+import { useShownRouteKey } from "../../../hooks/useShownThreadRouteTarget";
 import { cn } from "../../../lib/utils";
 import { useQuietThreadShell } from "../../../state/entities";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../../../state/environments";
@@ -84,11 +85,7 @@ interface RowContext {
 
 function useSquireRoute(): SquireRouteSelection | null {
   return parseSquireRouteKey(
-    useMatch({
-      from: "/_chat/squires/$environmentId/$squireId",
-      shouldThrow: false,
-      select: squireRouteKey,
-    }) ?? "",
+    useShownRouteKey("/_chat/squires/$environmentId/$squireId", squireRouteKey) ?? "",
   );
 }
 

@@ -823,7 +823,10 @@ type MessagesTimelineRowContent =
       kind: "sent-message";
       id: string;
       createdAt: string;
+      runId: RunId | null;
       text: string;
+      /** As on a message: what the agent sent can be the first thing it says. */
+      startsReply?: boolean;
     }
   | {
       kind: "mcp-app";
@@ -2502,11 +2505,15 @@ export function deriveMessagesTimelineRows(input: {
     }
 
     if (timelineEntry.kind === "sent-message") {
+      const startsReply = lastMessageRole === "user";
+      lastMessageRole = "assistant";
       nextRows.push({
         kind: "sent-message",
         id: timelineEntry.id,
         createdAt: timelineEntry.createdAt,
+        runId: timelineEntry.runId,
         text: timelineEntry.text,
+        ...(startsReply ? { startsReply } : {}),
       });
       continue;
     }
@@ -3151,7 +3158,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "sent-message": {
       const bs = b as typeof a;
-      return a.createdAt === bs.createdAt && a.text === bs.text;
+      return (
+        a.createdAt === bs.createdAt &&
+        a.runId === bs.runId &&
+        a.text === bs.text &&
+        a.startsReply === bs.startsReply
+      );
     }
 
     case "mcp-app": {

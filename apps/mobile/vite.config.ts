@@ -47,11 +47,14 @@ const reactTests = [
   "src/features/threads/useThreadListV2.test.tsx",
   "src/features/home/home-list-options.test.tsx",
   "src/features/home/home-route-visibility.test.tsx",
+  "src/features/home/useClearSearchOnOpen.test.tsx",
   "src/features/layout/workspace/useSearchScrollRestoration.test.tsx",
   "src/features/connection/ConnectionsNewRouteScreen.test.tsx",
   "src/features/devices/device-stream.browser.test.ts",
   "src/features/keyboard/keyboardControllerState.test.tsx",
 ];
+// Their subject renders on Android only, so the package script runs them in its Android pass.
+const androidReactTests = ["src/features/layout/workspace/AndroidWorkspaceTabsProvider.test.tsx"];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
 const require = NodeModule.createRequire(import.meta.url);
@@ -74,7 +77,7 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["**/*.test.{ts,tsx,mjs}"],
-          exclude: ["**/node_modules/**", ...reactTests],
+          exclude: ["**/node_modules/**", ...reactTests, ...androidReactTests],
           setupFiles: [
             "../../packages/shared/src/testing/longTempDir.ts",
             "../../packages/shared/src/testing/providerEnv.ts",
@@ -123,7 +126,7 @@ export default defineConfig({
         ],
         test: {
           name: "react",
-          include: reactTests,
+          include: testPlatform === "android" ? [...reactTests, ...androidReactTests] : reactTests,
           // Native components mock React Native and render through react-dom in these tests.
           environment: "jsdom",
           setupFiles: ["../../packages/shared/src/testing/providerEnv.ts"],

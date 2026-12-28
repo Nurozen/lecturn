@@ -15,12 +15,14 @@ import type { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
-import { RelayConnectionTarget } from "../connection/model.ts";
+import { ConnectionTransientError, RelayConnectionTarget } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "./environmentHttpAuth.ts";
 import { createRuntimeCommand } from "./runtime.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
+
+const isConnectionTransientError = Schema.is(ConnectionTransientError);
 
 /** The environment cannot be reached through Lecturn Connect with this account. */
 export class ConnectMcpApprovalUnavailableError extends Schema.TaggedError<ConnectMcpApprovalUnavailableError>()(
@@ -28,6 +30,10 @@ export class ConnectMcpApprovalUnavailableError extends Schema.TaggedError<Conne
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
+    // The environment holds new devices back until its owner approves them, this browser too.
+    if (isConnectionTransientError(this.cause) && this.cause.reason === "approval-pending") {
+      return `This browser is waiting for approval. ${this.cause.detail} Then reload this page.`;
+    }
     return "Could not reach that environment through Lecturn Connect with this account.";
   }
 }

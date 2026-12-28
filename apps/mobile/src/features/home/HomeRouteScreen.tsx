@@ -22,17 +22,14 @@ import {
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
 import { useHomeListOptions } from "./home-list-options";
-import {
-  runWhenHomeCovered,
-  useAtomValueWhileVisible,
-  useHomeRouteVisible,
-} from "./home-route-visibility";
+import { useAtomValueWhileVisible, useHomeRouteVisible } from "./home-route-visibility";
 import {
   buildHomeProjectScopes,
   resolveHomeProjectFilterScope,
   sortHomeProjectScopes,
 } from "./homeThreadList";
 import { usePendingTaskListActions } from "./usePendingTaskListActions";
+import { useClearSearchOnOpen } from "./useClearSearchOnOpen";
 import { useThreadListActions } from "./useThreadListActions";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { openSettings } from "../settings/settings-navigation";
@@ -68,12 +65,9 @@ export function HomeRouteScreen() {
     else if (workspace) workspace.dispatch({ type: "query", query, tab: "threads" });
     else setLocalSearchQuery(query);
   };
-  // Split layouts keep the query; only the stacked layout opens the thread over the list.
-  // Android's search field keeps its own open state, which a cleared query would leave open.
-  const clearsSearchOnOpen = Platform.OS !== "android" && !layout.usesSplitView;
+  const clearSearchOnOpen = useClearSearchOnOpen("threads");
   const selectThreadRoute = (params: ReactNavigation.RootParamList["Thread"]) => {
-    if (searchQuery !== "" && clearsSearchOnOpen && workspace)
-      runWhenHomeCovered(() => workspace.cancelSearch("threads"));
+    clearSearchOnOpen();
     selectDetail({ name: "Thread", params });
   };
   const handleSelectThread = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>

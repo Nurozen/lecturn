@@ -97,6 +97,26 @@ it("records a client thread stop as the user's, whatever actor the client claims
   ).toEqual({ ...command, createdBy: "user" });
 });
 
+it("records a client's continuation message as the user's, whatever actor it claims", () => {
+  const command: OrchestrationV2Command = {
+    type: "thread.metadata.update",
+    commandId: CommandId.make("command:thread-management:continuation"),
+    threadId: ThreadId.make("thread:thread-management:continuation"),
+    continuation: {
+      messageId: MessageId.make("message:thread-management:continuation"),
+      text: "Keep going.",
+      createdBy: "agent",
+      creationSource: "mcp",
+    },
+  };
+  const provenance = { createdBy: "user", creationSource: "web" } as const;
+
+  expect(ThreadManagementService.withCreationProvenance(command, provenance)).toEqual({
+    ...command,
+    continuation: { ...command.continuation, ...provenance },
+  });
+});
+
 it("stamps authoritative provenance on commands that create threads or messages", () => {
   const command: OrchestrationV2Command = {
     type: "thread.create",

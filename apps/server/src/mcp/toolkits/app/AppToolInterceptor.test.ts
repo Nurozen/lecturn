@@ -197,7 +197,39 @@ const serveMcp = (fake: FakeApp) =>
         };
       });
 
+    /** One request of the 2026-07-28 protocol, which has no session. */
+    const callStateless = (name: string, args: unknown) =>
+      Effect.gen(function* () {
+        const response = yield* httpClient.post("/mcp", {
+          headers: {
+            accept: "application/json, text/event-stream",
+            authorization: credentials.app,
+            "mcp-protocol-version": "2026-07-28",
+            "mcp-method": "tools/call",
+            "mcp-name": name,
+          },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: {
+                name,
+                arguments: args,
+                _meta: {
+                  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                  "io.modelcontextprotocol/clientCapabilities": {},
+                },
+              },
+            }),
+            "application/json",
+          ),
+        });
+        return yield* decodeAnswer(yield* response.json);
+      });
+
     return {
+      callStateless,
       app: yield* connect(credentials.app),
       plain: yield* connect(credentials.plain),
       builtInCalls,
@@ -262,6 +294,23 @@ it.effect("routes app tool calls to the app with the caller's scope and meta", (
       const gone = yield* appThread.callTool("ex_increment", {});
       expect(gone.error?.message).toBe("Tool 'ex_increment' not found");
       expect(fake.calls).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
+);
+
+it.effect("marks an app's result complete for the protocol version that requires it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { callStateless } = yield* serveMcp(makeFakeApp());
+
+      const builtIn = yield* callStateless("probe", {});
+      expect(builtIn.result).toMatchObject({ resultType: "complete" });
+      const answer = yield* callStateless("ex_increment", { by: 2 });
+      expect(answer.result).toEqual({
+        content: [{ type: "text", text: "count 2" }],
+        structuredContent: { count: 2 },
+        resultType: "complete",
+      });
     }),
   ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );

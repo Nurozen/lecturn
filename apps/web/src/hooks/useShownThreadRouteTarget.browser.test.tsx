@@ -10,7 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { act, render } from "../../test/render";
 import { startMainAppLocationTracking } from "../components/sidebar/mainAppLocation";
-import { useShownThreadRouteTarget } from "./useShownThreadRouteTarget";
+import { useShownRouteKey, useShownThreadRouteTarget } from "./useShownThreadRouteTarget";
 
 function ShownThread() {
   const { shownTarget } = useShownThreadRouteTarget();
@@ -51,6 +51,51 @@ function createAppRouter(initialPath: string) {
     history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
 }
+
+describe("useShownRouteKey", () => {
+  function createSquireRouter(initialPath: string) {
+    const rootRoute = createRootRoute({
+      component: function ShownSquire() {
+        const key = useShownRouteKey("/squires/$squireId", (match) => match.params.squireId);
+        return <output>{key ?? "none"}</output>;
+      },
+    });
+    const paths = ["squires/$squireId", "settings/general", "new"];
+    return createRouter({
+      routeTree: rootRoute.addChildren(
+        paths.map((path) => createRoute({ getParentRoute: () => rootRoute, path })),
+      ),
+      history: createMemoryHistory({ initialEntries: [initialPath] }),
+    });
+  }
+
+  it("keeps the Squire that opened Settings shown until the user leaves for another page", async () => {
+    const router = createSquireRouter("/squires/release");
+    await router.load();
+    // The hook reads route params and modal paths from real routes, which the default router lacks.
+    await using screen = await render(<RouterProvider router={router} />, { router: false });
+    const shown = screen.getByRole("status");
+    await expect.element(shown).toHaveTextContent("release");
+
+    await act(() => router.navigate({ href: "/settings/general" }));
+    await expect.element(shown).toHaveTextContent("release");
+
+    await act(() => router.navigate({ href: "/new" }));
+    await expect.element(shown).toHaveTextContent("none");
+  });
+
+  it("shows the Squire behind Settings when it mounts while Settings is already open", async () => {
+    const router = createSquireRouter("/squires/release");
+    await router.load();
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+    await router.navigate({ href: "/settings/general" });
+
+    // The hook reads route params and modal paths from real routes, which the default router lacks.
+    await using screen = await render(<RouterProvider router={router} />, { router: false });
+
+    await expect.element(screen.getByRole("status")).toHaveTextContent("release");
+  });
+});
 
 describe("useShownThreadRouteTarget", () => {
   it("keeps the thread that opened Settings or Usage shown until the user leaves for another page", async () => {

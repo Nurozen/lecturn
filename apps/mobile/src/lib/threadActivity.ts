@@ -1098,10 +1098,15 @@ export function messageFoldRunId(
   feed: ReadonlyArray<ThreadFeedEntry>,
   entryId: string,
   presented: ReadonlyArray<{ readonly type: string; readonly runId?: RunId | null }>,
+  importedFrom: ThreadImportOrigin | null = null,
 ): RunId | null {
+  let importedKey: RunId | null = null;
   let runlessKey: RunId | null = null;
   const lastSteerIdByRunId = new Map<RunId, string>();
   for (const entry of feed) {
+    const imported = isImportedFeedEntry(entry, importedFrom);
+    // A window that opens inside an imported exchange has no user message to key it by.
+    if (imported) importedKey ??= RunId.make(`imported:${entry.id}`);
     if (entry.type !== "message") continue;
     if (entry.message.role === "user") {
       if (entry.id === entryId) return null;
@@ -1109,8 +1114,9 @@ export function messageFoldRunId(
         lastSteerIdByRunId.set(entry.message.runId, entry.id);
       }
       runlessKey = entry.message.runId == null ? RunId.make(`runless:${entry.id}`) : null;
+      importedKey = importedFrom !== null ? RunId.make(`imported:${entry.id}`) : null;
     } else if (entry.id === entryId) {
-      const runId = entry.message.runId ?? runlessKey;
+      const runId = entry.message.runId ?? (imported ? importedKey : runlessKey);
       const steerId = runId === null ? undefined : lastSteerIdByRunId.get(runId);
       if (runId === null || steerId === undefined) return runId;
       // Tool visibility can drop all output before the steer, leaving no split.

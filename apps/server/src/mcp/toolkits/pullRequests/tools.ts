@@ -11,6 +11,7 @@ import {
   TrimmedNonEmptyString,
   ThreadId,
 } from "@lecturn/contracts";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
@@ -236,8 +237,8 @@ export const ListThreadPullRequestsResult = Schema.Struct({
       numbers: Schema.Array(Schema.Int),
     }),
   ),
-  /** Pass as `cursor` for the next page; null on the last page. */
-  nextCursor: Schema.NullOr(Schema.String),
+  /** Pass as `cursor` for the next page; null on the last page. Linked older versions send none. */
+  nextCursor: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type ListThreadPullRequestsResult = typeof ListThreadPullRequestsResult.Type;
 

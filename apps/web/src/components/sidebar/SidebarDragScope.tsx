@@ -72,7 +72,6 @@ import {
 } from "../Sidebar.drag";
 import { SidebarPointerSensor } from "../Sidebar.pointer";
 import { createSidebarListMotion } from "../Sidebar.motion";
-import { createSidebarShiftGuard } from "../Sidebar.shiftGuard";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import {
@@ -901,10 +900,7 @@ export function SidebarMotionList(props: { children: ReactNode; className?: stri
     scopeRef.current = scope;
   });
   const controller = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
-  const shiftGuard = useRef<ReturnType<typeof createSidebarShiftGuard> | null>(null);
   const attach = (node: HTMLUListElement | null) => {
-    shiftGuard.current?.dispose();
-    shiftGuard.current = node ? createSidebarShiftGuard(node) : null;
     if (controller.current) {
       scopeRef.current?.suspend(controller.current, false);
       controller.current.dispose();
@@ -913,9 +909,8 @@ export function SidebarMotionList(props: { children: ReactNode; className?: stri
     if (controller.current) scopeRef.current?.suspend(controller.current, true);
   };
   const baseline = useRef(scope?.baselineKey);
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- records moved rows and drives the list's DOM motion controller after each commit, suspending it when the drop baseline changes
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- drives the list's DOM motion controller after each commit, suspending it when the drop baseline changes
   useLayoutEffect(() => {
-    shiftGuard.current?.update();
     if (baseline.current !== scope?.baselineKey) controller.current?.suspend();
     baseline.current = scope?.baselineKey;
     controller.current?.update(!scope?.dragging);

@@ -36,6 +36,7 @@ import {
   base64UrlEncode,
   resolveLegacySessionCookieName,
   resolveSessionCookieName,
+  shownClientMetadata,
 } from "./utils.ts";
 
 export interface IssuedSession {
@@ -492,14 +493,14 @@ function toClientMetadata(record: {
   readonly os: string | null;
   readonly browser: string | null;
 }): AuthClientMetadata {
-  return {
+  return shownClientMetadata({
     ...(record.label ? { label: record.label } : {}),
     ...(record.ipAddress ? { ipAddress: record.ipAddress } : {}),
     ...(record.userAgent ? { userAgent: record.userAgent } : {}),
     deviceType: record.deviceType,
     ...(record.os ? { os: record.os } : {}),
     ...(record.browser ? { browser: record.browser } : {}),
-  };
+  });
 }
 
 function toAuthClientSession(input: Omit<AuthClientSession, "current">): AuthClientSession {

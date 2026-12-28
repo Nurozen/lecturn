@@ -119,6 +119,7 @@ export function SentMessageTimelineRow({
   return (
     <div className="min-w-0 px-1 py-0.5">
       <MessageAuthorHeading>Lecturn</MessageAuthorHeading>
+      {row.startsReply ? <EmbedAgentName runId={row.runId} timeline={ctx} /> : null}
       <ChatMarkdown
         text={row.text}
         cwd={ctx.markdownCwd}

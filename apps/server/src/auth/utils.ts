@@ -7,7 +7,7 @@ import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Digest is effectful; the cookie name stays a plain function.
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
-import { normalizeHostname } from "@lecturn/shared/hostClassification";
+import { isLocalLoopbackHost, normalizeHostname } from "@lecturn/shared/hostClassification";
 import * as Mac from "effect/crypto/Mac";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
@@ -151,6 +151,29 @@ function inferOs(userAgent: string | undefined): string | undefined {
   return undefined;
 }
 
+/** A name a client gave itself, which must not reorder, break or crowd out the text around it. */
+export const cleanClientName = (value: string) =>
+  value
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "")
+    .trim()
+    .slice(0, 100);
+
+/**
+ * What a client says about itself, safe to show. A loopback address is the proxy or tunnel on this
+ * machine, such as Lecturn Connect's, so it would make a remote device look local.
+ */
+export function shownClientMetadata(client: AuthClientMetadata): AuthClientMetadata {
+  const { label, os, ipAddress, ...rest } = client;
+  const shownLabel = cleanClientName(label ?? "");
+  const shownOs = cleanClientName(os ?? "");
+  return {
+    ...(shownLabel ? { label: shownLabel } : {}),
+    ...(ipAddress && !isLocalLoopbackHost(ipAddress) ? { ipAddress } : {}),
+    ...rest,
+    ...(shownOs ? { os: shownOs } : {}),
+  };
+}
+
 export function readRemoteAddressFromSource(source: unknown): string | undefined {
   if (!source || typeof source !== "object") {
     return undefined;
@@ -174,12 +197,12 @@ export function deriveAuthClientMetadata(input: {
   const ipAddress = readRemoteAddressFromSource(input.request.source);
   const os = input.presented?.os ?? inferOs(userAgent);
   const browser = inferBrowser(userAgent);
-  return {
+  return shownClientMetadata({
     ...(input.presented?.label ? { label: input.presented.label } : {}),
     ...(ipAddress ? { ipAddress } : {}),
     ...(userAgent ? { userAgent } : {}),
     deviceType: input.presented?.deviceType ?? inferDeviceType(userAgent),
     ...(os ? { os } : {}),
     ...(browser ? { browser } : {}),
-  };
+  });
 }

@@ -5,6 +5,8 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
+import { BUILD_MIGRATION_HEAD } from "../apps/server/src/persistence/databaseMigrationHead.ts";
+
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
 const SHOWCASE_PROJECT_ID = "lecturn";
@@ -411,6 +413,11 @@ function hasSeedableSchema(dbPath: string): boolean {
     return false;
   }
   try {
+    // Each migration commits on its own, so tables appear while later migrations still run.
+    const migrated = database
+      .prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations")
+      .get() as { id: number | null };
+    if ((migrated.id ?? 0) < BUILD_MIGRATION_HEAD) return false;
     const tableCount = database
       .prepare(
         `SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN (${SEEDED_PROJECTION_TABLES.map(() => "?").join(", ")})`,

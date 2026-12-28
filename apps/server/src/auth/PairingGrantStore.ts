@@ -33,6 +33,7 @@ import { appSidecarSeedGrants } from "../apps/sidecarBootstrap.ts";
 import * as ServerConfig from "../config.ts";
 import * as AuthConnectDevices from "../persistence/AuthConnectDevices.ts";
 import * as AuthPairingLinks from "../persistence/AuthPairingLinks.ts";
+import { shownClientMetadata } from "./utils.ts";
 
 export interface BootstrapGrant {
   readonly method: ServerAuthBootstrapMethod;
@@ -337,7 +338,7 @@ const toPairingLink = (row: AuthPairingLinks.AuthPairingLinkRecord): AuthPairing
     ? {
         connectDeviceRequest: {
           verificationCode: connectDeviceVerificationCode(row.proofKeyThumbprint),
-          ...(row.requestedClient ? { client: row.requestedClient } : {}),
+          ...(row.requestedClient ? { client: shownClientMetadata(row.requestedClient) } : {}),
         },
       }
     : {}),
@@ -813,7 +814,7 @@ const make = Effect.gen(function* () {
         rows.map((row): AuthConnectDevice => ({
           proofKeyThumbprint: row.proofKeyThumbprint,
           verificationCode: connectDeviceVerificationCode(row.proofKeyThumbprint),
-          ...(row.client ? { client: row.client } : {}),
+          ...(row.client ? { client: shownClientMetadata(row.client) } : {}),
           approvedAt: row.approvedAt,
         })),
       ),

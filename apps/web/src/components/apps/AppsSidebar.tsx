@@ -10,6 +10,7 @@ import { useServerConfigs, useThreadShells } from "../../state/entities";
 import { resolveActiveThreadRouteRef } from "../../threadRoutes";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useUiStateStore } from "../../uiStateStore";
+import { attachSidebarShiftGuard } from "../Sidebar.shiftGuard";
 import { SidebarChromeFooter, SidebarChromeHeader } from "../sidebar/SidebarChrome";
 import { SidebarHierarchyPanel } from "../sidebar/SidebarHierarchyPanel";
 import { Button } from "../ui/button";
@@ -211,7 +212,7 @@ export function StandaloneAppsSidebar() {
           </SidebarGroup>
         }
       >
-        <SidebarGroup className="flex-1" role="presentation">
+        <SidebarGroup ref={attachSidebarShiftGuard} className="flex-1" role="presentation">
           <AppsSidebar />
         </SidebarGroup>
       </SidebarContent>

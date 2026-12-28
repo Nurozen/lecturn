@@ -119,7 +119,7 @@ jobs:
               "Open this exact URL — sign-in uses the existing production Lecturn account.",
               "This preview uses real account data. The generated vercel.app URL is not supported for sign-in.",
               "Pair a server into it with `lecturn pair --tailscale`, or paste a host + pairing",
-              "code under Settings → Connections.",
+              "code under Settings → Environments.",
             ].join("\n");
 
             const { data: comments } = await github.rest.issues.listComments({

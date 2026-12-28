@@ -20,11 +20,30 @@ function editsText(event: KeyboardEvent) {
   return editable && event.key !== "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey;
 }
 
-function readTops(list: HTMLElement) {
+// A project card is a row too, so "half a row" stays the height of a thread row.
+const MAX_ROW_HEIGHT_PX = 40;
+
+function readTops(list: HTMLElement, nested: boolean) {
   const tops = new Map<HTMLElement, number>();
-  for (const child of list.children) {
-    if (child instanceof HTMLElement) tops.set(child, child.offsetTop);
+  if (list.getClientRects().length === 0) return tops;
+  if (!nested) {
+    for (const child of list.children) {
+      if (child instanceof HTMLElement) tops.set(child, child.offsetTop);
+    }
+    return tops;
   }
+  const origins = new Map<Element, number>([[list, 0]]);
+  const topOf = (node: HTMLElement): number => {
+    const parent = node.offsetParent;
+    if (!(parent instanceof HTMLElement) || !list.contains(parent)) return node.offsetTop;
+    let origin = origins.get(parent);
+    if (origin === undefined) {
+      origin = topOf(parent);
+      origins.set(parent, origin);
+    }
+    return origin + node.offsetTop;
+  };
+  for (const row of list.querySelectorAll("li")) tops.set(row, topOf(row));
   return tops;
 }
 
@@ -32,11 +51,11 @@ function readTops(list: HTMLElement) {
  * Drops presses on rows that something other than the user just moved, so a
  * thread settling, waking or arriving above the pointer cannot hand its click
  * to the neighbouring row. Call `update` after each commit that can move rows.
- * The list must be positioned so every direct child's offsetTop shares its origin.
+ * With `nested`, every `li` below is a row; else the list must be the children's offsetParent.
  */
-export function createSidebarShiftGuard(list: HTMLElement) {
+export function createSidebarShiftGuard(list: HTMLElement, nested = false) {
   const view = list.ownerDocument.defaultView;
-  let tops = readTops(list);
+  let tops = readTops(list, nested);
   const movedAt = new WeakMap<Element, number>();
   let lastInputAt = Number.NEGATIVE_INFINITY;
   // Pointers still down on a dropped press. Only their own release or cancel ends the drop, so
@@ -46,6 +65,10 @@ export function createSidebarShiftGuard(list: HTMLElement) {
   let releasedDrop: number | null = null;
 
   const rowOf = (target: EventTarget | null) => {
+    if (nested) {
+      const row = target instanceof Element ? target.closest("li") : null;
+      return row !== null && list.contains(row) ? row : null;
+    }
     let node = target instanceof Node ? target : null;
     while (node !== null && node.parentNode !== list) node = node.parentNode;
     return node instanceof Element ? node : null;
@@ -108,7 +131,7 @@ export function createSidebarShiftGuard(list: HTMLElement) {
 
   return {
     update() {
-      const next = readTops(list);
+      const next = readTops(list, nested);
       const now = performance.now();
       // A list filling from empty slid nothing under the pointer.
       const ownMove = tops.size === 0 || now - lastInputAt < OWN_INPUT_WINDOW_MS;
@@ -117,7 +140,8 @@ export function createSidebarShiftGuard(list: HTMLElement) {
         if (previous === top) continue;
         // A nudge of under half a row, such as a header settling, still leaves the row the pointer
         // aimed at under it.
-        if (previous !== undefined && Math.abs(top - previous) * 2 < row.offsetHeight) continue;
+        const height = Math.min(row.offsetHeight, MAX_ROW_HEIGHT_PX);
+        if (previous !== undefined && Math.abs(top - previous) * 2 < height) continue;
         // The latest move decides: one the user caused clears an earlier mark.
         if (ownMove) movedAt.delete(row);
         else movedAt.set(row, now);
@@ -133,5 +157,27 @@ export function createSidebarShiftGuard(list: HTMLElement) {
         view?.removeEventListener(type, onPressFollowUp, { capture: true });
       }
     },
+  };
+}
+
+/**
+ * One guard for everything that scrolls together, so a thread arriving in one project card
+ * also guards the cards below it. Pass it as the ref of a positioned element around the lists.
+ */
+export function attachSidebarShiftGuard(container: HTMLElement | null) {
+  if (container === null) return;
+  const guard = createSidebarShiftGuard(container, true);
+  const observer = new MutationObserver(() => guard.update());
+  observer.observe(container, { childList: true, subtree: true });
+  // A fold moves rows until its transition ends. Measured then, the move still counts as the
+  // press that started it, not as news from the next commit.
+  const onTransitionEnd = (event: TransitionEvent) => {
+    if (event.propertyName === "height") guard.update();
+  };
+  container.addEventListener("transitionend", onTransitionEnd);
+  return () => {
+    observer.disconnect();
+    container.removeEventListener("transitionend", onTransitionEnd);
+    guard.dispose();
   };
 }

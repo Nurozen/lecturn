@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { Tool } from "effect/ai";
 
@@ -34,10 +35,16 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { listThreadPullRequests } from "./handlers.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
-import { CHILD_PULL_REQUEST_REPORT_NEXT, PullRequestsToolkit } from "./tools.ts";
+import {
+  CHILD_PULL_REQUEST_REPORT_NEXT,
+  ListThreadPullRequestsResult,
+  PullRequestsToolkit,
+} from "./tools.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
+
+const decodeListResult = Schema.decodeUnknownSync(ListThreadPullRequestsResult);
 
 const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 
@@ -717,6 +724,15 @@ describe("listThreadPullRequests", () => {
         (entry) => entry.number,
       ),
     ).toEqual(Array.from({ length: 50 }, (_, index) => index + 51));
+  });
+
+  it("reads the answer of a linked environment whose version does not page", () => {
+    // 0.0.52 answers with these two fields only.
+    const answer = { pullRequests: [], chains: [{ kind: "derived", numbers: [1, 2] }] };
+    expect(decodeListResult(answer)).toEqual({
+      ...answer,
+      nextCursor: null,
+    });
   });
 
   it("filters by state before paging, counting a PR with no known state as open", () => {

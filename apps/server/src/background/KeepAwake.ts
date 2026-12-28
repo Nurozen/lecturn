@@ -11,6 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as HostProcess from "@lecturn/shared/HostProcess";
 
+import { ContextualNotifications } from "../contextual/ContextualNotifications.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
@@ -110,10 +111,12 @@ export const layer = Layer.effectDiscard(
     const settings = yield* Settings.ServerSettingsService;
     const events = yield* OrchestrationEventStore.OrchestrationEventStore;
     const sql = yield* SqlClient.SqlClient;
+    const contextual = yield* ContextualNotifications;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-    // A run stays `running` while it waits for a person's approval, answer or secret, which can
-    // take all night. A question the agent does not wait for (`message`) stops nothing.
+    // A run stays `running` while it waits for a person's approval, answer or secret, and
+    // `starting` while a Contextual conflict awaits review. Both can take all night. A question
+    // the agent does not wait for (`message`) stops nothing.
     const hasActiveRun = sql<{ readonly active: number }>`
       SELECT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs run
@@ -138,26 +141,34 @@ export const layer = Layer.effectDiscard(
             WHERE item.thread_id = run.thread_id AND item.run_id = run.run_id
               AND item.type = 'secret_request' AND item.status = 'waiting'
           )
+          AND (run.status = 'running' OR NOT EXISTS (
+            SELECT 1 FROM contextual_turn_queue queued
+            WHERE queued.event_id = run.run_id AND queued.state = 'held'
+          ))
       ) AS active
     `.pipe(
       Effect.map((rows) => rows[0]?.active === 1),
       retryWithBackoff("keep-awake could not read active runs"),
     );
-    // Read the cursor before the snapshot so a run changing in between is replayed, not missed.
+    // Subscribe and read the cursor before the snapshot so a run changing in between is replayed,
+    // not missed. A Contextual hold changes no run, so its own signal reports it.
     const active = Stream.unwrap(
-      events.latestApplicationSequence.pipe(
-        retryWithBackoff("keep-awake could not read the event cursor"),
-        Effect.map((afterSequence) =>
-          Stream.concat(
-            Stream.succeed(undefined),
-            events
-              .streamApplicationEvents({ afterSequence })
-              .pipe(
-                Stream.filter((stored) => "event" in stored && changesActiveRuns(stored.event)),
-              ),
+      Effect.gen(function* () {
+        const holds = yield* contextual.subscribe;
+        const afterSequence = yield* events.latestApplicationSequence.pipe(
+          retryWithBackoff("keep-awake could not read the event cursor"),
+        );
+        return Stream.concat(
+          Stream.succeed(undefined),
+          Stream.merge(
+            Stream.fromSubscription(holds),
+            events.streamApplicationEvents({ afterSequence }).pipe(
+              Stream.filter((stored) => "event" in stored && changesActiveRuns(stored.event)),
+              Stream.as(undefined),
+            ),
           ),
-        ),
-      ),
+        );
+      }),
     ).pipe(
       Stream.mapEffect(() => hasActiveRun),
       // A failed subscription resubscribes, which re-reads the cursor and the snapshot.

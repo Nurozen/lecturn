@@ -1,8 +1,9 @@
 import type { SquireSnapshotEntry } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireRoomId, SquireRoomRow } from "@lecturn/contracts";
-import { useMatch, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { memo } from "react";
 
+import { useShownRouteKey } from "../../../hooks/useShownThreadRouteTarget";
 import { SidebarMenuSubButton, SidebarMenuSubItem, useSidebar } from "../../ui/sidebar";
 import { squireRoomSidebarRows } from "./squireRooms.logic";
 import { SquireRoomPortraits } from "./SquireRoomPortraits";
@@ -22,11 +23,7 @@ export const SquireRoomRows = memo(function SquireRoomRows(props: {
 }) {
   const { environmentId } = props;
   const seen = useSquireRoomSeen(environmentId);
-  const activeKey = useMatch({
-    from: "/_chat/squires/$environmentId/rooms/$roomId",
-    shouldThrow: false,
-    select: selectRoomKey,
-  });
+  const activeKey = useShownRouteKey("/_chat/squires/$environmentId/rooms/$roomId", selectRoomKey);
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const rows = squireRoomSidebarRows(props.rooms, seen);

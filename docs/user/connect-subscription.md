@@ -34,7 +34,7 @@ Changing this picker does not move environments or transfer a subscription. When
 
 ## Android phone host
 
-Open **Settings → Connections → Lecturn Connect** to sign in on this phone. Sign-in opens a native screen; close it to cancel and return to your task. If verification fails, refresh the status or reset the phone’s sign-in and try again. Signing in discovers your environments without publishing the phone or changing your plan. If Lecturn asks for an app update, install a phone build that supports native Connect sign-in.
+Open **Settings → Environments → Lecturn Connect** to sign in on this phone. Sign-in opens a native screen; close it to cancel and return to your task. If verification fails, refresh the status or reset the phone’s sign-in and try again. Signing in discovers your environments without publishing the phone or changing your plan. If Lecturn asks for an app update, install a phone build that supports native Connect sign-in.
 
 ## iPhone and iPad
 

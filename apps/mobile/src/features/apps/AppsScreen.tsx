@@ -5,6 +5,7 @@ import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
 import { cn } from "../../lib/cn";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { useDebouncedValue } from "../../state/queries";
+import { useClearSearchOnOpen } from "../home/useClearSearchOnOpen";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { AppsTree } from "./AppThreadsScreen";
 
@@ -31,12 +32,14 @@ export function AppsScreen() {
   const tab = workspace?.state.tabs.apps;
   const debouncedQuery = useDebouncedValue(tab?.query.trim() ?? "", 180);
   const query = tab === undefined || tab.searchMode === "resting" ? "" : debouncedQuery;
+  const clearSearchOnOpen = useClearSearchOnOpen("apps");
   const ios = Platform.OS === "ios";
   return (
     <View className="flex-1 bg-screen">
       <ArcaneBackdrop emphasis="sidebar" />
       <AppsTree
         searchQuery={query}
+        onOpenThread={clearSearchOnOpen}
         contentBottomInset={Math.max(insets.bottom, workspace?.bottomClearance ?? 0) + 16}
         renderScrollComponent={ios ? AppsScrollView : undefined}
         contentTopInset={ios ? insets.top : 0}

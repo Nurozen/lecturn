@@ -2073,6 +2073,25 @@ describe("imported thread history (Lecturn)", () => {
     expect(expanded.some((entry) => entry.type === "activity-group")).toBe(true);
   });
 
+  it.each([
+    { window: "from its user message", skipped: 0, key: "imported:imported-user" },
+    {
+      window: "opening inside the exchange",
+      skipped: 1,
+      key: "imported:local:thread-1:imported-tool",
+    },
+  ])("names the fold that hides an imported reply, in a window $window", ({ skipped, key }) => {
+    const feed = importedRows().slice(skipped);
+    const present = (expanded: ReadonlySet<RunId>) =>
+      deriveThreadFeedPresentation(feed, latestRun, expanded, new Set(), null, false, claudeImport);
+    const collapsed = present(new Set());
+    const shown = (rows: ReadonlyArray<ThreadFeedEntry>) => rows.map((entry) => entry.id);
+    expect(shown(collapsed)).not.toContain("imported-assistant-first");
+    const foldRunId = messageFoldRunId(feed, "imported-assistant-first", collapsed, claudeImport);
+    expect(foldRunId).toBe(key);
+    expect(shown(present(new Set([foldRunId!])))).toContain("imported-assistant-first");
+  });
+
   it("keeps an imported fold's key when an older page prepends into its run", () => {
     const foldKeys = (feed: ReadonlyArray<ThreadFeedEntry>) =>
       deriveThreadFeedPresentation(

@@ -510,7 +510,7 @@ After signing out on desktop, sign in with the new account and run Connect setup
 
 If this computer was already published to another account, the sign-out dialog explains that it will stop the local relay, while the previous account may retain an offline registration. Sign in to the previous account to remove that registration. Lecturn does not revoke another account's registration using your current account.
 
-You can also stop publication explicitly from **Settings → Connections → Unlink environment** while signed in to the account that published it.
+You can also stop publication explicitly from **Settings → Relay → Unlink environment** while signed in to the account that published it.
 
 ## Separate Connect identities
 

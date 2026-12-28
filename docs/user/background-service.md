@@ -123,7 +123,8 @@ separately. Signing out of Lecturn Connect does not stop or uninstall the servic
 
 Lecturn stops the computer from going to sleep on its own while an agent is working, on battery as
 well as on mains power. The display can still turn off. The computer can sleep again about a minute
-after the agents finish or wait for you, for example for an approval or an answer.
+after the agents finish or wait for you, for example for an approval or an answer. An agent whose
+provider hangs counts as working and keeps the computer awake until you stop it.
 
 You can still put the computer to sleep yourself or close the laptop lid. On Linux this needs
 `systemd-inhibit`, and a desktop with its own sleep timer may not follow it.

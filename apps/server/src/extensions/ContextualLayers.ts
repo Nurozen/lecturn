@@ -31,7 +31,7 @@ const base = Layer.mergeAll(
       ),
     ),
   ),
-  Queue.layer,
+  Queue.layer.pipe(Layer.provide(Notifications.layer)),
   Candidates.layer,
   Lifecycle.layer,
 );

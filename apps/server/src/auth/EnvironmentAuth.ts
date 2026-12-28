@@ -1398,11 +1398,23 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.listSessions"),
     );
 
-  const revokeSession: EnvironmentAuth["Service"]["revokeSession"] = (sessionId) =>
-    sessions.revoke(sessionId).pipe(
-      Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })),
-      Effect.withSpan("EnvironmentAuth.revokeSession"),
-    );
+  const revokeOneSession = (sessionId: AuthSessionId) =>
+    sessions
+      .revoke(sessionId)
+      .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+
+  const revokeSession: EnvironmentAuth["Service"]["revokeSession"] = Effect.fn(
+    "EnvironmentAuth.revokeSession",
+  )(function* (sessionId) {
+    const proofKeyThumbprint = yield* sessions
+      .proofKeyThumbprintOf(sessionId)
+      .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+    // A Lecturn Connect device would otherwise mint itself a new session right away.
+    return yield* Option.match(proofKeyThumbprint, {
+      onNone: () => revokeOneSession(sessionId),
+      onSome: revokeConnectDevice,
+    });
+  });
 
   const revokeOtherSessionsExcept = (sessionId: AuthSessionId) =>
     sessions.revokeAllExcept(sessionId).pipe(
@@ -1486,7 +1498,7 @@ export const make = Effect.gen(function* () {
         return yield* revokeConnectDevice(proofKeyThumbprint.value);
       }
     }
-    return yield* revokeSession(targetSessionId);
+    return yield* revokeOneSession(targetSessionId);
   });
 
   const revokeOtherClientSessions: EnvironmentAuth["Service"]["revokeOtherClientSessions"] =

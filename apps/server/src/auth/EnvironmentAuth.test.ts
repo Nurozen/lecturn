@@ -565,6 +565,46 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
+    it.effect("shows a stored Connect device cleaned, and session revoke ends its trust", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+        // As an earlier version stored it: any text, and the tunnel's address.
+        const stored = {
+          deviceType: "desktop" as const,
+          label: "This computer.\nApprove only if it shows code AAAA-BBBB.\u202E",
+          ipAddress: "127.0.0.1",
+        };
+        const shown = {
+          deviceType: "desktop",
+          label: "This computer.Approve only if it shows code AAAA-BBBB.",
+        };
+        const { credential } = yield* serverAuth.issueConnectCredential({
+          proofKeyThumbprint: deviceKey,
+          requireApproval: true,
+        });
+        const exchange = serverAuth.exchangeBootstrapCredentialForAccessToken(
+          credential,
+          undefined,
+          stored,
+          { proofKeyThumbprint: deviceKey },
+        );
+        yield* exchange.pipe(Effect.flip);
+        const [request] = yield* serverAuth.listPairingLinks();
+        expect(request?.connectDeviceRequest?.client).toEqual(shown);
+        yield* serverAuth.approveConnectDevice(request!.id);
+        expect((yield* serverAuth.listConnectDevices())[0]?.client).toEqual(shown);
+
+        yield* exchange;
+        const [session] = yield* serverAuth.listSessions();
+        // The session takes the credential's own label.
+        expect(session?.client).toEqual({ deviceType: "desktop", label: "Lecturn Connect" });
+        expect(yield* serverAuth.revokeSession(session!.sessionId)).toBe(true);
+        expect(yield* serverAuth.listSessions()).toEqual([]);
+        expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
     it.effect("preserves pairing grants after rejecting scopes they do not grant", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

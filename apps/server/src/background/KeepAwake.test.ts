@@ -1,6 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ServerSettings as ServerSettingsData } from "@lecturn/contracts";
+import {
+  MessageId,
+  RunId,
+  ThreadId,
+  type ServerSettings as ServerSettingsData,
+} from "@lecturn/contracts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,6 +17,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ContextualNotifications from "../contextual/ContextualNotifications.ts";
+import * as ContextualTurnQueue from "../contextual/ContextualTurnQueue.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -176,6 +183,15 @@ const makeHarness = Effect.fn("KeepAwake.test.makeHarness")(function* (options?:
           '2026-10-01T00:00:00.000Z', '{}')
         ON CONFLICT (turn_item_id) DO UPDATE SET status = excluded.status
       `.pipe(Effect.andThen(Queue.offer(events, "turn-item.updated")), Effect.andThen(settle)),
+    setContextualHold: (state: "held" | "dispatching") =>
+      Effect.gen(function* () {
+        const queue = yield* ContextualTurnQueue.ContextualTurnQueue;
+        const threadId = ThreadId.make("thread");
+        const runId = RunId.make("run");
+        yield* queue.admit({ threadId, runId, messageId: MessageId.make("message") });
+        yield* queue.setState(threadId, runId, state, null);
+        yield* settle;
+      }),
     addNativeSubagent: sql`
       INSERT INTO orchestration_v2_projection_subagents
         (subagent_id, thread_id, run_id, parent_node_id, provider, child_thread_id, origin, status,
@@ -187,7 +203,11 @@ const makeHarness = Effect.fn("KeepAwake.test.makeHarness")(function* (options?:
 });
 
 const layerDependencies = Layer.mergeAll(
-  SqlitePersistence.layerMemory,
+  ContextualTurnQueue.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(ContextualNotifications.layer, SqlitePersistence.layerMemory),
+    ),
+  ),
   ServerSettings.layerTest(),
   NodeServices.layer,
 );
@@ -240,6 +260,29 @@ describe("KeepAwake.layer", () => {
       yield* h.past;
       expect(h.state.held).toBe(0);
       yield* h.setSecretRequest("completed");
+      expect(h.state.held).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(layerDependencies)),
+  );
+
+  it.effect("lets go while a turn is held for a Contextual conflict review", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      yield* h.setRun("starting");
+      yield* h.setContextualHold("held");
+      yield* h.past;
+      expect(h.state.held).toBe(0);
+      yield* h.setContextualHold("dispatching");
+      expect(h.state.held).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(layerDependencies)),
+  );
+
+  it.effect("holds for a run that went on past a hold Contextual never settled", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      yield* h.setRun("starting");
+      yield* h.setContextualHold("held");
+      yield* h.setRun("running");
+      yield* h.past;
       expect(h.state.held).toBe(1);
     }).pipe(Effect.scoped, Effect.provide(layerDependencies)),
   );

@@ -1,4 +1,4 @@
-import { useNavigate, useRouter, type AnyRouter } from "@tanstack/react-router";
+import { useNavigate, useRouter, type AnyRouteMatch, type AnyRouter } from "@tanstack/react-router";
 
 import { isEmbedLocation } from "../../embed/embedAuth";
 import { GUEST_PAGE_PATH } from "../../guestPage";
@@ -37,6 +37,7 @@ let mainAppHref: string | null = null;
 let appModalReturnHref: string | null = null;
 let appModalReturnHistoryIndex: number | null = null;
 let appModalReturnThreadTarget: ThreadRouteTarget | null = null;
+let appModalReturnMatches: ReadonlyArray<AnyRouteMatch> = [];
 
 /** Remembers where Settings, Usage, and the utility pages lead back to. */
 export function startMainAppLocationTracking(router: AnyRouter): () => void {
@@ -51,6 +52,7 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
     appModalReturnThreadTarget = resolveThreadRouteTarget(
       router.state.matches.at(-1)?.params ?? {},
     );
+    appModalReturnMatches = router.state.matches;
     if (!isSidebarUtilityPage(pathname)) mainAppHref = href;
   };
   record();
@@ -60,6 +62,11 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
 /** The thread Settings or Usage opened over, for views mounted while the modal is open. */
 export function getAppModalReturnThreadTarget() {
   return appModalReturnThreadTarget;
+}
+
+/** The routes Settings or Usage opened over, for the same views. */
+export function getAppModalReturnMatches() {
+  return appModalReturnMatches;
 }
 
 export function useNavigateToMainApp() {

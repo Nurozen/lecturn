@@ -91,13 +91,13 @@ function writeMacManifestFixtures(targetRoot: string): { arm64Path: string; x64P
     arm64Path,
     `version: 9.9.9-smoke.0
 files:
-  - url: Lecturn-Code-9.9.9-smoke.0-arm64.zip
+  - url: Lecturn-9.9.9-smoke.0-arm64.zip
     sha512: arm64zip
     size: 125621344
-  - url: Lecturn-Code-9.9.9-smoke.0-arm64.dmg
+  - url: Lecturn-9.9.9-smoke.0-arm64.dmg
     sha512: arm64dmg
     size: 131754935
-path: Lecturn-Code-9.9.9-smoke.0-arm64.zip
+path: Lecturn-9.9.9-smoke.0-arm64.zip
 sha512: arm64zip
 releaseDate: '2026-03-08T10:32:14.587Z'
 `,
@@ -107,13 +107,13 @@ releaseDate: '2026-03-08T10:32:14.587Z'
     x64Path,
     `version: 9.9.9-smoke.0
 files:
-  - url: Lecturn-Code-9.9.9-smoke.0-x64.zip
+  - url: Lecturn-9.9.9-smoke.0-x64.zip
     sha512: x64zip
     size: 132000112
-  - url: Lecturn-Code-9.9.9-smoke.0-x64.dmg
+  - url: Lecturn-9.9.9-smoke.0-x64.dmg
     sha512: x64dmg
     size: 138148807
-path: Lecturn-Code-9.9.9-smoke.0-x64.zip
+path: Lecturn-9.9.9-smoke.0-x64.zip
 sha512: x64zip
 releaseDate: '2026-03-08T10:36:07.540Z'
 `,
@@ -136,13 +136,13 @@ function writeWindowsManifestFixtures(
     arm64Path,
     `version: 9.9.9-smoke.0
 files:
-  - url: Lecturn-Code-9.9.9-smoke.0-arm64.exe
+  - url: Lecturn-9.9.9-smoke.0-arm64.exe
     sha512: arm64exe
     size: 126621344
-  - url: Lecturn-Code-9.9.9-smoke.0-arm64.exe.blockmap
+  - url: Lecturn-9.9.9-smoke.0-arm64.exe.blockmap
     sha512: arm64blockmap
     size: 152344
-path: Lecturn-Code-9.9.9-smoke.0-arm64.exe
+path: Lecturn-9.9.9-smoke.0-arm64.exe
 sha512: arm64exe
 releaseDate: '2026-03-08T10:32:14.587Z'
 `,
@@ -152,13 +152,13 @@ releaseDate: '2026-03-08T10:32:14.587Z'
     x64Path,
     `version: 9.9.9-smoke.0
 files:
-  - url: Lecturn-Code-9.9.9-smoke.0-x64.exe
+  - url: Lecturn-9.9.9-smoke.0-x64.exe
     sha512: x64exe
     size: 132000112
-  - url: Lecturn-Code-9.9.9-smoke.0-x64.exe.blockmap
+  - url: Lecturn-9.9.9-smoke.0-x64.exe.blockmap
     sha512: x64blockmap
     size: 160112
-path: Lecturn-Code-9.9.9-smoke.0-x64.exe
+path: Lecturn-9.9.9-smoke.0-x64.exe
 sha512: x64exe
 releaseDate: '2026-03-08T10:36:07.540Z'
 `,
@@ -380,19 +380,19 @@ try {
   writeSingleArchManifestFixture(
     tempRoot,
     "latest-linux.yml",
-    "Lecturn-Code-9.9.9-smoke.0-x86_64.AppImage",
+    "Lecturn-9.9.9-smoke.0-x86_64.AppImage",
   );
   mergeReleaseManifests(tempRoot);
 
   const mergedManifest = NodeFS.readFileSync(arm64Path, "utf8");
   assertContains(
     mergedManifest,
-    "Lecturn-Code-9.9.9-smoke.0-arm64.zip",
+    "Lecturn-9.9.9-smoke.0-arm64.zip",
     "Merged manifest is missing the arm64 asset.",
   );
   assertContains(
     mergedManifest,
-    "Lecturn-Code-9.9.9-smoke.0-x64.zip",
+    "Lecturn-9.9.9-smoke.0-x64.zip",
     "Merged manifest is missing the x64 asset.",
   );
   assertMissing(x64Path, "Release smoke unexpectedly kept the x64 macOS updater manifest.");
@@ -400,12 +400,12 @@ try {
   const mergedWindowsManifest = NodeFS.readFileSync(mergedWindowsManifestPath, "utf8");
   assertContains(
     mergedWindowsManifest,
-    "Lecturn-Code-9.9.9-smoke.0-arm64.exe",
+    "Lecturn-9.9.9-smoke.0-arm64.exe",
     "Merged Windows manifest is missing the arm64 asset.",
   );
   assertContains(
     mergedWindowsManifest,
-    "Lecturn-Code-9.9.9-smoke.0-x64.exe",
+    "Lecturn-9.9.9-smoke.0-x64.exe",
     "Merged Windows manifest is missing the x64 asset.",
   );
   const mergedNightlyWindowsManifest = NodeFS.readFileSync(
@@ -414,12 +414,12 @@ try {
   );
   assertContains(
     mergedNightlyWindowsManifest,
-    "Lecturn-Code-9.9.9-smoke.0-arm64.exe",
+    "Lecturn-9.9.9-smoke.0-arm64.exe",
     "Merged nightly Windows manifest is missing the arm64 asset.",
   );
   assertContains(
     mergedNightlyWindowsManifest,
-    "Lecturn-Code-9.9.9-smoke.0-x64.exe",
+    "Lecturn-9.9.9-smoke.0-x64.exe",
     "Merged nightly Windows manifest is missing the x64 asset.",
   );
   const mergedPreviewWindowsManifest = NodeFS.readFileSync(
@@ -428,12 +428,12 @@ try {
   );
   assertContains(
     mergedPreviewWindowsManifest,
-    "Lecturn-Code-9.9.9-smoke.0-arm64.exe",
+    "Lecturn-9.9.9-smoke.0-arm64.exe",
     "Merged preview Windows manifest is missing the arm64 asset.",
   );
   assertContains(
     mergedPreviewWindowsManifest,
-    "Lecturn-Code-9.9.9-smoke.0-x64.exe",
+    "Lecturn-9.9.9-smoke.0-x64.exe",
     "Merged preview Windows manifest is missing the x64 asset.",
   );
   assertMissing(

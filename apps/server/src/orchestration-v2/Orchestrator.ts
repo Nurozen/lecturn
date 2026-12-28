@@ -811,8 +811,8 @@ function metadataUpdateContinuation(
         text: command.continuation.text,
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "mcp",
+        createdBy: command.continuation.createdBy ?? "agent",
+        creationSource: command.continuation.creationSource ?? "mcp",
       };
 }
 
