@@ -29,3 +29,14 @@ it.each([
     expect(new Set(tokens.flat().map((token) => token.color)).size).toBeGreaterThan(1);
   }
 });
+
+it("draws an unsupported language as plain text from one load", async () => {
+  const promise = getSyntaxHighlighterPromise("not-a-language");
+  const highlighter = await promise;
+  const { tokens } = highlighter.codeToTokens("const a = 1;", {
+    lang: "not-a-language",
+    theme: DIFF_THEME_NAMES.dark,
+  });
+  expect(tokens.map((line) => line.map((token) => token.content))).toEqual([["const a = 1;"]]);
+  expect(getSyntaxHighlighterPromise("not-a-language")).toBe(promise);
+});

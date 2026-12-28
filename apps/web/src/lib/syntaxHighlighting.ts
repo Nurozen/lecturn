@@ -21,24 +21,28 @@ setCustomExtension("xslt", "xml");
  */
 export const PREFERRED_HIGHLIGHTER: HighlighterTypes = "highlights";
 
+const FAILED_LOAD_RETRY_DELAY_MS = 5_000;
+
 const highlighterPromiseCache = new Map<string, Promise<DiffsHighlighter>>();
 
+/** Draws a language without a lexer as plain text, so a rejection always means a failed load. */
 export function getSyntaxHighlighterPromise(language: string): Promise<DiffsHighlighter> {
   const cached = highlighterPromiseCache.get(language);
   if (cached) return cached;
 
-  const promise = getSharedHighlighter({
-    // Every palette, so toggling the New design never needs a new highlighter.
-    themes: Object.values(DIFF_THEME_NAMES),
-    langs: [language as SupportedLanguages],
-    preferredHighlighter: PREFERRED_HIGHLIGHTER,
-  }).catch((error) => {
-    if (language === "text") {
-      highlighterPromiseCache.delete(language);
-      throw error;
-    }
-    return getSyntaxHighlighterPromise("text");
-  });
+  const load = () =>
+    getSharedHighlighter({
+      // Every palette, so toggling the New design never needs a new highlighter.
+      themes: Object.values(DIFF_THEME_NAMES),
+      langs: [language as SupportedLanguages],
+      preferredHighlighter: PREFERRED_HIGHLIGHTER,
+    });
+  // Try twice before failing: code already drawn as plain text stays plain until it mounts again.
+  const promise = load().catch(load);
   highlighterPromiseCache.set(language, promise);
+  // `use` needs the same promise on every render, so a failure is kept until the next try is due.
+  promise.catch(() => {
+    setTimeout(() => highlighterPromiseCache.delete(language), FAILED_LOAD_RETRY_DELAY_MS);
+  });
   return promise;
 }
