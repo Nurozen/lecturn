@@ -792,6 +792,8 @@ function createModifierHoldStore(delayMs: number): ClockStore<boolean> {
   };
   const onModifiersChange = () => {
     stopDeadline();
+    // Snapshots also read the modifiers, so a hold that stays true must still notify.
+    setHeld(false);
     const deadline = deadlineStore(deadlineAfter(delayMs));
     stopDeadline = deadline.subscribe(() => setHeld(true));
     // A deadline another subscriber already passed never notifies a late joiner.
