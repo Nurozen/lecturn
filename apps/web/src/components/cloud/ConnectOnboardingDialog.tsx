@@ -1,6 +1,7 @@
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  AuthAccessWriteScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
   type AuthSessionState,
@@ -16,11 +17,16 @@ import {
   pendingOnboardingRequests,
   type ConnectOnboardingRequest,
 } from "~/cloud/connectOnboarding";
+import {
+  turnOnConnectDeviceApproval,
+  useHostHoldsConnectDevices,
+} from "~/cloud/connectDeviceApproval";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useAccountEmailWhenSeveral } from "~/cloud/useAccountEmailWhenSeveral";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
 import { knownConnectAccountsAtom, newlyKnownAccounts } from "~/cloud/knownAccounts";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useUpdatePrimarySettings } from "~/hooks/useSettings";
 import { isHostedStaticApp } from "~/hostedPairing";
 import {
   useEnvironments,
@@ -33,6 +39,7 @@ import { useConnectAccountPicker } from "../clerk/ConnectAccountPicker";
 import { ConnectSubscriptionGate } from "./ConnectSubscriptionGate";
 import { useLecturnConnectAccountPage } from "../clerk/LecturnConnectAccountPage";
 import { CloudEnvironmentConnectRows } from "./CloudEnvironmentConnectList";
+import { connectDeviceApprovalDescription } from "./connectDeviceApprovalText";
 import { TunnelLimitAlert } from "./TunnelUsage";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -77,10 +84,18 @@ function ConfiguredConnectOnboardingDialog() {
   const connectAllowed =
     managedCapabilityDenial(usePrimaryManagedPolicy(), "connect") === undefined;
   const canManageRelay = canReadRelay && canWriteRelay && connectAllowed;
+  const canWriteAccess = useEnvironmentScope(primaryEnvironmentId, AuthAccessWriteScope);
+  const deviceApprovalRequired =
+    usePrimaryEnvironment()?.serverConfig?.settings.requireConnectDeviceApproval === true;
+  const updatePrimarySettings = useUpdatePrimarySettings();
   const sessionScopesKnown =
     primaryEnvironmentId === null ? environmentsReady : primarySessionState._tag !== "Initial";
 
   const [openForAccount, setOpenForAccount] = useState<string | null>(null);
+  const hostHoldsDevices = useHostHoldsConnectDevices(
+    openForAccount === null ? null : primaryEnvironmentId,
+  );
+  const canRequireDeviceApproval = canWriteAccess && hostHoldsDevices;
   // The wizard opens for a new account, which stays the default over the open thread's owner.
   // The dialog stays mounted, so a choice made in it ends when it closes or opens for another.
   const account = useConnectAccountPicker("publish", {
@@ -102,6 +117,7 @@ function ConfiguredConnectOnboardingDialog() {
   const [step, setStep] = useState<OnboardingStep>("devices");
   const [exposeEnvironment, setExposeEnvironment] = useState(true);
   const [publishAgentActivity, setPublishAgentActivity] = useState(true);
+  const [requireDeviceApproval, setRequireDeviceApproval] = useState(false);
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
   const [prefilledFromLinkState, setPrefilledFromLinkState] = useState(false);
@@ -168,6 +184,7 @@ function ConfiguredConnectOnboardingDialog() {
     setPrefilledFromLinkState(false);
     setExposeEnvironment(true);
     setPublishAgentActivity(true);
+    setRequireDeviceApproval(false);
     setDontShowAgain(false);
     setStep(canManageRelay && controller.linkState.target !== null ? "publish" : "devices");
     setOpenForAccount(request.accountId);
@@ -213,6 +230,14 @@ function ConfiguredConnectOnboardingDialog() {
 
   const applyPublishSelection = async () => {
     if (isApplying) return;
+    // Onboarding only turns approval on; turning it off stays in Settings. Publishing waits
+    // for the save, so a failed save cannot leave the machine reachable without approval.
+    if (requireDeviceApproval && !deviceApprovalRequired) {
+      setIsApplying(true);
+      const saved = await turnOnConnectDeviceApproval(updatePrimarySettings);
+      setIsApplying(false);
+      if (!saved) return;
+    }
     if (
       primaryEnvironmentId === null ||
       !readEnvironmentScope(primaryEnvironmentId, AuthRelayReadScope) ||
@@ -304,6 +329,12 @@ function ConfiguredConnectOnboardingDialog() {
               <PublishStep
                 exposeEnvironment={exposeEnvironment}
                 publishAgentActivity={publishAgentActivity}
+                requireDeviceApproval={
+                  canRequireDeviceApproval ? requireDeviceApproval || deviceApprovalRequired : null
+                }
+                requireDeviceApprovalLocked={deviceApprovalRequired}
+                accountEmail={namedAccount}
+                onRequireDeviceApprovalChange={setRequireDeviceApproval}
                 disabled={isApplying || !canManageRelay || linkStateData === null}
                 operationError={
                   controller.operationError ??
@@ -388,6 +419,10 @@ const STEP_LABELS: Record<OnboardingStep, string> = {
 function PublishStep({
   exposeEnvironment,
   publishAgentActivity,
+  requireDeviceApproval,
+  requireDeviceApprovalLocked,
+  accountEmail,
+  onRequireDeviceApprovalChange,
   disabled,
   operationError,
   tunnelLimit,
@@ -397,6 +432,11 @@ function PublishStep({
 }: {
   readonly exposeEnvironment: boolean;
   readonly publishAgentActivity: boolean;
+  /** Null when this session or host cannot change who may connect. */
+  readonly requireDeviceApproval: boolean | null;
+  readonly requireDeviceApprovalLocked: boolean;
+  readonly accountEmail: string | null;
+  readonly onRequireDeviceApprovalChange: (enabled: boolean) => void;
   readonly disabled: boolean;
   readonly operationError: string | null;
   readonly tunnelLimit: number | null;
@@ -421,6 +461,15 @@ function PublishStep({
           disabled={disabled}
           onCheckedChange={onPublishAgentActivityChange}
         />
+        {requireDeviceApproval !== null ? (
+          <OnboardingToggleRow
+            title="Require approval for new devices"
+            description={connectDeviceApprovalDescription(accountEmail)}
+            checked={requireDeviceApproval}
+            disabled={disabled || requireDeviceApprovalLocked}
+            onCheckedChange={onRequireDeviceApprovalChange}
+          />
+        ) : null}
       </div>
       {operationError ? <p className="text-xs text-destructive">{operationError}</p> : null}
       {tunnelLimit !== null ? (

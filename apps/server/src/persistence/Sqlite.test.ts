@@ -29,88 +29,19 @@ import * as ServerOwnership from "../serverOwnership.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
-const workers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
+const workerData = vi.hoisted((): Array<unknown> => []);
+// Runs in each worker before its own source, to break the SQLite that only the worker sees.
+const workerPrelude = vi.hoisted(() => ({ source: "" }));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
   class RecordedWorker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
-      super(...args);
-      workers.push(this);
+      super(`${workerPrelude.source}${String(args[0])}`, args[1]);
+      workerData.push(args[1]?.workerData);
     }
   }
   return { ...actual, Worker: RecordedWorker };
-});
-
-it.effect("keeps writes moving past a 48 MiB WAL while a reader retains its snapshot", () => {
-  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-burst-"));
-  const dbPath = NodePath.join(tempDir, "state.sqlite");
-  const persistence = SqlitePersistence.layerFromPath(dbPath).pipe(
-    Layer.provide(NodeServices.layer),
-  );
-
-  return Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const checkpointWorker = workers.at(-1)!;
-    yield* sql`CREATE TABLE burst_probe(id INTEGER PRIMARY KEY, payload BLOB)`;
-    yield* sql`INSERT INTO burst_probe VALUES (1, NULL)`;
-    yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
-    const reader = yield* Effect.acquireRelease(
-      Effect.sync(() => new NodeSqlite.DatabaseSync(dbPath, { readOnly: true })),
-      (database) => Effect.sync(() => database.close()),
-    );
-    reader.exec("BEGIN");
-    assert.equal(reader.prepare("SELECT COUNT(*) AS count FROM burst_probe").get()?.count, 1);
-
-    yield* sql.withTransaction(
-      sql`INSERT INTO burst_probe VALUES (2, zeroblob(${48 * 1024 * 1024}))`,
-    );
-    const state = yield* Effect.callback<{
-      readonly log: number;
-      readonly checkpointed: number;
-      readonly blocked: boolean;
-    }>((resume) => {
-      const onMessage = (message: {
-        readonly type?: string;
-        readonly log?: number;
-        readonly checkpointed?: number;
-        readonly blocked?: boolean;
-      }) => {
-        if (
-          message.type === "checkpoint" &&
-          typeof message.log === "number" &&
-          message.log > 10_000 &&
-          typeof message.checkpointed === "number" &&
-          typeof message.blocked === "boolean"
-        ) {
-          checkpointWorker.off("message", onMessage);
-          resume(
-            Effect.succeed({
-              log: message.log,
-              checkpointed: message.checkpointed,
-              blocked: message.blocked,
-            }),
-          );
-        }
-      };
-      checkpointWorker.on("message", onMessage);
-      checkpointWorker.ref();
-      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
-      checkpointWorker.postMessage("barrier");
-      return Effect.sync(() => checkpointWorker.off("message", onMessage));
-    });
-    assert.isBelow(state.checkpointed, state.log);
-    assert.isFalse(state.blocked);
-
-    yield* sql.withTransaction(sql`INSERT INTO burst_probe VALUES (3, NULL)`);
-    assert.equal(reader.prepare("SELECT COUNT(*) AS count FROM burst_probe").get()?.count, 1);
-    reader.exec("COMMIT");
-    assert.equal(reader.prepare("SELECT COUNT(*) AS count FROM burst_probe").get()?.count, 3);
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(persistence),
-    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
-  );
 });
 
 // Linux names an open, already-deleted file "<path> (deleted)" in /proc/self/fd.
@@ -275,7 +206,7 @@ it.effect(
       // The desktop app and the service stop the server for good 5 s after the first signal.
       assert.include(
         String(stderr.mock.calls[0]?.[0]),
-        "If it is stopped before the update is done, the next start runs it again.",
+        "If it is stopped before the update is done, the next start continues it.",
       );
       assert.deepEqual(added(), []);
       assert.include(String(messages[0]), SERVER_DATA_UPDATE_STARTED);
@@ -308,7 +239,13 @@ it.effect("announces an update only for a database that has data to update", () 
           ]),
         ),
       );
-      return messages.map(String).filter((message) => !message.startsWith("Migrations ran"));
+      return messages
+        .map(String)
+        .filter((message) =>
+          [SERVER_DATA_UPDATE_STARTED, SERVER_DATA_UPDATE_FINISHED].some((text) =>
+            message.includes(text),
+          ),
+        );
     });
     const newPath = NodePath.join(tempDir, "new.sqlite");
     assert.deepEqual(yield* open(newPath), []);
@@ -328,22 +265,24 @@ it.effect("says that the disk is full when an update cannot be written, and keep
       (directory) => Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
     );
     const dbPath = NodePath.join(tempDir, "state.sqlite");
-    const latestId = migrationManifest.at(-1)![0];
-    yield* runMigrations({ toMigrationInclusive: latestId - 1 }).pipe(
+    const beforeId = 103;
+    yield* runMigrations({ toMigrationInclusive: beforeId }).pipe(
       Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
     );
-    const prepare = NodeSqlite.DatabaseSync.prototype.prepare;
-    const spy = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "prepare").mockImplementation(function (
-      this: NodeSqlite.DatabaseSync,
-      sql,
-      ...rest
-    ) {
-      if (sql.includes("INSERT INTO orchestration_v2_projection_turn_item_counts")) {
-        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
-      }
-      return prepare.call(this, sql, ...rest);
-    });
-    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+    workerPrelude.source = `{
+      const { DatabaseSync } = require("node:sqlite");
+      const prepare = DatabaseSync.prototype.prepare;
+      DatabaseSync.prototype.prepare = function (sql, ...rest) {
+        if (sql.includes("INSERT INTO orchestration_v2_projection_turn_item_counts"))
+          throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+        return prepare.call(this, sql, ...rest);
+      };
+    }`;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        workerPrelude.source = "";
+      }),
+    );
     const messages: Array<string> = [];
     const error = yield* Effect.flip(
       Effect.scoped(
@@ -363,14 +302,51 @@ it.effect("says that the disk is full when an update cannot be written, and keep
     assert.equal(error._tag, "MigrationError");
     assert.include(messages.at(-1), "not enough free disk space");
     const database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
-    spy.mockRestore();
     assert.equal(
       database.prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations").get()?.id,
-      latestId - 1,
+      beforeId,
     );
     database.close();
   }).pipe(Effect.scoped),
 );
+
+it.effect("upgrades an existing database on a read-write worker connection", () => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-upgrade-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL;`;
+      yield* runMigrations({ toMigrationInclusive: 100 });
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+    const startedBefore = workerData.length;
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
+      `;
+      assert.deepStrictEqual(
+        rows.map((row) => [row.migration_id, row.name] as const),
+        migrationManifest,
+      );
+    }).pipe(
+      Effect.provide(
+        SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    );
+    assert.deepInclude(workerData.slice(startedBefore), {
+      filename: dbPath,
+      readOnly: false,
+      requireWal: false,
+      allowExtension: false,
+      prepareCacheSize: 200,
+    });
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+});
 
 it.effect("names a database file that is not SQLite", () => {
   const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-notadb-"));

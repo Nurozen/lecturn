@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const native = vi.hoisted(() => ({
   appBarProps: null as { readonly onBackToList?: () => void } | null,
   canGoBack: true,
+  state: { key: "root", index: 1, routes: [{ name: "Home" }, { name: "Thread" }] },
   goBack: vi.fn(),
   dispatch: vi.fn(),
   tabDispatch: vi.fn(),
@@ -27,7 +28,7 @@ vi.mock("@react-navigation/native", () => ({
     canGoBack: () => native.canGoBack,
     dispatch: native.dispatch,
     getParent: () => undefined,
-    getState: () => ({ key: "root", index: 1, routes: [{ name: "Home" }, { name: "Thread" }] }),
+    getState: () => native.state,
     goBack: native.goBack,
     navigate: vi.fn(),
   }),
@@ -99,6 +100,7 @@ const staveSpace = {
 beforeEach(() => {
   native.appBarProps = null;
   native.canGoBack = true;
+  native.state = { key: "root", index: 1, routes: [{ name: "Home" }, { name: "Thread" }] };
   vi.clearAllMocks();
 });
 
@@ -136,8 +138,9 @@ describe("DraftThreadHeader", () => {
 
   it("falls back to the workspace list when a linked draft has nothing below it", () => {
     native.canGoBack = false;
+    native.state = { key: "root", index: 0, routes: [{ name: "Thread" }] };
     renderHeader({ workspaceRoot: "/repo" }, "/repo")?.onBackToList?.();
-    expect(native.tabDispatch).toHaveBeenCalledWith({ type: "select", tab: "threads" });
+    expect(native.goBack).not.toHaveBeenCalled();
     expect(native.dispatch).toHaveBeenCalledOnce();
   });
 });

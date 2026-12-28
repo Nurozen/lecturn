@@ -159,7 +159,7 @@ it.layer(NodeServices.layer)("lecturn install", (it) => {
         ),
       ).pipe(Effect.flip);
       assert.include(unrunnable.message, "has % or non-ASCII characters");
-    }).pipe(Effect.scoped),
+    }),
   );
 
   it.effect(

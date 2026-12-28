@@ -115,6 +115,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands
       env: "LECTURN_HOST=::\n",
       expected: "LECTURN_HOST=::\n",
     },
+    {
+      label: "a quoted multiline value",
+      installed: false,
+      env: 'CUSTOM="first\nLECTURN_LAN=example\nlast"\n',
+      expected: 'CUSTOM="first\nLECTURN_LAN=example\nlast"\nLECTURN_LAN=false\n',
+    },
   ])("install keeps $label off the local network only when it is new", (input) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

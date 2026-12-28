@@ -39,10 +39,12 @@ import {
   useQuietThreadShell,
 } from "../state/entities";
 import {
+  draftModelSelectionApplies,
   hasExplicitComposerModelSelection,
   resolveNewDraftStartFromOrigin,
   resolveNewThreadEnvModeSources,
   resolveNewThreadModelSelectionOverride,
+  threadHasStarted,
 } from "../lib/chatThreadActions";
 import { readLecturnProjectFile } from "../lib/lecturnProjectFileDefaults";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -163,7 +165,12 @@ export function createNewThreadHandler(
     const routeChangedSinceRequest = () => router.state.location.href !== requestingRouteHref;
     const currentRouteTarget = getCurrentRouteTarget();
     const carrySources = readThreadCarrySources(currentRouteTarget);
-    const composerActiveProvider = carrySources.composer?.activeProvider ?? null;
+    const composerActiveProvider = draftModelSelectionApplies(
+      carrySources.composer,
+      threadHasStarted(carrySources.shell),
+    )
+      ? (carrySources.composer?.activeProvider ?? null)
+      : null;
     const composerModelSelection = composerActiveProvider
       ? (carrySources.composer?.modelSelectionByProvider[composerActiveProvider] ?? null)
       : null;

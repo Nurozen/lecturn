@@ -346,6 +346,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     ];
     // Read-state events preserve updatedAt and supersede only each other. Activity events supersede both groups.
     const READ_STATE_THREAD_EVENT_TYPES = ["thread.visited", "thread.marked-unread"];
+    // Holds read state alone, so it never supersedes an event that carries the whole thread.
+    const VISIT_THREAD_EVENT_TYPE = "thread.visit-recorded";
     // Older clients skip tag events, so these supersede only each other.
     const TAG_THREAD_EVENT_TYPE = "thread.tags-updated";
 
@@ -378,6 +380,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       let throughReceiptRowId = bounds[0]?.receipt_row_id ?? 0;
       const retainedThreadIds = new Set<string>();
       const retainedReadStateThreadIds = new Set<string>();
+      const retainedVisitThreadIds = new Set<string>();
+      const retainedOpensThreadIds = new Set<string>();
       const retainedTagThreadIds = new Set<string>();
       // Retain each key's oldest candidate, deleting it only when an older event appears.
       const oldestCandidateByEntityKey = new Map<string, number | null>();
@@ -414,6 +418,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               THEN json_array(json_extract(event.payload_json, '$.host'),
                 json_extract(event.payload_json, '$.repository'),
                 json_extract(event.payload_json, '$.number'))
+              WHEN event.application_event_version = 2
+                AND event.event_type = 'thread.visit-recorded'
+              THEN json_type(event.payload_json, '$.opens')
               ELSE NULL
             END AS entity_id,
             CASE
@@ -452,6 +459,22 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               ) {
                 obsolete.push(row.sequence);
               } else retainedReadStateThreadIds.add(row.stream_id);
+            } else if (
+              row.aggregate_kind === "thread" &&
+              row.event_type === VISIT_THREAD_EVENT_TYPE
+            ) {
+              // A visit without opens keeps the earlier ones, so it cannot supersede a visit with them.
+              const hasOpens = row.entity_id !== null;
+              if (
+                retainedThreadIds.has(row.stream_id) ||
+                retainedReadStateThreadIds.has(row.stream_id) ||
+                (hasOpens ? retainedOpensThreadIds : retainedVisitThreadIds).has(row.stream_id)
+              ) {
+                obsolete.push(row.sequence);
+              } else {
+                retainedVisitThreadIds.add(row.stream_id);
+                if (hasOpens) retainedOpensThreadIds.add(row.stream_id);
+              }
             } else if (
               row.aggregate_kind === "thread" &&
               row.event_type === TAG_THREAD_EVENT_TYPE

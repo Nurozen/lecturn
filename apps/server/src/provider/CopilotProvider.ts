@@ -32,6 +32,8 @@ import {
   parseCliVersionResult,
   providerModelsFromSettings,
   providerProbeEnvironment,
+  resolveProviderDetectionTimeoutMs,
+  resolveProviderProbeTimeoutMs,
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@lecturn/provider-core/server/snapshotProbe";
@@ -58,8 +60,12 @@ const VERSION_PROBE_TIMEOUT_MS = 4_000;
  * The probe runs `--version`, then `help config` alongside the ACP auth handshake,
  * so its outer limit covers the version probe plus the slower of the other two.
  */
-export const COPILOT_DETECTION_TIMEOUT_MS =
-  VERSION_PROBE_TIMEOUT_MS + AUTH_PROBE_TIMEOUT_MS + 5_000;
+export const copilotDetectionTimeoutMs = (environment: NodeJS.ProcessEnv): number =>
+  resolveProviderDetectionTimeoutMs(
+    "copilot",
+    environment,
+    VERSION_PROBE_TIMEOUT_MS + AUTH_PROBE_TIMEOUT_MS + 5_000,
+  );
 
 /** ACP's `auth_required` code, which Copilot returns from `authenticate` without a usable login. */
 const ACP_AUTH_REQUIRED_CODE = -32000;
@@ -175,7 +181,13 @@ export const resolveCopilotAuth = Effect.fn("resolveCopilotAuth")(function* (
     yield* acp.authenticate === undefined
       ? acp.request("authenticate", { methodId: COPILOT_AUTH_METHOD_ID })
       : acp.authenticate(COPILOT_AUTH_METHOD_ID);
-  }).pipe(Effect.scoped, Effect.timeoutOption(AUTH_PROBE_TIMEOUT_MS), Effect.exit);
+  }).pipe(
+    Effect.scoped,
+    Effect.timeoutOption(
+      resolveProviderProbeTimeoutMs("copilot", AUTH_PROBE_TIMEOUT_MS, environment),
+    ),
+    Effect.exit,
+  );
 
   if (Exit.isSuccess(handshake) && Option.isSome(handshake.value)) {
     const login = yield* readCopilotConfigLogin(environment);
@@ -271,7 +283,9 @@ export const checkCopilotProviderStatus = Effect.fn("checkCopilotProviderStatus"
 
   const probeEnvironment = providerProbeEnvironment(environment);
   const versionResult = yield* runCopilotCliCommand(settings, ["--version"], probeEnvironment).pipe(
-    Effect.timeoutOption(VERSION_PROBE_TIMEOUT_MS),
+    Effect.timeoutOption(
+      resolveProviderProbeTimeoutMs("copilot", VERSION_PROBE_TIMEOUT_MS, environment),
+    ),
     Effect.result,
   );
   if (Result.isFailure(versionResult)) {
@@ -317,7 +331,9 @@ export const checkCopilotProviderStatus = Effect.fn("checkCopilotProviderStatus"
   const [helpResult, auth] = yield* Effect.all(
     [
       runCopilotCliCommand(settings, ["help", "config"], probeEnvironment).pipe(
-        Effect.timeoutOption(AUTH_PROBE_TIMEOUT_MS),
+        Effect.timeoutOption(
+          resolveProviderProbeTimeoutMs("copilot", AUTH_PROBE_TIMEOUT_MS, environment),
+        ),
         Effect.result,
       ),
       resolveCopilotAuth(settings, probeEnvironment),

@@ -1,3 +1,4 @@
+import { BearerConnectionTarget, RelayConnectionTarget } from "@lecturn/client-runtime/connection";
 import { type Discovery } from "@lecturn/client-runtime/relay";
 import type { AtomCommandResult } from "@lecturn/client-runtime/state/runtime";
 import { EnvironmentId } from "@lecturn/contracts";
@@ -182,6 +183,12 @@ describe("cloud onboarding discovery", () => {
       const saved = {
         environmentId: newMachineId,
         label: "Saved work laptop",
+        entry: {
+          target: new RelayConnectionTarget({
+            environmentId: newMachineId,
+            label: "Saved work laptop",
+          }),
+        },
         connection: { phase: "available", error: null, traceId: null } as const,
         relayManaged: true,
       };
@@ -273,6 +280,66 @@ describe("cloud onboarding discovery", () => {
     expect(discovery.register).toHaveBeenCalledTimes(1);
     expect(discovery.register.mock.calls[0]?.[0]).toMatchObject({
       target: { environmentId: newMachineId, accountId: "second-account" },
+    });
+  });
+
+  describe("on a desktop with its own WSL backend", () => {
+    const primaryId = EnvironmentId.make("primary");
+    const wslId = EnvironmentId.make("wsl-ubuntu");
+    const laptopId = EnvironmentId.make("laptop");
+    const discovered = (environmentId: EnvironmentId, label: string) =>
+      [
+        environmentId,
+        {
+          ...linkedMachines.get(newMachineId)!,
+          environment: { ...linkedMachines.get(newMachineId)!.environment, environmentId, label },
+        },
+      ] as const;
+    const savedDirectly = (environmentId: EnvironmentId, label: string, connectionId: string) =>
+      ({
+        environmentId,
+        label,
+        entry: { target: new BearerConnectionTarget({ environmentId, label, connectionId }) },
+        connection: { phase: "connected", error: null, traceId: null },
+        relayManaged: false,
+      }) as const;
+    const wsl = savedDirectly(wslId, "Ubuntu (WSL)", "local:wsl:Ubuntu");
+
+    it("does not offer a Lecturn Connect route for the WSL backend", async () => {
+      using _environment = setup();
+      discovery.listEnvironments.mockResolvedValue(
+        new Map([
+          discovered(primaryId, "This PC"),
+          discovered(wslId, "Ubuntu (WSL)"),
+          discovered(laptopId, "Laptop"),
+        ]),
+      );
+      await using _screen = await renderRows(
+        <CloudEnvironmentConnectRows
+          primaryEnvironmentId={primaryId}
+          savedEnvironments={[wsl, savedDirectly(laptopId, "Laptop", "lan-laptop")]}
+        />,
+      );
+
+      expect(text()).toContain("Laptop");
+      expect(text()).toContain("Add route");
+      expect(text()).not.toContain("Ubuntu (WSL)");
+    });
+
+    it("shows the empty state when the WSL backend is the only saved environment", async () => {
+      using _environment = setup();
+      discovery.listEnvironments.mockResolvedValue(
+        new Map([discovered(primaryId, "This PC"), discovered(wslId, "Ubuntu (WSL)")]),
+      );
+      await using _screen = await renderRows(
+        <CloudEnvironmentConnectRows
+          primaryEnvironmentId={primaryId}
+          savedEnvironments={[wsl]}
+          empty={<p>No environments</p>}
+        />,
+      );
+
+      expect(text()).toBe("No environments");
     });
   });
 });

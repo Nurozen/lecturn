@@ -28,9 +28,9 @@ export const es: Messages = {
     downloadForMac: "Descargar para macOS",
     downloadForWindows: "Descargar para Windows",
     downloadForLinux: "Descargar para Linux",
+    downloadForIos: "Descargar para iOS",
     sourceLink: "Roba nuestro código (legalmente)",
     alsoOnPhone: "También en tu teléfono:",
-    iosSoon: "iOS · TestFlight próximamente",
     androidSoon: "Android · próximamente",
     harnessTitle: "Trae tu propia suscripción",
     harnessBody:

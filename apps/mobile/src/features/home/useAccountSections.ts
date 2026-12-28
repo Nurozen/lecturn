@@ -5,22 +5,34 @@ import { accountOwnerTarget } from "@lecturn/client-runtime/connection";
 import { relayAccountByEnvironmentId } from "@lecturn/client-runtime/relay";
 import { useMemo } from "react";
 import { environmentCatalog } from "../../connection/catalog";
-import { useConnectAccounts } from "../cloud/knownAccounts";
+import type { Atom } from "effect/reactivity";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { knownConnectAccountsAtom, useConnectAccounts } from "../cloud/knownAccounts";
 import type { AccountSectionContext } from "./accountSections";
+
+function accountSectionsOf(
+  accounts: AccountSectionContext["accounts"],
+  catalog: Atom.Type<typeof environmentCatalog.catalogValueAtom>,
+): AccountSectionContext | undefined {
+  return accounts.length > 1
+    ? {
+        accounts,
+        owners: relayAccountByEnvironmentId([...catalog.entries.values()].map(accountOwnerTarget)),
+      }
+    : undefined;
+}
+
 export function useAccountSections(): AccountSectionContext | undefined {
   const accounts = useConnectAccounts();
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
-  return useMemo(
-    () =>
-      accounts.length > 1
-        ? {
-            accounts,
-            owners: relayAccountByEnvironmentId(
-              [...catalog.entries.values()].map(accountOwnerTarget),
-            ),
-          }
-        : undefined,
-    [accounts, catalog],
+  return useMemo(() => accountSectionsOf(accounts, catalog), [accounts, catalog]);
+}
+
+/** The same sections read once, for a press handler that must not subscribe. */
+export function currentAccountSections(): AccountSectionContext | undefined {
+  return accountSectionsOf(
+    appAtomRegistry.get(knownConnectAccountsAtom),
+    appAtomRegistry.get(environmentCatalog.catalogValueAtom),
   );
 }
 

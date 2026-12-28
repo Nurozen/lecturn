@@ -23,7 +23,7 @@ import { ProviderDriverError } from "../Errors.ts";
 import {
   buildInitialCopilotProviderSnapshot,
   checkCopilotProviderStatus,
-  COPILOT_DETECTION_TIMEOUT_MS,
+  copilotDetectionTimeoutMs,
   enrichCopilotSnapshot,
 } from "../CopilotProvider.ts";
 import * as ProviderEventLoggers from "@lecturn/provider-core/server/ProviderEventLoggers";
@@ -197,7 +197,7 @@ export const CopilotDriver: ProviderDriver<GithubCopilotSettings, CopilotDriverE
       initialSnapshot: (settings) =>
         buildInitialCopilotProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
-      detectionTimeout: COPILOT_DETECTION_TIMEOUT_MS,
+      detectionTimeout: copilotDetectionTimeoutMs(processEnv),
       enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>

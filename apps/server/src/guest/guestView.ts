@@ -309,6 +309,9 @@ export function guestDomainEvent(
       return withPayload(event, withPlainAddresses(event.payload));
     case "checkpoint-scope.created":
       return withPayload(event, withoutFolder(event.payload));
+    // `opens` holds what the owner typed in the palette to find the thread.
+    case "thread.visit-recorded":
+      return withPayload(event, { lastVisitedAt: event.payload.lastVisitedAt });
     // They tie threads together for the owner's context view, which a guest does not have.
     case "context-handoff.updated":
     case "context-transfer.created":

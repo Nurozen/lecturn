@@ -167,6 +167,79 @@ releaseDate: '2026-03-08T10:36:07.540Z'
   return { arm64Path, x64Path };
 }
 
+function writeSingleArchManifestFixture(
+  targetRoot: string,
+  fileName: string,
+  asset: string,
+): string {
+  const assetDirectory = NodePath.resolve(targetRoot, "release-assets");
+  NodeFS.mkdirSync(assetDirectory, { recursive: true });
+
+  const manifestPath = NodePath.resolve(assetDirectory, fileName);
+  NodeFS.writeFileSync(
+    manifestPath,
+    `version: 9.9.9-smoke.0
+files:
+  - url: ${asset}
+    sha512: singlearch
+    size: 125621344
+path: ${asset}
+sha512: singlearch
+releaseDate: '2026-03-08T10:32:14.587Z'
+`,
+  );
+  return manifestPath;
+}
+
+function mergeReleaseManifests(targetRoot: string, stdio: "inherit" | "pipe" = "inherit"): void {
+  NodeChildProcess.execFileSync(
+    process.execPath,
+    [
+      NodePath.resolve(repoRoot, "scripts/merge-release-update-manifests.ts"),
+      NodePath.resolve(targetRoot, "release-assets"),
+    ],
+    { cwd: repoRoot, stdio },
+  );
+}
+
+// The manifests release.yml collects: a macOS pair, then Windows and Linux for one
+// architecture under their final names.
+function checkLecturnReleaseManifests(tempRoot: string): void {
+  const releaseRoot = NodePath.resolve(tempRoot, "lecturn-release");
+  const { arm64Path, x64Path } = writeMacManifestFixtures(releaseRoot);
+  const windowsAsset = "Lecturn-9.9.9-smoke.0-x64.exe";
+  const windowsPath = writeSingleArchManifestFixture(releaseRoot, "latest.yml", windowsAsset);
+  const linuxAsset = "Lecturn-9.9.9-smoke.0-x86_64.AppImage";
+  const linuxPath = writeSingleArchManifestFixture(releaseRoot, "latest-linux.yml", linuxAsset);
+
+  mergeReleaseManifests(releaseRoot);
+  const mac = NodeFS.readFileSync(arm64Path, "utf8");
+  for (const arch of ["arm64", "x64"]) {
+    assertContains(mac, `-${arch}.zip`, `Lecturn release lost the macOS ${arch} asset.`);
+  }
+  assertMissing(x64Path, "Lecturn release kept the x64 macOS updater manifest.");
+  assertContains(
+    NodeFS.readFileSync(windowsPath, "utf8"),
+    windowsAsset,
+    "Lecturn release lost the Windows updater manifest.",
+  );
+  assertContains(
+    NodeFS.readFileSync(linuxPath, "utf8"),
+    linuxAsset,
+    "Lecturn release lost the Linux updater manifest.",
+  );
+
+  writeMacManifestFixtures(releaseRoot);
+  NodeFS.rmSync(windowsPath);
+  let refused = false;
+  try {
+    mergeReleaseManifests(releaseRoot, "pipe");
+  } catch {
+    refused = true;
+  }
+  if (!refused) throw new Error("A release without the Windows updater manifest was accepted.");
+}
+
 function writeWindowsBuilderDebugFixtures(targetRoot: string): {
   arm64Path: string;
   x64Path: string;
@@ -291,33 +364,6 @@ try {
   );
 
   const { arm64Path, x64Path } = writeMacManifestFixtures(tempRoot);
-  NodeChildProcess.execFileSync(
-    process.execPath,
-    [
-      NodePath.resolve(repoRoot, "scripts/merge-update-manifests.ts"),
-      "--platform",
-      "mac",
-      arm64Path,
-      x64Path,
-    ],
-    {
-      cwd: repoRoot,
-      stdio: "inherit",
-    },
-  );
-
-  const mergedManifest = NodeFS.readFileSync(arm64Path, "utf8");
-  assertContains(
-    mergedManifest,
-    "Lecturn-Code-9.9.9-smoke.0-arm64.zip",
-    "Merged manifest is missing the arm64 asset.",
-  );
-  assertContains(
-    mergedManifest,
-    "Lecturn-Code-9.9.9-smoke.0-x64.zip",
-    "Merged manifest is missing the x64 asset.",
-  );
-
   const { arm64Path: winArm64Path, x64Path: winX64Path } = writeWindowsManifestFixtures(
     tempRoot,
     "latest",
@@ -331,45 +377,25 @@ try {
   const mergedPreviewWindowsManifestPath = NodePath.resolve(tempRoot, "release-assets/preview.yml");
   const { arm64Path: winDebugArm64Path, x64Path: winDebugX64Path } =
     writeWindowsBuilderDebugFixtures(tempRoot);
-  NodeChildProcess.execFileSync(
-    "bash",
-    [
-      "-lc",
-      `
-        release_assets_dir=${JSON.stringify(NodePath.resolve(tempRoot, "release-assets"))}
-        shopt -s nullglob
-        found_windows_manifest=false
-        for x64_manifest in "$release_assets_dir"/*-win-x64.yml; do
-          if [[ "$(basename "$x64_manifest")" == builder-debug-* ]]; then
-            continue
-          fi
-
-          arm64_manifest="\${x64_manifest/-x64.yml/-arm64.yml}"
-          output_manifest="\${x64_manifest/-win-x64.yml/.yml}"
-          if [[ ! -f "$arm64_manifest" ]]; then
-            echo "Missing matching arm64 Windows manifest for $x64_manifest" >&2
-            exit 1
-          fi
-
-          found_windows_manifest=true
-          ${JSON.stringify(process.execPath)} ${JSON.stringify(NodePath.resolve(repoRoot, "scripts/merge-update-manifests.ts"))} --platform win \
-            "$arm64_manifest" \
-            "$x64_manifest" \
-            "$output_manifest"
-          rm -f "$arm64_manifest" "$x64_manifest"
-        done
-
-        if [[ "$found_windows_manifest" != true ]]; then
-          echo "No Windows updater manifests found to merge." >&2
-          exit 1
-        fi
-      `,
-    ],
-    {
-      cwd: repoRoot,
-      stdio: "inherit",
-    },
+  writeSingleArchManifestFixture(
+    tempRoot,
+    "latest-linux.yml",
+    "Lecturn-Code-9.9.9-smoke.0-x86_64.AppImage",
   );
+  mergeReleaseManifests(tempRoot);
+
+  const mergedManifest = NodeFS.readFileSync(arm64Path, "utf8");
+  assertContains(
+    mergedManifest,
+    "Lecturn-Code-9.9.9-smoke.0-arm64.zip",
+    "Merged manifest is missing the arm64 asset.",
+  );
+  assertContains(
+    mergedManifest,
+    "Lecturn-Code-9.9.9-smoke.0-x64.zip",
+    "Merged manifest is missing the x64 asset.",
+  );
+  assertMissing(x64Path, "Release smoke unexpectedly kept the x64 macOS updater manifest.");
 
   const mergedWindowsManifest = NodeFS.readFileSync(mergedWindowsManifestPath, "utf8");
   assertContains(
@@ -439,6 +465,8 @@ try {
     winDebugX64Path,
     "Windows release smoke unexpectedly removed the x64 builder debug fixture.",
   );
+
+  checkLecturnReleaseManifests(tempRoot);
 
   NodeChildProcess.execFileSync(
     process.execPath,

@@ -374,6 +374,7 @@ export function PendingUserInputQuestionList(props: {
                 threadId={props.threadId}
                 workspaceRoot={props.workspaceRoot}
                 setDirection={setDirection}
+                preserveSoftBreaks
               />
             )}
             <View className="gap-2">

@@ -1747,6 +1747,18 @@ describe("squireQuietRunIds", () => {
     ).toEqual([]);
   });
 
+  it.each(["send_to_user", "mcp__lecturn__send_to_user", "lecturn.send_to_user"])(
+    "leaves a run that sent the user a message with %s",
+    (tool) => {
+      expect(
+        quiet([
+          { run: "a", tool },
+          { run: "a", tool: stay },
+        ]),
+      ).toEqual([]);
+    },
+  );
+
   it("never silences a run the user started", () => {
     expect(
       quiet([

@@ -20,6 +20,8 @@ function terminalOutput(data: string): TerminalOutputState {
   return {
     generation: 0,
     resetVersion: 0,
+    sequenceState: 0,
+    textStartOffset: 0,
     nextOffset: data.length,
     retainedBytes: byteLength,
     chunks: [{ startOffset: 0, data, byteLength }],

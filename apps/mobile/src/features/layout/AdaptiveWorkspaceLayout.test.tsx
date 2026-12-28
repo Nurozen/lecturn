@@ -92,7 +92,18 @@ const stubModules: Record<string, unknown> = {
   "../../state/atom-registry": { appAtomRegistry: { get: () => [] } },
   "../../state/entities": { useProjects: () => noProjects },
   "../../state/threads": { environmentThreadShells: { navigationThreadShellsAtom: {} } },
-  "../threads/new-task-project-selection": { newTaskDestination: () => ({ route: "Home" }) },
+  "../../state/listed-entities": { listedProjects: (projects: unknown) => projects },
+  "../../state/use-remote-environment-registry": { savedConnectionsByIdAtom: {} },
+  "../../state/workspace": { workspaceConnections: { environmentsAtom: {} } },
+  "../home/homeThreadList": {
+    buildHomeProjectScopes: () => [],
+    resolveHomeProjectFilterScope: () => null,
+  },
+  "../home/useAccountSections": { currentAccountSections: () => undefined },
+  "../threads/new-task-project-selection": {
+    newTaskDestination: () => ({ route: "Home" }),
+    newTaskFilteredProject: () => undefined,
+  },
   "./workspace/WorkspaceTabsContext": { useWorkspaceTabs: () => null },
   "@lecturn/contracts": {
     EnvironmentId: { make: (value: string) => value },
@@ -201,6 +212,7 @@ const stubModules: Record<string, unknown> = {
   "./workspace/workspace-selection-store": {
     currentWorkspaceSelections: () => ({}),
     workspaceSelectionCheck: { thread: () => false, pullRequest: () => false },
+    workspaceTabOfPage: () => "threads",
   },
   "./workspace/workspace-tab-navigation": {
     workspaceTabNavigationState,

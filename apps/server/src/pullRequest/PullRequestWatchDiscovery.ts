@@ -21,7 +21,7 @@ import {
   repositorySelector,
   PullRequestService,
 } from "./PullRequestService.ts";
-import { PullRequestWatchService } from "./PullRequestWatchService.ts";
+import { LecturnPullRequestWatchService } from "./LecturnPullRequestWatchService.ts";
 import {
   loadWatchSagaRosters,
   projectContainsWatch,
@@ -160,7 +160,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStoreV2;
   const staveRuntime = yield* Effect.serviceOption(StaveRpcRuntime);
   const requests = yield* PullRequestService;
-  const watches = yield* PullRequestWatchService;
+  const watches = yield* LecturnPullRequestWatchService;
   const git = yield* GitVcsDriver;
   const path = yield* Path.Path;
   const vcs = yield* Effect.serviceOption(VcsDriverRegistry);

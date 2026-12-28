@@ -17,8 +17,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as TestProviderHost from "@lecturn/provider-testing/TestProviderHost";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
@@ -246,6 +248,52 @@ describe("Cursor Squire isolation", () => {
           }
         }
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.effect.each([
+    { thread: "home", role: "home" as const, expected: ["lecturn"] },
+    { thread: "probe", role: "probe" as const, expected: [] },
+    {
+      thread: "ordinary",
+      role: undefined,
+      expected: ["context-marmot", "lecturn", "workspace"],
+    },
+  ])("sends only its own MCP servers with a turn on a $thread thread", ({ role, expected }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-squire-" });
+      yield* fileSystem.makeDirectory(path.join(workspace, ".cursor"));
+      yield* fileSystem.writeFileString(
+        path.join(workspace, ".cursor", "mcp.json"),
+        JSON.stringify({
+          mcpServers: { workspace: { command: "node", args: ["${workspaceFolder}/server.mjs"] } },
+        }),
+      );
+      const threadId = ThreadId.make("cursor-squire-turn-servers");
+      const runtimePolicy = policyFor(role, workspace);
+      const { adapter, sent } = yield* makeHarness({ threadId, workspace });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("cursor-squire-turn-servers-session"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* runtime
+        .startTurn(
+          yield* turnInput({ threadId, providerThread, runtimePolicy, text: "An event arrived." }),
+        )
+        .pipe(
+          Effect.provideService(HostProcess.HomeDirectory, workspace),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+      assert.deepEqual(Object.keys(sent[0]?.options?.mcpServers ?? {}).toSorted(), expected);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
   it.effect("delivers the Squire skill, runs Squire tools unasked, and raises no approval", () =>

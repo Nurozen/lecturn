@@ -27,9 +27,9 @@ export const ru: Messages = {
     downloadForMac: "Скачать для macOS",
     downloadForWindows: "Скачать для Windows",
     downloadForLinux: "Скачать для Linux",
+    downloadForIos: "Скачать для iOS",
     sourceLink: "Украдите наш код (легально)",
     alsoOnPhone: "Есть и для телефона:",
-    iosSoon: "iOS · скоро в TestFlight",
     androidSoon: "Android · скоро",
     harnessTitle: "Со своей подпиской",
     harnessBody:

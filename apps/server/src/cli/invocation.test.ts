@@ -11,6 +11,7 @@ import {
   resolveRootCliCommand,
   resolveServerInstallation,
 } from "./invocation.ts";
+import { RuntimeReleaseArchivesPublished } from "../cloud/pinnedRuntime.ts";
 
 it("never suggests package runner commands from cache entry paths", () => {
   for (const entryPath of [
@@ -100,7 +101,7 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
           path: yield* pathWithLecturn,
         }),
       ).toBe('sudo env "PATH=$PATH" lecturn browser setup');
-    }).pipe(Effect.scoped),
+    }),
   );
 
   it.effect("keeps the arguments, so root runs setup on the same Lecturn home", () =>
@@ -122,7 +123,7 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
           args,
         }),
       ).toBe("sudo /opt/lecturn/lecturn browser setup --base-dir '/srv/lecturn home'");
-    }).pipe(Effect.scoped),
+    }),
   );
 
   it.effect("names this install's launcher when lecturn is not on PATH", () =>
@@ -174,7 +175,7 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
       expect(
         yield* rootCommand({ ...desktop, env: { LECTURN_CLI_PATH: path.join(home, "gone") } }),
       ).toBe('sudo env "PATH=$PATH" lecturn browser setup');
-    }).pipe(Effect.scoped),
+    }),
   );
 });
 
@@ -221,11 +222,51 @@ it.layer(NodeServices.layer)("host CLI commands", (it) => {
       expect((yield* hostCommand("linux", { LECTURN_CLI_PATH: shim })).command).toMatch(
         / doctor --base-dir 'C:\\Users\\Jane Doe\\\.lecturn'$/,
       );
-    }).pipe(Effect.scoped),
+    }),
   );
 });
 
 it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
+  it.effect("names the launcher symlink that started a downloaded runtime", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      // The install script's launcher names ~/.lecturn, which here links to a home elsewhere.
+      const executable = path.join(root, "data/lecturn/runtime/versions/1.0.0/lecturn");
+      const launcher = path.join(root, "bin/lecturn");
+      const copy = path.join(root, "bin/lecturn-copy");
+      yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
+      yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
+      yield* fs.writeFileString(executable, "", { mode: 0o755 });
+      yield* fs.writeFileString(copy, "", { mode: 0o755 });
+      yield* fs.symlink(path.join(root, "data/lecturn"), path.join(root, ".lecturn"));
+      yield* fs.symlink(path.join(root, ".lecturn/runtime/versions/1.0.0/lecturn"), launcher);
+      // Earlier PATH entries hold a directory and a non-executable file named lecturn.
+      yield* fs.makeDirectory(path.join(root, "shadow-dir/lecturn"), { recursive: true });
+      yield* fs.makeDirectory(path.join(root, "shadow-file"));
+      yield* fs.writeFileString(path.join(root, "shadow-file/lecturn"), "");
+      const resolve = (invokedAs: string, archivesPublished = true) =>
+        resolveServerInstallation.pipe(
+          Effect.provideService(HostProcess.ExecutablePath, executable),
+          Effect.provideService(HostProcess.IsExecutable, true),
+          Effect.provideService(HostProcess.InvokedAs, invokedAs),
+          Effect.provideService(HostProcess.WorkingDirectory, root),
+          Effect.provideService(HostProcess.Environment, { PATH: "shadow-dir:shadow-file:bin" }),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(RuntimeReleaseArchivesPublished, archivesPublished),
+        );
+      const baseDir = path.join(root, ".lecturn");
+
+      expect(yield* resolve("lecturn")).toEqual({ kind: "lecturn-launcher", launcher, baseDir });
+      expect(yield* resolve(launcher)).toEqual({ kind: "lecturn-launcher", launcher, baseDir });
+      expect(yield* resolve(executable)).toBeNull();
+      expect(yield* resolve(copy)).toBeNull();
+      // `lecturn update` refuses until release archives exist, so clients get no command for it.
+      expect(yield* resolve(launcher, false)).toBeNull();
+    }),
+  );
+
   it.effect("leaves every install unknown until Lecturn publishes an npm distribution", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

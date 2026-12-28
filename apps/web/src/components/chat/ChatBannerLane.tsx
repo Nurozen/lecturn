@@ -8,7 +8,10 @@ import type {
 import { useLayoutEffect, useRef, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 import { observeResize } from "~/lib/observeResize";
-import { ProviderStatusBanner } from "./ProviderStatusBanner";
+import {
+  dismissProviderStatusBannerForSession,
+  ProviderStatusBanner,
+} from "./ProviderStatusBanner";
 import { dismissThreadErrorBannerForSession, ThreadErrorBanner } from "./ThreadErrorBanner";
 
 /**
@@ -49,8 +52,7 @@ export function ChatBannerLaneFrame({ children }: { readonly children: ReactNode
  */
 export function ChatBannerLane(props: {
   providerStatus: ServerProvider | null;
-  providerStatusBannerKey: string | null;
-  setDismissedProviderStatusBannerKey: Dispatch<SetStateAction<string | null>>;
+  providerStatusDismissalKey: string | null;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   environmentId: EnvironmentId;
   conversationProvider: ServerProvider | null;
@@ -64,8 +66,7 @@ export function ChatBannerLane(props: {
 }) {
   const {
     providerStatus,
-    providerStatusBannerKey,
-    setDismissedProviderStatusBannerKey,
+    providerStatusDismissalKey,
     onOpenProviderSetup,
     environmentId,
     conversationProvider,
@@ -82,7 +83,7 @@ export function ChatBannerLane(props: {
       <ProviderStatusBanner
         environmentId={environmentId}
         status={providerStatus}
-        onDismiss={() => setDismissedProviderStatusBannerKey(providerStatusBannerKey)}
+        onDismiss={() => dismissProviderStatusBannerForSession(providerStatusDismissalKey)}
         onOpenProviderSetup={onOpenProviderSetup}
       />
       <ThreadErrorBanner

@@ -6,7 +6,6 @@ import type { AppBarProps } from "../../components/ui/AppBar.types";
 const native = vi.hoisted(() => ({
   appBarProps: null as AppBarProps | null,
   workspaceBack: vi.fn(),
-  draftBack: vi.fn(),
 }));
 
 vi.mock("../../components/ui/AppBar", () => ({
@@ -23,7 +22,6 @@ vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useWorkspacePaneState: () => ({ panes: { auxiliaryPaneVisible: false } }),
 }));
 vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
-  useDraftBackNavigation: () => native.draftBack,
   useWorkspaceBackNavigation: () => native.workspaceBack,
 }));
 vi.mock("./ThreadGitControls", () => ({
@@ -82,7 +80,7 @@ describe("ThreadHeader", () => {
 
   it("returns a draft to where it opened and offers no compose", () => {
     const bar = renderHeader({ draft: true });
-    expect(bar.onBackToList).toBe(native.draftBack);
+    expect(bar.onBackToList).toBe(native.workspaceBack);
     expect(bar.onCompose).toBeUndefined();
   });
 });

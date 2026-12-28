@@ -251,8 +251,10 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const memoryProcessRunner = yield* ProcessRunner.make().pipe(
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
   );
+  const models = snapshot.getSnapshot.pipe(Effect.map((value) => value.models));
   const orchestrationAdapter = yield* createCodexAdapterV2(input, {
     onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+    models,
     resolveRuntime: runtime.resolve,
     resolveExtraMcpServers: makeCodexStaveMemoryMcpResolver({
       resolve: staveMemoryWiring.resolve,
@@ -273,7 +275,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const nativeGeneration = yield* makeCodexTextGeneration(
     config,
     undefined,
-    snapshot.getSnapshot.pipe(Effect.map((value) => value.models)),
+    models,
     resolveRuntime,
     instanceId,
   );

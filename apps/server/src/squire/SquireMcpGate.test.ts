@@ -85,6 +85,8 @@ describe("SquireMcpGate on the bound /mcp", () => {
           "create_threads",
           "preview_status",
           "device_list",
+          "send_to_user",
+          "lecturn_theme_set",
         ]) {
           assert.include(all, name);
         }

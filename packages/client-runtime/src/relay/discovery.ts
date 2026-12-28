@@ -24,6 +24,9 @@ import { mapManagedRelayError } from "../connection/errors.ts";
 import { ConnectionBlockedError, type ConnectionAttemptError } from "../connection/model.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 
+/** Every window focus asks for a check, and each check is a relay request with a database read. */
+const FOREGROUND_CHECK_MIN_GAP = "30 seconds";
+
 export type RelayEnvironmentAvailability = "checking" | "online" | "offline" | "error";
 
 export interface RelayDiscoveredEnvironment {
@@ -445,6 +448,71 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
     );
   const refresh = refreshAccounts();
 
+  // Refreshes an account only when its registrations changed, so foregrounding keeps unchanged rows.
+  const checkAccountRegistrations = Effect.fn(
+    "RelayEnvironmentDiscovery.checkAccountRegistrations",
+  )(
+    function* (accountId: string) {
+      const refreshThisAccount = refreshAccounts(new Set([accountId]));
+      const current = (yield* SubscriptionRef.get(accountStates)).get(accountId);
+      if (
+        current === undefined ||
+        !current.listed ||
+        current.refreshing ||
+        Option.isSome(current.error)
+      ) {
+        return yield* refreshThisAccount;
+      }
+      const generation = yield* accountGeneration(accountId);
+      const clerkToken = yield* session.clerkToken(accountId);
+      const listed = yield* relay.listEnvironments({ clerkToken });
+      if ((yield* accountGeneration(accountId)) !== generation) {
+        return;
+      }
+      const known = (yield* SubscriptionRef.get(accountStates)).get(accountId)?.environments;
+      if (
+        known !== undefined &&
+        listed.length === known.size &&
+        listed.every((environment) => known.has(environment.environmentId))
+      ) {
+        return;
+      }
+      yield* refreshThisAccount;
+    },
+    Effect.catch((error) =>
+      Effect.logDebug("Relay foreground registration check failed", { error }),
+    ),
+  );
+  // One loop per account: it spaces that account's checks, and answers every wakeup that
+  // arrived meanwhile with one more check after the gap.
+  const requestedChecks = new Set<string>();
+  const checkingAccounts = new Set<string>();
+  const checkAccountUntilAnswered = Effect.fnUntraced(
+    function* (accountId: string) {
+      while (requestedChecks.delete(accountId)) {
+        const signedIn = (yield* session.accountIds).includes(accountId);
+        if (signedIn && (yield* connectivity.status) !== "offline") {
+          yield* checkAccountRegistrations(accountId);
+        }
+        yield* Effect.sleep(FOREGROUND_CHECK_MIN_GAP);
+      }
+      checkingAccounts.delete(accountId);
+    },
+    (effect, accountId) =>
+      Effect.onError(effect, () => Effect.sync(() => checkingAccounts.delete(accountId))),
+  );
+  const requestRegistrationChecks = Effect.gen(function* () {
+    if (!(yield* Ref.get(hasRefreshed)) || (yield* connectivity.status) === "offline") {
+      return;
+    }
+    for (const accountId of yield* session.accountIds) {
+      requestedChecks.add(accountId);
+      if (checkingAccounts.has(accountId)) continue;
+      checkingAccounts.add(accountId);
+      yield* Effect.forkScoped(checkAccountUntilAnswered(accountId));
+    }
+  });
+
   yield* connectivity.changes.pipe(
     Stream.changes,
     Stream.runForEach((networkStatus) =>
@@ -467,7 +535,9 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
             yield* forgetAccounts(changed);
             yield* refreshAccounts(changed).pipe(Effect.forkScoped);
           })
-        : Effect.void,
+        : ConnectionWakeups.shouldRelistAccountAfterWakeup(reason)
+          ? requestRegistrationChecks.pipe(Effect.forkScoped)
+          : Effect.void,
     ),
     Effect.forkScoped,
   );

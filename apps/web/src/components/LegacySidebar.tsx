@@ -58,6 +58,7 @@ import React, {
   createContext,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   memo,
   useContext,
   useRef,
@@ -246,6 +247,7 @@ import {
   useThreadJumpHintsVisible,
   ThreadStatusPill,
 } from "./Sidebar.logic";
+import { createSidebarShiftGuard } from "./Sidebar.shiftGuard";
 import { sortThreads } from "@lecturn/client-runtime/state/thread-sort";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { AppsModeSwitch } from "./apps/AppsModeSwitch";
@@ -276,7 +278,7 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
-import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
+import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 import { type SidebarRouteReveal, useActiveRowReveal } from "./sidebar/routeReveal";
 const SIDEBAR_SORT_LABELS: Record<SidebarProjectSortOrder, string> = {
   updated_at: "Last user message",
@@ -1102,6 +1104,16 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     expandThreadListForProject,
     collapseThreadListForProject,
   } = props;
+  const shiftGuardRef = useRef<ReturnType<typeof createSidebarShiftGuard> | null>(null);
+  const attachThreadList = (node: HTMLElement | null) => {
+    attachThreadListAutoAnimateRef(node);
+    shiftGuardRef.current?.dispose();
+    shiftGuardRef.current = node ? createSidebarShiftGuard(node) : null;
+  };
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- records the rows each commit moved, so a click already on its way cannot land on a row that slid under it
+  useLayoutEffect(() => {
+    shiftGuardRef.current?.update();
+  });
   const showMoreButtonRender = <button type="button" />;
   const showLessButtonRender = <button type="button" />;
 
@@ -1109,7 +1121,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     <SidebarHierarchyPanel open={shouldShowThreadPanel}>
       <SidebarMenuSub
         role="presentation"
-        ref={attachThreadListAutoAnimateRef}
+        ref={attachThreadList}
         className="mx-0.5 my-0 w-full translate-x-0 overflow-hidden empty:hidden sm:mx-1"
       >
         {showEmptyThreadState ? (
@@ -1440,13 +1452,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{
     threadId: ThreadId;
   }>({
-    onCopy: (ctx) => {
-      toastManager.add({
-        type: "success",
-        title: "Thread ID copied",
-        description: ctx.threadId,
-      });
-    },
     onError: (error) => {
       toastManager.add(
         stackedThreadToast({
@@ -1460,13 +1465,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{
     path: string;
   }>({
-    onCopy: (ctx) => {
-      toastManager.add({
-        type: "success",
-        title: "Path copied",
-        description: ctx.path,
-      });
-    },
     onError: (error) => {
       toastManager.add(
         stackedThreadToast({
@@ -3701,11 +3699,19 @@ export default function LegacySidebar({ routeReveal }: { routeReveal: SidebarRou
   const handleNewThread = useNewThreadHandler();
   const { archiveThread, deleteThread, markThreadUnread } = useThreadActions();
   const { isMobile, setOpenMobile } = useSidebar();
-  const routeTarget = useThreadRouteTarget();
+  // A Settings or Usage modal keeps the thread behind it current.
+  const routeTarget = useShownThreadRouteTarget().shownTarget;
   const routeDraftThread = useComposerDraftStore((store) =>
     routeTarget?.kind === "draft" ? store.getDraftSession(routeTarget.draftId) : null,
   );
-  const routeThreadRef = resolveActiveThreadRouteRef(routeTarget, routeDraftThread);
+  const routeDraftRedirect = useComposerDraftStore((store) =>
+    routeTarget?.kind === "draft" ? store.getPromotedDraftRedirect(routeTarget.draftId) : null,
+  );
+  const routeThreadRef = resolveActiveThreadRouteRef(
+    routeTarget,
+    routeDraftThread,
+    routeDraftRedirect,
+  );
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [expandedThreadListsByProject, setExpandedThreadListsByProject] = useState<

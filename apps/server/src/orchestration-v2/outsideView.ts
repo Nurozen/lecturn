@@ -274,19 +274,21 @@ type ThreadRecord = {
   readonly branchPullRequest?: unknown;
   readonly linkedPullRequest?: unknown;
   readonly pullRequests?: unknown;
+  readonly lastTitleRegeneration?: object | null | undefined;
 };
 const PULL_REQUEST_FIELDS = ["branchPullRequest", "linkedPullRequest", "pullRequests"] as const;
 
 /**
  * Drops where a delegated thread came from: both fields name another of the owner's machines. An
  * import keeps its provider and time, not the session it was made from, and a share its guest,
- * not the address it is served at.
+ * not the address it is served at. Why a new title failed is the provider's text, which can quote
+ * the host.
  */
 export function outsideThread<Thread extends object>(thread: Thread & ThreadRecord): Thread {
-  const { importedFrom, guestShare } = thread;
+  const { importedFrom, guestShare, lastTitleRegeneration } = thread;
   const shown = withoutFields<Thread>(thread, ["delegatedFrom", "linkOrigin"]);
   const links = PULL_REQUEST_FIELDS.filter((field) => Object.hasOwn(thread, field));
-  if (!importedFrom && !guestShare && links.length === 0) return shown;
+  if (!importedFrom && !guestShare && !lastTitleRegeneration && links.length === 0) return shown;
   return {
     ...shown,
     ...Object.fromEntries(links.map((field) => [field, withPlainAddresses(thread[field])])),
@@ -294,6 +296,9 @@ export function outsideThread<Thread extends object>(thread: Thread & ThreadReco
       importedFrom: { ...importedFrom, cwd: WITHHELD, sessionId: WITHHELD, title: "" },
     }),
     ...(guestShare && { guestShare: { ...guestShare, host: WITHHELD } }),
+    ...(lastTitleRegeneration && {
+      lastTitleRegeneration: withoutFields(lastTitleRegeneration, ["message"]),
+    }),
   };
 }
 

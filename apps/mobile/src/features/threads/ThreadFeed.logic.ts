@@ -111,13 +111,20 @@ function squireQuietSignal(item: SquireQuietItem) {
   return tool.type === "dynamic_tool" ? { runId: item.runId, toolName: tool.toolName } : null;
 }
 
-/** Runs whose text never reaches the chat; the rule is shared with web. */
+/**
+ * Runs whose text never reaches the chat; the rule is shared with web. `send_to_user` puts its
+ * text in front of the user, so a run that sent one spoke.
+ */
 export function squireChatQuietRunIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<RunId> {
   const items = feed.flatMap((entry): ReadonlyArray<SquireQuietItem> => {
     if (entry.type === "activity-group") return entry.activities;
     return entry.type === "message" ? [entry] : [];
   });
-  return squireQuietRunIds(items, squireQuietSignal);
+  const quietRunIds = new Set(squireQuietRunIds(items, squireQuietSignal));
+  for (const entry of feed) {
+    if (entry.type === "sent-message" && entry.runId !== null) quietRunIds.delete(entry.runId);
+  }
+  return quietRunIds;
 }
 
 /**
@@ -136,7 +143,10 @@ export function isUnseenSquireRun(feed: ReadonlyArray<ThreadFeedEntry>, runId: R
   if (failed) return false;
   return (
     squireChatQuietRunIds(feed).has(runId) ||
-    !feed.some((entry) => entry.type === "message" && entry.message.runId === runId)
+    !feed.some(
+      (entry) =>
+        (entry.type === "message" || entry.type === "sent-message") && rowRunId(entry) === runId,
+    )
   );
 }
 

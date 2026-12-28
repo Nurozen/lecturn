@@ -19,7 +19,12 @@ import type {
 } from "@lecturn/client-runtime/state/shell";
 import type { EnvironmentThreadSearchMatch } from "@lecturn/client-runtime/state/thread-search";
 import { formatWorkingDurationLabel } from "@lecturn/client-runtime/state/models";
-import { AuthOrchestrationOperateScope, type EnvironmentMachineKind } from "@lecturn/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+} from "@lecturn/contracts";
+import { toServerClock } from "@lecturn/client-runtime/clock";
 import { useRecyclingState, useViewabilityAmount } from "@legendapp/list/react-native";
 import type { SnoozePresetSetting } from "@lecturn/contracts/settings";
 import { canSnooze } from "@lecturn/client-runtime/state/thread-settled";
@@ -127,13 +132,16 @@ const TABULAR_DURATION_STYLE = {
   fontVariant: ["tabular-nums"],
 } as const;
 
-function ThreadListV2Duration(props: { readonly startedAt: string }) {
+function ThreadListV2Duration(props: {
+  readonly environmentId: EnvironmentId;
+  readonly startedAt: string;
+}) {
   const startedAtMs = Date.parse(props.startedAt);
   const nowMs = useVisibleSecondClock(Number.isFinite(startedAtMs));
   if (!Number.isFinite(startedAtMs)) return null;
   return (
     <RNText style={TABULAR_DURATION_STYLE}>
-      {formatWorkingDurationLabel(nowMs - startedAtMs)}
+      {formatWorkingDurationLabel(toServerClock(props.environmentId, nowMs) - startedAtMs)}
     </RNText>
   );
 }
@@ -1173,7 +1181,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               label={visibleStatusLabel}
               detail={
                 status === "waiting" && thread.latestRun?.completedAt ? (
-                  <ThreadListV2Duration startedAt={thread.latestRun.completedAt} />
+                  <ThreadListV2Duration
+                    environmentId={thread.environmentId}
+                    startedAt={thread.latestRun.completedAt}
+                  />
                 ) : undefined
               }
             />

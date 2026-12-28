@@ -72,6 +72,7 @@ export const SQUIRE_COMMAND_RULES = {
   "thread.pull-request.watch": "squire",
   "thread.pull-request.sync": "squire",
   "thread.pull-request-watch.sync": "squire",
+  "thread.pull-request-watch.checks-reopen": "squire",
   "thread.title.regeneration.complete": "squire",
   "thread.runtime-mode.set": "squire",
   "thread.interaction-mode.set": "squire",

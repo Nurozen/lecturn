@@ -639,7 +639,11 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
   const sharedSettingsSyncTargetIds = useSharedSettingsSyncTargetIds(true);
   const updateSettings = (
     patch: UnifiedSettingsPatch,
-    options?: { readonly onFailed?: () => void; readonly onSaved?: () => void },
+    options?: {
+      readonly onFailed?: () => void;
+      /** `saved` is the host's answer, for a setting that one host stores by itself. */
+      readonly onSaved?: (saved?: ServerSettings) => void;
+    },
   ) => {
     const { serverPatch, clientPatch } = splitPatch(patch);
 
@@ -673,7 +677,7 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
             { environmentId, input: { patch: localPatch } },
             options?.onFailed,
           ).then((result) => {
-            if (result._tag === "Success") options?.onSaved?.();
+            if (result._tag === "Success") options?.onSaved?.(result.value);
           });
         } else {
           warnUnsaved();

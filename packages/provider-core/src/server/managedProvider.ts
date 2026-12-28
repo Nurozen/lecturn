@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ProviderHost from "./ProviderHost.ts";
+import { DEFAULT_PROVIDER_DETECTION_TIMEOUT_MS } from "./snapshotProbe.ts";
 import {
   applyUsageLimitsUpdate,
   makeUsageLimits,
@@ -327,7 +328,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
                 },
         })),
         Effect.timeoutOrElse({
-          duration: input.detectionTimeout ?? "15 seconds",
+          duration: input.detectionTimeout ?? DEFAULT_PROVIDER_DETECTION_TIMEOUT_MS,
           orElse: () =>
             Effect.succeed(failure("timed-out", "provider", DETECTION_TIMED_OUT_MESSAGE)),
         }),
@@ -646,7 +647,16 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     ),
   ).pipe(Effect.forkScoped);
 
-  yield* applySnapshot(initialSettings, { forceRefresh: true }).pipe(
+  // Probes spawn provider CLIs; starting them during server startup slows the first client load.
+  yield* (host.awaitServerReady ?? Effect.void).pipe(
+    Effect.andThen(
+      // Read under the lock, so a settings check in flight cannot be overwritten with older settings.
+      refreshSemaphore.withPermits(1)(
+        Ref.get(settingsRef).pipe(
+          Effect.flatMap((settings) => applySnapshotBase(settings, { forceRefresh: true })),
+        ),
+      ),
+    ),
     Effect.ignoreCause({ log: true }),
     Effect.forkScoped,
   );

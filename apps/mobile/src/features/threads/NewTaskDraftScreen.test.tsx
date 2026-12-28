@@ -140,6 +140,7 @@ vi.mock("../../state/entities", () => ({
   useThreadListingCapabilities: () => new Map(),
 }));
 vi.mock("../../state/project-has-threads", () => ({ useProjectHasThreads: () => false }));
+vi.mock("../triage/usePrepareTriage", () => ({ usePrepareTriage: () => vi.fn() }));
 vi.mock("./useRememberThreadProject", () => ({ useRememberThreadProject: () => {} }));
 vi.mock("../../state/shell", () => ({
   useEnvironmentShellReadiness: () => ({ cacheRead: true, status: "live", hasError: false }),
@@ -230,7 +231,7 @@ vi.mock("../../state/use-composer-attachment-actions", () => ({
   useComposerAttachmentActions: () => ({}),
 }));
 vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
-  useDraftBackNavigation: () => vi.fn(),
+  useWorkspaceBackNavigation: () => vi.fn(),
 }));
 vi.mock("../connection/connectionTone", () => ({ connectionTone: () => null }));
 vi.mock("../connection/ConnectionStatusDot", () => ({ ConnectionStatusDot: native.noop }));

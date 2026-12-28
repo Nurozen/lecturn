@@ -24,6 +24,7 @@ import {
 import { grokUsageReader } from "./usage.ts";
 import { readGrokAccount } from "./usageLimits.ts";
 import { makeManagedServerProvider } from "@lecturn/provider-core/server/managedProvider";
+import { resolveProviderDetectionTimeoutMs } from "@lecturn/provider-core/server/snapshotProbe";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -231,7 +232,11 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
       initialSnapshot: (settings) =>
         buildInitialGrokProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
-      detectionTimeout: GROK_DETECTION_TIMEOUT_MS,
+      detectionTimeout: resolveProviderDetectionTimeoutMs(
+        "grok",
+        processEnv,
+        GROK_DETECTION_TIMEOUT_MS,
+      ),
       enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>

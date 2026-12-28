@@ -261,6 +261,7 @@ const layerRuntimePolicy = (workspaceRoot: string) =>
           Effect.succeedSome({
             projectId,
             title: "Counters",
+            hasCustomTitle: false,
             workspaceRoot,
             defaultModelSelection: null,
             defaultThreadEnvMode: null,

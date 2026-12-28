@@ -13,7 +13,7 @@ layer("055_OrchestrationV2", (it) => {
     Effect.sync(() => {
       assert.deepStrictEqual(
         migrationEntries.map(([id]) => id),
-        Array.from({ length: 104 }, (_, index) => index + 1),
+        Array.from({ length: 110 }, (_, index) => index + 1),
       );
     }),
   );
@@ -61,6 +61,12 @@ layer("055_OrchestrationV2", (it) => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
 
@@ -111,6 +117,12 @@ layer("055_OrchestrationV2", (it) => {
         { migration_id: 102, name: "CommandReadIndexes" },
         { migration_id: 103, name: "LastExecutedRunIndex" },
         { migration_id: 104, name: "TurnItemCounts" },
+        { migration_id: 105, name: "QueuedTurnInputIndex" },
+        { migration_id: 106, name: "ProjectionProjectsCustomTitle" },
+        { migration_id: 107, name: "TurnItemTypeStatusIndex" },
+        { migration_id: 108, name: "ShellThreadReadIndexes" },
+        { migration_id: 109, name: "AuthConnectDevices" },
+        { migration_id: 110, name: "AuthConnectDeniedRequests" },
       ]);
 
       const tables = yield* sql<{ readonly name: string }>`

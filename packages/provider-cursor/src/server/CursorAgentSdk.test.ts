@@ -172,8 +172,12 @@ describe("CursorAgentSdkRunner", () => {
       });
       assert.equal(session.agentId, agent.agentId);
       assert.deepStrictEqual(yield* session.listMessages, []);
+      assert.strictEqual(yield* session.readContextUsage!, undefined);
       yield* session.close;
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, CursorSdk.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(CursorSdk.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+    ),
   );
 
   it.effect("constructs without loading and reports first-use load failures as runner errors", () =>
@@ -182,7 +186,7 @@ describe("CursorAgentSdkRunner", () => {
         throw Object.assign(new Error(`Cannot find module '${id}'`), { code: "MODULE_NOT_FOUND" });
       });
       const runner = yield* CursorAgentSdk.makeCursorAgentSdkRunner(() => undefined).pipe(
-        Effect.provide(CursorSdk.layerFromRequire(require)),
+        Effect.provide(CursorSdk.layerFromRequire(require).pipe(Layer.provide(NodeServices.layer))),
       );
       assert.strictEqual(require.mock.calls.length, 0);
       const result = yield* runner

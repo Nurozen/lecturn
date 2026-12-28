@@ -27,9 +27,9 @@ export const en = {
     downloadForMac: "Download for macOS",
     downloadForWindows: "Download for Windows",
     downloadForLinux: "Download for Linux",
+    downloadForIos: "Download for iOS",
     sourceLink: "Steal our code (legally)",
     alsoOnPhone: "Also on your phone:",
-    iosSoon: "iOS · TestFlight coming soon",
     androidSoon: "Android · coming soon",
     harnessTitle: "Bring your own sub",
     harnessBody:

@@ -72,13 +72,17 @@ export function describeStaveThreadIntent(
         worktreePath: command.worktreePath,
       };
     case "thread.metadata.update":
-      return command.worktreePath === undefined || command.worktreePath === null
+      if (command.worktreePath !== undefined && command.worktreePath !== null) {
+        return {
+          intent: "thread.meta.update",
+          threadId: command.threadId,
+          worktreePath: command.worktreePath,
+        };
+      }
+      // Lecturn: `continuation` queues a message in the same commit, which starts a turn.
+      return command.continuation === undefined
         ? null
-        : {
-            intent: "thread.meta.update",
-            threadId: command.threadId,
-            worktreePath: command.worktreePath,
-          };
+        : { intent: "thread.turn.start", threadId: command.threadId };
     case "message.dispatch":
       return { intent: "thread.turn.start", threadId: command.threadId };
     case "thread.fork":

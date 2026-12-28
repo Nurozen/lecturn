@@ -1,20 +1,16 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import type { ServerInstallation } from "@lecturn/contracts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { resolveCommandPath } from "@lecturn/shared/shell";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { resolveLauncherPath, RuntimeReleaseArchivesPublished } from "../cloud/pinnedRuntime.ts";
 
-/**
- * Lecturn has no public npm distribution yet, so every install stays unknown:
- * clients must not suggest an update that could download the upstream app or an
- * unrelated package with the same name.
- */
-export const resolveServerInstallation: Effect.Effect<ServerInstallation | null> =
-  Effect.succeed(null);
+const PINNED_RUNTIME_ENTRY = /^(.*)\/runtime\/versions\/[^/]+\/lecturn$/;
 
 export type CliRunner = "npx" | "pnpm dlx" | "bunx";
 
@@ -46,6 +42,31 @@ export const resolveEntryPath = Effect.gen(function* () {
   if (yield* HostProcess.IsExecutable) return yield* HostProcess.ExecutablePath;
   return (yield* HostProcess.Arguments)[1] ?? "";
 });
+
+/**
+ * Lecturn has no public npm distribution, so package installs stay unknown: clients must not
+ * suggest an update that could download the upstream app. A launcher link into a downloaded
+ * runtime is named only once `lecturn update` has release archives to fetch.
+ */
+export const resolveServerInstallation = Effect.gen(function* () {
+  if (!(yield* RuntimeReleaseArchivesPublished)) return null;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const runtime = PINNED_RUNTIME_ENTRY.exec(yield* fs.realPath(yield* resolveEntryPath));
+  if (!runtime) return null;
+  const launcher = yield* resolveLauncherPath;
+  if (launcher === undefined) return null;
+  // Fails for a runtime started directly, as SSH launches do, or through a copy.
+  const link = yield* fs.readLink(launcher);
+  // Keep the home as the link spells it; `lecturn update` only repoints links into that spelling.
+  const linked = PINNED_RUNTIME_ENTRY.exec(path.resolve(path.dirname(launcher), link));
+  if (!linked || (yield* fs.realPath(linked[1] || "/")) !== (runtime[1] || "/")) return null;
+  return {
+    kind: "lecturn-launcher",
+    launcher,
+    baseDir: linked[1] || "/",
+  } satisfies ServerInstallation;
+}).pipe(Effect.orElseSucceed(() => null));
 
 /**
  * Render a `lecturn <subcommand>` suggestion. Lecturn has no public npm
@@ -81,7 +102,7 @@ const powershellWord = (value: string) =>
     .replaceAll("$", "`$")
     .replace(/["\u201C\u201D\u201E]/g, "$&$&")}"`;
 
-const hostShellWord = (platform: NodeJS.Platform, value: string) =>
+export const hostShellWord = (platform: NodeJS.Platform, value: string) =>
   platform === "win32" ? powershellWord(value) : shellWord(value);
 
 /** Script installs have no single launcher; desktop shims and standalone binaries do. */

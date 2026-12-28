@@ -18,6 +18,7 @@ import { useUiStateStore } from "../uiStateStore";
 import { AppSidebarLayout } from "./AppSidebarLayout";
 import { CommandPalette } from "./CommandPalette";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
+import { ConnectDeviceApprovalCoordinator } from "./ConnectDeviceApprovalCoordinator";
 import { AddProjectToMachineDialogHost } from "./AddProjectToMachineDialog";
 import { CustomSnoozeDialogHost } from "./CustomSnoozeDialog";
 import { DevReplayHost } from "./DevReplayHost";
@@ -87,6 +88,7 @@ export default function AppShell({
       <CustomSnoozeDialogHost />
       <GuestShareDialogHost />
       <ProjectCloneToastCoordinator />
+      <ConnectDeviceApprovalCoordinator />
       <AddProjectToMachineDialogHost />
       <UseInAnotherAppDialogHost />
       {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}

@@ -119,6 +119,18 @@ the service is still installed and will start at the next sign-in.
 `lecturn up` installs the service when you set up Lecturn Connect, but the two are managed
 separately. Signing out of Lecturn Connect does not stop or uninstall the service.
 
+## Keep the computer awake while agents work
+
+Lecturn stops the computer from going to sleep on its own while an agent is working, on battery as
+well as on mains power. The display can still turn off. The computer can sleep again about a minute
+after the agents finish or wait for you, for example for an approval or an answer.
+
+You can still put the computer to sleep yourself or close the laptop lid. On Linux this needs
+`systemd-inhibit`, and a desktop with its own sleep timer may not follow it.
+
+This is on by default and also works when Lecturn does not run as a service. To turn it off for an
+environment, use **Settings → Maintenance → Keep awake while agents work**.
+
 ## Keep the server responsive when agents use all memory
 
 On Linux, agents already run with lower priority than the server. When they
@@ -203,8 +215,11 @@ pass `--fix` to run the recommended ones without a prompt (for scripts), or
 `--dry-run` to only report. An installed background service for the same data
 directory is stopped for the repair and started again afterwards, also when
 the repair fails. Quit a server you started by hand, or the desktop app, first:
-the repair refuses to touch a database that is in use. Use `--base-dir` for a
-different data directory.
+the repair refuses to touch a database that is in use, and names the server
+process that holds it when it can tell. While the repair runs, a server started
+for the same data directory, for example by a desktop app connecting over SSH,
+is refused until the repair ends. Use `--base-dir` for a different data
+directory.
 
 The repair's time grows with the size of the whole database, not only the
 space it reclaims, and can exceed an hour on a large database or a slow disk;

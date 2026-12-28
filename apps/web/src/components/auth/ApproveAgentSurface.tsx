@@ -22,6 +22,7 @@ import { openConnectSignIn } from "../../cloud/connectAuthCompatibility";
 import { isElectron } from "../../env";
 import { runConnectMcpApproval } from "../../state/connectMcpApproval";
 import { resolveClerkSignInProps } from "../clerk/authRedirect";
+import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
 import {
   useConnectAccountPicker,
   useKnownAccountsToChooseFrom,
@@ -123,6 +124,7 @@ function HostedApproval() {
   const [picked, setPicked] = useState<{ readonly accountId: string } | "ask" | null>(null);
   const clerk = useClerk();
   const { isLoaded, isSignedIn } = useAuth();
+  const loadFailed = useClerkLoadFailed();
   const session = useAtomValue(managedRelaySessionAtom);
   const known = useKnownAccountsToChooseFrom();
   const owners = useAtomValue(accountByEnvironmentIdAtom);
@@ -173,6 +175,22 @@ function HostedApproval() {
   }
 
   const codeWay = <CodePageWay environment={environment} />;
+
+  if (loadFailed) {
+    return (
+      <Message
+        title="Could not load sign-in"
+        description="Lecturn Connect sign-in did not load. Check your connection, then try again."
+      >
+        <div className="mt-6">
+          <Button type="button" onClick={retryClerkLoad}>
+            Retry sign-in
+          </Button>
+        </div>
+        {codeWay}
+      </Message>
+    );
+  }
 
   if (step._tag === "wait") {
     return (

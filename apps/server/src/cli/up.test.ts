@@ -169,6 +169,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
       /** Runs as if in a terminal, answering each question with this text. */
       readonly answer?: string;
       readonly prints?: string;
+      readonly omits?: string;
+      readonly json?: object;
       readonly env: string;
       readonly args: ReadonlyArray<string>;
       readonly installs: number;
@@ -273,11 +275,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         installed: true,
         status: { current: false, otherBaseDir: "/srv/lecturn home" },
         reportStatus: true,
+        json: {
+          service: { otherBaseDir: "/srv/lecturn home" },
+          lan: { enabled: false, inheritedDefault: false },
+        },
         env: "",
         args: ["--json"],
         installs: 0,
         restarts: 0,
         envAfter: "",
+      },
+      {
+        label: "a host override gets no --no-lan hint it would ignore",
+        installed: true,
+        reportStatus: true,
+        prints: "overridden · LECTURN_HOST=0.0.0.0",
+        omits: "lecturn up --no-lan",
+        env: "LECTURN_HOST=0.0.0.0\n",
+        args: [],
+        installs: 0,
+        restarts: 0,
+        envAfter: "LECTURN_HOST=0.0.0.0\n",
       },
       {
         label: "no service manager still records the choice",
@@ -375,11 +393,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         if (input.prints !== undefined) {
           expect(lines.join("\n")).toContain(input.prints.replace("<baseDir>", baseDir));
         }
-        if (input.reportStatus) {
-          expect(JSON.parse(lines.join("\n"))).toMatchObject({
-            service: { otherBaseDir: "/srv/lecturn home" },
-            lan: { enabled: false, inheritedDefault: false },
-          });
+        if (input.omits !== undefined) {
+          expect(lines.join("\n")).not.toContain(input.omits);
+        }
+        if (input.json !== undefined) {
+          expect(JSON.parse(lines.join("\n"))).toMatchObject(input.json);
         }
         expect(exit._tag).toBe(
           input.restartFails === true || input.fails === true ? "Failure" : "Success",
@@ -406,4 +424,18 @@ it("rewrites only the named service.env keys and keeps the user's lines", () => 
     upsertServiceEnv(before.join("\n"), { LECTURN_LAN: "true", LECTURN_HOST: undefined }),
   ).toBe(["# my settings", "LECTURN_PORT=4000", "LECTURN_LAN=true", ""].join("\n"));
   expect(upsertServiceEnv("", { LECTURN_LAN: "false" })).toBe("LECTURN_LAN=false\n");
+  expect(
+    upsertServiceEnv('LECTURN_LAN="a\nb"\nCUSTOM="x\nLECTURN_LAN=y"\nLECTURN_LAN=true\n', {
+      LECTURN_LAN: "false",
+    }),
+  ).toBe('LECTURN_LAN=false\nCUSTOM="x\nLECTURN_LAN=y"\n');
+  expect(
+    upsertServiceEnv('LECTURN_LAN=\u00a0"unused\nCUSTOM=keep\nEND="\nLECTURN_LAN=true\n', {
+      LECTURN_LAN: "false",
+    }),
+  ).toBe('LECTURN_LAN=false\nCUSTOM=keep\nEND="\n');
+  const long = `CUSTOM="${"\n".repeat(130_000)}"\n`;
+  expect(upsertServiceEnv(`${long}LECTURN_LAN=true\n`, { LECTURN_LAN: "false" })).toBe(
+    `${long}LECTURN_LAN=false\n`,
+  );
 });

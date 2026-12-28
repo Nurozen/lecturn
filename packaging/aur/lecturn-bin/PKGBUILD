@@ -44,8 +44,9 @@ conflicts=('lecturn')
 options=('!debug' '!strip')
 
 _appimage="Lecturn-${pkgver}-x86_64.AppImage"
+_asset="$_appimage"
 source=(
-  "$_appimage::https://github.com/nurozen/lecturn/releases/download/v${pkgver}/$_appimage"
+  "$_appimage::https://github.com/nurozen/lecturn/releases/download/v${pkgver}/$_asset"
   "${pkgname}-${pkgver}-LICENSE::https://raw.githubusercontent.com/nurozen/lecturn/v${pkgver}/LICENSE"
 )
 sha256sums=(

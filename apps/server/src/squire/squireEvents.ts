@@ -243,6 +243,7 @@ const MARKER_EVENT_TYPES = new Set<OrchestrationV2DomainEvent["type"]>([
   "run.background-work-cancelled",
   "thread.pull-request-link-updated",
   "thread.visited",
+  "thread.visit-recorded",
 ]);
 
 const turnItemMayClassify = (event: OrchestrationV2DomainEvent) =>
@@ -659,6 +660,7 @@ export function classifySquireEvent(
     case "thread.pull-request-link-updated":
       return classifyPullRequestLink(event, context);
     case "thread.visited":
+    case "thread.visit-recorded":
       return context.threadMarker?.role === "home"
         ? {
             candidates: [],

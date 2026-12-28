@@ -12,7 +12,7 @@ const isAppId = Schema.is(AppId);
 
 /** Target of `lecturn://apps/<appId>`. */
 export function AppThreadsRouteScreen(props: StaticScreenProps<{ readonly appId: string }>) {
-  const goBack = useAndroidWorkspaceBack("apps");
+  const goBack = useAndroidWorkspaceBack();
   const { appId } = props.route.params;
   if (!isAppId(appId)) {
     return (

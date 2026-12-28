@@ -19,7 +19,7 @@ import {
 import { VcsDriverRegistry } from "../vcs/VcsDriverRegistry.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { PullRequestService, pullRequestRepositoryBinding } from "./PullRequestService.ts";
-import { PullRequestWatchService } from "./PullRequestWatchService.ts";
+import { LecturnPullRequestWatchService } from "./LecturnPullRequestWatchService.ts";
 import { loadWatchSagaRosters, projectContainsWatch } from "./PullRequestWatchPolicy.ts";
 import { StaveRpcRuntime } from "../stave/staveRpcHandlers.ts";
 import { Option } from "effect";
@@ -327,7 +327,7 @@ it.effect(
             };
           }),
       } as unknown as PullRequestService["Service"]);
-      const watches = Layer.succeed(PullRequestWatchService, {
+      const watches = Layer.succeed(LecturnPullRequestWatchService, {
         list: () =>
           Effect.succeed({
             defaultMergeMode: "follow-pr",
@@ -344,7 +344,7 @@ it.effect(
             tracked.push(input);
             return {};
           }),
-      } as unknown as PullRequestWatchService["Service"]);
+      } as unknown as LecturnPullRequestWatchService["Service"]);
       const git = Layer.succeed(GitVcsDriver, {
         resolveDefaultBranchName: () => Effect.succeed("main"),
         execute: ({ cwd }: { cwd: string }) =>
@@ -401,7 +401,7 @@ it.effect(
                 });
               },
             }),
-            Layer.mock(PullRequestWatchService)({
+            Layer.mock(LecturnPullRequestWatchService)({
               list: () => Effect.succeed({ defaultMergeMode: "follow-pr", watches: [] }),
               track: (input) =>
                 Effect.sync(() => {
@@ -487,9 +487,9 @@ it.effect("never lists pull requests for a Squire thread", () =>
           };
         }),
     } as unknown as PullRequestService["Service"]);
-    const watches = Layer.succeed(PullRequestWatchService, {
+    const watches = Layer.succeed(LecturnPullRequestWatchService, {
       list: () => Effect.succeed({ defaultMergeMode: "follow-pr", watches: [] }),
-    } as unknown as PullRequestWatchService["Service"]);
+    } as unknown as LecturnPullRequestWatchService["Service"]);
     const git = Layer.succeed(GitVcsDriver, {
       resolveDefaultBranchName: () => Effect.succeed("main"),
       execute: ({ cwd }: { cwd: string }) =>
@@ -616,7 +616,7 @@ it.effect(
                     };
                   }),
               }),
-              Layer.mock(PullRequestWatchService)({
+              Layer.mock(LecturnPullRequestWatchService)({
                 list: () => Effect.succeed({ watches: [], defaultMergeMode: "follow-pr" }),
                 track: () =>
                   Effect.sync(() => {

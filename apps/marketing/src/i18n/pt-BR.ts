@@ -27,9 +27,9 @@ export const ptBR: Messages = {
     downloadForMac: "Baixar para macOS",
     downloadForWindows: "Baixar para Windows",
     downloadForLinux: "Baixar para Linux",
+    downloadForIos: "Baixar para iOS",
     sourceLink: "Roube nosso código (legalmente)",
     alsoOnPhone: "Também no seu celular:",
-    iosSoon: "iOS · TestFlight em breve",
     androidSoon: "Android · em breve",
     harnessTitle: "Traga sua própria assinatura",
     harnessBody:
