@@ -81,6 +81,32 @@ describe("useThreadJumpHintsVisible", () => {
     await userEvent.keyboard(`{/${modifier}}`);
   });
 
+  it("shows for a press after an idle pause when the clock jumps past the delay", async () => {
+    const keybindings = compileResolvedKeybindingsConfig([
+      { key: "mod+1", command: "thread.jump.1" },
+    ]);
+    const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    using _timers = fakeTimers();
+    await using screen = await render(<JumpHints keybindings={keybindings} />, {
+      // A bare hook host; nothing here links or navigates.
+      router: false,
+    });
+    const output = screen.getByRole("status");
+    // Holding no modifier counts as a hold too, so the store already reads held here.
+    await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
+    await expect.element(output).toHaveTextContent("hidden");
+
+    // Each reading is past the deadline the previous one set.
+    let now = MOUNTED_AT_MS;
+    using _clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => (now += THREAD_JUMP_HINT_SHOW_DELAY_MS));
+    await userEvent.keyboard(`{${modifier}>}`);
+    await expect.element(output).toHaveTextContent("shown");
+    await userEvent.keyboard(`{/${modifier}}`);
+    await expect.element(output).toHaveTextContent("hidden");
+  });
+
   it("follows terminal focus and the route thread's terminal while the modifier is held", async () => {
     using stack = new DisposableStack();
     const terminal = document.createElement("div");
