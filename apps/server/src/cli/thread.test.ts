@@ -42,7 +42,7 @@ vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
           token: "synthetic-token",
           expiresAt,
         })),
-      revokeSession: () => Effect.succeed(true),
+      revokeSession: () => Effect.succeed("session" as const),
     }),
   };
 });

@@ -313,9 +313,11 @@ const sessionRevokeCommand = Command.make("revoke", {
       Effect.gen(function* () {
         const revoked = yield* environmentAuth.revokeSession(flags.sessionId);
         yield* Console.log(
-          revoked
-            ? `Revoked session ${flags.sessionId}.\n`
-            : `No active session found for ${flags.sessionId}.\n`,
+          revoked === "connect-device"
+            ? `Session ${flags.sessionId} belongs to a Lecturn Connect device. Ended all of that device's sessions and stopped trusting it.\n`
+            : revoked === "session"
+              ? `Revoked session ${flags.sessionId}.\n`
+              : `No active session found for ${flags.sessionId}.\n`,
         );
       }),
     ),

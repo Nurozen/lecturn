@@ -38,7 +38,12 @@ import * as StaveMemoryWiring from "@lecturn/provider-core/server/staveMemory";
 import * as ProviderEventLoggers from "@lecturn/provider-core/server/ProviderEventLoggers";
 import * as ProviderMaintenance from "@lecturn/provider-core/server/maintenanceResolver";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { OpenCodeDriver, isLocalOpenCodeServerUrl, openCodeUpdateFor } from "./driver.ts";
+import {
+  OpenCodeDriver,
+  isLocalOpenCodeServerUrl,
+  openCodeUpdateFor,
+  resolveOpenCodeWorkspaceTimeoutMs,
+} from "./driver.ts";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 import {
   OPENCODE_2_RESPONSES,
@@ -57,6 +62,14 @@ it("only probes a locally configured OpenCode server's installed CLI", () => {
   assert.isFalse(isLocalOpenCodeServerUrl("https://remote.example.com:4096"));
   assert.isFalse(isLocalOpenCodeServerUrl(""));
   assert.isFalse(isLocalOpenCodeServerUrl("file:///tmp/opencode"));
+});
+
+it("keeps the workspace read limit within Node's timer range", () => {
+  const limit = (value?: string) =>
+    resolveOpenCodeWorkspaceTimeoutMs({ LECTURN_OPENCODE_PROBE_TIMEOUT_MS: value });
+  assert.equal(limit(), 20_000);
+  assert.equal(limit("60000"), 120_000);
+  assert.equal(limit("2147483647"), 2_147_483_647);
 });
 
 const serverStarts: Array<string> = [];

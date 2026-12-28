@@ -198,6 +198,7 @@ describe("resolveProviderDetectionTimeoutMs", () => {
   it.each([
     [undefined, 15_000],
     ["60000", 195_000],
+    ["2147483647", 2_147_483_647],
   ])("makes room for the probe limit %s", (value, expected) => {
     expect(
       resolveProviderDetectionTimeoutMs("claude", { LECTURN_CLAUDE_PROBE_TIMEOUT_MS: value }),

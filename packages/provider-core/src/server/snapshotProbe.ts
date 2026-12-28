@@ -45,6 +45,9 @@ export const isWindowsCommandNotFound = Effect.fn("isWindowsCommandNotFound")(fu
 export const DEFAULT_TIMEOUT_MS = 4_000;
 export const AUTH_PROBE_TIMEOUT_MS = 10_000;
 
+/** Node timers overflow above a signed 32-bit delay and then fire at once. */
+export const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 export const resolveProviderProbeTimeoutMs = (
   provider: string,
   defaultTimeoutMs: number,
@@ -52,8 +55,10 @@ export const resolveProviderProbeTimeoutMs = (
 ): number => {
   const timeoutMs = Number(environment[`LECTURN_${provider.toUpperCase()}_PROBE_TIMEOUT_MS`]);
   // Overrides only extend: callers nest these deadlines and size optional work inside them
-  // against the defaults. Node timers overflow above a signed 32-bit delay.
-  return Number.isInteger(timeoutMs) && timeoutMs > defaultTimeoutMs && timeoutMs <= 2_147_483_647
+  // against the defaults.
+  return Number.isInteger(timeoutMs) &&
+    timeoutMs > defaultTimeoutMs &&
+    timeoutMs <= MAX_TIMER_DELAY_MS
     ? timeoutMs
     : defaultTimeoutMs;
 };
@@ -65,7 +70,11 @@ export const resolveProviderDetectionTimeoutMs = (
   provider: string,
   environment: NodeJS.ProcessEnv = process.env,
   defaultTimeoutMs = DEFAULT_PROVIDER_DETECTION_TIMEOUT_MS,
-): number => defaultTimeoutMs + 3 * resolveProviderProbeTimeoutMs(provider, 0, environment);
+): number =>
+  Math.min(
+    defaultTimeoutMs + 3 * resolveProviderProbeTimeoutMs(provider, 0, environment),
+    MAX_TIMER_DELAY_MS,
+  );
 
 export const COMPACT_SLASH_COMMAND = {
   name: "compact",

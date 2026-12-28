@@ -28,9 +28,20 @@ import * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter"
 import { LECTURN_ORCHESTRATION_INSTRUCTIONS } from "@lecturn/provider-core/server/orchestrationInstructions";
 import { makeCursorAdapterV2 } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
+import { buildCursorDiscoveredModelsFromSdk } from "./status.ts";
 
 const instanceId = ProviderInstanceId.make("cursor");
 const modelSelection = { instanceId, model: "composer-2.5" };
+const catalog = buildCursorDiscoveredModelsFromSdk([
+  {
+    id: "composer-2.5",
+    displayName: "Composer 2.5",
+    parameters: [
+      { id: "fast", displayName: "Fast", values: [{ value: "false" }, { value: "true" }] },
+    ],
+    variants: [{ displayName: "Fast", isDefault: true, params: [{ id: "fast", value: "true" }] }],
+  },
+]);
 const SQUIRE_SKILL = "## Squire\n\nSQUIRE-SKILL-SENTINEL: stay quiet by default.";
 
 type Role = "home" | "probe" | undefined;
@@ -68,6 +79,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (input: {
   const adapter = yield* makeCursorAdapterV2({
     instanceId,
     environment: { HOME: input.workspace },
+    getModels: () => catalog,
     // A user with Stave memory configured for this cwd.
     resolveStaveMemory: () =>
       Effect.succeed({
@@ -210,6 +222,8 @@ describe("Cursor Squire isolation", () => {
           ["create", "resume"],
         );
         for (const { options } of opened) {
+          // Some Cursor plans reject an agent that leaves a catalog parameter unset.
+          assert.deepEqual(options.model?.params, [{ id: "fast", value: "false" }]);
           if (role === undefined) {
             assert.isUndefined(options.tools);
             assert.deepEqual(options.local?.settingSources, [

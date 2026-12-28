@@ -15,6 +15,7 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
@@ -88,6 +89,20 @@ export const readCaller = Effect.fn("mcp.readCaller")(function* () {
     });
   }
   return yield* loadCaller();
+});
+
+/** A caller that may read what belongs to this environment as a whole. */
+export const readEnvironmentCaller = Effect.fn("mcp.readEnvironmentCaller")(function* () {
+  const context = yield* readCaller();
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  const descriptor = yield* environment.getDescriptor;
+  if (descriptor.environmentId !== context.scope.environmentId) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "This credential belongs to another environment.",
+    });
+  }
+  return { ...context, descriptor };
 });
 
 export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {

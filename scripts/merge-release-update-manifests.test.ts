@@ -6,7 +6,7 @@ import * as Path from "effect/Path";
 
 import { mergeReleaseUpdateManifestFiles } from "./merge-release-update-manifests.ts";
 
-const manifest = (fileName: string) => `version: 1.2.3
+const manifest = (fileName: string, version = "1.2.3") => `version: ${version}
 files:
   - url: ${fileName}
     sha512: ${fileName}-sha
@@ -131,6 +131,70 @@ it.layer(NodeServices.layer)("merge release update manifests", (it) => {
 
       assert.equal(exit._tag, "Failure");
       assert.include(String(exit), `Incomplete ${platform} updater manifests`);
+    }),
+  );
+
+  const complete = {
+    "latest-mac.yml": manifest("Lecturn-1.2.3-arm64.zip"),
+    "latest-mac-x64.yml": manifest("Lecturn-1.2.3-x64.zip"),
+    "latest.yml": manifest("Lecturn-1.2.3-x64.exe"),
+    // electron-builder adds a block map size to an AppImage entry only.
+    "latest-linux.yml": manifest("Lecturn-1.2.3-x86_64.AppImage").replace(
+      "    size: 123",
+      "    size: 123\n    blockMapSize: 45",
+    ),
+  };
+
+  it.effect.each([
+    {
+      name: "an older Windows version",
+      broken: { "latest.yml": manifest("Lecturn-1.2.2-x64.exe", "1.2.2") },
+      message: "Updater manifests are for different versions",
+    },
+    {
+      name: "an older Linux version",
+      broken: { "latest-linux.yml": manifest("Lecturn-1.2.2-x86_64.AppImage", "1.2.2") },
+      message: "Updater manifests are for different versions",
+    },
+    {
+      name: "an older macOS version",
+      broken: { "latest-mac-x64.yml": manifest("Lecturn-1.2.2-x64.zip", "1.2.2") },
+      message: "Updater manifests are for different versions",
+    },
+    {
+      name: "the arm64 build in the x64 macOS manifest",
+      broken: { "latest-mac-x64.yml": manifest("Lecturn-1.2.3-arm64.zip") },
+      message: "latest-mac-x64.yml lists no *-x64.zip file",
+    },
+    {
+      name: "another platform's file in the Windows manifest",
+      broken: { "latest.yml": manifest("Lecturn-1.2.3-x86_64.AppImage") },
+      message: "latest.yml lists no *.exe file",
+    },
+    {
+      name: "a Linux manifest that is not one",
+      broken: { "latest-linux.yml": "nsis: {}" },
+      message: "Invalid updater manifest latest-linux.yml",
+    },
+  ])("refuses a release with $name and writes nothing", ({ broken, message }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const releaseAssetsDir = yield* fs.makeTempDirectoryScoped({
+        prefix: "merge-release-update-manifests-mismatched-",
+      });
+      const fixtures: Record<string, string> = { ...complete, ...broken };
+      yield* Effect.forEach(Object.entries(fixtures), ([fileName, contents]) =>
+        fs.writeFileString(path.join(releaseAssetsDir, fileName), contents),
+      );
+
+      const exit = yield* mergeReleaseUpdateManifestFiles(releaseAssetsDir).pipe(Effect.exit);
+
+      assert.equal(exit._tag, "Failure");
+      assert.include(String(exit), message);
+      for (const [fileName, contents] of Object.entries(fixtures)) {
+        assert.equal(yield* fs.readFileString(path.join(releaseAssetsDir, fileName)), contents);
+      }
     }),
   );
 });

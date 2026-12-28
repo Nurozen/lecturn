@@ -7,12 +7,18 @@ import * as EnvironmentTheme from "../../../environmentTheme.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { unavailable } from "../../threadAccess.ts";
+import { readEnvironmentCaller, unavailable } from "../../threadAccess.ts";
 import { ThemeToolkit } from "./tools.ts";
 
 export const layer = McpToolAccess.toLayer(ThemeToolkit, {
   lecturn_theme_read: McpToolAccess.reads(({ themeId }) =>
     Effect.gen(function* () {
+      const { scope } = yield* readEnvironmentCaller();
+      // As in appStreamFilter: a theme's CSS is the owner's, and no app sees it.
+      yield* McpInvocationContext.refuseAppCaller(
+        scope,
+        "A connected app's thread cannot read this environment's themes.",
+      );
       const themes = yield* EnvironmentTheme.EnvironmentThemeService;
       const {
         current,

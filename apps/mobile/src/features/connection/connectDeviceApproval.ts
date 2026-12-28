@@ -6,26 +6,24 @@ export interface ConnectDeviceApprovalPrompt {
   readonly message: string;
 }
 
+/** The device picks its own label, so the label never replaces the other details. */
 export function describeConnectDevice(device: AuthClientMetadata | undefined): string {
-  const { label, browser, os } = device ?? {};
-  if (label) return label;
-  if (browser && os) return `${browser} on ${os}`;
-  return browser ?? os ?? "A new device";
+  const details = [device?.label, device?.os, device?.browser, device?.ipAddress].filter(
+    (value) => value !== undefined && value.length > 0,
+  );
+  return details.length > 0 ? [...new Set(details)].join(" · ") : "Unknown device";
 }
 
-/** Requests waiting on approval that have not been shown yet, oldest first. */
+/** Requests waiting on approval, oldest first. */
 export function connectDeviceApprovalPrompts(input: {
   readonly environmentLabel: string;
   /** The account that owns the host, or null while only one account is signed in. */
   readonly accountEmail: string | null;
   readonly pairingLinks: ReadonlyArray<AuthPairingLink>;
-  readonly shownIds: ReadonlySet<string>;
 }): ReadonlyArray<ConnectDeviceApprovalPrompt> {
   const signedIn = input.accountEmail ? `, signed in as ${input.accountEmail},` : "";
   const waiting = input.pairingLinks.flatMap((link) =>
-    link.connectDeviceRequest !== undefined && !input.shownIds.has(link.id)
-      ? [{ link, ...link.connectDeviceRequest }]
-      : [],
+    link.connectDeviceRequest !== undefined ? [{ link, ...link.connectDeviceRequest }] : [],
   );
   return [...waiting]
     .sort(
@@ -49,7 +47,7 @@ export function createApprovalPromptQueue<P extends { readonly pairingLinkId: st
 ) {
   const known = new Set<string>();
   const waiting: P[] = [];
-  let showing: { readonly prompt: P; dropped: boolean } | null = null;
+  let showing: { prompt: P; dropped: boolean } | null = null;
   const next = () => {
     if (showing) return;
     const prompt = waiting.shift();
@@ -62,12 +60,11 @@ export function createApprovalPromptQueue<P extends { readonly pairingLinkId: st
       answered = true;
       showing = null;
       // A dropped prompt is forgotten, so its host can offer it again when it comes back.
-      if (outcome !== "done" && !current.dropped) waiting.unshift(prompt);
+      if (outcome !== "done" && !current.dropped) waiting.unshift(current.prompt);
       if (outcome !== "later") next();
     });
   };
   return {
-    known: known as ReadonlySet<string>,
     /** Forgets waiting prompts that match, such as a host that went away. */
     drop(matches: (prompt: P) => boolean) {
       if (showing && matches(showing.prompt)) {
@@ -81,12 +78,19 @@ export function createApprovalPromptQueue<P extends { readonly pairingLinkId: st
         known.delete(prompt.pairingLinkId);
       }
     },
+    /** Adds new prompts. A known one is never shown again, but its text follows the offer. */
     offer(prompts: ReadonlyArray<P>) {
       // Also re-shows a prompt deferred because another dialog took the screen.
       for (const prompt of prompts) {
-        if (known.has(prompt.pairingLinkId)) continue;
-        known.add(prompt.pairingLinkId);
-        waiting.push(prompt);
+        const { pairingLinkId } = prompt;
+        if (!known.has(pairingLinkId)) {
+          known.add(pairingLinkId);
+          waiting.push(prompt);
+          continue;
+        }
+        const index = waiting.findIndex((entry) => entry.pairingLinkId === pairingLinkId);
+        if (index >= 0) waiting[index] = prompt;
+        else if (showing?.prompt.pairingLinkId === pairingLinkId) showing.prompt = prompt;
       }
       next();
     },

@@ -58,6 +58,7 @@ import React, {
   createContext,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   memo,
   useContext,
   useRef,
@@ -246,7 +247,7 @@ import {
   useThreadJumpHintsVisible,
   ThreadStatusPill,
 } from "./Sidebar.logic";
-import { attachSidebarShiftGuard } from "./Sidebar.shiftGuard";
+import { createSidebarShiftGuard } from "./Sidebar.shiftGuard";
 import { sortThreads } from "@lecturn/client-runtime/state/thread-sort";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { AppsModeSwitch } from "./apps/AppsModeSwitch";
@@ -1103,6 +1104,16 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     expandThreadListForProject,
     collapseThreadListForProject,
   } = props;
+  const shiftGuardRef = useRef<ReturnType<typeof createSidebarShiftGuard> | null>(null);
+  const attachThreadList = (node: HTMLElement | null) => {
+    attachThreadListAutoAnimateRef(node);
+    shiftGuardRef.current?.dispose();
+    shiftGuardRef.current = node ? createSidebarShiftGuard(node) : null;
+  };
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- records the rows each commit moved, so a click already on its way cannot land on a row that slid under it
+  useLayoutEffect(() => {
+    shiftGuardRef.current?.update();
+  });
   const showMoreButtonRender = <button type="button" />;
   const showLessButtonRender = <button type="button" />;
 
@@ -1110,7 +1121,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     <SidebarHierarchyPanel open={shouldShowThreadPanel}>
       <SidebarMenuSub
         role="presentation"
-        ref={attachThreadListAutoAnimateRef}
+        ref={attachThreadList}
         className="mx-0.5 my-0 w-full translate-x-0 overflow-hidden empty:hidden sm:mx-1"
       >
         {showEmptyThreadState ? (
@@ -3273,7 +3284,6 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
   );
   return (
     <SidebarContent
-      ref={attachSidebarShiftGuard}
       variant="tree"
       fixedHeader={
         <SidebarGroup className="z-[1]">

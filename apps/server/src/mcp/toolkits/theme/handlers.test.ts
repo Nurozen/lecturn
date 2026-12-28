@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   type EnvironmentThemeFile,
+  type ExecutionEnvironmentDescriptor,
   type OrchestrationV2ThreadShell,
   ProjectId,
   ProviderInstanceId,
@@ -11,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { ServerEnvironment } from "../../../environment/ServerEnvironment.ts";
 import {
   EnvironmentThemeRefusedError,
   EnvironmentThemeService,
@@ -33,10 +35,15 @@ const AGENT_THEME = {
   css: "[data-chat-header] { border-bottom: 1px solid red; }",
 } satisfies EnvironmentThemeFile;
 
+const themeDescriptor = Layer.mock(ServerEnvironment)({
+  getDescriptor: Effect.succeed({ environmentId } as ExecutionEnvironmentDescriptor),
+});
+
 it.effect("applies the theme through the service and reports a refusal as an invalid request", () =>
   Effect.gen(function* () {
     const layerDependencies = Layer.mergeAll(
       ThreadCommandExecutor.layer,
+      themeDescriptor,
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
         environmentId,
         requestNamespace: "provider:theme",
@@ -138,6 +145,7 @@ it.effect.each(REFUSED)("refuses to restyle Lecturn for %s", ([, scope, shell]) 
     let applied = 0;
     const layerDependencies = Layer.mergeAll(
       ThreadCommandExecutor.layer,
+      themeDescriptor,
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
         environmentId,
         requestNamespace: "provider:theme",
@@ -177,4 +185,73 @@ it.effect.each(REFUSED)("refuses to restyle Lecturn for %s", ([, scope, shell]) 
     expect(result).toMatchObject({ code: expect.stringMatching(/denied|not_active/) });
     expect(applied).toBe(0);
   }),
+);
+
+it.effect.each<
+  readonly [string, Partial<McpInvocationContext.McpInvocationScope>, "the CSS" | "a refusal"]
+>([
+  ["a normal thread", {}, "the CSS"],
+  [
+    "a connected app's thread",
+    {
+      app: { appId: "dev.example.app", projectId: ProjectId.make("project:mcp-test") } as never,
+      capabilities: new Set(["orchestration" as const, "app" as const]),
+    },
+    "a refusal",
+  ],
+  [
+    "a Squire",
+    { squire: { squireId: "squire" } as never, capabilities: new Set(["squire" as const]) },
+    "a refusal",
+  ],
+  [
+    "another environment's credential",
+    { environmentId: EnvironmentId.make("environment:other") },
+    "a refusal",
+  ],
+])("reading a theme from %s", ([, scope, expected]) =>
+  Effect.gen(function* () {
+    const toolkit = yield* ThemeToolkit;
+    const parts = yield* toolkit
+      .handle("lecturn_theme_read", { themeId: "agent-look" })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(parts.at(-1)?.result).toMatchObject(
+      expected === "the CSS" ? { theme: { css: AGENT_THEME.css } } : { code: "capability_denied" },
+    );
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(ThemeHandlers.layer).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            ThreadCommandExecutor.layer,
+            themeDescriptor,
+            Layer.succeed(McpInvocationContext.McpInvocationContext, {
+              environmentId,
+              requestNamespace: "provider:theme",
+              thread: {
+                threadId,
+                providerSessionId: "provider:theme",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+              },
+              client: undefined,
+              capabilities: new Set(["orchestration" as const]),
+              issuedAt: 0,
+              ...scope,
+            }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            }),
+            Layer.mock(EnvironmentThemeService)({
+              read: () =>
+                Effect.succeed({
+                  current: "agent-look",
+                  themes: [{ ...AGENT_THEME, id: "agent-look" }],
+                  theme: { ...AGENT_THEME, id: "agent-look" },
+                } as never),
+            }),
+          ),
+        ),
+      ),
+    ),
+  ),
 );

@@ -1090,6 +1090,32 @@ describe("SquireReactor deferrals", () => {
       }),
     ),
   );
+
+  it.effect("the stored cursor passes each thread visit, which older releases cannot read", () =>
+    runIn(() =>
+      Effect.gen(function* () {
+        const repository = yield* SquireRepository.SquireRepository;
+        const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+        yield* setup();
+        const { drain } = yield* startReactor;
+        const now = yield* DateTime.now;
+        yield* write([
+          {
+            id: eventId(),
+            type: "thread.visit-recorded",
+            threadId: worker,
+            occurredAt: now,
+            payload: { lastVisitedAt: now },
+          },
+        ]);
+        yield* drain;
+        assert.strictEqual(
+          (yield* repository.readCursor).sequence,
+          yield* events.latestApplicationSequence,
+        );
+      }),
+    ),
+  );
 });
 
 describe("SquireReactor question cards", () => {

@@ -545,7 +545,7 @@ it.live.each(["pooled", "exclusive"] as const)(
             Stream.runDrain,
             Effect.forkScoped,
           );
-        // What lecturn_worktree_handoff dispatches while the calling turn is still running.
+        // As lecturn_worktree_handoff does while the calling turn is still running, but sent by a client.
         const bound = yield* orchestrator.dispatch({
           type: "thread.metadata.update",
           commandId: CommandId.make("command:workspace-handoff:rebind"),
@@ -555,6 +555,8 @@ it.live.each(["pooled", "exclusive"] as const)(
           continuation: {
             messageId: MessageId.make("message:workspace-handoff:continuation"),
             text: "continue in the worktree",
+            createdBy: "user",
+            creationSource: "web",
           },
         });
         // The detach can settle the run at once, so its follow-up must exist in the same commit.
@@ -577,6 +579,10 @@ it.live.each(["pooled", "exclusive"] as const)(
       );
 
       assert.equal(projection.thread.worktreePath, handoffCwd);
+      assert.deepInclude(
+        projection.messages.find((message) => message.text === "continue in the worktree"),
+        { createdBy: "user", creationSource: "web" },
+      );
       assert.equal(projection.runs[0]?.status, "completed");
       assert.isNotNull(projection.runs[0]?.checkpointId ?? null);
       assert.isFalse(

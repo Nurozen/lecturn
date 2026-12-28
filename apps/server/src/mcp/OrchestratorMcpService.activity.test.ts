@@ -1,4 +1,5 @@
 import {
+  AppId,
   EnvironmentId,
   NodeId,
   type OrchestratorMcpThreadReadResult,
@@ -158,6 +159,12 @@ it("readThread preserves caller access errors and prefers activity-run status ov
         instanceId: parentInstanceId,
         model: "gpt-5.4",
       }),
+      lastTitleRegeneration: {
+        requestId: "title-request",
+        status: "failed",
+        message: "Provider said no.",
+        completedAt: now,
+      },
       pullRequests: [
         pullRequestLink(1, "merged", false),
         pullRequestLink(2, "open", true),
@@ -242,6 +249,13 @@ it("readThread preserves caller access errors and prefers activity-run status ov
   await Effect.gen(function* () {
     const service = yield* OrchestratorMcpService.OrchestratorMcpService;
     const result = yield* service.readThread(makeScope(), { threadId: parentThreadId });
+    expect(result.thread.lastTitleRegeneration).toHaveProperty("message", "Provider said no.");
+    const forApp = yield* service.readThread(
+      { ...makeScope(), app: { appId: AppId.make("dev.example.app"), projectId } },
+      { threadId: parentThreadId },
+    );
+    expect(forApp.thread.lastTitleRegeneration).toMatchObject({ status: "failed" });
+    expect(forApp.thread.lastTitleRegeneration).not.toHaveProperty("message");
     expect(result.thread.status).toBe("running");
     expect(result.thread.latestRunId).toBe(cancelledRunId);
     expect(result.thread.activeRunId).toBe(activeRunId);

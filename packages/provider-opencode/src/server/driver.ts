@@ -68,6 +68,7 @@ import {
 import { withInstanceIdentity } from "@lecturn/provider-core/server/instanceIdentity";
 import { mergeProviderInstanceEnvironment } from "@lecturn/provider-core/server/instanceEnvironment";
 import {
+  MAX_TIMER_DELAY_MS,
   providerProbeEnvironment,
   resolveProviderDetectionTimeoutMs,
   resolveProviderProbeTimeoutMs,
@@ -88,6 +89,10 @@ import {
 const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("opencode");
+
+/** Twice the command scan's limit, so the reads around the scan have room too. */
+export const resolveOpenCodeWorkspaceTimeoutMs = (environment: NodeJS.ProcessEnv): number =>
+  Math.min(2 * resolveProviderProbeTimeoutMs("opencode", 10_000, environment), MAX_TIMER_DELAY_MS);
 
 // A loopback server runs on this environment, but can outlive its CLI installation.
 // Its reported version may therefore differ from the installed executable after an update.
@@ -790,9 +795,7 @@ export const OpenCodeDriver: ProviderDriver<
                       ),
                       listOpenCode2Workspace(cwd).pipe(
                         // Leaves room for the reads around the scan wait, which uses the same override.
-                        Effect.timeout(
-                          2 * resolveProviderProbeTimeoutMs("opencode", 10_000, processEnv),
-                        ),
+                        Effect.timeout(resolveOpenCodeWorkspaceTimeoutMs(processEnv)),
                         Effect.mapError(
                           (cause) =>
                             new ProviderDriverError({
@@ -820,9 +823,7 @@ export const OpenCodeDriver: ProviderDriver<
                     snapshot.getSnapshot,
                     loadWorkspaceForCwd(cwd).pipe(
                       // Leaves room for connection setup before the command fallback below.
-                      Effect.timeout(
-                        2 * resolveProviderProbeTimeoutMs("opencode", 10_000, processEnv),
-                      ),
+                      Effect.timeout(resolveOpenCodeWorkspaceTimeoutMs(processEnv)),
                     ),
                   ]).pipe(
                     Effect.map(

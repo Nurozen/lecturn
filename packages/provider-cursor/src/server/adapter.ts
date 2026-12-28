@@ -364,7 +364,7 @@ export function makeCursorAgentOptions(input: {
   const squireIsolation = input.runtimePolicy.squireIsolation;
   if (squireIsolation !== undefined) {
     return {
-      model: cursorSdkModelSelection(input.modelSelection),
+      model: cursorSdkModelSelection(input.modelSelection, input.models),
       name: `Lecturn ${input.threadId}`,
       mode: "agent",
       ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),

@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -153,11 +154,11 @@ it.effect(
         database.close();
         return row?.id;
       };
-      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
       const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
-          exit.mockRestore();
+          kill.mockRestore();
           stderr.mockRestore();
         }),
       );
@@ -174,9 +175,9 @@ it.effect(
             assert.equal(recordedId(), latestId - 1);
             stop();
             for (const listener of added()) listener("SIGTERM");
-            seen.push(exit.mock.calls.length);
+            seen.push(kill.mock.calls.length);
             for (const listener of added()) listener("SIGTERM");
-            seen.push(exit.mock.calls.length);
+            seen.push(kill.mock.calls.length);
           }
           return new Tracer.NativeSpan(options);
         },
@@ -202,7 +203,7 @@ it.effect(
       assert.isTrue(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause));
       assert.equal(recordedId(), latestId);
       assert.deepEqual(seen, [0, 1]);
-      assert.deepEqual(exit.mock.calls, [[130]]);
+      assert.deepEqual(kill.mock.calls, [[process.pid, "SIGKILL"]]);
       // The desktop app and the service stop the server for good 5 s after the first signal.
       assert.include(
         String(stderr.mock.calls[0]?.[0]),
@@ -210,6 +211,100 @@ it.effect(
       );
       assert.deepEqual(added(), []);
       assert.include(String(messages[0]), SERVER_DATA_UPDATE_STARTED);
+    }).pipe(Effect.scoped),
+);
+
+// Windows has no SIGTERM to hold: child.kill ends the process there.
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "a second stop signal ends the process inside a long statement, and the next start continues",
+  () =>
+    Effect.gen(function* () {
+      const tempDir = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-kill-")),
+        ),
+        (directory) =>
+          Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+      );
+      const dbPath = NodePath.join(tempDir, "state.sqlite");
+      const latestId = migrationManifest.at(-1)![0];
+      yield* runMigrations({ toMigrationInclusive: latestId - 1 }).pipe(
+        Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
+      );
+      const inDatabase = <A>(use: (database: NodeSqlite.DatabaseSync) => A) => {
+        const database = new NodeSqlite.DatabaseSync(dbPath);
+        try {
+          return use(database);
+        } finally {
+          database.close();
+        }
+      };
+      const recordedId = () =>
+        inDatabase(
+          (database) =>
+            database.prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations").get()?.id,
+        );
+      // Recording the migration now runs a statement that does not end.
+      const tables = Array.from({ length: 8 }, (_, index) => `effect_sql_migrations AS m${index}`);
+      inDatabase((database) =>
+        database.exec(
+          `CREATE TRIGGER endless AFTER INSERT ON effect_sql_migrations BEGIN SELECT SUM(m0.migration_id + m7.migration_id) FROM ${tables.join(", ")}; END`,
+        ),
+      );
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        [
+          "--eval",
+          `import * as NodeServices from "@effect/platform-node/NodeServices";
+           import * as Effect from "effect/Effect";
+           import * as Layer from "effect/Layer";
+           import * as Tracer from "effect/Tracer";
+           import * as SqlitePersistence from ${JSON.stringify(new URL("./Sqlite.ts", import.meta.url).href)};
+           class Span extends Tracer.NativeSpan {
+             attribute(key, value) {
+               super.attribute(key, value);
+               if (/^INSERT INTO .?effect_sql_migrations/.test(value)) process.stderr.write("RECORDING");
+             }
+           }
+           const layer = SqlitePersistence.layerFromPath(${JSON.stringify(dbPath)});
+           await Effect.runPromise(
+             Effect.scoped(Layer.build(layer.pipe(Layer.provide(NodeServices.layer)))).pipe(
+               Effect.withTracer(Tracer.make({ span: (options) => new Span(options) })),
+             ),
+           );`,
+        ],
+        { cwd: import.meta.dirname, stdio: ["ignore", "ignore", "pipe"] },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => child.kill("SIGKILL")));
+      const result = yield* Effect.promise(
+        () =>
+          new Promise<{ readonly signal: string | null; readonly output: string }>((resolve) => {
+            let output = "";
+            let sent = 0;
+            child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+              output += chunk;
+              if (sent === 0 && output.includes("RECORDING")) {
+                sent = 1;
+                child.kill("SIGTERM");
+              }
+              if (sent === 1 && output.includes("Press Ctrl+C again to stop now.")) {
+                sent = 2;
+                child.kill("SIGTERM");
+              }
+            });
+            child.once("close", (_code, signal) => resolve({ signal, output }));
+          }),
+      );
+      assert.equal(result.signal, "SIGKILL", result.output);
+      assert.equal(recordedId(), latestId - 1);
+
+      inDatabase((database) => database.exec("DROP TRIGGER endless"));
+      yield* Effect.scoped(
+        Layer.build(
+          SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      );
+      assert.equal(recordedId(), latestId);
     }).pipe(Effect.scoped),
 );
 

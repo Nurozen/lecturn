@@ -6,6 +6,7 @@ import {
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as EnvironmentTheme from "../../../environmentTheme.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -18,6 +19,7 @@ const shared = {
   failureMode: "return" as const,
   dependencies: [
     McpInvocationContext.McpInvocationContext,
+    ServerEnvironment.ServerEnvironment,
     ThreadManagementService.ThreadManagementService,
     EnvironmentTheme.EnvironmentThemeService,
     ThreadCommandExecutor.ThreadCommandExecutor,

@@ -2,7 +2,11 @@ import type { AuthPairingLink } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { connectDeviceApprovalPrompts, createApprovalPromptQueue } from "./connectDeviceApproval";
+import {
+  connectDeviceApprovalPrompts,
+  createApprovalPromptQueue,
+  describeConnectDevice,
+} from "./connectDeviceApproval";
 
 const link = (id: string, createdAtMs: number, request?: AuthPairingLink["connectDeviceRequest"]) =>
   ({
@@ -15,7 +19,7 @@ const link = (id: string, createdAtMs: number, request?: AuthPairingLink["connec
   }) as unknown as AuthPairingLink;
 
 describe("connectDeviceApprovalPrompts", () => {
-  it("prompts once per waiting device, oldest first, and skips ordinary pairing links", () => {
+  it("prompts for each waiting device, oldest first, and skips ordinary pairing links", () => {
     const pairingLinks = [
       link("newer", 2_000, { verificationCode: "WXYZ-2345" }),
       link("plain", 500),
@@ -29,11 +33,10 @@ describe("connectDeviceApprovalPrompts", () => {
       environmentLabel: "Mac mini",
       accountEmail: null,
       pairingLinks,
-      shownIds: new Set(["newer"]),
     });
 
-    expect(prompts.map((prompt) => prompt.pairingLinkId)).toEqual(["older"]);
-    expect(prompts[0]?.message).toContain("Chrome on macOS wants to connect to Mac mini");
+    expect(prompts.map((prompt) => prompt.pairingLinkId)).toEqual(["older", "newer"]);
+    expect(prompts[0]?.message).toContain("macOS · Chrome wants to connect to Mac mini");
     expect(prompts[0]?.message).toContain("ABCD-EFGH");
   });
 
@@ -47,16 +50,56 @@ describe("connectDeviceApprovalPrompts", () => {
           client: { deviceType: "desktop", browser: "Chrome", os: "macOS" },
         }),
       ],
-      shownIds: new Set(),
     });
 
     expect(prompt?.message).toContain(
-      "Chrome on macOS, signed in as work@example.com, wants to connect to Mac mini",
+      "macOS · Chrome, signed in as work@example.com, wants to connect to Mac mini",
     );
   });
 });
 
+describe("describeConnectDevice", () => {
+  it("keeps the system, browser and address beside a name the device chose", () => {
+    expect(
+      describeConnectDevice({
+        label: "Your laptop",
+        deviceType: "desktop",
+        os: "Linux",
+        browser: "Firefox",
+        ipAddress: "203.0.113.7",
+      }),
+    ).toBe("Your laptop · Linux · Firefox · 203.0.113.7");
+    expect(describeConnectDevice({ label: "iOS", deviceType: "mobile", os: "iOS" })).toBe("iOS");
+    expect(describeConnectDevice(undefined)).toBe("Unknown device");
+  });
+});
+
 describe("createApprovalPromptQueue", () => {
+  it("shows the newest text of a prompt offered again, without asking twice", () => {
+    const shown: string[] = [];
+    const answers: Array<(outcome: "done" | "retry" | "later") => void> = [];
+    const queue = createApprovalPromptQueue<{ pairingLinkId: string; message: string }>(
+      (prompt, answer) => {
+        shown.push(prompt.message);
+        answers.push(answer);
+      },
+    );
+    const offer = (suffix: string) =>
+      queue.offer([
+        { pairingLinkId: "a", message: `a${suffix}` },
+        { pairingLinkId: "b", message: `b${suffix}` },
+      ]);
+
+    offer("");
+    offer(" with account");
+    expect(shown).toEqual(["a"]);
+    answers.at(-1)!("retry");
+    answers.at(-1)!("done");
+    answers.at(-1)!("done");
+    offer(" once more");
+    expect(shown).toEqual(["a", "a with account", "b with account"]);
+  });
+
   it("shows one prompt at a time and offers a failed one again before the rest", () => {
     const shown: string[] = [];
     const answers: Array<(outcome: "done" | "retry" | "later") => void> = [];
@@ -127,6 +170,8 @@ describe("createApprovalPromptQueue", () => {
     answers.at(-1)!("done");
     expect(shown).toEqual(["a", "c"]);
     // A dropped host's request can be offered again once the host is back.
-    expect(queue.known.has("b")).toBe(false);
+    answers.at(-1)!("done");
+    queue.offer([{ pairingLinkId: "b", host: "mini" }]);
+    expect(shown).toEqual(["a", "c", "b"]);
   });
 });

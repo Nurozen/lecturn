@@ -1162,8 +1162,8 @@ jobs:
             done
           done
 
-          # npm publishes before the release job merges the updater manifests,
-          # so a build without its own manifest has to stop the release here.
+          # Fail the platform that lost its updater manifest. The full check of
+          # all platforms is check_update_manifests.
           has_manifest=false
           for manifest in release-publish/*.yml; do
             [[ "$manifest" == */builder-debug* ]] || has_manifest=true
@@ -1221,10 +1221,57 @@ jobs:
           path: resource-monitor-publish/${{ matrix.resource_key }}/*
           if-no-files-found: error
 
+  # npm publishes cannot be undone, so the merge that the release job does later
+  # runs here first, on a throwaway download of the same desktop artifacts.
+  check_update_manifests:
+    name: Check desktop updater manifests
+    needs: [preflight, build_linux_cli, build]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.build_linux_cli.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: |
+            args:
+              - --filter=@lecturn/scripts...
+
+      - name: Download all desktop artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Merge updater manifests in the throwaway download
+        run: node scripts/merge-release-update-manifests.ts "$RUNNER_TEMP/release-assets"
+
   publish_cli:
     name: Publish CLI to npm
-    needs: [preflight, quality, test_packages, test_web, test_server, build]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test_packages.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.build.result == 'success' }}
+    needs:
+      [
+        preflight,
+        quality,
+        test_packages,
+        test_web,
+        test_server,
+        build_linux_cli,
+        build,
+        check_update_manifests,
+      ]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test_packages.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.build_linux_cli.result == 'success' && needs.build.result == 'success' && needs.check_update_manifests.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: production

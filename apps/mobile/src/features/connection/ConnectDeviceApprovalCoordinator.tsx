@@ -1,13 +1,17 @@
+import { useAtomValue } from "@effect/atom-react";
+import { accountOwnerTarget } from "@lecturn/client-runtime/connection";
 import { AuthAccessWriteScope, type AuthPairingLink, type EnvironmentId } from "@lecturn/contracts";
 import { useEffect, useEffectEvent } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { environmentCatalog } from "../../connection/catalog";
 import { authEnvironment } from "../../state/auth";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { currentAccountSections } from "../home/useAccountSections";
+import { connectAccountsReadyAtom } from "../cloud/knownAccounts";
+import { useAccountSections } from "../home/useAccountSections";
 import {
   type ConnectDeviceApprovalPrompt,
   connectDeviceApprovalPrompts,
@@ -87,6 +91,25 @@ const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt,
   );
 });
 
+// Offline, the accounts may never load. A request must still be shown before it expires.
+const ACCOUNT_WAIT_MS = 5_000;
+
+/** The host's account to name in a prompt, and whether it is still unknown because accounts load. */
+function useHostAccount(environmentId: EnvironmentId) {
+  const accountsReady = useAtomValue(connectAccountsReadyAtom);
+  const entry = useAtomValue(environmentCatalog.catalogValueAtom).entries.get(environmentId);
+  const sections = useAccountSections();
+  const accountId = sections?.owners.get(environmentId);
+  const account = sections?.accounts.find((candidate) => candidate.accountId === accountId);
+  return {
+    accountEmail: account?.email || null,
+    accountPending:
+      !accountsReady &&
+      entry !== undefined &&
+      accountOwnerTarget(entry)._tag === "RelayConnectionTarget",
+  };
+}
+
 function EnvironmentApprovalWatcher(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
@@ -99,35 +122,35 @@ function EnvironmentApprovalWatcher(props: {
   const pairingLinks =
     access.data?.type === "snapshot" ? access.data.payload.pairingLinks : undefined;
 
-  const offerPrompts = useEffectEvent((links: ReadonlyArray<AuthPairingLink>) => {
-    const sections = currentAccountSections();
-    const accountId = sections?.owners.get(props.environmentId);
-    const account = sections?.accounts.find((entry) => entry.accountId === accountId);
-    const prompts = connectDeviceApprovalPrompts({
-      environmentLabel: props.environmentLabel,
-      accountEmail: account?.email || null,
-      pairingLinks: links,
-      shownIds: approvalPrompts.known,
-    });
-    approvalPrompts.offer(
-      prompts.map((prompt) => ({
-        ...prompt,
-        environmentId: props.environmentId,
-        approve: () =>
-          approve({
-            environmentId: props.environmentId,
-            input: { pairingLinkId: prompt.pairingLinkId },
-          }).then((result) =>
-            result._tag !== "Success" ? "failed" : result.value.approved ? "done" : "gone",
-          ),
-        deny: () =>
-          deny({ environmentId: props.environmentId, input: { id: prompt.pairingLinkId } }).then(
-            (result) =>
-              result._tag !== "Success" ? "failed" : result.value.revoked ? "done" : "gone",
-          ),
-      })),
-    );
-  });
+  const { accountEmail, accountPending } = useHostAccount(props.environmentId);
+
+  const offerPrompts = useEffectEvent(
+    (links: ReadonlyArray<AuthPairingLink>, email: string | null) => {
+      const prompts = connectDeviceApprovalPrompts({
+        environmentLabel: props.environmentLabel,
+        accountEmail: email,
+        pairingLinks: links,
+      });
+      approvalPrompts.offer(
+        prompts.map((prompt) => ({
+          ...prompt,
+          environmentId: props.environmentId,
+          approve: () =>
+            approve({
+              environmentId: props.environmentId,
+              input: { pairingLinkId: prompt.pairingLinkId },
+            }).then((result) =>
+              result._tag !== "Success" ? "failed" : result.value.approved ? "done" : "gone",
+            ),
+          deny: () =>
+            deny({ environmentId: props.environmentId, input: { id: prompt.pairingLinkId } }).then(
+              (result) =>
+                result._tag !== "Success" ? "failed" : result.value.revoked ? "done" : "gone",
+            ),
+        })),
+      );
+    },
+  );
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- registers this host with the module-level prompt queue and drops its prompts when it goes away
   useEffect(() => {
     const environmentId = props.environmentId;
@@ -137,10 +160,13 @@ function EnvironmentApprovalWatcher(props: {
       approvalPrompts.drop((prompt) => prompt.environmentId === environmentId);
     };
   }, [props.environmentId]);
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- a new request on the access stream opens a native alert
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- a new request on the access stream opens a native alert, once its account is known or the wait ends
   useEffect(() => {
-    if (pairingLinks !== undefined) offerPrompts(pairingLinks);
-  }, [pairingLinks]);
+    if (pairingLinks === undefined) return;
+    if (!accountPending) return offerPrompts(pairingLinks, accountEmail);
+    const timer = setTimeout(() => offerPrompts(pairingLinks, accountEmail), ACCOUNT_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [pairingLinks, accountEmail, accountPending]);
 
   return null;
 }

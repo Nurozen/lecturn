@@ -52,14 +52,15 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
   });
 
 // SSH launchers up to 0.0.52 send SIGTERM after 60 s without readiness, at every launch. The first
-// signal waits for the update, or a slow one would never finish; the second stops at once. That
-// rolls back only the running migration, and the next start goes on from there.
+// signal waits for the update, or a slow one would never finish. The second kills this process:
+// process.exit would wait for the statement of the writer thread, up to minutes. That rolls back
+// only the running migration, and the next start goes on from there.
 const holdFirstStopSignal = Effect.acquireRelease(
   Effect.sync(() => {
     let signals = 0;
     const onSignal = () => {
       signals += 1;
-      if (signals > 1) process.exit(130);
+      if (signals > 1) process.kill(process.pid, "SIGKILL");
       process.stderr.write(
         "Lecturn finishes the update of your data before it stops. Press Ctrl+C again to stop now. If it is stopped before the update is done, the next start continues it.\n",
       );

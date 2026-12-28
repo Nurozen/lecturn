@@ -62,7 +62,9 @@ it has to ask again. With approval off, it can connect again on its own, so
 revoking in the app offers to turn approval on first. Devices that connected through Lecturn Connect while approval was off stay
 approved and appear in that list for you to review. A device that has not
 connected since you updated Lecturn asks for approval like a new one. Older apps
-cannot show the code, so update them before you turn approval on.
+cannot show the code, so update them before you turn approval on. If you go
+back to an older version of Lecturn on the host, new devices connect without
+approval again.
 
 ### Scripts and agents
 
@@ -259,7 +261,8 @@ running is left alone.
 Each desktop app keeps one session on the host for its SSH connection and reuses
 it when it reconnects. Revoke sessions you no longer use in **Settings →
 Sharing & access** on the host, or on a headless host with `lecturn auth session list` and
-`lecturn auth session revoke <id>`. A desktop that can still sign in over SSH pairs
+`lecturn auth session revoke <id>`. If the session belongs to a Lecturn Connect
+device, this ends all sessions of that device and removes its approval. A desktop that can still sign in over SSH pairs
 again on its next connect.
 
 For Antigravity's Google callback on a remote host, see

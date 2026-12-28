@@ -38,7 +38,7 @@ This document covers the unified release workflow for stable and nightly desktop
   - Only plain stable `X.Y.Z` releases are marked as the repository's latest release.
   - Nightly runs are always GitHub prereleases and never marked latest.
   - Automatically generated release notes are pinned to the previous tag in the same channel, so stable compares to the previous stable tag and nightly compares to the previous nightly tag.
-- Includes Electron auto-update metadata (for example `latest*.yml`, `nightly*.yml`, and `*.blockmap`) in release assets. A desktop build without its updater manifest fails before npm publishes, and the release job refuses a set that lacks a macOS architecture, Windows, or Linux (`scripts/merge-release-update-manifests.ts`).
+- Includes Electron auto-update metadata (for example `latest*.yml`, `nightly*.yml`, and `*.blockmap`) in release assets. A desktop build without its updater manifest fails. Before npm publishes, the job `check_update_manifests` merges a throwaway copy of all manifests (`scripts/merge-release-update-manifests.ts`) and refuses a set that lacks a macOS architecture, Windows, or Linux, mixes versions, or holds an unreadable manifest. The release job runs the same merge again for the files that it publishes.
 - Builds a self-contained CLI archive (`lecturn-<version>-<platform>-<arch>.tar.gz`, `.zip` on Windows) for three targets, macOS arm64, Linux x64, and Windows x64, and attaches them to the GitHub Release with a `SHA256SUMS` file. Linux comes from `build_linux_cli`; macOS arm64 and Windows x64 are built in the same job as that target's desktop artifact. There is no macOS x64 archive: Node single-executables are unsupported on x64 macOS. The x64 desktop app is Electron and unaffected.
   - The archive holds the server as a Node single-executable (`scripts/build-cli-archive.ts`) plus the web client, resource monitor, native externals, and the platform's Stave binary at `stave/<platform>-<arch>/`, so unpacking it needs neither Node, npm, nor a compiler. The install scripts (`scripts/install.sh`, `scripts/install.ps1`) and desktop SSH environments on macOS arm64 and Linux x64 remotes download this archive and verify it against `SHA256SUMS`; other SSH remotes run `npx lecturn@<version>`, and the install scripts point other platforms at `npx lecturn`. The desktop WSL backend embeds the Linux archive. The boot service and `lecturn update` also install from these archives but stay disabled until `RuntimeReleaseArchivesPublished` (`apps/server/src/cloud/pinnedRuntime.ts`) is enabled for published Lecturn archives; until then they fail with an explicit unavailable error.
   - The root `package.json` pins `engines.node` to the exact Node version used by development, CI and standalone executables. Keep it exact: cross-target builds download that version, and native executable builds reject a different host Node version. TEMPORARY: Linux arm64 executables build only on a Linux arm64 host and are injected with postject, because Node's `--build-sea` output cannot load on 16 or 64 KiB page kernels. Revert when [nodejs/node#67048](https://github.com/nodejs/node/issues/67048) is fixed. Runtime changes need a new Lecturn release version because installed runtimes are cached by that version.
@@ -294,8 +294,10 @@ npm before users can receive that client.
 
 The workflow enforces this ordering:
 
-1. `publish_cli` publishes the exact stable or nightly version to npm.
-2. `release` depends on `publish_cli` before exposing desktop artifacts in GitHub Releases. Every
+1. `check_update_manifests` checks the updater manifests of all desktop builds. `publish_cli` needs
+   it, because an npm publish cannot be undone.
+2. `publish_cli` publishes the exact stable or nightly version to npm.
+3. `release` depends on `publish_cli` before exposing desktop artifacts in GitHub Releases. Every
    channel uploads to a draft and publishes only after all assets are attached, so a new version
    in the desktop update feed already has its archives.
 

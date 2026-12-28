@@ -277,11 +277,12 @@ export function startAppServices(): AppRouter {
 
   installDesktopPasteAsText(window.desktopBridge, window);
 
+  // Ahead of everything that can apply a theme.
+  startThemeCssPageGate(router);
   startClientAppearance();
   startI18n();
   startDocumentTitle(router);
   startHostEnvironmentLookup();
-  startThemeCssPageGate(router);
   startEnvironmentThemeRepaint();
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();

@@ -9,13 +9,16 @@ import {
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import { vi } from "vite-plus/test";
 
 import { issueAppCredential } from "../apps/appCredential.ts";
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as AuthConnectDevices from "../persistence/AuthConnectDevices.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 
@@ -599,8 +602,59 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const [session] = yield* serverAuth.listSessions();
         // The session takes the credential's own label.
         expect(session?.client).toEqual({ deviceType: "desktop", label: "Lecturn Connect" });
-        expect(yield* serverAuth.revokeSession(session!.sessionId)).toBe(true);
+
+        // An ended session of the device leaves the device alone.
+        const store = yield* SessionStore.SessionStore;
+        const old = yield* store.issue({ proofKeyThumbprint: deviceKey });
+        yield* store.revoke(old.sessionId);
+        expect(yield* serverAuth.revokeSession(old.sessionId)).toBe("not-found");
+        const own = yield* serverAuth.issueSession();
+        expect(yield* serverAuth.revokeClientSession(own.sessionId, old.sessionId)).toBe(false);
+        expect(yield* serverAuth.revokeSession(own.sessionId)).toBe("session");
+        expect(yield* serverAuth.listConnectDevices()).toHaveLength(1);
+
+        expect(yield* serverAuth.revokeSession(session!.sessionId)).toBe("connect-device");
         expect(yield* serverAuth.listSessions()).toEqual([]);
+        expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("a revoke during an approval is not undone by it", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const devices = yield* AuthConnectDevices.AuthConnectDeviceRepository;
+        const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+        const { credential } = yield* serverAuth.issueConnectCredential({
+          proofKeyThumbprint: deviceKey,
+          requireApproval: true,
+        });
+        yield* serverAuth
+          .exchangeBootstrapCredentialForAccessToken(
+            credential,
+            undefined,
+            { deviceType: "desktop" },
+            {
+              proofKeyThumbprint: deviceKey,
+            },
+          )
+          .pipe(Effect.flip);
+        const [request] = yield* serverAuth.listPairingLinks();
+        const trust = devices.trust;
+        let revoke: Fiber.Fiber<boolean, EnvironmentAuth.ServerAuthInternalError> | undefined;
+        // Between the approval's read and its write: the revoke starts and gets ten queries of time.
+        const spy = vi.spyOn(devices, "trust").mockImplementation((input) =>
+          Effect.gen(function* () {
+            revoke = yield* Effect.forkDetach(serverAuth.revokeConnectDevice(deviceKey), {
+              startImmediately: true,
+            });
+            yield* Effect.repeat(devices.list(), { times: 9 });
+            yield* trust(input);
+          }),
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+        expect(yield* serverAuth.approveConnectDevice(request!.id)).toBe(true);
+        yield* Fiber.join(revoke!);
         expect(yield* serverAuth.listConnectDevices()).toEqual([]);
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );

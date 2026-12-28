@@ -580,9 +580,10 @@ export class EnvironmentAuth extends Context.Service<
       ReadonlyArray<AuthClientSession>,
       ServerAuthInternalError
     >;
+    /** Ends one session, or with a Lecturn Connect device's session everything that device holds. */
     readonly revokeSession: (
       sessionId: AuthSessionId,
-    ) => Effect.Effect<boolean, ServerAuthInternalError>;
+    ) => Effect.Effect<"session" | "connect-device" | "not-found", ServerAuthInternalError>;
     readonly listClientSessions: (
       currentSessionId: AuthSessionId,
     ) => Effect.Effect<ReadonlyArray<AuthClientSession>, ServerAuthInternalError>;
@@ -1305,6 +1306,7 @@ export const make = Effect.gen(function* () {
     pairingLinkId,
   ) =>
     bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
+      connectTrustLock.withPermits(1),
       Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
       Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
     );
@@ -1403,17 +1405,28 @@ export const make = Effect.gen(function* () {
       .revoke(sessionId)
       .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
 
+  // An ended session no longer speaks for its device, which may be connected with a newer one.
+  const activeProofKeyOf = (sessionId: AuthSessionId) =>
+    sessions.listActive().pipe(
+      Effect.flatMap((active) =>
+        active.some((session) => session.sessionId === sessionId)
+          ? sessions.proofKeyThumbprintOf(sessionId)
+          : Effect.succeedNone,
+      ),
+      Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })),
+    );
+
   const revokeSession: EnvironmentAuth["Service"]["revokeSession"] = Effect.fn(
     "EnvironmentAuth.revokeSession",
   )(function* (sessionId) {
-    const proofKeyThumbprint = yield* sessions
-      .proofKeyThumbprintOf(sessionId)
-      .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+    const proofKeyThumbprint = yield* activeProofKeyOf(sessionId);
     // A Lecturn Connect device would otherwise mint itself a new session right away.
-    return yield* Option.match(proofKeyThumbprint, {
-      onNone: () => revokeOneSession(sessionId),
-      onSome: revokeConnectDevice,
-    });
+    if (Option.isSome(proofKeyThumbprint)) {
+      return (yield* revokeConnectDevice(proofKeyThumbprint.value))
+        ? ("connect-device" as const)
+        : ("not-found" as const);
+    }
+    return (yield* revokeOneSession(sessionId)) ? ("session" as const) : ("not-found" as const);
   });
 
   const revokeOtherSessionsExcept = (sessionId: AuthSessionId) =>
@@ -1486,9 +1499,7 @@ export const make = Effect.gen(function* () {
     if (currentSessionId === targetSessionId) {
       return yield* new ServerAuthForbiddenOperationError({});
     }
-    const proofKeyThumbprint = yield* sessions
-      .proofKeyThumbprintOf(targetSessionId)
-      .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+    const proofKeyThumbprint = yield* activeProofKeyOf(targetSessionId);
     // A Lecturn Connect device would otherwise mint itself a new session right away.
     if (Option.isSome(proofKeyThumbprint)) {
       const currentProofKey = yield* sessions

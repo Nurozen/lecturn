@@ -444,6 +444,22 @@ describe("OrchestratorMcpService", () => {
         const waiting = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.isTrue(waiting.timedOut);
         assert.equal(waiting.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+        // 0.0.52 decodes `next` as one literal text, which a linked environment or the
+        // `lecturn` command would fail on. They call as clients and must get none.
+        const client: McpInvocationScope = {
+          ...scope,
+          thread: undefined,
+          client: {
+            sessionId: "session:mcp-next" as never,
+            label: "0.0.52",
+            access: "full-access",
+          },
+        };
+        const forClient = yield* service.waitForThread(client, { threadId: childThreadId });
+        assert.isTrue(forClient.timedOut);
+        assert.notProperty(forClient, "next");
+        const refused = yield* Effect.flip(service.taskStatus(client, taskId));
+        assert.equal(refused.code, "thread_credential_required");
 
         // A child waiting on a question or approval needs an answer, not a wake.
         pendingRequest = true;

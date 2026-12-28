@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { AuthConnectDevice, EnvironmentId } from "@lecturn/contracts";
 import {
   isAtomCommandInterrupted,
@@ -6,6 +7,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import { useState } from "react";
 
+import { accountByEnvironmentIdAtom } from "~/cloud/connectAccounts";
+import { useAccountEmailWhenSeveral } from "~/cloud/useAccountEmailWhenSeveral";
 import type { ServerPairingLinkRecord } from "~/environments/primary";
 import { authEnvironment } from "~/state/auth";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -49,6 +52,9 @@ export function ConnectDeviceApprovalSettings({
   const deny = useAtomCommand(authEnvironment.revokePairingLink, { reportFailure: false });
   const revoke = useAtomCommand(authEnvironment.revokeConnectDevice, { reportFailure: false });
   const [busyId, setBusyId] = useState<string | null>(null);
+  const accountEmail = useAccountEmailWhenSeveral(
+    useAtomValue(accountByEnvironmentIdAtom).get(environmentId),
+  );
 
   const run = async (id: string, action: () => Promise<void>) => {
     setBusyId(id);
@@ -71,8 +77,9 @@ export function ConnectDeviceApprovalSettings({
                   <span className="font-mono tabular-nums">{connectRequest.verificationCode}</span>
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {describeConnectDeviceClient(connectRequest)}. Approve only if the device in front
-                  of you shows this code.
+                  {describeConnectDeviceClient(connectRequest)}
+                  {accountEmail ? `, signed in as ${accountEmail}` : null}. Approve only if the
+                  device in front of you shows this code.
                 </p>
               </div>
               <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">

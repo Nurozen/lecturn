@@ -88,6 +88,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { withoutFields } from "../orchestration-v2/outsideView.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   subagentResultForRun,
@@ -942,7 +943,10 @@ function threadDetail(
       projection.thread.lastTitleRegeneration == null
         ? null
         : {
-            ...projection.thread.lastTitleRegeneration,
+            // As in outsideView: the message can hold a provider's own error text.
+            ...(scope.app === undefined
+              ? projection.thread.lastTitleRegeneration
+              : withoutFields(projection.thread.lastTitleRegeneration, ["message"])),
             completedAt: DateTime.formatIso(projection.thread.lastTitleRegeneration.completedAt),
           },
     branch: projection.thread.branch,

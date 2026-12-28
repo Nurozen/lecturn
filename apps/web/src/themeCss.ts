@@ -1,6 +1,7 @@
 import { themeCssValueFetches } from "@lecturn/shared/themeCss";
 
 import { isEmbedLocation } from "./embed/embedAuth";
+import { isElectron } from "./env";
 import { GUEST_PAGE_PATH } from "./guestPage";
 
 // Theme CSS comes from imported files and from agents, so it must not fetch: a
@@ -36,7 +37,14 @@ export function pageAllowsThemeCss(pathname: string): boolean {
   );
 }
 
-let pageAllowed = typeof window === "undefined" || pageAllowsThemeCss(window.location.pathname);
+// useTheme writes the first theme while it loads, before there is a router to ask. The desktop
+// app keeps its path in the hash.
+function firstPagePath(): string {
+  if (!isElectron) return window.location.pathname;
+  return window.location.hash.split("#")[1]?.split("?")[0] || "/";
+}
+
+let pageAllowed = typeof window === "undefined" || pageAllowsThemeCss(firstPagePath());
 
 type RuleParent = Pick<CSSStyleSheet, "cssRules" | "deleteRule">;
 
