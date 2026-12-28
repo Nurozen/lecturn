@@ -13,6 +13,7 @@ import { usePullRequestWatches } from "../../state/pullRequestWatch";
 import type { PullRequestWatch } from "@lecturn/contracts";
 import { StaveIcon } from "../StaveIcon";
 import { describeStaveWorkspace } from "../stave/staveWorkspaceContext.logic";
+import { asLaunchingThread } from "@lecturn/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
@@ -105,6 +106,7 @@ import {
   shouldRecedeSidebarThread,
   setFileDragActive,
   useRetainedValue,
+  withoutRemovedCheckout,
   useSidebarRowSubscriptionLease,
 } from "../Sidebar.logic";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
@@ -562,7 +564,7 @@ type SidebarThreadRowProps = {
   wokeAt: string | null;
   isActive: boolean;
   // Set on the active row only; scrolls it into view when a reveal is owed.
-  revealRef?: ((row: HTMLElement, threadKey: string) => void) | undefined;
+  revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
   // Unlike isActive, never true for the ancestor standing in for an open
   // subagent: drafts and PR clicks care about which composer is on screen.
   isRouteThread: boolean;
@@ -580,7 +582,7 @@ type SidebarThreadRowProps = {
   onThreadActivate: (threadRef: ScopedThreadRef) => void;
   onStartRename: (threadRef: ScopedThreadRef, title: string) => void;
   onRenameTitleChange: (title: string) => void;
-  onCommitRename: (threadRef: ScopedThreadRef, title: string, originalTitle: string) => void;
+  onCommitRename: (threadRef: ScopedThreadRef, title: string) => void;
   onCancelRename: () => void;
   isRenaming: boolean;
   renamingTitle: string;
@@ -668,8 +670,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   // The sidebar arranges rows from quiet shells, which hold still while a
   // thread streams; reading the live shell here re-renders only this row.
+  const liveThread = useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id));
+  // A runtime on the arranged copy but not the run-less live shell is the list's launch overlay.
   const thread =
-    useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
+    liveThread === null
+      ? props.thread
+      : props.thread.runtime !== null
+        ? asLaunchingThread(liveThread)
+        : liveThread;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
   const threadAccountId = useAtomValue(accountByEnvironmentIdAtom).get(thread.environmentId);
@@ -681,9 +689,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const [borderVisible, setBorderVisible] = useState(false);
   const { revealRef } = props;
   const attachRow = (node: HTMLElement | null) => {
-    if (node !== null) revealRef?.(node, threadKey);
-    rowRef(node);
+    if (node === null) return undefined;
+    const stopReveal = revealRef?.(node, threadKey);
+    const releaseLease = rowRef(node);
     setBorderRow(node);
+    // The row keeps its element, so clearing the state here would only cost a render.
+    return () => {
+      stopReveal?.();
+      releaseLease?.();
+    };
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
@@ -744,6 +758,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     JSON.stringify([thread.environmentId, gitCwd]),
     gitStatus.data,
   );
+  const checkoutThread = withoutRemovedCheckout(thread, visibleGitStatus);
   const pr = linkedPullRequestStatus?.pr ?? null;
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const currentLinkedPr = supportsMultiplePullRequests
@@ -893,11 +908,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     : thread.modelSelection.model;
 
   const isRemote = thread.environmentId !== props.currentEnvironmentId;
-  const showsScratchMachine = !thread.branch && props.scratchMachineLabel !== null;
+  const showsScratchMachine = !checkoutThread.branch && props.scratchMachineLabel !== null;
 
   const detailsTooltip = (
     <SidebarThreadTooltip
-      thread={thread}
+      thread={checkoutThread}
       project={props.project}
       projectDisplayName={props.projectDisplayName}
       staveWorkspace={staveWorkspace}
@@ -1120,7 +1135,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <ThreadRenameInput
       title={renamingTitle}
       onTitleChange={onRenameTitleChange}
-      onCommit={() => onCommitRename(threadRef, renamingTitle, thread.title)}
+      onCommit={() => onCommitRename(threadRef, renamingTitle)}
       onCancel={onCancelRename}
     />
   ) : (
@@ -1300,11 +1315,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           <StaveIcon aria-hidden className="size-3 shrink-0 text-primary" />
           <span className="min-w-0 flex-1 truncate whitespace-nowrap">{staveWorkspace.label}</span>
         </>
-      ) : thread.branch ? (
+      ) : checkoutThread.branch ? (
         <>
-          <ThreadWorktreeIndicator thread={thread} />
+          <ThreadWorktreeIndicator thread={checkoutThread} />
           <span className="flex min-w-0 flex-1 text-muted-foreground/40 redesign:text-inherit">
-            <MiddleTruncate value={thread.branch} showTitle={false} />
+            <MiddleTruncate value={checkoutThread.branch} showTitle={false} />
           </span>
         </>
       ) : showsScratchMachine ? (
@@ -1344,7 +1359,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // Only the trailing icons would remain, so a two-line folder row moves them to the title line.
   const metaLineEmpty =
     !staveWorkspace &&
-    !thread.branch &&
+    !checkoutThread.branch &&
     !showsScratchMachine &&
     prBadge === null &&
     diff === null &&
@@ -1370,6 +1385,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     return (
       <li
         data-thread-item={threadKey}
+        data-stave-space={staveWorkspace ? "" : undefined}
         {...sortableRootProps}
         style={{
           ...("style" in sortableRootProps ? sortableRootProps.style : {}),
@@ -1576,6 +1592,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   return (
     <li
       data-thread-item={threadKey}
+      data-stave-space={staveWorkspace ? "" : undefined}
       {...sortableRootProps}
       style={{
         ...("style" in sortableRootProps ? sortableRootProps.style : {}),
@@ -1863,6 +1880,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
     JSON.stringify([thread.environmentId, gitCwd]),
     gitStatus.data,
   );
+  const checkoutThread = withoutRemovedCheckout(thread, visibleGitStatus);
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
     activeWorktreePath: thread.worktreePath,
@@ -1975,7 +1993,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
           </span>
         </TooltipTrigger>
         <SidebarThreadTooltip
-          thread={thread}
+          thread={checkoutThread}
           project={props.project}
           projectDisplayName={props.projectDisplayName}
           staveWorkspace={describeStaveWorkspace(threadProject)}

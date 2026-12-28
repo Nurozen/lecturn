@@ -107,6 +107,21 @@ it.layer(TestLayer)("CopilotTextGeneration", (it) => {
     ),
   );
 
+  it.effect("refuses a title that only echoes the schema's key", () =>
+    withFakeCopilot({ LECTURN_ACP_PROMPT_RESPONSE_TEXT: '{"title":"Title"}' }, (textGeneration) =>
+      Effect.gen(function* () {
+        const error = yield* textGeneration
+          .generateThreadTitle({
+            cwd: process.cwd(),
+            message: "login redirects to a 404",
+            modelSelection: { instanceId: INSTANCE, model: "auto" },
+          })
+          .pipe(Effect.flip);
+        expect(error.detail).toContain("placeholder title");
+      }),
+    ),
+  );
+
   it.effect("skips session/set_model on an ACP v2 agent without a model option", () =>
     withFakeCopilot(
       { LECTURN_ACP_PROMPT_RESPONSE_TEXT: '{"title":"Fix the login redirect"}' },

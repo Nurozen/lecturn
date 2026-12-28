@@ -72,6 +72,8 @@ vi.mock(import("~/state/query"), async (original) => ({
       aheadCount: 0,
       behindCount: 0,
       pr: null,
+      // The Changes row reads a diff preview through the same hook.
+      sources: [],
     },
     error: null,
   })) as never,
@@ -109,7 +111,7 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
 vi.mock(import("~/state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
-  const config = Atom.make(() => ({ availableEditors: ["cursor"] }));
+  const config = Atom.make(() => ({ availableEditors: ["cursor"], settings: {} }));
   return {
     ...actual,
     serverEnvironment: { ...actual.serverEnvironment, configValueAtom: (() => config) as never },

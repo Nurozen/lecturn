@@ -571,18 +571,20 @@ export function PullRequestWatchSection({
   const query = usePullRequestWatches(environmentIds);
   const errors = query.errors;
   const values = query.values.map(([environmentId, snapshot]) => {
-    const ids = projectIdsByEnvironment?.find(
+    // A long project list is split into several scopes for the same environment.
+    const scopes = projectIdsByEnvironment?.filter(
       (scope) => scope.environmentId === environmentId,
-    )?.projectIds;
+    );
     return [
       environmentId,
       {
         ...snapshot,
         watches: snapshot.watches.filter(
           (watch) =>
-            !projectIdsByEnvironment ||
-            (projectIdsByEnvironment.some((scope) => scope.environmentId === environmentId) &&
-              (!ids || ids.includes(watch.reference.projectId))),
+            !scopes ||
+            scopes.some(
+              ({ projectIds }) => !projectIds || projectIds.includes(watch.reference.projectId),
+            ),
         ),
       },
     ] as const;

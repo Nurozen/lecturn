@@ -4,10 +4,11 @@ import {
   MessageId,
   ProjectId,
   ThreadId,
+  TurnItemId,
 } from "@lecturn/contracts";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 
@@ -40,8 +41,11 @@ import {
   assistantCitationFromLocation,
   assistantCitationNavigation,
 } from "../../lib/assistantCitationNavigation";
-import { AssistantCitationChip } from "./AssistantCitationChip";
-import { CitationLinksContext } from "./citationLinksContext";
+import {
+  AssistantCitationChip,
+  AssistantCitationEmbed,
+  ResponseReplyCard,
+} from "./AssistantCitationChip";
 
 const citationOf = (threadId: string, environment: string = environmentId): AssistantCitation => ({
   version: 1,
@@ -55,20 +59,25 @@ const citationOf = (threadId: string, environment: string = environmentId): Assi
   suffix: "",
 });
 
-/** The chip as the composer shows it, then as a message does: its link is in a popover. */
-const chips = (citation: AssistantCitation) => (
+const cards = (citation: AssistantCitation) => (
   <>
-    <AssistantCitationChip citation={citation} composer />
+    <AssistantCitationEmbed citation={citation} leading trailing />
+    <ResponseReplyCard
+      record={{
+        version: 1,
+        kind: "response",
+        contextId: "reply" as never,
+        label: "All checks pass",
+        citation,
+        itemId: TurnItemId.make("item-1"),
+      }}
+      copyMarkdown="reply"
+      leading
+      trailing
+    />
     <AssistantCitationChip citation={citation} />
   </>
 );
-
-async function openedLinks(ui: ReactNode) {
-  const screen = await render(ui);
-  await userEvent.click(screen.getByRole("button", { name: /^Quoted assistant text/ }));
-  await expect.element(page.getByRole("blockquote")).toBeVisible();
-  return Object.assign(screen, { links: [...document.querySelectorAll("a")] });
-}
 
 function BannerButton({ citation }: { readonly citation: AssistantCitation }) {
   const navigate = useEmbedAwareNavigate();
@@ -94,9 +103,9 @@ describe("quoted responses inside the embed", () => {
     "opens %s in the embedded project and names the passage to scroll to",
     async (threadId) => {
       const citation = citationOf(threadId);
-      await using screen = await openedLinks(embedded(chips(citation)));
-      const { links } = screen;
-      expect(links).toHaveLength(2);
+      await using screen = await render(embedded(cards(citation)));
+      const links = [...screen.container.querySelectorAll("a")];
+      expect(links).toHaveLength(3);
       for (const link of links) {
         const href = link.getAttribute("href")!;
         expect(href.split("#")[0]).toBe(PLACE + threadId);
@@ -112,8 +121,8 @@ describe("quoted responses inside the embed", () => {
         expect(assistantCitationFromLocation(location.href)).toEqual(citation);
         activations.add(location.state.assistantCitationActivation);
       }
-      // Each click is a new activation, so the same quote scrolls again.
-      expect(activations.size).toBe(2);
+      // Each click is a new activation, so the same card scrolls again.
+      expect(activations.size).toBe(3);
       expect(activations.has(undefined)).toBe(false);
     },
   );
@@ -123,16 +132,9 @@ describe("quoted responses inside the embed", () => {
     ["another machine", citationOf("thread-1", "env-2")],
     ["an unknown thread", citationOf("thread-9")],
   ])("shows a response of %s without a link", async (_place, citation) => {
-    await using screen = await openedLinks(embedded(chips(citation)));
-    expect(screen.links).toEqual([]);
+    await using screen = await render(embedded(cards(citation)));
+    expect(screen.container.querySelector("a")).toBeNull();
     expect(screen.container.textContent).toContain("All checks pass");
-  });
-
-  it("shows a quote without a link where links are off, as on the guest page", async () => {
-    await using screen = await openedLinks(
-      <CitationLinksContext value={false}>{chips(citationOf("thread-1"))}</CitationLinksContext>,
-    );
-    expect(screen.links).toEqual([]);
   });
 
   it("keeps the composer's reply banner in the embed, with the passage", async () => {
@@ -163,8 +165,8 @@ describe("quoted responses inside the embed", () => {
   });
 
   it("still opens the thread's own page outside the embed", async () => {
-    await using screen = await openedLinks(chips(citationOf("side-chat")));
-    const paths = screen.links.map((link) => link.pathname);
-    expect(paths).toEqual(["/env-1/thread-1", "/env-1/thread-1"]);
+    await using screen = await render(cards(citationOf("side-chat")));
+    const paths = [...screen.container.querySelectorAll("a")].map((link) => link.pathname);
+    expect(paths).toEqual(["/env-1/thread-1", "/env-1/thread-1", "/env-1/thread-1"]);
   });
 });

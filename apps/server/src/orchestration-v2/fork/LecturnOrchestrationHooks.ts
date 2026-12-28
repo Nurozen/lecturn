@@ -143,7 +143,8 @@ export interface LecturnWorktreeProvisionInput {
   readonly projectId: ProjectId;
   /** The project's workspace root (where the worktree's repository lives). */
   readonly workspaceRoot: string;
-  readonly threadId: ThreadId;
+  /** Absent when a caller only checks the request before the launch. */
+  readonly threadId?: ThreadId;
 }
 
 /** A checkpoint rollback is about to restore files into a thread's checkout. */

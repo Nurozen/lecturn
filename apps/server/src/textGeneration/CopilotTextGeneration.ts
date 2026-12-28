@@ -25,7 +25,6 @@ import {
 import {
   sanitizeCommitSubject,
   sanitizePrTitle,
-  sanitizeThreadTitle,
 } from "@lecturn/provider-core/server/textGenerationUtils";
 import {
   applyCopilotModelSelection,
@@ -314,7 +313,7 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
       });
 
       return {
-        title: sanitizeThreadTitle(generated.title),
+        title: yield* TextGenerationOperations.generatedThreadTitle(generated.title),
         ...(generated.needsRefinement ? { needsRefinement: true } : {}),
       } satisfies TextGeneration.ThreadTitleGenerationResult;
     });

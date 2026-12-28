@@ -10,6 +10,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@lecturn/contracts";
+import { formatHostForUrl, isWildcardHost } from "@lecturn/shared/hostClassification";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { resolveProjectAutoPull } from "@lecturn/shared/serverSettings";
 import * as Cause from "effect/Cause";
@@ -79,12 +80,7 @@ import { SquireSummaries } from "./squire/SquireSummaries.ts";
 import * as SquireSwitch from "./squire/SquireSwitch.ts";
 import { DecisionRelations } from "./threadDecisions/DecisionRelations.ts";
 import { DecisionWorker } from "./threadDecisions/DecisionWorker.ts";
-import {
-  formatHeadlessServeOutput,
-  formatHostForUrl,
-  isWildcardHost,
-  issueHeadlessServeAccessInfo,
-} from "./startupAccess.ts";
+import { formatHeadlessServeOutput, issueHeadlessServeAccessInfo } from "./startupAccess.ts";
 
 export class ServerRuntimeStartupError extends Schema.TaggedError<ServerRuntimeStartupError>()(
   "ServerRuntimeStartupError",
@@ -881,7 +877,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* runStartupPhase("http.wait", Deferred.await(httpListening));
     yield* runStartupPhase("auxiliary-roots.parked", options?.awaitAuxiliaryParked ?? Effect.void);
 
-    const updateOutcome = yield* launcher.prepareTrial;
+    const updateOutcome = yield* launcher.prepareTrial({ baseDir: serverConfig.baseDir });
 
     yield* Effect.logDebug("startup phase: publishing welcome event", {
       environmentId: environment.environmentId,

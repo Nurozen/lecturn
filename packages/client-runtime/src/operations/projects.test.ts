@@ -10,6 +10,7 @@ import {
   buildProjectCreateCommand,
   isAddProjectStaveSource,
   findExistingAddProject,
+  getCloneDestinationForPickedFolder,
   getCloneDestinationPath,
   getCloneDirectoryLeafName,
   getCloneDirectoryName,
@@ -17,10 +18,48 @@ import {
   getDefaultCloneUrl,
   githubIncompleteOwnerRepositoryMessage,
   normalizePastedCloneUrl,
+  sortAddProjectProviderSources,
+  type OfferedSourceControlProviders,
 } from "./projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
 
 describe("add project shared logic", () => {
+  it.each<{
+    name: string;
+    ready: ReadonlyArray<string>;
+    offered: OfferedSourceControlProviders | undefined;
+    expected: ReadonlyArray<string>;
+  }>([
+    {
+      name: "a ready host without a saved choice",
+      ready: ["gitlab"],
+      offered: {},
+      expected: ["gitlab", "github"],
+    },
+    {
+      name: "a ready host on a server that drops the setting",
+      ready: ["gitlab"],
+      offered: undefined,
+      expected: ["gitlab", "github"],
+    },
+    {
+      name: "no ready host that is turned off",
+      ready: ["gitlab"],
+      offered: { gitlab: false },
+      expected: ["github"],
+    },
+    { name: "only GitHub when nothing is ready", ready: [], offered: {}, expected: ["github"] },
+    {
+      name: "a host turned on before it is ready",
+      ready: [],
+      offered: { gitlab: true, github: false },
+      expected: ["gitlab"],
+    },
+  ])("offers $name", ({ ready, offered, expected }) => {
+    const readiness = (source: string) => ({ ready: ready.includes(source), hint: null });
+    expect(sortAddProjectProviderSources(readiness, offered)).toEqual(expected);
+  });
+
   it("asks for a repository name when GitHub input is only an owner path", () => {
     const github = SourceControlProviderKind.make("github");
     expect(githubIncompleteOwnerRepositoryMessage(github, "pingdotgg/")).toBe(
@@ -69,6 +108,33 @@ describe("add project shared logic", () => {
     );
     expect(normalizePastedCloneUrl("group/subgroup/project")).toBe("group/subgroup/project");
     expect(normalizePastedCloneUrl("/srv/git/repo.git")).toBe("/srv/git/repo.git");
+    for (const gitlabProject of [
+      "https://gitlab.com/acme/tools/src/branch/worker.git",
+      "https://scm.example.test/acme/tools/src/branch/worker.git",
+      "https://scm.example.test/acme/tools/src/branch/worker",
+      "https://scm.example.test/team/repo/src/branch/main/-/README.md",
+      "https://forgejo.example.test/a/b/src/branch/mount/team/repo.git",
+    ]) {
+      expect(normalizePastedCloneUrl(gitlabProject)).toBe(gitlabProject);
+    }
+  });
+
+  it("clones the repository when given a page URL copied from the browser", () => {
+    for (const [pageUrl, pageRoute, repository] of [
+      ["https://github.com/Nurozen/lecturn/tree/main", "/tree/", "lecturn"],
+      ["https://gitlab.com/gitlab-org/gitlab-runner/-/tree/main", "/-/", "gitlab-runner"],
+      ["https://git.cafe/Nurozen/lecturn/tree/main", "/tree/", "lecturn"],
+      ["https://gitlab.example.test/g/p/-/blob/main/src/branch/x", "/-/", "p"],
+      ["https://code.company.test/g/p/-/tree/main", "/-/", "p"],
+      ["https://github.com/Nurozen/lecturn/tree/release.git", "/tree/", "lecturn"],
+    ] as const) {
+      const cloneUrl = normalizePastedCloneUrl(pageUrl);
+      expect(cloneUrl).not.toContain(pageRoute);
+      expect(getCloneDirectoryName(cloneUrl)).toBe(repository);
+    }
+    expect(
+      normalizePastedCloneUrl("https://alice:example@bitbucket.org/workspace/repo/src/master/"),
+    ).toBe("https://alice:example@bitbucket.org/workspace/repo");
   });
 
   it("uses HTTPS for repositories selected through a provider", () => {
@@ -139,6 +205,23 @@ describe("add project shared logic", () => {
     expect(getCloneDirectoryName("https://github.com/acme/123.git")).toBe("123");
     expect(getCloneDirectoryName("https://github.com/acme/123")).toBe("123");
     expect(getCloneDirectoryName("git@github.com:acme/123.git")).toBe("123");
+  });
+
+  it("resolves a native-picker folder like an in-app clone selection", () => {
+    const pick = (pickedPath: string, caseSensitive = true) =>
+      getCloneDestinationForPickedFolder({
+        pickedPath,
+        cloneDirectoryName: "repo",
+        caseSensitive,
+      });
+
+    expect(pick("/Users/me/code")).toBe("/Users/me/code/repo");
+    expect(pick("/Users/me/code/")).toBe("/Users/me/code/repo");
+    expect(pick("/Users/me/repo")).toBe("/Users/me/repo/");
+    expect(pick("/Users/me/Repo")).toBe("/Users/me/Repo/repo");
+    expect(pick("C:\\Projects\\Repo", false)).toBe("C:\\Projects\\Repo\\");
+    expect(pick("C:\\Projects", false)).toBe("C:\\Projects\\repo");
+    expect(pick("/")).toBe("/repo");
   });
 
   it("finds existing projects by normalized path in the target environment", () => {

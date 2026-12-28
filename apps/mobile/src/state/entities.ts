@@ -44,7 +44,11 @@ import { projectFaviconUrlAtom } from "./assets";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
-import { environmentThreadDetails, environmentThreadShells } from "./threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  steadyNavigationThreadShellsAtom,
+} from "./threads";
 
 const EMPTY_PROJECT_ATOM = Atom.make<EnvironmentProject | null>(null).pipe(
   Atom.withLabel("mobile-project:empty"),
@@ -102,10 +106,7 @@ const LISTED_PROJECTS_ATOM = Atom.make((get) =>
 ).pipe(Atom.withLabel("mobile-projects:listed"));
 /** Shared with routes that subscribe only while visible. */
 export const LISTED_THREAD_SHELLS_ATOM = Atom.make((get) =>
-  listedThreadShells(
-    get(environmentProjects.projectsAtom),
-    get(environmentThreadShells.navigationThreadShellsAtom),
-  ),
+  listedThreadShells(get(environmentProjects.projectsAtom), get(steadyNavigationThreadShellsAtom)),
 ).pipe(Atom.withLabel("mobile-thread-shells:listed"));
 
 const NEW_THREAD_TARGET_PROJECTS_ATOM = Atom.make((get) =>
@@ -117,7 +118,7 @@ const APP_PROJECTS_ATOM = Atom.make((get) =>
 const APP_THREAD_SHELLS_ATOM = Atom.make((get) =>
   appListedThreadShells(
     get(environmentProjects.projectsAtom),
-    get(environmentThreadShells.navigationThreadShellsAtom),
+    get(steadyNavigationThreadShellsAtom),
   ),
 ).pipe(Atom.withLabel("mobile-thread-shells:apps"));
 

@@ -33,6 +33,15 @@ describe("normalizeGitRemoteUrl", () => {
     expect(normalizeGitRemoteUrl("ssh://git@github.com/Nurozen/Lecturn")).toBe(
       "github.com/nurozen/lecturn",
     );
+    expect(normalizeGitRemoteUrl("https://github.com/Nurozen/Lecturn.git?view=compact")).toBe(
+      "github.com/nurozen/lecturn",
+    );
+    expect(normalizeGitRemoteUrl("https://github.com/Nurozen/Lecturn.git#section")).toBe(
+      "github.com/nurozen/lecturn",
+    );
+    expect(normalizeGitRemoteUrl("ssh://git@code.example.test/owner/repo.git.git")).toBe(
+      normalizeGitRemoteUrl("git@code.example.test:owner/repo.git.git"),
+    );
   });
 
   it("preserves nested group paths for providers like GitLab", () => {

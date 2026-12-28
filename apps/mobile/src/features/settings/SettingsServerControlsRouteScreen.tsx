@@ -28,6 +28,7 @@ import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
+import { ProjectSourcesSection } from "./components/ProjectSourcesSection";
 import { SourceControlSignInSection } from "./components/SourceControlSignInSection";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
@@ -406,6 +407,15 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   <SourceControlSignInSection
                     environments={selectedTargets}
                     canWrite={(environmentId) => writableEnvironments.has(environmentId)}
+                  />
+                )}
+                {projectSelected ? null : (
+                  <ProjectSourcesSection
+                    targets={displayTargets}
+                    disabled={disabledFor("offeredSourceControlProviders")}
+                    onChange={(kind, value) =>
+                      write({ offeredSourceControlProviders: { [kind]: value } })
+                    }
                   />
                 )}
                 <SettingsSection title="Pull requests">

@@ -58,7 +58,11 @@ import {
   filterShellStream,
   filterVcsStatusForSubject,
 } from "./appStreamFilter.ts";
-import { outsideMessage, withMentionIds } from "../orchestration-v2/outsideView.ts";
+import {
+  hasWithheldMention,
+  outsideMessage,
+  withMentionIds,
+} from "../orchestration-v2/outsideView.ts";
 import { AppAuthorization } from "./services.ts";
 import { type AppSubject, formatAppSubject, formatEmbedSubject } from "./subjects.ts";
 
@@ -546,6 +550,7 @@ describe("palette picks", () => {
     providerSessions: [],
     checkpointScopes: [],
     subagents: [],
+    providerThreads: [],
     turnItems: [],
     visibleTurnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
@@ -698,6 +703,7 @@ describe("linked machines", () => {
     providerSessions: [{ id: "shared", cwd: "/work/other" }],
     checkpointScopes: [{ id: "scope", cwd: "/" }],
     subagents: [{ ...task, remoteChild, workflow: { ...workflow, runHandles } }],
+    providerThreads: [],
     turnItems: items,
     visibleTurnItems: rows(items),
   } as unknown as OrchestrationV2ThreadProjection;
@@ -806,6 +812,151 @@ describe("linked machines", () => {
     const result = { item: items[2] } as never;
     expect(filterTurnItemForSubject("owner", own)(result)).toBe(result);
     const timeline = { items: rows(items) as never };
+    expect(filterTimelineForSubject("owner", own)(timeline)).toBe(timeline);
+  });
+});
+
+describe("a provider thread's own folder", () => {
+  it.effect("is not in the live event an embed reads", () =>
+    Effect.gen(function* () {
+      const payload = { id: "p", nativeMetadata: { title: "T", cursorStoreCwd: "/home/me" } };
+      const event = { type: "provider-thread.updated", payload };
+      const item = {
+        kind: "event",
+        sequence: 1,
+        event,
+      } as unknown as OrchestrationV2ThreadStreamItem;
+      const embed = session(formatEmbedSubject(rocketwright, rocketProject));
+      const [read] = yield* filterThreadStream(
+        embed,
+        own,
+      )(Stream.make(item)).pipe(Stream.runCollect);
+      expect(read?.kind === "event" && read.event.payload).toEqual({
+        id: "p",
+        nativeMetadata: { title: "T" },
+      });
+    }),
+  );
+});
+
+describe("threads outside the app's project", () => {
+  const response = {
+    version: 1,
+    kind: "response",
+    contextId: "response_reply",
+    label: "Done",
+    itemId: "item",
+    citation: { environmentId: own, threadId: "t", messageId: "reply", text: "Done" },
+  };
+  const subagents = [{ threadId: "thread-2", title: "Private", environmentId: "vps" }];
+  const linkedSender = { environmentId: "vps", threadId: "thread-3", title: "Private" };
+  const records = [{ ...response, subagents }];
+  // The reply's own id, hashed: it marks the record as cut.
+  const cut = { ...response, contextId: "withheld-fe559793cca4537c9a93f7478a234985" };
+  const link = (record: { readonly contextId: string }) =>
+    `[Done](t3-context://v1/response/${record.contextId})`;
+  const sent = {
+    id: "sent",
+    type: "user_message",
+    text: link(response),
+    linkedSender,
+    context: { version: 1, records },
+  };
+  const shared = {
+    id: "sent",
+    type: "user_message",
+    text: link(cut),
+    context: { version: 1, records: [cut] },
+  };
+  const row = { position: 0, visibility: "local", item: sent };
+  const projection = {
+    thread: thread("t", rocketProject),
+    messages: [sent],
+    runs: [],
+    providerSessions: [],
+    checkpointScopes: [],
+    subagents: [],
+    providerThreads: [{ id: "p", nativeMetadata: { title: "T", cursorStoreCwd: "/home/me" } }],
+    turnItems: [sent],
+    visibleTurnItems: [row],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const event = (type: string) =>
+    ({ kind: "event", sequence: 2, event: { type, payload: sent } }) as unknown as Extract<
+      OrchestrationV2ThreadStreamItem,
+      { readonly kind: "event" }
+    >;
+  const streamItems: ReadonlyArray<OrchestrationV2ThreadStreamItem> = [
+    { kind: "snapshot", snapshotSequence: 1, projection },
+    event("message.updated"),
+    event("turn-item.updated"),
+  ];
+  const outsiders = [
+    formatAppSubject(rocketwright),
+    formatEmbedSubject(rocketwright, rocketProject),
+  ];
+
+  it.effect("are not named by a message, wherever an app or embed session reads it", () =>
+    Effect.gen(function* () {
+      for (const subject of outsiders) {
+        const whole = filterThreadProjectionForSubject(subject, own)(projection);
+        const streamed = yield* filterThreadStream(
+          session(subject),
+          own,
+        )(Stream.fromIterable(streamItems)).pipe(Stream.runCollect);
+        const [first, ...events] = streamed;
+        for (const read of [whole, first?.kind === "snapshot" ? first.projection : undefined]) {
+          expect(read?.messages).toEqual([shared]);
+          expect(read?.providerThreads).toEqual([{ id: "p", nativeMetadata: { title: "T" } }]);
+          expect(read?.turnItems).toEqual([shared]);
+          expect(read?.visibleTurnItems).toEqual([{ ...row, item: shared }]);
+        }
+        expect(events.map((item) => item.kind === "event" && item.event.payload)).toEqual([
+          shared,
+          shared,
+        ]);
+        expect(filterTurnItemForSubject(subject, own)({ item: sent } as never)).toEqual({
+          item: shared,
+        });
+        expect(
+          filterTimelineForSubject(subject, own)({ title: "T", items: [row as never] }),
+        ).toEqual({
+          title: "T",
+          items: [{ ...row, item: shared }],
+        });
+      }
+    }),
+  );
+
+  it("come back on a reply an embed sends back, and hide a reply to another machine", () => {
+    const remote = {
+      ...response,
+      contextId: "response_vps-reply",
+      itemId: "vps-item",
+      citation: { ...response.citation, environmentId: "vps", threadId: "vps-thread" },
+    };
+    const text = `${link(remote)} ${link(response)}`;
+    const stored = { ...sent, text, context: { version: 1, records: [remote, ...records] } };
+    const read = outsideMessage(stored, own);
+    expect(JSON.stringify(read)).not.toMatch(/vps|Private/);
+    expect(read.context.records[0]?.citation.text).toBe("Done");
+    const { linkedSender: _linkedSender, ...withoutSender } = stored;
+    expect(withMentionIds(read, [stored])).toEqual(withoutSender);
+    // A reply this thread has not stored stays as the embed wrote it.
+    expect(withMentionIds(shared, [])).toEqual(shared);
+    expect(outsideMessage(shared, own)).toBe(shared);
+    // One without subagents is sent whole, so nothing has to be looked up when it comes back.
+    const whole = { ...shared, text: link(response), context: { version: 1, records: [response] } };
+    expect(outsideMessage(whole, own)).toBe(whole);
+    expect(hasWithheldMention(whole)).toBe(false);
+  });
+
+  it("stay on the messages the owner's sessions read", () => {
+    const source = Stream.fromIterable(streamItems);
+    expect(filterThreadStream(session("owner"), own)(source)).toBe(source);
+    expect(filterThreadProjectionForSubject("owner", own)(projection)).toBe(projection);
+    const result = { item: sent } as never;
+    expect(filterTurnItemForSubject("owner", own)(result)).toBe(result);
+    const timeline = { items: [row as never] };
     expect(filterTimelineForSubject("owner", own)(timeline)).toBe(timeline);
   });
 });
@@ -951,6 +1102,7 @@ describe("app server settings filter", () => {
     ).toEqual([
       "environmentThemesUpdated",
       "keybindingsUpdated",
+      "providerStatusDeltas",
       "providerStatuses",
       "settingsUpdated",
       "snapshot",
@@ -1034,6 +1186,7 @@ const WITHHELD_SETTINGS = [
   "deviceHosts",
   "easDeviceHosts",
   "observability",
+  "offeredSourceControlProviders",
   "previousWorktreesDirectories",
   "reviewGuideInstructions",
   "secretProviders",
@@ -1092,6 +1245,7 @@ const SHOWN_PROVIDER: ReadonlyArray<string> = [
   "accentColor",
   "availability",
   "badgeLabel",
+  "catalogDigest",
   "checkedAt",
   "compatibilityAdvisory",
   "configurableProviders",
@@ -1107,6 +1261,7 @@ const SHOWN_PROVIDER: ReadonlyArray<string> = [
   "installed",
   "installedVersion",
   "instanceId",
+  "loadedCatalogDigest",
   "message",
   "models",
   "nativeSessions",

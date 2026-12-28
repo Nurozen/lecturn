@@ -23,6 +23,22 @@ import type { ProviderAuthController } from "@lecturn/provider-core/server/auth"
 
 const AUTH_TIMEOUT_MS = 300_000;
 
+// The SDK has no code distinguishing these failures, so classify by its fixed message prefixes.
+const loginFailureDetail = (
+  { CursorSdkError }: Pick<CursorSdk.CursorSdkModule, "CursorSdkError">,
+  cause: unknown,
+) => {
+  if (cause instanceof CursorSdkError) {
+    if (cause.message.startsWith("Login succeeded, but creating an SDK API key failed")) {
+      return "Cursor signed you in but could not create an API key. Your team's settings may restrict API keys: ask a team admin, or add CURSOR_API_KEY in provider settings.";
+    }
+    if (cause.message.startsWith("Login failed or timed out")) {
+      return "Cursor sign-in failed or timed out. Check that this machine can reach Cursor, then start sign-in again.";
+    }
+  }
+  return "Cursor sign-in failed. Start sign-in again.";
+};
+
 interface AuthFlow {
   readonly id: string;
   readonly owner: string;
@@ -161,8 +177,9 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
     function* (
       flow: AuthFlow,
       stopSessions: Effect.Effect<void, ProviderSetupError>,
-      { Cursor, InMemoryCredentialStore }: CursorSdk.CursorSdkModule,
+      sdk: CursorSdk.CursorSdkModule,
     ) {
+      const { Cursor, InMemoryCredentialStore } = sdk;
       yield* stopSessions.pipe(Effect.ensuring(stopSessionsWithCredentials));
       // The SDK first writes into memory. Cancellation must not save a late login result.
       const pendingStore = new InMemoryCredentialStore();
@@ -199,7 +216,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
           new ProviderSetupError({
             instanceId: options.instanceId,
             operation: "start",
-            detail: "Cursor sign-in failed. Start sign-in again.",
+            detail: loginFailureDetail(sdk, cause),
             cause,
           }),
       });
@@ -265,6 +282,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
               }),
             ),
         }),
+        Effect.tapCause((cause) => Effect.logWarning("Cursor sign-in failed", cause)),
         Effect.exit,
         Effect.flatMap((result) =>
           lock.withPermits(1)(

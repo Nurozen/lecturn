@@ -9,6 +9,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
 import {
+  applyServerProviderDeltas,
   type AssetCreateUrlResult,
   type ContextualStatusResult,
   DEFAULT_SERVER_SETTINGS,
@@ -33,6 +34,7 @@ import {
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
+  type ServerProviderDelta,
   type ServerProviderSkill,
   type ServerProviderUsageLimits,
   type ServerSettings,
@@ -53,6 +55,7 @@ import {
   WITHHELD,
   outsideMessage,
   outsideProviderSession,
+  outsideProviderThread,
   outsideRows,
   outsideRun,
   outsideSubagent,
@@ -311,6 +314,8 @@ const filterThreadEvent = (
     }
     case "subagent.updated":
       return withPayload(event, outsideSubagent(event.payload));
+    case "provider-thread.updated":
+      return withPayload(event, outsideProviderThread(event.payload));
     case "run.created":
     case "run.updated":
       return withPayload(event, outsideRun(event.payload));
@@ -437,6 +442,7 @@ const HOST_ONLY_SETTINGS = [
   "usagePriceOverrides",
   "usageModelAliases",
   "sourceControlHosts",
+  "offeredSourceControlProviders",
   "cloudSpeechCredentials",
   "branchNamePrefix",
 ] as const satisfies ReadonlyArray<keyof ServerSettings>;
@@ -526,7 +532,7 @@ const filterSkill = (skill: ServerProviderSkill): ServerProviderSkill => {
 };
 
 /** What the page says about a provider; the host's own message can quote its folders. */
-const providerMessage = ({ installed, auth, status }: ServerProvider): string | undefined => {
+const providerMessage = ({ installed, auth, status }: ServerProviderDelta): string | undefined => {
   // The page names a provider that is not installed and says how to go on.
   if (status === "ready" || status === "disabled" || !installed) return undefined;
   if (auth.status === "unauthenticated") {
@@ -542,12 +548,12 @@ const providerMessage = ({ installed, auth, status }: ServerProvider): string | 
  * update a provider or sign it in. The account keeps its email, not the ids the host matches it
  * by.
  */
-const filterProvider = (whole: ServerProvider): ServerProvider => {
+const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): Provider => {
   const {
     runtimePaths: _paths,
     unavailableReason: _reason,
     versionAdvisory: _advisory,
-    auth: { action: _signIn, profileId: _profile, workspaceId: _workspace, ...auth },
+    auth,
     continuation,
     discovery,
     message,
@@ -556,12 +562,12 @@ const filterProvider = (whole: ServerProvider): ServerProvider => {
     usageLimits,
     updateState,
     ...provider
-  } = whole;
+  }: ServerProviderDelta = whole;
   const shownMessage = message && providerMessage(whole);
-  return {
+  const shown: ServerProviderDelta = {
     ...provider,
-    auth,
-    skills: skills.map(filterSkill),
+    auth: Struct.omit(auth, ["action", "profileId", "workspaceId"]),
+    ...(skills && { skills: skills.map(filterSkill) }),
     ...(workspaceSnapshots && {
       workspaceSnapshots: workspaceSnapshots.map((snapshot) => ({
         ...snapshot,
@@ -574,6 +580,7 @@ const filterProvider = (whole: ServerProvider): ServerProvider => {
     ...(usageLimits && { usageLimits: filterUsageLimits(usageLimits) }),
     ...(updateState && { updateState: { ...updateState, message: null, output: null } }),
   };
+  return shown as Provider;
 };
 
 /**
@@ -715,6 +722,9 @@ export const filterServerConfigEventForSubject = (subject: string) => {
       case "providerStatuses":
         providers = event.payload.providers;
         return { ...event, payload: { providers: providers.map(filterProvider) } };
+      case "providerStatusDeltas":
+        providers = applyServerProviderDeltas(providers, event.payload.providers);
+        return { ...event, payload: { providers: event.payload.providers.map(filterProvider) } };
       case "usageLimitSourcesUpdated":
         return {
           ...event,
@@ -750,7 +760,10 @@ export const filterServerConfigStreamForSubject =
           if (event.type === "usageLimitSourcesUpdated") {
             return [{ filter, hubs: event, sent: JSON.stringify(shown) }, [shown]];
           }
-          if (hubs === undefined || !["providerStatuses", "snapshot"].includes(event.type)) {
+          if (
+            hubs === undefined ||
+            !["providerStatuses", "providerStatusDeltas", "snapshot"].includes(event.type)
+          ) {
             return [state, [shown]];
           }
           const matched = filter(hubs);

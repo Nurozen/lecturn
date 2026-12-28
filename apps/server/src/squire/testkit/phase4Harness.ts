@@ -429,7 +429,7 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
         WorktreeSetupTracker.layer,
         Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
         Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void }),
-        Layer.mock(GitWorkflow.GitWorkflowService)({}),
+        Layer.mock(GitWorkflow.GitWorkflowService)({ currentBranch: () => Effect.succeed(null) }),
         Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
           runForThread: Effect.fn("ProjectSetupScriptRunner.runForThread")(function () {
             return Effect.succeed({ status: "no-script" as const });

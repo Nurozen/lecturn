@@ -110,6 +110,11 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     setPendingRevert(null);
   }
   const revertFilesAvailable = canRevertThreadFiles(activeThread);
+  // Chat can rewind to a checkpoint whose files were never saved; files cannot.
+  const revertCheckpointReady =
+    pendingRevert !== null &&
+    findRevertCheckpoint(serverProjection?.checkpoints ?? [], pendingRevert.turnCount)?.status ===
+      "ready";
 
   const onRevertToTurnCount = async (
     turnCount: number,
@@ -280,6 +285,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     pendingRevert,
     setPendingRevert,
     revertFilesAvailable,
+    revertCheckpointReady,
     onRevertToTurnCount,
     onForkFromMessageStable,
     onForkFromRunStable,

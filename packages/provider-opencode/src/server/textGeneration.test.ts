@@ -1,5 +1,6 @@
 import { ProviderInstanceId, settingsSecretLiteral, TextGenerationError } from "@lecturn/contracts";
 import { OpenCodeSettings } from "../settings.ts";
+import type { OpencodeClient } from "@opencode-ai/sdk/v2";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -30,6 +31,7 @@ const runtimeMock = {
     directories: [] as string[],
     selectedAgents: [] as Array<string | undefined>,
     promptParts: [] as ReadonlyArray<unknown>[],
+    promptInputs: [] as Array<Parameters<OpencodeClient["session"]["prompt"]>[0]>,
     authHeaders: [] as Array<string | null>,
     closeCalls: [] as string[],
     sessionCreateCalls: 0,
@@ -59,6 +61,7 @@ const runtimeMock = {
     this.state.directories.length = 0;
     this.state.selectedAgents.length = 0;
     this.state.promptParts.length = 0;
+    this.state.promptInputs.length = 0;
     this.state.authHeaders.length = 0;
     this.state.closeCalls.length = 0;
     this.state.sessionCreateCalls = 0;
@@ -125,6 +128,13 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
   runOpenCodeCommand: () => Effect.succeed({ stdout: "", stderr: "", code: 0 }),
   createOpenCodeSdkClient: ({ baseUrl, serverPassword, directory }) =>
     ({
+      provider: {
+        list: async () => ({
+          data: {
+            all: [{ id: "openai", models: { "gpt-5": { id: "gpt-5" } } }],
+          },
+        }),
+      },
       session: {
         create: async (_input: unknown, options?: { readonly signal?: AbortSignal }) => {
           runtimeMock.state.sessionCreateCalls += 1;
@@ -141,17 +151,15 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
           return { data: true };
         },
         prompt: async (
-          input: {
-            readonly parts: ReadonlyArray<unknown>;
-            readonly agent?: string;
-          },
+          input: Parameters<OpencodeClient["session"]["prompt"]>[0],
           options?: { readonly signal?: AbortSignal },
         ) => {
           runtimeMock.state.requestSignals.push(options?.signal);
           runtimeMock.state.directories.push(directory ?? "");
           runtimeMock.state.selectedAgents.push(input.agent);
+          runtimeMock.state.promptInputs.push(input);
           runtimeMock.state.promptUrls.push(baseUrl);
-          runtimeMock.state.promptParts.push(input.parts);
+          runtimeMock.state.promptParts.push(input.parts ?? []);
           runtimeMock.state.authHeaders.push(
             serverPassword ? `Basic ${btoa(`opencode:${serverPassword}`)}` : null,
           );
@@ -392,6 +400,30 @@ it.layer(layerOpenCodeTextGenerationTest)("OpenCodeTextGeneration", (it) => {
           stage: "accept",
           confidence: 0.8,
         });
+      }),
+    ),
+  );
+
+  it.effect("omits stale reasoning variants when generating commit messages", () =>
+    withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
+      Effect.gen(function* () {
+        yield* textGeneration.generateCommitMessage({
+          ...DEFAULT_COMMIT_MESSAGE_INPUT,
+          modelSelection: {
+            ...DEFAULT_TEST_MODEL_SELECTION,
+            options: [
+              { id: "variant", value: "medium" },
+              { id: "agent", value: "plan" },
+            ],
+          },
+        });
+
+        expect(runtimeMock.state.promptInputs).toHaveLength(1);
+        expect(runtimeMock.state.promptInputs[0]).toMatchObject({
+          model: { providerID: "openai", modelID: "gpt-5" },
+          agent: "plan",
+        });
+        expect(runtimeMock.state.promptInputs[0]).not.toHaveProperty("variant");
       }),
     ),
   );

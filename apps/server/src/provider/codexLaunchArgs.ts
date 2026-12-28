@@ -9,44 +9,62 @@ export const resolveCodexLaunchArgs = (
 
 const codexLaunchArgv = (launchArgs?: string): ReadonlyArray<string> => tokenizeCliArgs(launchArgs);
 
+// Lecturn unsubscribes only when it unloads a thread; Codex's own unload delay would stack on that.
 export const codexAppServerArgs = (launchArgs?: string) => [
   "app-server",
+  "-c",
+  "thread_unload_delay_secs=0",
   ...codexLaunchArgv(launchArgs),
 ];
 
-export const codexExecLaunchArgs = (launchArgs?: string) => {
+interface LaunchArgFilter {
+  readonly switches: ReadonlySet<string>;
+  readonly valueFlags: ReadonlySet<string>;
+  readonly inlinePrefixes: ReadonlyArray<string>;
+}
+
+const SHARED_VALUE_FLAGS = ["--config", "-c", "--enable", "--disable"];
+// A short flag may carry its value attached, as in `-ckey=value` or `-pwork`.
+const SHARED_INLINE_PREFIXES = ["--config=", "-c", "--enable=", "--disable="];
+
+const MCP_LIST_FILTER: LaunchArgFilter = {
+  switches: new Set(),
+  valueFlags: new Set([...SHARED_VALUE_FLAGS, "--profile", "-p"]),
+  inlinePrefixes: [...SHARED_INLINE_PREFIXES, "--profile=", "-p"],
+};
+
+const EXEC_FILTER: LaunchArgFilter = {
+  switches: new Set(["--strict-config", "--oss"]),
+  valueFlags: new Set([...SHARED_VALUE_FLAGS, "--local-provider", "--profile", "-p"]),
+  inlinePrefixes: [...SHARED_INLINE_PREFIXES, "--local-provider=", "--profile=", "-p"],
+};
+
+const filterLaunchArgs = (launchArgs: string | undefined, allowed: LaunchArgFilter) => {
   const args = codexLaunchArgv(launchArgs);
-  const execArgs: Array<string> = [];
+  const kept: Array<string> = [];
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === undefined) continue;
 
-    if (
-      arg === "--strict-config" ||
-      arg.startsWith("--config=") ||
-      (arg.startsWith("-c") && arg.length > 2) ||
-      arg.startsWith("--profile=") ||
-      (arg.startsWith("-p") && arg.length > 2)
-    ) {
-      execArgs.push(arg);
-    } else if (
-      arg === "--config" ||
-      arg === "-c" ||
-      arg === "--enable" ||
-      arg === "--disable" ||
-      arg === "--profile" ||
-      arg === "-p"
-    ) {
+    if (allowed.switches.has(arg)) {
+      kept.push(arg);
+    } else if (allowed.valueFlags.has(arg)) {
       const value = args[index + 1];
       if (value !== undefined && !value.startsWith("-")) {
-        execArgs.push(arg, value);
+        kept.push(arg, value);
         index++;
       }
-    } else if (arg.startsWith("--enable=") || arg.startsWith("--disable=")) {
-      execArgs.push(arg);
+    } else if (allowed.inlinePrefixes.some((prefix) => arg.startsWith(prefix))) {
+      kept.push(arg);
     }
   }
 
-  return execArgs;
+  return kept;
 };
+
+export const codexExecLaunchArgs = (launchArgs?: string) =>
+  filterLaunchArgs(launchArgs, EXEC_FILTER);
+
+export const codexMcpListLaunchArgs = (launchArgs?: string) =>
+  filterLaunchArgs(launchArgs, MCP_LIST_FILTER);

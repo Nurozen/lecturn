@@ -12,7 +12,7 @@ import {
   sessionGrantsScope,
 } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { Check, Copy } from "lucide";
+import { CheckIcon, CopyIcon } from "lucide-react";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
@@ -44,7 +44,6 @@ import { useConnectAccountPicker } from "../clerk/ConnectAccountPicker";
 import { useLecturnConnectAuthPrompt } from "../clerk/useLecturnConnectAuthPrompt";
 import { ConnectSubscriptionGate } from "../cloud/ConnectSubscriptionGate";
 import { CommandBlock } from "../CommandBlock";
-import { MorphIcon } from "../MorphIcon";
 import { AccessOption, accessConfig } from "../auth/ConnectAgentSurface";
 import { useAccessEnvironment } from "../settings/useAccessEnvironment";
 import { Button } from "../ui/button";
@@ -794,7 +793,7 @@ function CopyRow({ label, value }: { readonly label: string; readonly value: str
         aria-label={`Copy ${label}`}
         onClick={() => copyToClipboard(value, undefined)}
       >
-        <MorphIcon className="size-3.5" icon={isCopied ? Check : Copy} />
+        {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
       </Button>
     </div>
   );

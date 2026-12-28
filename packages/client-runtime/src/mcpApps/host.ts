@@ -3,7 +3,6 @@ import {
   isJsonRpcId,
   JSON_RPC_MAX_MESSAGE_BYTES,
   JSON_RPC_MAX_PENDING_REQUESTS,
-  jsonBytes,
   type JsonRpcId,
 } from "@lecturn/shared/jsonRpcFrame";
 import {
@@ -155,6 +154,14 @@ export interface McpAppHost {
    */
   readonly teardown: () => Promise<void>;
   readonly dispose: () => void;
+}
+
+function stringifyJson(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -442,10 +449,15 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
   const hostHandle: McpAppHost = {
     receive: (data) => {
       if (disposed || !Predicate.isObject(data) || data.jsonrpc !== "2.0") return;
-      if (jsonBytes(data) > JSON_RPC_MAX_MESSAGE_BYTES) {
-        if (isJsonRpcId(data.id) && typeof data.method === "string") {
-          fail(data.id, -32600, "Message too large.");
-        }
+      const requestId =
+        isJsonRpcId(data.id) && typeof data.method === "string" ? data.id : undefined;
+      const json = stringifyJson(data);
+      if (json === undefined) {
+        if (requestId !== undefined) fail(requestId, -32602, "Params must be JSON.");
+        return;
+      }
+      if (encoder.encode(json).byteLength > JSON_RPC_MAX_MESSAGE_BYTES) {
+        if (requestId !== undefined) fail(requestId, -32600, "Message too large.");
         return;
       }
       const method = data.method;
@@ -453,7 +465,9 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
         if (isJsonRpcId(data.id) && ("result" in data || "error" in data)) handleResponse(data.id);
         return;
       }
-      const params = Predicate.isObject(data.params) ? data.params : {};
+      // postMessage keeps undefined, which the RPC's JSON codec rejects; pass on the JSON form.
+      const { params: jsonParams }: { params?: unknown } = JSON.parse(json);
+      const params = Predicate.isObject(jsonParams) ? jsonParams : {};
       if (isJsonRpcId(data.id)) handleRequest(data.id, method, params);
       else handleNotification(method, params);
     },

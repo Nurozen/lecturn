@@ -14,7 +14,7 @@ import {
 import { usageLimitRunPresentedAsLatest } from "@lecturn/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 
-import { outsideProviderSession } from "../orchestration-v2/outsideView.ts";
+import { outsideProviderSession, outsideTurnItem } from "../orchestration-v2/outsideView.ts";
 
 import {
   GUEST_THREAD_FIELDS,
@@ -149,6 +149,16 @@ describe("other threads and host folders", () => {
       source: { kind: "subagent", childThreadId: "other-child" },
     },
     {
+      id: "wake",
+      type: "notification",
+      threadId: "shared",
+      source: {
+        kind: "monitor",
+        pullRequest: { number: 1, section: { text: "Read thread other-pr" } },
+        otherPullRequests: [{ number: 2, section: { text: "Read thread other-pr" } }],
+      },
+    },
+    {
       id: "fork",
       type: "fork",
       threadId: "shared",
@@ -200,7 +210,11 @@ describe("other threads and host folders", () => {
           },
         ],
       },
-      { id: "child", appThreadId: "other-child" },
+      {
+        id: "child",
+        appThreadId: "other-child",
+        nativeMetadata: { title: "T", cursorStoreCwd: "/Users/me/store" },
+      },
     ],
     providerSessions: [{ id: "session", status: "ready", cwd: "/Users/me/wt" }],
     checkpointScopes: [{ id: "scope", cwd: "/Users/me/wt" }],
@@ -283,6 +297,71 @@ describe("other threads and host folders", () => {
       }
     }
   });
+
+  it("drops the linked sender of a message, which names a thread on another machine", () => {
+    const linkedSender = { environmentId: "vps", threadId: "thread-2", title: "Private" };
+    const sent = { id: "item-1", type: "user_message", text: "Hi" };
+    expect(guestTurnItem({ ...sent, linkedSender }, ThreadId.make("shared"))).toEqual(sent);
+
+    const message = { id: "message-1", text: "Hi" };
+    const event = {
+      type: "message.updated",
+      payload: { ...message, linkedSender },
+    } as unknown as OrchestrationV2DomainEvent;
+    expect(guestDomainEvent(event)?.payload).toEqual(message);
+  });
+
+  it("drops the subagents a reply names, in messages, their items and their events", () => {
+    const mention = { version: 1, kind: "mention", contextId: "file", label: "a.ts", path: "a.ts" };
+    const own = ThreadId.make("shared");
+    const citation = { environmentId: "env", threadId: "t", messageId: "reply", text: "Done" };
+    const response = { version: 1, kind: "response", contextId: "reply", label: "Done", citation };
+    // The page draws a plain card, so it gets the quoted text and no id.
+    const card = {
+      ...response,
+      contextId: expect.stringMatching(/^withheld-/),
+      itemId: "withheld",
+      citation: {
+        environmentId: "withheld",
+        threadId: "withheld",
+        messageId: "withheld",
+        text: "Done",
+      },
+    };
+    const subagents = [{ threadId: "thread-2", title: "Private", environmentId: "vps" }];
+    const withRecords = (...records: ReadonlyArray<object>) => ({
+      id: "message-1",
+      type: "user_message",
+      text: "Hi",
+      context: { version: 1, records },
+    });
+    const sent = withRecords(mention, { ...response, subagents });
+    const shown = withRecords(mention, card);
+    const plain = withRecords(mention);
+    const messageEvent = (payload: object) =>
+      ({ type: "message.updated", payload }) as unknown as OrchestrationV2DomainEvent;
+
+    expect(guestTurnItem(sent, own)).toEqual(shown);
+    expect(guestTurnItem(plain, own)).toBe(plain);
+    expect(guestDomainEvent(messageEvent(sent))?.payload).toEqual(shown);
+    const unchanged = messageEvent(plain);
+    expect(guestDomainEvent(unchanged)).toBe(unchanged);
+    const projection = guestThreadProjection({
+      thread: {},
+      runs: [],
+      messages: [sent, plain],
+      subagents: [],
+      providerThreads: [],
+      providerSessions: [],
+      checkpointScopes: [],
+      turnItems: [sent],
+      visibleTurnItems: [{ item: sent }],
+    } as unknown as OrchestrationV2ThreadProjection);
+    expect(projection.messages).toEqual([shown, plain]);
+    expect(projection.messages[1]).toBe(plain);
+    expect(projection.turnItems).toEqual([shown]);
+    expect(projection.visibleTurnItems[0]?.item).toBe(projection.turnItems[0]);
+  });
 });
 
 describe("a shared session and a link", () => {
@@ -352,6 +431,31 @@ describe("a shared session and a link", () => {
       ThreadId.make("shared"),
     );
     expect(shown).toEqual(ask("https://git.example/app?c=d", "withheld", "withheld", "withheld"));
+  });
+
+  it("show the pull request of a wake in plain form, in the message and its row alike", () => {
+    const source = (host: string) => ({
+      kind: "monitor",
+      pullRequest: { host, repository: "team/app", number: 1 },
+      otherPullRequests: [{ host, repository: "team/app", number: 2 }],
+    });
+    const row = (host: string) => ({ id: "wake", type: "notification", source: source(host) });
+    expect(guestTurnItem(row("a:b@git.example"), ThreadId.make("shared"))).toEqual(
+      row("git.example"),
+    );
+    const plain = row("git.example");
+    expect(outsideTurnItem(plain, null)).toBe(plain);
+    const wake = (host: string) =>
+      ({
+        type: "message.updated",
+        threadId: "shared",
+        payload: {
+          id: "wake",
+          text: "Checks passed",
+          notification: { summary: "Checks passed", source: source(host) },
+        },
+      }) as unknown as OrchestrationV2DomainEvent;
+    expect(guestDomainEvent(wake("a:b@git.example"))).toEqual(wake("git.example"));
   });
 
   it("leaves the notice of a usage limit, which the run's own failure carries", () => {

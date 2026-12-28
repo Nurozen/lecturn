@@ -7,6 +7,7 @@ import {
   buildWorkflowSummaryPrompt,
   buildContextualSummaryPrompt,
   buildSquireTurnSummaryPrompt,
+  buildThreadTitlePrompt,
   normalizeWorkflowSummary,
 } from "./textGenerationPrompts.ts";
 import { normalizeCliError } from "./textGenerationUtils.ts";
@@ -208,5 +209,18 @@ describe("Squire turn summary prompt", () => {
     }
     expect(evidence.toolCalls.length).toBeLessThanOrEqual(30);
     expect(evidence.toolCalls.at(-1).command.startsWith("step-79 ")).toBe(true);
+  });
+});
+
+describe("buildThreadTitlePrompt", () => {
+  it("names the project to leave out of initial and regenerated titles", () => {
+    for (const previousTitle of [undefined, "Hyperdrive Config Crash"]) {
+      const { prompt } = buildThreadTitlePrompt({
+        message: "hyperdrive init crashes without a config",
+        previousTitle,
+        projectTitle: "Hyperdrive",
+      });
+      expect(prompt).toContain('Never include the project name ("Hyperdrive")');
+    }
   });
 });

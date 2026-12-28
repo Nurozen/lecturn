@@ -544,6 +544,47 @@ describe("SquireService", () => {
     ),
   );
 
+  it.live("refuses a provider change while the Squire works, and keeps its name", () =>
+    withServer(() =>
+      Effect.gen(function* () {
+        const service = yield* SquireService.SquireService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const squire = yield* service.create(createInput("create"));
+        const homeThreadId = squire.homeThreadId!;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("busy:send"),
+          messageId: MessageId.make("busy:message"),
+          threadId: homeThreadId,
+          text: "Watch the build",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+        });
+        const refused = yield* service
+          .update(
+            updateInput({
+              squireId: squire.id,
+              expectedRevision: squire.revision,
+              name: "Shipping",
+              providerInstanceId: scriptedB,
+              modelSelection: scriptedBModel,
+            }),
+          )
+          .pipe(Effect.flip);
+        assert.equal(
+          refused.message,
+          "This Squire is working. Wait for its turn to finish, then try again.",
+        );
+        const shell = (yield* projections.getThreadShell(homeThreadId))!;
+        assert.equal(shell.title, "Squire · Release");
+        assert.deepEqual(shell.modelSelection, scriptedModel);
+      }),
+    ),
+  );
+
   it.live("pause drops queued event rows and turns held cards into open ones the Lead sees", () =>
     withServer(
       () =>

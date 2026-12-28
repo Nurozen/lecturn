@@ -1,4 +1,6 @@
 import {
+  SERVER_DATA_UPDATE_FINISHED,
+  SERVER_DATA_UPDATE_STARTED,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
@@ -124,6 +126,7 @@ interface MakeInstanceInput {
   readonly onReady?: Effect.Effect<void>;
   readonly onShutdown?: Effect.Effect<void>;
   readonly onStateDirOwned?: Effect.Effect<void>;
+  readonly onDataUpdate?: Effect.Effect<void>;
   readonly onStartupFailure?: (
     failure: DesktopBackendManager.BackendStartupFailure,
   ) => Effect.Effect<void>;
@@ -186,6 +189,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     ...(input.onShutdown ? { onShutdown: () => input.onShutdown! } : {}),
     ...(input.onStateDirOwned ? { onStateDirOwned: () => input.onStateDirOwned! } : {}),
     ...(input.onPreflightFailed ? { onPreflightFailed: input.onPreflightFailed } : {}),
+    ...(input.onDataUpdate ? { onDataUpdate: input.onDataUpdate } : {}),
     ...(input.onStartupFailure ? { onStartupFailure: input.onStartupFailure } : {}),
   });
 
@@ -421,7 +425,7 @@ describe("DesktopBackendManager", () => {
     ),
   );
 
-  it.effect("starts the configured backend and closes the scoped process on stop", () =>
+  it.effect("stops the scoped process with output still pending", () =>
     Effect.scoped(
       Effect.gen(function* () {
         let startCount = 0;
@@ -458,6 +462,7 @@ describe("DesktopBackendManager", () => {
               yield* Scope.addFinalizer(scope, close);
 
               return makeProcess({
+                stdout: Stream.never,
                 exitCode: Deferred.await(closed).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
                 kill: () => close,
               });
@@ -721,14 +726,55 @@ describe("DesktopBackendManager", () => {
     ),
   );
 
-  it.effect("the quit stop deadline waits for a backend that only exits at the force kill", () =>
+  it.effect("does not report a server that updates its data as failed", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const reports = yield* Queue.unbounded<DesktopBackendManager.BackendStartupFailure>();
+        const updates = yield* Queue.unbounded<void>();
+        const output = yield* Queue.unbounded<string>();
+        const instance = yield* makeTestInstance({
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.succeed(
+                makeProcess({
+                  stdout: Stream.fromQueue(output).pipe(Stream.encodeText),
+                  exitCode: Effect.never,
+                }),
+              ),
+            ),
+          ),
+          httpClientLayer: layerHttpClient((request) =>
+            Effect.succeed(responseForRequest(request, 503)),
+          ),
+          onDataUpdate: Queue.offer(updates, undefined).pipe(Effect.asVoid),
+          onStartupFailure: (failure) => Queue.offer(reports, failure).pipe(Effect.asVoid),
+        });
+        yield* instance.start;
+        // The line can arrive in two chunks.
+        yield* Queue.offer(output, `INFO: ${SERVER_DATA_UPDATE_STARTED.slice(0, 5)}`);
+        yield* Queue.offer(output, `${SERVER_DATA_UPDATE_STARTED.slice(5)}.\n`);
+        yield* Queue.take(updates);
+        yield* TestClock.adjust(Duration.minutes(31));
+        yield* Queue.offer(output, `INFO: ${SERVER_DATA_UPDATE_FINISHED}.\n`);
+        // The budget the update ended in does not count; the next one does.
+        yield* TestClock.adjust(Duration.minutes(2));
+        yield* Queue.offer(output, "INFO: still starting\n");
+        assert.isTrue(Option.isNone(yield* Queue.poll(reports)));
+        yield* TestClock.adjust(Duration.minutes(3));
+        const failure = yield* Queue.take(reports);
+        assert.equal(failure.reason, "The server started but did not become ready in time.");
+        assert.isTrue(Option.isNone(yield* Queue.poll(updates)));
+      }).pipe(Effect.provide(TestClock.layer())),
+    ),
+  );
+
+  it.effect("the quit stop keeps waiting for a backend that outlasts its deadline", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const spawned = yield* Deferred.make<void>();
         const teardownStarted = yield* Deferred.make<void>();
         const teardownFinished = yield* Deferred.make<void>();
-        // The real spawner sends SIGTERM, waits the grace, then SIGKILLs. A backend that
-        // ignores SIGTERM therefore finishes tearing down just after the grace.
         const instance = yield* makeTestInstance({
           spawnerLayer: Layer.succeed(
             ChildProcessSpawner.ChildProcessSpawner,
@@ -739,7 +785,7 @@ describe("DesktopBackendManager", () => {
                 yield* Scope.addFinalizer(
                   scope,
                   Deferred.succeed(teardownStarted, undefined).pipe(
-                    Effect.andThen(Effect.sleep(Duration.seconds(6))),
+                    Effect.andThen(Effect.sleep(Duration.seconds(10))),
                     Effect.andThen(Deferred.succeed(teardownFinished, undefined)),
                     Effect.asVoid,
                   ),
@@ -764,11 +810,11 @@ describe("DesktopBackendManager", () => {
           .pipe(Effect.andThen(Deferred.succeed(quitDone, undefined)), Effect.forkChild);
 
         yield* Deferred.await(teardownStarted);
-        // Past the SIGTERM grace but before the force kill lands: quit must still be waiting.
-        yield* TestClock.adjust(Duration.millis(5_500));
+        // Past the quit deadline, quit must still wait for the backend to exit.
+        yield* TestClock.adjust(Duration.seconds(9));
         assert.isFalse(yield* Deferred.isDone(quitDone));
 
-        yield* TestClock.adjust(Duration.millis(500));
+        yield* TestClock.adjust(Duration.seconds(1));
         yield* Fiber.join(quitFiber);
         assert.isTrue(yield* Deferred.isDone(teardownFinished));
       }).pipe(Effect.provide(TestClock.layer())),

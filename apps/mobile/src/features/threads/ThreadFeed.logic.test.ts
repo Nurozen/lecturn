@@ -6,6 +6,7 @@ import {
   groupSquireUpdates,
   hideSquireQuietText,
   insertUnreadDivider,
+  isUnseenSquireRun,
   mergeSquireApprovals,
   squireApprovalRowId,
   squireChatQuietRunIds,
@@ -89,6 +90,14 @@ describe("groupSquireUpdates", () => {
   it("drops a lone quiet wake, with no row in its place", () => {
     const quiet = [message("ask", "r0", "user", "user"), wake("wake-1", "r1", [])];
     expect(ids(groupSquireUpdates(quiet, null))).toEqual(["ask"]);
+    const images: ThreadFeedEntry = {
+      type: "viewed-images",
+      id: "images",
+      createdAt: "2026-11-05T00:00:00.000Z",
+      runId: run("r1"),
+      paths: ["/tmp/shot.png"],
+    };
+    expect(ids(groupSquireUpdates([...quiet, images], null))).toEqual(["ask"]);
   });
 
   it("keeps a wake still being worked visible", () => {
@@ -184,6 +193,17 @@ describe("runs that stayed quiet", () => {
     expect(quiet.size).toBe(0);
     const forced = new Set([run("r1")]);
     expect(ids(hideSquireQuietText(feed, forced))).toEqual(["ask", "quiet"]);
+  });
+
+  it("counts a wake as unseen until it writes, and again once it stays quiet", () => {
+    const started = [message("ask", "r0", "user", "user"), wake("wake-1", "r1", [])];
+    const wrote = [...started, message("text", "r1", "assistant")];
+    expect(isUnseenSquireRun(started, run("r0"))).toBe(false);
+    expect(isUnseenSquireRun(started, run("r1"))).toBe(true);
+    expect(isUnseenSquireRun(wrote, run("r1"))).toBe(false);
+    expect(isUnseenSquireRun([...wrote, quietTool], run("r1"))).toBe(true);
+    const failure = activity("failed", "r1", { type: "error", failure: { class: "unknown" } });
+    expect(isUnseenSquireRun([...started, failure], run("r1"))).toBe(false);
   });
 
   it("returns the rows untouched when no run stayed quiet", () => {

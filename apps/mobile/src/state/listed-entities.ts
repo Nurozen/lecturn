@@ -29,6 +29,18 @@ export function listedProjects(
   return projectsForProjectsMode(projects);
 }
 
+/** Scoped keys of the projects `listedProjects` leaves out. */
+export function unlistedProjectKeys(
+  projects: ReadonlyArray<EnvironmentProject>,
+): ReadonlySet<string> {
+  const listed = new Set(listedProjects(projects));
+  return new Set(
+    projects
+      .filter((project) => !listed.has(project))
+      .map((project) => scopedProjectKey(project.environmentId, project.id)),
+  );
+}
+
 /** Thread shells for the Threads tab: those of hidden projects leave with their project. */
 export function listedThreadShells(
   projects: ReadonlyArray<EnvironmentProject>,

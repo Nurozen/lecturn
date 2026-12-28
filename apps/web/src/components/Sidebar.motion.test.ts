@@ -72,6 +72,7 @@ function fixture(rows: TestRow[]) {
   const media = { matches: false };
   const parent = {
     children: rows,
+    getClientRects: () => [{}],
     ownerDocument: { defaultView: { matchMedia: () => media } },
     getBoundingClientRect: () => ({ top: 0 }),
     append(node: TestRow) {

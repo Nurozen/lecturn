@@ -5,11 +5,14 @@ import {
   WS_METHODS,
 } from "@lecturn/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { TestClock } from "effect/testing";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Socket from "effect/socket/Socket";
@@ -259,6 +262,90 @@ describe("updateOutdatedHost", () => {
       ]);
       expect(result.targetVersion).toBe("0.0.46");
       expect(calls).toEqual(["compatibility:clear", "enabled:true"]);
+    }),
+  );
+
+  it.effect("says that a slow host may still be updating when it is not back in time", () =>
+    Effect.gen(function* () {
+      const outdated = descriptor(undefined, "0.0.45");
+      const updating = yield* Deferred.make<void>();
+      const fiber = yield* updateOutdatedHost(
+        TARGET.environmentId,
+        { targetVersion: "0.0.46" },
+        (stage) =>
+          stage === "resuming"
+            ? Deferred.succeed(updating, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      ).pipe(
+        Effect.flip,
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(
+              EnvironmentRegistry.EnvironmentRegistry,
+              EnvironmentRegistry.EnvironmentRegistry.of({
+                entries: yield* SubscriptionRef.make<
+                  ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
+                >(
+                  new Map([
+                    [
+                      TARGET.environmentId,
+                      { target: TARGET, profile: Option.none(), enabled: false },
+                    ],
+                  ]),
+                ),
+              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+            ),
+            Layer.succeed(
+              ConnectionResolver.ConnectionResolver,
+              ConnectionResolver.ConnectionResolver.of({
+                prepare: () => Effect.die(new Error("unused")),
+                prepareForUpdate: () =>
+                  Effect.succeed({
+                    descriptor: outdated,
+                    prepared: {
+                      environmentId: TARGET.environmentId,
+                      label: TARGET.label,
+                      httpBaseUrl: TARGET.httpBaseUrl,
+                      socketUrl: "wss://build.example.test/ws",
+                      httpAuthorization: null,
+                      target: TARGET,
+                    },
+                  }),
+              }),
+            ),
+            Layer.succeed(
+              RelayEnvironmentDiscovery.RelayEnvironmentDiscovery,
+              RelayEnvironmentDiscovery.RelayEnvironmentDiscovery.of({
+                state: yield* SubscriptionRef.make(
+                  RelayEnvironmentDiscovery.EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE,
+                ),
+                accountStates: yield* SubscriptionRef.make<
+                  ReadonlyMap<string, RelayEnvironmentDiscovery.RelayEnvironmentDiscoveryState>
+                >(new Map()),
+                refresh: Effect.void,
+              }),
+            ),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.sync(() =>
+                  HttpClientResponse.fromWeb(request, new Response(null, { status: 503 })),
+                ),
+              ),
+            ),
+            Layer.succeed(
+              Socket.WebSocketConstructor,
+              (url) => new OutdatedHostSocket(url, () => {}) as unknown as globalThis.WebSocket,
+            ),
+          ),
+        ),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(updating);
+      yield* TestClock.adjust("4 minutes");
+      const error = yield* Fiber.join(fiber);
+      expect((error as Error).message).toContain("has not come back");
+      expect((error as Error).message).toContain("Try again in a few minutes.");
     }),
   );
 

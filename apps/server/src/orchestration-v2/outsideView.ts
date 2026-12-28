@@ -28,6 +28,7 @@ type ContextRecord = {
   readonly kind?: unknown;
   readonly contextId?: unknown;
   readonly environmentId?: unknown;
+  readonly citation?: { readonly environmentId?: unknown };
 };
 type NotificationRecord = {
   readonly source: object;
@@ -109,7 +110,7 @@ export function withPlainAddresses(value: unknown): unknown {
 }
 
 /** Where a message's text places a chip; clients build the chip's id from what it mentions. */
-const MENTION_LINK = /(t3-context:\/\/v1\/(?:thread|environment)\/)([a-z0-9_-]+)/gi;
+const MENTION_LINK = /(t3-context:\/\/v1\/(?:thread|environment|response)\/)([a-z0-9_-]+)/gi;
 
 /** The same for a mention wherever it is shown, so `withMentionIds` can find it again. */
 const withheldChipId = (contextId: unknown): string => {
@@ -126,8 +127,8 @@ const withChipIds = (text: string, chipIdFor: (chipId: string) => string): strin
   );
 
 /**
- * Withholds the ids of mentioned machines and of threads that are not on `ownEnvironmentId`, and
- * shows the address of a page or pull request as `ADDRESS_FIELDS` says.
+ * Withholds the ids of mentioned machines and of threads and replies not on `ownEnvironmentId`,
+ * and shows the address of a page or pull request as `ADDRESS_FIELDS` says.
  */
 function withoutMentionIds<Value extends MessageRecord>(
   message: Value,
@@ -140,27 +141,35 @@ function withoutMentionIds<Value extends MessageRecord>(
   const records = withPlainAddresses(whole);
   const isWithheld = (record: ContextRecord) =>
     record.kind === "environment" ||
-    (record.kind === "thread" && record.environmentId !== ownEnvironmentId);
-  const shownIds = new Set(
-    records.flatMap((record) => (isWithheld(record) ? [] : [record.contextId])),
-  );
+    (record.kind === "thread" && record.environmentId !== ownEnvironmentId) ||
+    (record.kind === "response" && record.citation?.environmentId !== ownEnvironmentId);
+  // A reply's `subagents` name other threads, some on a linked machine.
+  const isCut = (record: ContextRecord) => isWithheld(record) || "subagents" in record;
+  const shownIds = new Set(records.flatMap((record) => (isCut(record) ? [] : [record.contextId])));
   const text =
     hasChips && typeof message.text === "string"
       ? withChipIds(message.text, (chipId) =>
           shownIds.has(chipId) ? chipId : withheldChipId(chipId),
         )
       : message.text;
-  if (text === message.text && records === whole && !records.some(isWithheld)) return message;
-  const shown = records.map((record) =>
-    isWithheld(record)
-      ? {
-          ...record,
-          contextId: withheldChipId(record.contextId),
-          environmentId: WITHHELD,
-          ...("threadId" in record ? { threadId: WITHHELD } : {}),
-        }
-      : record,
-  );
+  if (text === message.text && records === whole && !records.some(isCut)) return message;
+  const shown = records.map((record) => {
+    if (!isCut(record)) return record;
+    // The id marks the record as cut, so `withMentionIds` knows to put the rest back.
+    const contextId = withheldChipId(record.contextId);
+    const kept = { ...withoutFields(record, ["subagents"]), contextId };
+    if (!isWithheld(record)) return kept;
+    const source = { environmentId: WITHHELD, threadId: WITHHELD };
+    if (record.kind === "response") {
+      const citation = { ...record.citation, ...source, messageId: WITHHELD };
+      return { ...kept, itemId: WITHHELD, citation };
+    }
+    return {
+      ...kept,
+      environmentId: WITHHELD,
+      ...("threadId" in record ? { threadId: WITHHELD } : {}),
+    };
+  });
   return {
     ...message,
     text,
@@ -170,7 +179,11 @@ function withoutMentionIds<Value extends MessageRecord>(
 
 const isWithheldChip = (record: ContextRecord) => String(record.contextId).startsWith(WITHHELD);
 
-/** Whether an outside reader sent back a mention whose ids `outsideMessage` had withheld. */
+/** A reply on this machine that lost only its `subagents`: it still names what it cites. */
+const isReadableReply = (record: ContextRecord) =>
+  record.kind === "response" && record.citation?.environmentId !== WITHHELD;
+
+/** Whether an outside reader sent back a mention that `outsideMessage` had cut. */
 export const hasWithheldMention = (message: MessageRecord): boolean =>
   (message.context?.records ?? []).some(isWithheldChip) ||
   (typeof message.text === "string" && message.text.includes(`/${WITHHELD}`));
@@ -195,9 +208,11 @@ export function withMentionIds<Value extends MessageRecord>(
       storedRecords.set(withheldChipId(record.contextId), record);
     }
   }
-  const records = message.context?.records.flatMap((record) =>
-    isWithheldChip(record) ? (storedRecords.get(String(record.contextId)) ?? []) : record,
-  );
+  const records = message.context?.records.flatMap((record) => {
+    if (!isWithheldChip(record)) return record;
+    const storedRecord = storedRecords.get(String(record.contextId));
+    return storedRecord ?? (isReadableReply(record) ? record : []);
+  });
   return {
     ...message,
     ...(typeof message.text === "string" && {
@@ -227,12 +242,21 @@ function linkAnswerText(outcome: unknown): string {
   }
 }
 
+/** A wake names the pull requests it is about. */
+const withPlainSource = <Value extends { readonly source?: unknown }>(record: Value): Value => {
+  const source = withPlainAddresses(record.source);
+  return source === record.source ? record : { ...record, source };
+};
+
 /** A chip keeps the label the person typed. A null `ownEnvironmentId` withholds every thread id. */
 export function outsideMessage<Value extends MessageRecord>(
   message: Value,
   ownEnvironmentId: EnvironmentId | null,
 ): Value {
-  const shown = withoutMentionIds(message, ownEnvironmentId);
+  // `linkedSender` names a thread on another of the owner's machines.
+  let shown = withoutMentionIds(withoutFields(message, ["linkedSender"]), ownEnvironmentId);
+  const wake = shown.notification && withPlainSource(shown.notification);
+  if (wake !== shown.notification) shown = { ...shown, notification: wake };
   if (!String(message.messageId ?? message.id).startsWith(LINK_ANSWER_MESSAGE_ID)) return shown;
   const { notification } = shown;
   const text = linkAnswerText(notification?.outcome);
@@ -303,12 +327,22 @@ export function outsideSubagent<
   return workflow === local.workflow ? local : { ...local, workflow };
 }
 
+/** Drops the folder a provider keeps the session under, which only the provider reads. */
+export function outsideProviderThread<
+  Thread extends { readonly nativeMetadata?: object | null | undefined },
+>(thread: Thread): Thread {
+  const nativeMetadata =
+    thread.nativeMetadata && withoutFields(thread.nativeMetadata, ["cursorStoreCwd"]);
+  return nativeMetadata === thread.nativeMetadata ? thread : { ...thread, nativeMetadata };
+}
+
 /** Null for a link request, which names the owner's other machines and their addresses. */
 export function outsideTurnItem<
   Item extends {
     readonly type: string;
     readonly remoteChild?: unknown;
     readonly outcome?: unknown;
+    readonly source?: unknown;
   } & MessageRecord,
 >(item: Item, ownEnvironmentId: EnvironmentId | null): Item | null {
   switch (item.type) {
@@ -321,7 +355,7 @@ export function outsideTurnItem<
     case "notification":
       return String(item.id).startsWith(LINK_ANSWER_ITEM_ID)
         ? { ...withoutFields(item, ["detail"]), summary: linkAnswerText(item.outcome) }
-        : item;
+        : withPlainSource(item);
     default:
       return item;
   }
@@ -368,6 +402,7 @@ export function outsideThreadProjection<Projection extends OrchestrationV2Thread
     providerSessions: projection.providerSessions.map(outsideProviderSession),
     checkpointScopes: projection.checkpointScopes.map(withoutFolder),
     subagents: projection.subagents.map(outsideSubagent),
+    providerThreads: projection.providerThreads.map(outsideProviderThread),
     turnItems: projection.turnItems.flatMap((item) => share(item) ?? []),
     visibleTurnItems: outsideRows(projection.visibleTurnItems, share),
   };

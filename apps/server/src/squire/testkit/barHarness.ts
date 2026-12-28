@@ -63,6 +63,7 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../../project/ProjectCloneTracker.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as PullRequestReviewGuideService from "../../pullRequest/PullRequestReviewGuideService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -116,7 +117,7 @@ const liveOptions = (options: BarHarnessOptions) => {
   }
   return {
     extraAdapters: liveBarAdapters(home, options.recorder ?? makeBarProviderRecorder()).pipe(
-      Effect.provide(PortScanner.layerTest),
+      Effect.provide(Layer.merge(PortScanner.layerTest, ProviderInstallationGate.layer)),
     ),
     instanceModels: { [barInstanceId(provider)]: barModel(provider, options.model) },
   };

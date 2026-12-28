@@ -75,6 +75,8 @@ const threadsLayer = Layer.mock(ThreadManagement.ThreadManagementService)({
 
 const projectsLayer = Layer.mock(ProjectService.ProjectService)({
   getShell: (projectId) => Effect.succeedSome(projectShell(projectId, projectId === appProject)),
+  getById: (projectId) =>
+    Effect.succeedSome({ ...projectShell(projectId, projectId === appProject), deletedAt: null }),
 });
 
 const threadScope = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({

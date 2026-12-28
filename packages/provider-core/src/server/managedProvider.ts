@@ -34,11 +34,12 @@ interface ProviderSnapshotState {
   readonly enrichmentGeneration: number;
   // null preserves an explicitly cleared plan across probes and enrichment.
   readonly usageAuthLabel: string | null | undefined;
+  readonly checked: boolean;
 }
 
 interface ApplySnapshotOptions {
   readonly forceRefresh?: boolean;
-  /** Set by the periodic health check; user retries and settings changes leave it unset. */
+  /** Set by the periodic check; its recheck, user retries and settings changes leave it unset. */
   readonly routine?: boolean;
 }
 
@@ -46,6 +47,7 @@ interface ApplySnapshotOptions {
 const ROUTINE_TIMEOUTS_BEFORE_DEMOTION = 2;
 /** Periodic checks add up to this fraction of the interval so providers do not probe in lockstep. */
 const REFRESH_INTERVAL_JITTER = 0.1;
+const FAILED_CHECK_RECHECK_DELAY = "30 seconds";
 
 function withUsageLimits(
   snapshot: ServerProvider,
@@ -115,9 +117,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     snapshot: initialSnapshot,
     enrichmentGeneration: 0,
     usageAuthLabel: undefined,
+    checked: false,
   });
   const settingsRef = yield* Ref.make(initialSettings);
   const routineTimeoutsRef = yield* Ref.make(0);
+  const recheckPendingRef = yield* Ref.make(false);
   const enrichmentFiberRef = yield* Ref.make<Fiber.Fiber<void, unknown> | null>(null);
   const maintenanceStaleRef = yield* Ref.make(false);
   const scope = yield* Effect.scope;
@@ -235,9 +239,15 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     nextSettings: Settings,
     options?: ApplySnapshotOptions,
   ) {
-    const forceRefresh = options?.forceRefresh === true;
     const previousSettings = yield* Ref.get(settingsRef);
-    if (!forceRefresh && !input.haveSettingsChanged(previousSettings, nextSettings)) {
+    const settingsChanged =
+      options?.forceRefresh === true || input.haveSettingsChanged(previousSettings, nextSettings);
+    // Nothing watches credential files, so any settings apply rechecks a failed sign-in.
+    const { snapshot: currentSnapshot } = yield* Ref.get(snapshotStateRef);
+    const forceRefresh =
+      options?.forceRefresh === true ||
+      (currentSnapshot.enabled && currentSnapshot.auth.status === "unauthenticated");
+    if (!forceRefresh && !settingsChanged) {
       yield* Ref.set(settingsRef, nextSettings);
       return yield* Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot));
     }
@@ -346,7 +356,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       yield* Ref.set(maintenanceStaleRef, true);
     }
     // A busy machine can stall one routine check. Keep a ready provider usable
-    // until routine checks time out repeatedly; every other failure publishes now.
+    // until routine checks time out repeatedly.
     if (probedSnapshot.discovery?.status === "timed-out" && options?.routine === true) {
       const current = (yield* Ref.get(snapshotStateRef)).snapshot;
       const timeouts = yield* Ref.updateAndGet(routineTimeoutsRef, (count) => count + 1);
@@ -360,6 +370,25 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       }
     }
     yield* Ref.set(routineTimeoutsRef, 0);
+    // One failed routine check over a ready provider is often transient; recheck before showing it.
+    // A missing executable is not: detection found nothing to run, so it shows at once.
+    if (
+      options?.routine === true &&
+      probedSnapshot.installed &&
+      probedSnapshot.discovery?.status !== "timed-out" &&
+      (probedSnapshot.status === "error" || probedSnapshot.discovery?.status === "error") &&
+      probedSnapshot.auth.status !== "unauthenticated"
+    ) {
+      const { snapshot } = yield* Ref.get(snapshotStateRef);
+      if (
+        snapshot.enabled &&
+        snapshot.status === "ready" &&
+        (snapshot.discovery === undefined || snapshot.discovery.status === "ready")
+      ) {
+        yield* Ref.set(recheckPendingRef, true);
+        return snapshot;
+      }
+    }
     if (probedSnapshot.discovery?.status === "timed-out") {
       yield* scheduleDetectionRetry;
     } else {
@@ -409,7 +438,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         );
         return [
           { snapshot, generation },
-          { snapshot, enrichmentGeneration: generation, usageAuthLabel },
+          { snapshot, enrichmentGeneration: generation, usageAuthLabel, checked: true },
         ] as const;
       },
     );
@@ -510,12 +539,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     input.refreshOnInterval !== false &&
     (typeof input.refreshOnInterval !== "function" || input.refreshOnInterval(snapshot));
 
-  const refreshOnInterval = Effect.fn("ManagedServerProvider.refreshOnInterval")(function* () {
+  const refreshOnInterval = Effect.fn("ManagedServerProvider.refreshOnInterval")(function* (
+    routine: boolean,
+  ) {
     const { snapshot } = yield* Ref.get(snapshotStateRef);
     if (!snapshot.enabled) return;
     if (!needsUsageRecovery(snapshot) || !input.checkUsageLimits) {
       if (needsProviderRefresh(snapshot)) {
-        yield* applySnapshotBase(yield* input.getSettings, { routine: true, forceRefresh: true });
+        yield* applySnapshotBase(yield* input.getSettings, { forceRefresh: true, routine });
       }
       return;
     }
@@ -582,16 +613,16 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   ).pipe(Effect.forkScoped);
 
   yield* Effect.forever(
-    getRefreshInterval.pipe(
-      Effect.flatMap((refreshInterval) =>
-        Effect.raceFirst(
+    Effect.all([getRefreshInterval, Ref.getAndSet(recheckPendingRef, false)]).pipe(
+      Effect.flatMap(([configuredInterval, recheckPending]) => {
+        const refreshInterval = recheckPending ? FAILED_CHECK_RECHECK_DELAY : configuredInterval;
+        return Effect.raceFirst(
           Random.next.pipe(
-            Effect.flatMap((jitter) => {
+            Effect.flatMap((random) => {
               const intervalMillis = Duration.toMillis(Duration.fromInputUnsafe(refreshInterval));
+              const jitter = recheckPending ? 0 : REFRESH_INTERVAL_JITTER * random;
               return Effect.sleep(
-                intervalMillis <= 0
-                  ? "60 seconds"
-                  : Duration.millis(intervalMillis * (1 + REFRESH_INTERVAL_JITTER * jitter)),
+                intervalMillis <= 0 ? "60 seconds" : Duration.millis(intervalMillis * (1 + jitter)),
               );
             }),
             Effect.as(true),
@@ -603,14 +634,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               ? shouldRefreshOnInterval.pipe(
                   Effect.flatMap((shouldRefresh) =>
                     shouldRefresh
-                      ? refreshSemaphore.withPermits(1)(refreshOnInterval())
+                      ? refreshSemaphore.withPermits(1)(refreshOnInterval(!recheckPending))
                       : Effect.void,
                   ),
                 )
               : Effect.void,
           ),
-        ),
-      ),
+        );
+      }),
       Effect.ignoreCause({ log: true }),
     ),
   ).pipe(Effect.forkScoped);
@@ -623,6 +654,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   return {
     resolveMaintenance: input.resolveMaintenance,
     getSnapshot: Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot)),
+    isAwaitingFirstCheck: Ref.get(snapshotStateRef).pipe(Effect.map((state) => !state.checked)),
     refresh: input.resolveMaintenance({ fresh: true }).pipe(
       Effect.andThen(() => refreshSnapshot()),
       Effect.tapError(Effect.logError),

@@ -1,30 +1,129 @@
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
 import {
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ProjectId,
-  type OrchestrationProjectShell,
-  type SourceControlProviderKind,
-} from "@lecturn/contracts";
-import {
   resolveProjectGitTargets,
   resolveRepositoryPullRequestSelector,
 } from "@lecturn/client-runtime/state/projectGit";
+import {
+  PULL_REQUEST_LIST_PROJECT_LIMIT,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+  type OrchestrationProjectShell,
+  type ProjectId,
+  type PullRequestProviderSummary,
+  type RepositoryIdentity,
+  type SourceControlProviderKind,
+} from "@lecturn/contracts";
 
 export interface AssignableProject {
   readonly id: ProjectId;
   readonly environmentId: EnvironmentId;
   readonly repositoryIdentity?:
-    | {
-        readonly canonicalKey?: string | undefined;
-        readonly displayName?: string | null;
-        readonly owner?: string | null;
-        readonly name?: string;
-        readonly provider?: string;
-      }
+    | Partial<
+        Pick<
+          RepositoryIdentity,
+          "canonicalKey" | "displayName" | "owner" | "name" | "provider" | "locator"
+        >
+      >
     | null
     | undefined;
   readonly stave?: OrchestrationProjectShell["stave"];
+}
+
+export type PullRequestHostAvailability = ReadonlyMap<
+  EnvironmentId,
+  Pick<PullRequestHostRead, "hosts" | "projectHosts">
+>;
+
+export type PullRequestHostRead = {
+  readonly observedAt: number;
+  readonly resetAt?: number;
+  readonly hosts: ReadonlyMap<
+    string,
+    { readonly configured: boolean; readonly observedAt: number }
+  >;
+  readonly projectHosts: ReadonlyMap<
+    ProjectId,
+    { readonly host: string; readonly observedAt: number }
+  >;
+};
+
+export function resetPullRequestHosts(
+  previous: ReadonlyMap<EnvironmentId, PullRequestHostRead>,
+): ReadonlyMap<EnvironmentId, PullRequestHostRead> {
+  return new Map(
+    [...previous].map(([id, read]) => [
+      id,
+      { ...read, resetAt: read.observedAt, hosts: new Map(), projectHosts: new Map() },
+    ]),
+  );
+}
+
+export function rememberPullRequestHosts(
+  previous: ReadonlyMap<EnvironmentId, PullRequestHostRead>,
+  observations: ReadonlyArray<
+    readonly [
+      EnvironmentId,
+      { readonly providers: ReadonlyArray<PullRequestProviderSummary> },
+      number,
+    ]
+  >,
+): ReadonlyMap<EnvironmentId, PullRequestHostRead> {
+  const activeHosts = new Map<
+    EnvironmentId,
+    Map<string, { configured: boolean; observedAt: number }>
+  >();
+  for (const [environmentId, { providers }, observedAt] of observations) {
+    if (observedAt <= (previous.get(environmentId)?.resetAt ?? -Infinity)) continue;
+    let hosts = activeHosts.get(environmentId);
+    if (hosts === undefined) {
+      hosts = new Map();
+      activeHosts.set(environmentId, hosts);
+    }
+    for (const provider of providers) {
+      const host = provider.host.toLowerCase();
+      const held = hosts.get(host);
+      hosts.set(host, {
+        configured: provider.configured || held?.configured === true,
+        observedAt: Math.max(observedAt, held?.observedAt ?? -Infinity),
+      });
+    }
+  }
+  let next = previous;
+  for (const [environmentId, { providers }, observedAt] of observations) {
+    const before = next.get(environmentId);
+    if (observedAt <= (before?.resetAt ?? -Infinity)) continue;
+    const hosts = new Map(before?.hosts);
+    const projectHosts = new Map(before?.projectHosts);
+    let changed = false;
+    let latestObservedAt = observedAt;
+    for (const provider of providers) {
+      const host = provider.host.toLowerCase();
+      const active = activeHosts.get(environmentId)!.get(host)!;
+      const held = hosts.get(host);
+      if (
+        active.observedAt > (held?.observedAt ?? -Infinity) ||
+        (active.observedAt === held?.observedAt && active.configured && !held.configured)
+      ) {
+        hosts.set(host, active);
+        latestObservedAt = Math.max(latestObservedAt, active.observedAt);
+        changed = true;
+      }
+      for (const projectId of provider.projectIds ?? []) {
+        if (observedAt > (projectHosts.get(projectId)?.observedAt ?? -Infinity)) {
+          projectHosts.set(projectId, { host, observedAt });
+          changed = true;
+        }
+      }
+    }
+    if (!changed) continue;
+    next = new Map(next).set(environmentId, {
+      ...before,
+      observedAt: Math.max(before?.observedAt ?? -Infinity, latestObservedAt),
+      hosts,
+      projectHosts,
+    });
+  }
+  return next;
 }
 
 function repositoryKey(project: AssignableProject): string | undefined {
@@ -45,9 +144,28 @@ export function assignProjectsToEnvironments(
   projects: ReadonlyArray<AssignableProject>,
   environmentIds: ReadonlyArray<EnvironmentId>,
   preferredEnvironmentId?: EnvironmentId | null,
+  hostAvailability?: PullRequestHostAvailability,
 ): Map<EnvironmentId, ProjectId[]> {
   const rank = new Map(environmentIds.map((id, index) => [id, index] as const));
-  const owner = new Map<string, EnvironmentId>();
+  const owner = new Map<string, AssignableProject>();
+  const unreadable = (project: AssignableProject) => {
+    const availability = hostAvailability?.get(project.environmentId);
+    if (availability === undefined) return false;
+    const isUnconfigured = (identity: AssignableProject["repositoryIdentity"], host?: string) =>
+      availability.hosts.get(
+        host ??
+          sourceControlClients.changeRequestHost(
+            identity,
+            (identity?.provider ?? "unknown") as SourceControlProviderKind,
+          ),
+      )?.configured === false;
+    // A Stave space reads several repositories, so no single recorded host speaks for it.
+    return project.stave
+      ? project.stave.repos.some(
+          (repo) => repo.mode === "edit" && isUnconfigured(repo.repositoryIdentity),
+        )
+      : isUnconfigured(project.repositoryIdentity, availability.projectHosts.get(project.id)?.host);
+  };
   for (const project of projects) {
     const key = repositoryKey(project);
     if (!key) continue;
@@ -55,22 +173,28 @@ export function assignProjectsToEnvironments(
     if (environmentRank === undefined) continue;
     const current = owner.get(key);
     if (current === undefined) {
-      owner.set(key, project.environmentId);
+      owner.set(key, project);
       continue;
     }
-    if (current === preferredEnvironmentId) continue;
+    const currentUnreadable = unreadable(current);
+    const candidateUnreadable = unreadable(project);
+    if (currentUnreadable !== candidateUnreadable) {
+      if (currentUnreadable) owner.set(key, project);
+      continue;
+    }
+    if (current.environmentId === preferredEnvironmentId) continue;
     if (
       project.environmentId === preferredEnvironmentId ||
-      environmentRank < (rank.get(current) ?? Number.MAX_SAFE_INTEGER)
+      environmentRank < (rank.get(current.environmentId) ?? Number.MAX_SAFE_INTEGER)
     ) {
-      owner.set(key, project.environmentId);
+      owner.set(key, project);
     }
   }
   const assignment = new Map<EnvironmentId, ProjectId[]>();
   for (const project of projects) {
     if (!rank.has(project.environmentId)) continue;
     const key = repositoryKey(project);
-    if (key && owner.get(key) !== project.environmentId) continue;
+    if (key && owner.get(key)?.environmentId !== project.environmentId) continue;
     const listed = assignment.get(project.environmentId);
     if (listed === undefined) assignment.set(project.environmentId, [project.id]);
     else listed.push(project.id);
@@ -104,6 +228,57 @@ export function projectPullRequestRepository(
     );
   });
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** One query per environment, split where a project list is longer than a request may carry. */
+export function batchPullRequestProjects(
+  environmentId: EnvironmentId,
+  projectIds: ReadonlyArray<ProjectId>,
+): ReadonlyArray<{
+  readonly environmentId: EnvironmentId;
+  readonly projectIds: ReadonlyArray<ProjectId>;
+}> {
+  const queries = [
+    { environmentId, projectIds: projectIds.slice(0, PULL_REQUEST_LIST_PROJECT_LIMIT) },
+  ];
+  for (
+    let offset = PULL_REQUEST_LIST_PROJECT_LIMIT;
+    offset < projectIds.length;
+    offset += PULL_REQUEST_LIST_PROJECT_LIMIT
+  ) {
+    queries.push({
+      environmentId,
+      projectIds: projectIds.slice(offset, offset + PULL_REQUEST_LIST_PROJECT_LIMIT),
+    });
+  }
+  return queries;
+}
+
+export interface PullRequestProjectQuery {
+  readonly environmentId: EnvironmentId;
+  readonly projectIds?: ReadonlyArray<ProjectId>;
+}
+
+export function pullRequestProjectQueries(
+  projects: ReadonlyArray<AssignableProject>,
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  hostAvailability?: PullRequestHostAvailability,
+): ReadonlyArray<PullRequestProjectQuery> {
+  const assignment = assignProjectsToEnvironments(
+    projects,
+    environmentIds,
+    environmentIds[0],
+    hostAvailability,
+  );
+  const totals = new Map<EnvironmentId, number>();
+  for (const project of projects)
+    totals.set(project.environmentId, (totals.get(project.environmentId) ?? 0) + 1);
+  return environmentIds.flatMap((environmentId): ReadonlyArray<PullRequestProjectQuery> => {
+    const projectIds = assignment.get(environmentId);
+    if (projectIds === undefined) return [];
+    if (projectIds.length === totals.get(environmentId)) return [{ environmentId }];
+    return batchPullRequestProjects(environmentId, projectIds);
+  });
 }
 
 export interface PickableEnvironment {

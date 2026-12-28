@@ -61,7 +61,8 @@
       "thread.linkedPullRequest.url",
       "thread.pullRequests[].host",
       "thread.pullRequests[].repositoryWebUrl",
-      "thread.pullRequests[].url"
+      "thread.pullRequests[].url",
+      "source{monitor}.pullRequest.host"
     ],
     "without its user part; the page or picture is loaded with the rest": [
       "context.records[]{element}.pageUrl",
@@ -81,7 +82,8 @@
     "a public page or picture of a provider": [
       "providers[].setup.documentationUrl",
       "server/getConfig.providers[].iconUrl",
-      "usageLimits.externalUsage.url"
+      "usageLimits.externalUsage.url",
+      "payload.providers[].iconUrl"
     ],
     "what the conversation itself names": [
       "attachments[]{image}.source{snap-shot}.appIconDataUrl",

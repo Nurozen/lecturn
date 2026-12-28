@@ -60,4 +60,10 @@ describe("importPastedComposerText", () => {
     expect(importPastedComposerText(clipboard({ "text/plain": pasted }), refuseAll)).toBe(pasted);
     expect(offered.map((fragment) => fragment.records.length)).toEqual([1]);
   });
+
+  it("imports CRLF and CR clipboard text with LF line breaks", () => {
+    expect(
+      importPastedComposerText(clipboard({ "text/plain": "x\r\n\r\ny\rz" }), () => new Map()),
+    ).toBe("x\n\ny\nz");
+  });
 });

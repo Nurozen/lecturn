@@ -17,16 +17,15 @@ lecturn up
 ```
 
 It asks how your other devices reach the machine: Lecturn Connect, the local network,
-or both. Choose Lecturn Connect and follow the sign-in instructions. On Linux and
-macOS, it then runs Lecturn as a [background service](./background-service.md).
+or both. Choose Lecturn Connect and follow the sign-in instructions. It then runs
+Lecturn as a [background service](./background-service.md).
 `lecturn connect` is the same as `lecturn up --connect`. Run `lecturn up` again to change your
 choice, and `lecturn status` to see it.
 
-The background service is not available on Windows, so there `lecturn up` prints the
-`lecturn serve` command to keep running in a terminal. You can also keep the desktop
-app running with its local environment enabled. Closing the desktop app's last
-window stops its local server. Saving your sign-in alone does not start a server
-or make the machine reachable.
+Instead of the background service, you can keep the desktop app running with
+its local environment enabled. Closing the desktop app's last window stops its
+local server. Saving your sign-in alone does not start a server or make the
+machine reachable.
 
 On your other device, sign in to the same Lecturn Connect account and choose the
 environment. On the lecturn.cloudgatherer.net home page with no computer added yet, signing
@@ -499,6 +498,9 @@ desktop app, open **Settings → Environments** and switch off **Local
 environment**. Lecturn restarts without a local server: no local agents or terminals run, WSL
 backends stay off, and other devices can no longer connect to this computer. Your projects,
 history, and saved connections are kept, and you keep working through pairing, Lecturn Connect, or SSH.
+If a [background service](./background-service.md) on this computer uses the same Lecturn home, the
+app still treats it as this computer: **Open in** and file reveal for its projects run here,
+whichever connection you reach it through.
 
 Switch **Local environment** back on in the same place to restart with your previous local
 settings.

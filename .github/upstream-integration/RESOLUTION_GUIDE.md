@@ -1469,8 +1469,8 @@ from upstream's side.
   on a Squire home); `matchComposerThreadItems` hides Squire threads by each thread's own
   environment listing.
 - **Server migrations (D10).** Upstream 70 (`PeerLinks`), 71 (`PeerLinkFence`) and 72
-  (`WaitingLinkRequestIndex`) run as fork ids 88, 89 and 90; 89 and 90 have compatibility
-  wrappers like 83 and 85. Files keep upstream's numbers.
+  (`WaitingLinkRequestIndex`) run as fork ids 88, 89 and 90. Upstream made 71 and 72
+  safe to run again (1d218d15), so 89 and 90 need no wrapper. Files keep upstream's numbers.
 - **Relay (D11).** Upstream's `20261027210820_delivery_attempts_retention` runs as
   `20261108000000_delivery_attempts_retention`, its snapshot rechained onto the fork's
   `20261106` snapshot (SQL byte-identical). `ManagedEndpointReaper` keeps delete concurrency 4
@@ -2251,6 +2251,86 @@ scenarios.
 - **Lock drift.** A plain re-resolve takes newer versions than upstream. Resolve with temporary
   overrides to upstream's locked versions, then restore specifiers and peer ranges in the lock by
   hand; removing the overrides and resolving again drifts.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 1d218d15).** 600 first-parent
+commits after 5c97adaf: interface languages, deferred steers, provider installation gate, watched
+pull requests, launcher protocol 4.
+
+- **Not taken (D109, D110, D116).** Limits on outside PRs (`pr-limits.yml`, `pr-limits.cjs`, their
+  contributing, template and triage text, and the accusation line in `VOUCHED.td`), the
+  test-growth comment on PRs (`test-delta.cjs`), upstream's README, CONTRIBUTING and hero image.
+  The npm launcher (`scripts/npm-launcher`) stays deleted: port its fixes to `install.sh` and
+  `install.ps1`.
+- **CI (D111, #34554).** `Test Web` is now `Test Web 1` and `Test Web 2`. Neither is required;
+  `Check` keeps its name and lists `test_web` in `needs`.
+- **Server migrations (D112).** Upstream 81 to 85 run as fork 100 to 104. 100 and 104 run only
+  when their schema is missing. The citation filter in 100 is `'%-citation://%'`, so links of any
+  product match.
+- **First start after a schema change (D126).** `runUpdate` in `persistence/Sqlite.ts` finishes the
+  migration transaction before it obeys the first stop signal; the second stops at once. Keep it:
+  released SSH launchers send SIGTERM after 60 s at every launch. The log lines
+  `SERVER_DATA_UPDATE_STARTED` and `SERVER_DATA_UPDATE_FINISHED` (contracts) are read by the SSH
+  launch and stop scripts, which then let the server finish, and by `DesktopBackendManager.ts`, which
+  then shows "Updating your data" and not "Lecturn could not start".
+- **Interface language (D113, #31313).** The default is English; "system" is a choice. A catalog
+  key is a hash of the English text, so re-key after every identity sweep and for each string the
+  fork words differently. Never run `gt translate`: it sends the text to an outside service.
+- **Updater (D115).** The command it moves is `lecturn`, and only a link it owns itself. The
+  launcher speaks protocol 4 and must keep accepting 3, or installed services refuse updates.
+  The variable is `LECTURN_INSTALL_BIN_DIR`.
+- **Source control hosts (D117, D123, #34978).** `isSourceControlProviderOffered(offered, kind,
+  ready)`: a saved value wins, else the host is ready or is GitHub. Upstream offers only GitHub.
+- **Reply (D124, #33124).** The fork's `responseContext` capability gates it; keep it set in
+  `ServerEnvironment.ts`. Older servers drop the quoted text without an error.
+- **Quoted response cards (#33124).** In `AssistantCitationChip.tsx` the link goes through
+  `embedThreadLocation` under /embed and is absent on /guest (`CitationLinksContext`).
+- **Answers of older servers (#34895).** A new field in an `OrchestratorMcp*` result needs a
+  decoding default or `optional`: linked servers and the CLI decode it strictly.
+- **Unknown tool arguments (#26721).** An agent gets a refusal; `withNewerLecturnCallers` drops them
+  for a linked environment and the CLI, which may be newer.
+- **Message fields that name other machines' threads** (`linkedSender`, a reply's `subagents`) are
+  dropped in `orchestration-v2/outsideView.ts` for guests, apps and embeds. Add new ones there.
+- **Leftover worktree folder (D125, #35194).** Before a restore it is renamed to
+  `<path>.leftover-<stamp>` and a notice in the thread names it; upstream deletes it.
+- **Attachments (#34879).** `getThreadAttachmentIds` lists every file a thread shows. Only a
+  deletion plan passes `omitShownByLiveForks`; the sweep and `appAuthorization.ts` need all.
+- **Provider sessions (#31186).** The installation gate wraps
+  `lecturnHooks.aroundProviderSessionOpen`, and `messageIntake` sits inside `aroundThreadLock`.
+  Every direct `adapter.openSession` call goes through that hook, the session importer too.
+- **Resent messages (#24761).** `Orchestrator.ts` answers a `message.dispatch` that has a receipt
+  before any fork hook runs; otherwise a busy Stave space refuses a message it already accepted.
+- **Worktree base check (#29328, #34279).** `checkWorktreeBase` asks `beforeWorktreeProvision`
+  first, so a Stave space gives its own refusal and not "is not a Git repository".
+- **Provider status at boot (#34678).** Until the first check, `syncStreamedProvider` takes only
+  `discovery` from a streamed snapshot, because the fork's detection publishes a placeholder.
+- **Watched PRs (D118, #33548).** Repository events need `LECTURN_GITHUB_APP_CLIENT_ID`, which is
+  not set; the two-minute sweep does the work.
+- **Identity.** `StartupWMClass` and `setDesktopName` are `com.cloudgatherer.lecturn` and the
+  repository is `Nurozen/lecturn`; the sweep writes `Lecturn` and `nurozen`. The sweep leaves
+  `t3.codes/install.sh`: user text must name our `scripts/install.sh`. It must not renumber
+  `pingdotgg/t3code/pull/<n>` links in `evals/`.
+- **Settings on Labs (#35143).** Project scope refuses device settings. A new device-only key on
+  that page goes into `DEVICE_KEYS_ON_SCOPED_PAGES` in `scopedSettings.ts`.
+- **Notifications.** Squire toasts use `squireToastKey` in `openToasts`, so the sweep for hidden
+  threads skips them and opening the Squire closes them. The timeline announcer gets
+  `withoutQuietSquireText(...)`; on mobile `isUnseenSquireRun` keeps quiet wakes silent.
+- **Sidebars.** Folder drop is off in embeds, and `[data-stave-space]` elements refuse it: new
+  Stave rows need the attribute. `LegacySidebar` and the Apps sidebar use `threadShortcutContext`
+  and `useThreadJumpHintsVisible`. `useOpenLocalWorkspace.ts` filters app projects.
+- **Pull request lists** dedupe twice: newest entry per environment, then one row per remote pull
+  request with the preferred environment. Azure DevOps keys use the entry URL. In Stave toolbar
+  mode `GitActionsControl` must not fetch diff previews.
+- **Mobile lists** read `steadyNavigationThreadShellsAtom` through `LISTED_THREAD_SHELLS_ATOM` or
+  `APP_THREAD_SHELLS_ATOM`; a new upstream list atom needs `serverConfigAtom` and the
+  `listedThreadShells` filter. Home by account keeps both the Working and the Snoozed shelf.
+  `unlistedProjectKeys` keeps a creation in an app workspace visible while it is sent. A new
+  `ThreadFeed` entry type needs a case in `squireUpdateRole`.
+- **React Compiler.** In `new-task-flow-provider.tsx` call Stave helpers inside the closure that
+  uses them, not before the hooks.
+- **Replay `.ndjson` conflicts.** Keep the fork's line where upstream did not change it, else take
+  upstream's with fork product names. Keep recorded paths.
+- **Merge worktree.** Run `pnpm install` with `VP_GIT_HOOKS=0`. A server test that hangs prints
+  nothing with the agent reporter: use `--reporter=default`.
 
 ## Recurring mechanical conflicts
 

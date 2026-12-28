@@ -15,6 +15,7 @@ import type {
 import {
   outsideMessage,
   outsideProviderSession,
+  outsideProviderThread,
   outsideSubagent,
   outsideThread,
   outsideThreadProjection,
@@ -126,12 +127,31 @@ const GUEST_TURN_ITEM_TYPES: Record<OrchestrationV2TurnItem["type"], boolean> = 
 /** The other threads a record names, which a guest cannot open. */
 const OTHER_THREAD_FIELDS = ["childThreadId", "sourceThreadId"];
 
+type NotificationSource = {
+  readonly pullRequest?: object | undefined;
+  readonly otherPullRequests?: ReadonlyArray<object> | undefined;
+};
+
+/** A wake's `section` holds the text written for the agent, as the notification's own text does. */
+function guestNotificationSource<Source extends object>(record: Source): Source {
+  const source = withoutFields(record, OTHER_THREAD_FIELDS) as Source & NotificationSource;
+  const { pullRequest, otherPullRequests } = source;
+  if (!pullRequest && !otherPullRequests) return source;
+  return {
+    ...source,
+    ...(pullRequest && { pullRequest: withoutFields(pullRequest, ["section"]) }),
+    ...(otherPullRequests && {
+      otherPullRequests: otherPullRequests.map((entry) => withoutFields(entry, ["section"])),
+    }),
+  };
+}
+
 function guestMessage<Value extends MessageRecord>(message: Value): Value {
   const shared = outsideMessage(withoutFields(message, ["senderThreadId"]), null);
   const { notification } = shared;
   if (notification === undefined) return shared;
   // The text of a notification is for the agent and can name a thread; its summary is the row.
-  const source = withoutFields(notification.source, OTHER_THREAD_FIELDS);
+  const source = guestNotificationSource(notification.source);
   return { ...shared, text: notification.summary, notification: { ...notification, source } };
 }
 
@@ -172,7 +192,7 @@ export function guestTurnItem<
     case "thread_created":
       return withoutTargetThread(shared, sharedThreadId);
     case "notification": {
-      const source = withoutFields(shared.source as object, OTHER_THREAD_FIELDS);
+      const source = guestNotificationSource(shared.source as object);
       return source === shared.source ? shared : { ...shared, source };
     }
     default:
@@ -201,7 +221,7 @@ const guestProviderThread = (
   thread: OrchestrationV2ProviderThread,
   ownThreadId: ThreadId,
 ): OrchestrationV2ProviderThread => ({
-  ...thread,
+  ...outsideProviderThread(thread),
   appThreadId: thread.appThreadId === ownThreadId ? ownThreadId : null,
   pendingBackgroundTasks: (thread.pendingBackgroundTasks ?? []).map((task) =>
     withoutFields(task, OTHER_THREAD_FIELDS),

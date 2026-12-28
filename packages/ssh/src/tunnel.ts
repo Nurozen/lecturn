@@ -1,6 +1,8 @@
-import type {
-  DesktopSshEnvironmentBootstrap,
-  DesktopSshEnvironmentTarget,
+import {
+  type DesktopSshEnvironmentBootstrap,
+  type DesktopSshEnvironmentTarget,
+  SERVER_DATA_UPDATE_FINISHED,
+  SERVER_DATA_UPDATE_STARTED,
 } from "@lecturn/contracts";
 import { waitForHttpReady as waitForHttpReadyShared } from "@lecturn/shared/httpReadiness";
 import {
@@ -36,6 +38,7 @@ import {
   resolveSshCommand,
   resolveSshTarget,
   runSshCommand,
+  shellSingleQuote,
   sshTargetLogFields,
   targetConnectionKey,
 } from "./command.ts";
@@ -179,6 +182,8 @@ export interface SshEnvironmentManagerShape {
   readonly disconnectEnvironment: (
     target: DesktopSshEnvironmentTarget,
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
+  /** Closes every tunnel, as the manager's scope finalizer does. */
+  readonly closeAllTunnels: Effect.Effect<void>;
 }
 
 const RemoteLaunchResult = Schema.Struct({
@@ -244,10 +249,6 @@ function normalizeSshErrorMessage(stderr: string, fallbackMessage: string): stri
 
 function stripTrailingNewlines(value: string): string {
   return value.replace(/\n+$/u, "");
-}
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 function applyScriptPlaceholders(
@@ -572,7 +573,10 @@ if ! lecturn_runtime_ready; then
     if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 30 --max-time "$3" "$1" -o "$2"
     elif command -v wget >/dev/null 2>&1; then wget -q --timeout=30 --tries=1 "$1" -O "$2"
     else printf 'Remote host needs curl or wget to download %s.\\n' "$LECTURN_ARCHIVE" >&2; exit 1
-    fi
+    fi || {
+      printf 'Could not download lecturn %s from %s. If this host cannot reach it, install lecturn %s on it with https://raw.githubusercontent.com/Nurozen/lecturn/main/scripts/install.sh (LECTURN_VERSION=%s; LECTURN_RELEASE_BASE_URL selects a mirror).\\n' "$LECTURN_ARCHIVE_VERSION" "$1" "$LECTURN_ARCHIVE_VERSION" "$LECTURN_ARCHIVE_VERSION" >&2
+      exit 1
+    }
   }
   lecturn_fetch "$LECTURN_RELEASE_BASE_URL/v$LECTURN_ARCHIVE_VERSION/SHA256SUMS" "$LECTURN_STAGING/SHA256SUMS" @@LECTURN_ARCHIVE_CHECKSUMS_SECONDS@@
   lecturn_fetch "$LECTURN_RELEASE_BASE_URL/v$LECTURN_ARCHIVE_VERSION/$LECTURN_ARCHIVE" "$LECTURN_STAGING/$LECTURN_ARCHIVE" @@LECTURN_ARCHIVE_DOWNLOAD_SECONDS@@
@@ -602,6 +606,35 @@ if [ -n "\${LECTURN_LOCK:-}" ]; then
 fi
 exec "$LECTURN_RUNTIME_DIR/lecturn" "$@"
 `;
+
+// kill -0 also passes for a zombie, a reused PID and, on Linux, a thread ID,
+// which ps does not list. Only the serve command the launcher started counts;
+// where ps cannot look up a PID at all, trust kill -0.
+const REMOTE_MANAGED_SERVER_RUNNING_SCRIPT = `managed_server_running() {
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+  if MANAGED_ARGS="$(ps -ww -o args= -p "$1" 2>/dev/null)"; then
+    case "$MANAGED_ARGS" in
+      *" serve --host 127.0.0.1 --port "[0-9]*) return 0 ;;
+    esac
+    return 1
+  fi
+  ! ps -ww -o args= -p "$$" >/dev/null 2>&1
+}`;
+
+// Written to the server log at each launch, so an update line of an earlier server does not count.
+const REMOTE_SERVER_STARTED_LINE = "Lecturn SSH launch";
+const REMOTE_UPDATING_MESSAGE =
+  "Lecturn on this host is updating its data. This can take several minutes. It keeps running; connect again when it is done.";
+
+// The server logs a line before and after it updates existing data. Look at the last line since the
+// server was started, for the PID and log file given.
+const REMOTE_SERVER_LOGGED_UPDATE_SCRIPT = `server_logged_update() {
+  managed_server_running "$1" || return 1
+  case "$(grep -e '${REMOTE_SERVER_STARTED_LINE}' -e '${SERVER_DATA_UPDATE_STARTED}' -e '${SERVER_DATA_UPDATE_FINISHED}' "$2" 2>/dev/null | tail -n 1)" in
+    *'${SERVER_DATA_UPDATE_STARTED}'*) return 0 ;;
+  esac
+  return 1
+}`;
 
 const REMOTE_LAUNCH_SCRIPT = `set -eu
 @@LECTURN_NODE_ENV_SCRIPT@@
@@ -727,6 +760,19 @@ server_running() {
     *Z*) return 1 ;;
   esac
 }
+@@LECTURN_MANAGED_SERVER_RUNNING_SCRIPT@@
+@@LECTURN_SERVER_LOGGED_UPDATE_SCRIPT@@
+# An update can take minutes and starts again if the server is stopped. A server
+# answers on REMOTE_PORT only after its update, so one that does was started
+# without a line of its own, by an older app.
+server_updating_data() {
+  server_logged_update "$1" "$2" || return 1
+  [ -z "$REMOTE_PORT" ] || ! wait_ready "@@LECTURN_REUSE_READY_TIMEOUT_MS@@"
+}
+exit_while_updating_data() {
+  printf '%s\\n' '@@LECTURN_UPDATING_MESSAGE@@' >&2
+  exit 1
+}
 resolve_default_runtime_port() {
   if [ "$LECTURN_ARCHIVE_MODE" = "1" ]; then
     "$RUNNER_FILE" __ssh-helper runtime-port "$DEFAULT_RUNTIME_FILE"
@@ -775,7 +821,7 @@ elif [ -n "$DEFAULT_REMOTE_PORT" ]; then
   if wait_ready "@@LECTURN_REUSE_READY_TIMEOUT_MS@@"; then
     ADOPTED_PID="$DEFAULT_RUNTIME_PID"
     if [ "$REMOTE_MANAGED" = "managed" ]; then
-      if [ -n "$REMOTE_PID" ] && kill -0 "$REMOTE_PID" 2>/dev/null; then
+      if managed_server_running "$REMOTE_PID"; then
         kill "$REMOTE_PID" 2>/dev/null || true
         wait_for_pid_exit "$REMOTE_PID"
       fi
@@ -807,16 +853,21 @@ if [ "$REMOTE_MANAGED" = "external" ]; then
     REMOTE_PORT=""
     REMOTE_MANAGED=""
   fi
-elif [ -n "$REMOTE_PID" ] && [ -n "$REMOTE_PORT" ] && server_running "$REMOTE_PID"; then
+elif [ -n "$REMOTE_PORT" ] && managed_server_running "$REMOTE_PID"; then
   # Reconnect owns the local tunnel, not the lifetime of an already running
   # server. A changed runner is the update path and still replaces it.
-  if [ "$RUNNER_CHANGED" -eq 1 ]; then
+  if [ "$RUNNER_CHANGED" -eq 1 ] && server_updating_data "$REMOTE_PID" "$LOG_FILE"; then
+    # Without its runner file the next launch still replaces this server.
+    rm -f "$RUNNER_FILE"
+    exit_while_updating_data
+  elif [ "$RUNNER_CHANGED" -eq 1 ]; then
     kill "$REMOTE_PID" 2>/dev/null || true
     wait_for_pid_exit "$REMOTE_PID"
     REMOTE_PID=""
     REMOTE_PORT=""
     REMOTE_MANAGED=""
   elif ! wait_ready "@@LECTURN_READY_TIMEOUT_MS@@"; then
+    if server_logged_update "$REMOTE_PID" "$LOG_FILE"; then exit_while_updating_data; fi
     printf 'Remote Lecturn server is still running but did not become ready. Retry the connection; the server was left running.\\n' >&2
     exit 1
   fi
@@ -831,8 +882,10 @@ fi
 if [ -z "$REMOTE_PORT" ] && [ -z "$DEFAULT_RUNTIME_INFO" ]; then
   for SIBLING_DIR in "$DEFAULT_SERVER_HOME"/ssh-launch/*; do
     [ "$SIBLING_DIR" != "$STATE_DIR" ] && [ "$(cat "$SIBLING_DIR/managed" 2>/dev/null || true)" = "managed" ] || continue
-    server_running "$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)" || continue
+    SIBLING_PID="$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)"
+    managed_server_running "$SIBLING_PID" || continue
     REMOTE_PORT="$(cat "$SIBLING_DIR/port" 2>/dev/null || true)"
+    if server_updating_data "$SIBLING_PID" "$SIBLING_DIR/server.log"; then exit_while_updating_data; fi
     if [ -n "$REMOTE_PORT" ] && wait_ready "@@LECTURN_REUSE_READY_TIMEOUT_MS@@"; then
       REMOTE_MANAGED="external"
       rm -f "$PID_FILE"
@@ -854,14 +907,17 @@ if [ -z "$REMOTE_PORT" ]; then
     fi
     exit 1
   fi
+  printf '%s\\n' '@@LECTURN_STARTED_LINE@@' >>"$LOG_FILE"
   nohup env LECTURN_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" >>"$LOG_FILE" 2>&1 < /dev/null &
   REMOTE_PID="$!"
   printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
   printf 'managed\\n' >"$MANAGED_FILE"
   if ! wait_ready "@@LECTURN_READY_TIMEOUT_MS@@"; then
+    # No second probe: an update that ends during it would get this server killed.
+    if server_logged_update "$REMOTE_PID" "$LOG_FILE"; then exit_while_updating_data; fi
     printf 'Remote Lecturn server did not become ready on 127.0.0.1:%s.\\n' "$REMOTE_PORT" >&2
-    if [ -s "$LOG_FILE" ]; then
+    if [ "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" != '@@LECTURN_STARTED_LINE@@' ]; then
       tail -n 80 "$LOG_FILE" >&2 2>/dev/null || true
     else
       printf 'It wrote nothing to %s, so it exited before producing any output.\\n' "$LOG_FILE" >&2
@@ -903,13 +959,20 @@ PORT_FILE="$STATE_DIR/port"
 MANAGED_FILE="$STATE_DIR/managed"
 REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
 REMOTE_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
-if [ "$REMOTE_MANAGED" != "external" ] && [ -n "$REMOTE_PID" ] && kill -0 "$REMOTE_PID" 2>/dev/null; then
+@@LECTURN_MANAGED_SERVER_RUNNING_SCRIPT@@
+@@LECTURN_SERVER_LOGGED_UPDATE_SCRIPT@@
+if [ "$REMOTE_MANAGED" != "external" ] && managed_server_running "$REMOTE_PID"; then
   kill "$REMOTE_PID" 2>/dev/null || true
   WAIT_COUNT=0
   while kill -0 "$REMOTE_PID" 2>/dev/null && [ "$WAIT_COUNT" -lt 20 ]; do
     WAIT_COUNT=$((WAIT_COUNT + 1))
     sleep 0.1
   done
+  # It stops by itself after the update. Its files stay, so a launch finds it until then.
+  if server_logged_update "$REMOTE_PID" "$STATE_DIR/server.log"; then
+    printf '{"stopped":false}\\n'
+    exit 0
+  fi
   if kill -0 "$REMOTE_PID" 2>/dev/null; then
     printf 'Remote Lecturn server with PID %s did not stop within 2 seconds. Its ownership files were kept.\\n' "$REMOTE_PID" >&2
     exit 1
@@ -1003,8 +1066,12 @@ export function buildRemoteLaunchScript(input?: RemoteLecturnRunnerOptions): str
     LECTURN_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteLecturnRunnerScript(input)),
     LECTURN_PICK_PORT_SCRIPT: stripTrailingNewlines(REMOTE_PICK_PORT_SCRIPT),
     LECTURN_WAIT_READY_SCRIPT: stripTrailingNewlines(REMOTE_WAIT_READY_SCRIPT),
+    LECTURN_MANAGED_SERVER_RUNNING_SCRIPT: REMOTE_MANAGED_SERVER_RUNNING_SCRIPT,
     LECTURN_DEFAULT_REMOTE_PORT: String(DEFAULT_REMOTE_PORT),
     LECTURN_REMOTE_PORT_SCAN_WINDOW: String(REMOTE_PORT_SCAN_WINDOW),
+    LECTURN_SERVER_LOGGED_UPDATE_SCRIPT: REMOTE_SERVER_LOGGED_UPDATE_SCRIPT,
+    LECTURN_STARTED_LINE: REMOTE_SERVER_STARTED_LINE,
+    LECTURN_UPDATING_MESSAGE: REMOTE_UPDATING_MESSAGE,
     LECTURN_READY_TIMEOUT_MS: String(REMOTE_READY_TIMEOUT_MS),
     LECTURN_REUSE_READY_TIMEOUT_MS: String(REMOTE_REUSE_READY_TIMEOUT_MS),
     LECTURN_READY_PROBE_TIMEOUT_MS: String(SSH_READY_PROBE_TIMEOUT_MS),
@@ -1024,6 +1091,8 @@ function buildRemotePairingScript(stateKey: string, input?: RemoteLecturnRunnerO
 function buildRemoteStopScript(stateKey: string): string {
   return applyScriptPlaceholders(REMOTE_STOP_SCRIPT, {
     LECTURN_STATE_KEY: stateKey,
+    LECTURN_MANAGED_SERVER_RUNNING_SCRIPT: REMOTE_MANAGED_SERVER_RUNNING_SCRIPT,
+    LECTURN_SERVER_LOGGED_UPDATE_SCRIPT: REMOTE_SERVER_LOGGED_UPDATE_SCRIPT,
   });
 }
 
@@ -1164,13 +1233,20 @@ const stopRemoteServer = Effect.fn("ssh/tunnel.stopRemoteServer")(function* (
     ...sshTargetLogFields(target),
     stateKey,
   });
-  yield* runSshCommand(target, {
+  const result = yield* runSshCommand(target, {
     remoteCommandArgs: ["sh", "-s"],
     stdin: buildRemoteStopScript(stateKey),
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
     ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
   });
+  if (result.stdout.includes('"stopped":false')) {
+    yield* Effect.logInfo(
+      "Lecturn on this host is still updating its data. It stops when the update is done.",
+      { ...sshTargetLogFields(target), stateKey },
+    );
+    return;
+  }
   yield* Effect.logInfo("ssh.remoteServer.stop.succeeded", {
     ...sshTargetLogFields(target),
     stateKey,
@@ -1578,15 +1654,14 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     });
   });
 
-  yield* Scope.addFinalizer(
-    managerScope,
-    Effect.sync(() => [...tunnels.values()]).pipe(
-      Effect.flatMap((entries) =>
-        Effect.forEach(entries, closeTunnelEntry, { concurrency: "unbounded" }),
-      ),
-      Effect.ignore,
+  const closeAllTunnels = Effect.sync(() => [...tunnels.values()]).pipe(
+    Effect.flatMap((entries) =>
+      Effect.forEach(entries, closeTunnelEntry, { concurrency: "unbounded" }),
     ),
+    Effect.ignore,
   );
+
+  yield* Scope.addFinalizer(managerScope, closeAllTunnels);
 
   const promptForPassword = Effect.fn("ssh/tunnel.promptForPassword")(function* (
     target: DesktopSshEnvironmentTarget,
@@ -1926,7 +2001,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           issuedPairingToken: pairingToken !== null,
         });
         return {
-          target: entry.target,
+          // Callers save this target; a port ssh -G resolved would pin the alias's current Port.
+          target: { ...entry.target, port: target.port },
           httpBaseUrl: entry.httpBaseUrl,
           wsBaseUrl: entry.wsBaseUrl,
           pairingToken,
@@ -1977,7 +2053,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     );
   });
 
-  return SshEnvironmentManager.of({ ensureEnvironment, disconnectEnvironment });
+  return SshEnvironmentManager.of({ ensureEnvironment, disconnectEnvironment, closeAllTunnels });
 });
 
 /**

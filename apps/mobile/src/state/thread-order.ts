@@ -16,7 +16,7 @@ import {
 } from "../features/threads/threadListV2";
 import { appAtomRegistry } from "./atom-registry";
 import { environmentServerConfigsAtom } from "./server";
-import { environmentThreadShells } from "./threads";
+import { environmentThreadShells, steadyNavigationThreadShellsAtom } from "./threads";
 import { queuedThreadKeysAtom } from "./use-thread-outbox";
 
 export const threadArrangementOpenAtom = Atom.make(false).pipe(Atom.keepAlive);
@@ -88,7 +88,7 @@ export function beginPendingThreadOrder(pending: PendingThreadOrder) {
     const current = appAtomRegistry.get(pendingThreadOrderAtom);
     if (current === null) return;
     const configs = appAtomRegistry.get(environmentServerConfigsAtom);
-    const threads = appAtomRegistry.get(environmentThreadShells.navigationThreadShellsAtom);
+    const threads = appAtomRegistry.get(steadyNavigationThreadShellsAtom);
     const scope = current.scopeProjectKeys ? new Set(current.scopeProjectKeys) : null;
     const eligible =
       scope === null
@@ -120,7 +120,7 @@ export function beginPendingThreadOrder(pending: PendingThreadOrder) {
   teardownPendingOrder = teardown;
   appAtomRegistry.set(pendingThreadOrderAtom, pending);
   unsubscribers.push(
-    appAtomRegistry.subscribe(environmentThreadShells.navigationThreadShellsAtom, refresh),
+    appAtomRegistry.subscribe(steadyNavigationThreadShellsAtom, refresh),
     appAtomRegistry.subscribe(environmentServerConfigsAtom, refresh),
     appAtomRegistry.subscribe(queuedThreadKeysAtom, refresh),
     ...(pending.scopeProjectKeys
@@ -128,12 +128,7 @@ export function beginPendingThreadOrder(pending: PendingThreadOrder) {
       : []),
     minuteTick.subscribe(refresh),
   );
-  armWake(
-    nextSnoozeWakeAfter(
-      appAtomRegistry.get(environmentThreadShells.navigationThreadShellsAtom),
-      Date.now(),
-    ),
-  );
+  armWake(nextSnoozeWakeAfter(appAtomRegistry.get(steadyNavigationThreadShellsAtom), Date.now()));
   return {
     isPending: () => {
       refresh();

@@ -4,12 +4,49 @@ import * as Schema from "effect/Schema";
 import {
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpScheduledTask,
+  OrchestratorMcpThreadPullRequest,
 } from "./orchestratorMcp.ts";
 
 const decodeDelegateTaskInput = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskInput);
 const decodeDelegateTaskResult = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskResult);
+const decodePullRequest = Schema.decodeUnknownSync(OrchestratorMcpThreadPullRequest);
+const decodeScheduledTask = Schema.decodeUnknownSync(OrchestratorMcpScheduledTask);
 
 describe("orchestrator MCP contracts", () => {
+  it("reads a linked pull request from a server that does not know about watching", () => {
+    const answer = {
+      host: "github.com",
+      repository: "acme/app",
+      number: 7,
+      url: "https://github.com/acme/app/pull/7",
+      source: "manual",
+      state: "open",
+    };
+    expect(decodePullRequest(answer)).toMatchObject({
+      number: 7,
+      watching: false,
+      watchStartedAt: null,
+    });
+  });
+
+  it("reads a scheduled task from 0.0.51, which has no fresh session setting", () => {
+    const answer = {
+      scheduledTaskId: "task-1",
+      title: "Nightly",
+      prompt: "Run the suite.",
+      enabled: true,
+      projectId: "project-1",
+      boundThreadId: null,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      nextRunAt: null,
+      lastRunStatus: "never",
+    };
+    expect(decodeScheduledTask(answer)).toMatchObject({
+      freshSession: false,
+    });
+  });
+
   it("decodes cross-provider delegated task requests and durable results", () => {
     const request = decodeDelegateTaskInput({
       task: "Inspect the workspace and report the result.",
