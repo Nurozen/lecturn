@@ -2247,14 +2247,10 @@ code {
   display: inline;
 }
 
-/* The pill has a fixed height that inline content cannot center in, so the line fills it. */
-:root:not([data-redesign]) .chat-markdown-file-link {
-  line-height: calc(1.41em - 2px);
-
-  > :is(svg, img) {
-    margin-inline-end: 0.33em;
-    vertical-align: -0.22em;
-  }
+/* The pill's icon is taller than its text; this offset centers both in the fixed height. */
+:root:not([data-redesign]) .chat-markdown-file-link > :is(svg, img) {
+  margin-inline-end: 0.33em;
+  vertical-align: -0.22em;
 }
 
 /* File links and context chips own their color and focus ring. */
