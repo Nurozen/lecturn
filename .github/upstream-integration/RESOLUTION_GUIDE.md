@@ -890,7 +890,7 @@ from upstream's side.
   fork's per-frame advance. The fork keeps its atomic tmp/rename status write
   and `LECTURN_ACP_REPLAY_*`.
 - **`http.ts`.** The static fallback (asar or no handle) also sends
-  `frame-ancestors` for HTML.
+  `frame-ancestors` for HTML, always from `apps/frameAncestors.ts` (D135).
 - **Agent awareness.** The fork keeps the Squire exclusion. Settled threads
   follow upstream and hide only completed or failed work that holds no
   background work. Live or waiting work on a settled thread stays visible.
@@ -1895,7 +1895,8 @@ commits after the `.repos` checkpoint.
   outside its `T3CODE_` scrub list. The fork name `LECTURN_MOBILE_TEST_PLATFORM` matches the
   `LECTURN_` scrub in `packages/shared/src/testing/providerEnv.ts`, so it is on that file's keep
   list; add any later swept test variable there too. Run mobile tests through the package's
-  `test` script: it chains an Android-platform pass that a direct `vp test run` call skips.
+  `test` script: it chains an Android-platform pass over two files that a direct `vp test run`
+  call skips.
 - **Usage-limit auto-resume (#29838).** The resume is agent-created now. `SquireCommandHook`
   (`allowedUsageLimitResume`) allows it on Squire-marked threads when it has
   `usageLimitContinuationOfRunId`, `creationSource` `server`, dispatch mode
@@ -2267,8 +2268,9 @@ pull requests, launcher protocol 4.
   when their schema is missing. The citation filter in 100 is `'%-citation://%'`, so links of any
   product match.
 - **First start after a schema change (D126).** `runUpdate` in `persistence/Sqlite.ts` finishes the
-  migration transaction before it obeys the first stop signal; the second stops at once. Keep it:
-  released SSH launchers send SIGTERM after 60 s at every launch. The log lines
+  migration transaction before it obeys the first stop signal; the second kills the process
+  (`process.exit` would wait for the writer thread). Keep it: released SSH launchers send SIGTERM
+  after 60 s at every launch. The log lines
   `SERVER_DATA_UPDATE_STARTED` and `SERVER_DATA_UPDATE_FINISHED` (contracts) are read by the SSH
   launch and stop scripts, which then let the server finish, and by `DesktopBackendManager.ts`, which
   then shows "Updating your data" and not "Lecturn could not start".
@@ -2331,6 +2333,73 @@ pull requests, launcher protocol 4.
   upstream's with fork product names. Keep recorded paths.
 - **Merge worktree.** Run `pnpm install` with `VP_GIT_HOOKS=0`. A server test that hangs prints
   nothing with the agent reporter: use `--reporter=default`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 7bf7527a).** 600 first-parent
+commits after 1d218d15: Connect device approval, agent-made themes, keep awake, database writes on
+a worker thread, visit events, messages an agent sends to the user.
+
+- **Framing headers (D135, #36395).** `apps/frameAncestors.ts` stays the only source. Remove
+  upstream's `SPA_FRAME_HEADERS` each time it comes back by auto-merge: `X-Frame-Options: DENY`
+  blocks every embed.
+- **Connect device approval (D136, #36419).** Ships off. Guests, embeds, apps, Squires and agent
+  tools cannot list, approve or revoke devices. Every write of the trust, the approval included,
+  takes `connectTrustLock`. The controls live on `/settings/relay` and in the AppShell, not in
+  `/settings/access` and `__root`. Names that devices give themselves go through `cleanClientName`.
+- **Settings that older hosts lack** read as their default on the client. Gate the control on
+  something the host sends, such as the `connectDevices` list.
+- **Relay (D137, #36442).** Delivery attempts are kept 1 day. Cluster sizes and replicas stay ours.
+- **Storage cleanup (D138, #36369).** A No project folder that holds anything is kept. Only an
+  empty one goes, with a non-recursive remove, checked again right before. Upstream deletes more.
+- **Keep awake (D139, #34128).** Fork changes in `KeepAwake.ts`: it lets go while a run waits for a
+  person, and Linux takes `idle`, not `idle:sleep`. The settings text says so.
+- **CI and release (D140, D151).** Not taken: `issue-vouch.yml`, upstream's new line in
+  `VOUCHED.td`, steps that comment on, label or close other people's PRs, and the job that writes
+  the `update-feed` release (nightlies ask it first, get a 404 and use the release feed). Actions
+  are pinned by SHA with the version as a comment. `PAUSE_NIGHTLY` is the one new `vars.*` name.
+- **Server migrations (D141).** Upstream 86 to 91 run as fork 105 to 110, with guards where the SQL
+  cannot run twice. `LegacyV1ForkLedgerUpgrade.test.ts` pins the ledger too.
+- **SQLite writes run on a worker thread (#35486, #35056).** A test that moves the `TestClock` right
+  after a write can hang: the reader is not at its sleep yet. Wait for it first (`runDue`).
+- **Theme tools (D142, D150, #35247).** `lecturn_theme_read` and `lecturn_theme_set` refuse
+  connected apps and Squires; a theme's CSS never reaches an app or embed. A new page where people
+  sign in, approve or pay goes into `PAGES_WITHOUT_THEME_CSS` (`themeCss.ts`).
+- **Store links (D143, #24577)** stay out of the marketing site until Lecturn has a store page.
+- **Native patches (D144).** `buildFromSource` must list a patched Expo package, or the prebuilt
+  library ships without the patch.
+- **Notifications (D145, #36527).** Routine success toasts are gone, in fork code too.
+- **Agent tool text (D147).** Report the growth in bytes; never raise the budget or add its label.
+- **New thread event types** need a decision in `ProjectionMaintenance.ts`, `guest/guestView.ts`,
+  `squire/squireEvents.ts` and `relay/AgentAwarenessRelay.ts`. Released servers cannot decode them,
+  so the stored `SquireReactor` cursor must pass each one (`thread.visit-recorded`).
+- **`thread.metadata.update` can carry a message (#36360).** Its `continuation` needs the same
+  admission and authorship as `message.dispatch`: `StaveOrchestrationHooks.ts` and
+  `withCreationProvenance`.
+- **MCP tools.** When upstream moves tool code into a service, check that `assertProjectReach` and
+  `refuseAppCaller` still run. A new `McpToolAccess.reads` tool checks nothing by itself; for data
+  of the whole machine start with `readEnvironmentCaller`.
+- **`next` in thread tool results** is set for calling threads only. Linked environments and the CLI
+  call without a thread and get none; released ones cannot decode a new literal, so keep it so.
+- **`send_to_user` (D149, #36384).** Counts as a Squire speaking tool. A new `TimelineEntry` kind
+  needs a role in `squireUpdateEntryRole`, and on mobile in `ThreadFeed.logic.ts`; the default hides
+  it in Squire home threads.
+- **Sidebar click guard (#23517).** One guard per list, in `SidebarMotionList`
+  (`sidebar/SidebarDragScope.tsx`) and in `LegacySidebar`, as with list motion. One guard for all
+  cards was tried and taken back: folds and search results made it drop real clicks.
+- **Copilot.** The fork has its own provider (`CopilotAdapterV2.ts`, `CopilotTextGeneration.ts`), so
+  port changes of upstream's `copilotAcp.ts` by hand. The model is written with
+  `resendCurrentValue`, because Copilot reports a default it has not applied.
+- **Cursor.** Servers, settings and skills sent per turn replace those given at creation: check
+  each change against `squireIsolation`. `CursorSdk` layers need `FileSystem` and `Path`.
+- **Watched PRs.** The fork's watcher that can merge is `LecturnPullRequestWatchService.ts`;
+  `PullRequestWatchService.ts` is upstream's.
+- **Mobile.** `buildHomeProjectScopes` needs `accountSections` and `listedProjects`. Changes that
+  stop selecting a tab on focus need `workspaceTabOfPage` for Apps threads.
+- **Identity sweep.** `t3_code_instructions` becomes `lecturn_instructions` and
+  `t3_code_orchestration_01` becomes `lecturn_orchestration_01`. `t3Recorder`, `__t3f`,
+  `__T3_SETUP_DONE__` and `notT3` escape the sweep.
+- **Tests.** `makeCodexReplayHarness` has one more parameter here (`promptSuggestionsAllowed`, before
+  `onNotification`). The "Show more" test of the settled shelf needs `sidebarNestSagas` off.
+  `apps/web`, `apps/desktop` and `apps/marketing` have no `typecheck` script; check them by hand.
 
 ## Recurring mechanical conflicts
 

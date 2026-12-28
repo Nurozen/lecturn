@@ -212,6 +212,7 @@ import {
 import { connectionFloatingStatus, type FloatingWorkingStatus } from "./floating-working-status";
 import {
   derivePendingUserInputMaxHeight,
+  questionBottomLayout,
   ESTIMATED_KEYBOARD_HEIGHT,
   USER_INPUT_TOGGLE_DURATION_MS,
 } from "./pendingUserInputLayout";
@@ -1180,6 +1181,12 @@ function ThreadDetailBody(
   };
   const screenAreaHeight = screenHeight ?? windowHeight;
   const draftViewportHeight = screenAreaHeight - navigationHeaderHeight - liveKeyboardHeight;
+  const [settledStripHeight, setSettledStripHeight] = useState(0);
+  const questionBottom = questionBottomLayout({
+    bottomInset: composerBottomInset,
+    settledStripHeight: settled ? settledStripHeight : null,
+  });
+  const heightBelowQuestion = questionBottom.heightBelowCard;
   // The question card reads the keyboard frame on the UI thread, in the same frame the sticky
   // view translates, so it gets the full height while the keyboard is closed and never crosses
   // the header while the keyboard moves.
@@ -1191,12 +1198,12 @@ function ThreadDetailBody(
       navigationHeaderHeight,
       // An in-flow question shares the room above it with the floating control.
       composerOverlapHeight:
-        composerBottomInset +
+        heightBelowQuestion +
         (questionInFlow && showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
     }),
   );
   // A question pads itself clear of the bottom inset, below the card's own height limit.
-  const questionBottomInset = activeUserInputRequestId !== null ? composerBottomInset : 0;
+  const questionBottomInset = activeUserInputRequestId !== null ? questionBottom.padding : 0;
   const composerPanelsHeightStyle = useAnimatedStyle(() => ({
     maxHeight: pendingUserInputMaxHeight.value + questionBottomInset,
     flexGrow: 0,
@@ -1955,7 +1962,7 @@ function ThreadDetailBody(
                         className="shrink-0 gap-3 px-4 pb-3"
                         style={
                           activeUserInputRequestId !== null
-                            ? { paddingBottom: composerBottomInset }
+                            ? { paddingBottom: questionBottomInset }
                             : undefined
                         }
                         entering={FadeInDown.duration(220)}
@@ -2006,6 +2013,7 @@ function ThreadDetailBody(
 
                 {settled ? (
                   <View
+                    onLayout={(event) => setSettledStripHeight(event.nativeEvent.layout.height)}
                     style={{
                       paddingHorizontal: 16,
                       paddingBottom: composerBottomInset,
