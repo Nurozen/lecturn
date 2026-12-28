@@ -39,6 +39,8 @@ export const FcmDeliveryJob = Schema.Struct({
   state: Schema.NullOr(RelayAgentActivityState),
   queuedAt: Schema.Number,
   replay: Schema.optional(Schema.Boolean),
+  // Published while the user was at a Lecturn client: the card updates, the alert stays owed.
+  userPresent: Schema.optional(Schema.Boolean),
 });
 export type FcmDeliveryJob = typeof FcmDeliveryJob.Type;
 const decodeJob = Schema.decodeUnknownEffect(FcmDeliveryJob);
@@ -74,12 +76,19 @@ export function androidAlertForState(
   };
 }
 
-export function androidAlertForAggregate(input: {
+interface AggregateTransition {
   readonly previousAggregate: RelayAgentActivityAggregateState;
   readonly nextAggregate: RelayAgentActivityAggregateState;
   readonly preferences: RelayAgentAwarenessPreferences;
   readonly nowMs: number;
-}) {
+}
+
+const transitionRows = (input: AggregateTransition) => [
+  ...attentionTransitionRows(input),
+  ...terminalTransitionRows({ ...input, includeUnobserved: true }),
+];
+
+export function androidAlertForAggregate(input: AggregateTransition) {
   if (!input.preferences.notificationsEnabled) return null;
   const attention = attentionTransitionRows(input);
   const activities =
@@ -120,6 +129,7 @@ export class FcmDeliveries extends Context.Service<
       readonly target: LiveActivities.TargetRow;
       readonly state: RelayAgentActivityState | null;
       readonly replay?: boolean;
+      readonly userPresent?: boolean;
     }) => Effect.Effect<RelayDeliveryResult | null, FcmDeliveryError>;
     readonly process: (
       body: unknown,
@@ -169,6 +179,7 @@ const make = Effect.gen(function* () {
           token: input.target.push_token,
           state: input.state,
           ...(input.replay ? { replay: true } : {}),
+          ...(input.userPresent ? { userPresent: true } : {}),
           queuedAt: now.epochMilliseconds,
         })
         .pipe(Effect.mapError((cause) => new FcmDeliveryError({ operation: "enqueue", cause })));
@@ -245,33 +256,20 @@ const make = Effect.gen(function* () {
           previousAggregate &&
           aggregate
         ) {
-          const environmentIds = [...new Set(aggregate.activities.map((row) => row.environmentId))];
-          const allowedEnvironments = new Set<string>();
-          for (const environmentId of environmentIds) {
-            const environmentLink = yield* links.getForUser({
-              userId: job.userId,
-              environmentId,
+          // A publish rings only for its own environment, the one whose presence it knows.
+          if (deliveryUser.notificationsEnabled) {
+            alert = androidAlertForAggregate({
+              previousAggregate,
+              nextAggregate: {
+                ...aggregate,
+                activities: aggregate.activities.filter(
+                  (row) => row.environmentId === job.state?.environmentId,
+                ),
+              },
+              preferences: preferences.value,
+              nowMs: now.epochMilliseconds,
             });
-            if (!environmentLink) continue;
-            const users = yield* links.listDeliveryUsersForEnvironment({
-              environmentId,
-              environmentPublicKey: environmentLink.environmentPublicKey,
-            });
-            if (users.some((user) => user.userId === job.userId && user.notificationsEnabled)) {
-              allowedEnvironments.add(environmentId);
-            }
           }
-          alert = androidAlertForAggregate({
-            previousAggregate,
-            nextAggregate: {
-              ...aggregate,
-              activities: aggregate.activities.filter((row) =>
-                allowedEnvironments.has(row.environmentId),
-              ),
-            },
-            preferences: preferences.value,
-            nowMs: now.epochMilliseconds,
-          });
         } else if (
           deliveryUser?.notificationsEnabled &&
           state?.phase === job.state.phase &&
@@ -281,6 +279,26 @@ const make = Effect.gen(function* () {
           alert = androidAlertForState(state, preferences.value, now.epochMilliseconds);
         }
       }
+      // Rows this job may not ring stay out of the baseline, so the next publish from their own
+      // environment without presence still sees them change and rings once.
+      const heldRows =
+        !aggregate || !preferences.value.notificationsEnabled
+          ? []
+          : previousAggregate
+            ? transitionRows({
+                previousAggregate,
+                nextAggregate: aggregate,
+                preferences: preferences.value,
+                nowMs: now.epochMilliseconds,
+              }).filter((row) => job.userPresent || row.environmentId !== job.state?.environmentId)
+            : aggregate.activities.filter(
+                (row) =>
+                  job.userPresent &&
+                  alert !== null &&
+                  row.environmentId === job.state?.environmentId &&
+                  row.threadId === job.state.threadId,
+              );
+      if (job.userPresent) alert = null;
       const displayedAggregate = preferences.value.liveActivitiesEnabled ? aggregate : null;
       const active = (displayedAggregate?.activeCount ?? 0) > 0;
       if (!displayedAggregate && !alert && !previousAggregate && job.state !== null) return;
@@ -328,7 +346,10 @@ const make = Effect.gen(function* () {
           deviceId: job.deviceId,
           kind: active ? "live_activity_update" : "live_activity_end",
           // Retain terminal rows as the baseline so finished-card replays cannot alert again.
-          aggregate: preferences.value.liveActivitiesEnabled ? aggregate : null,
+          aggregate: displayedAggregate && {
+            ...displayedAggregate,
+            activities: displayedAggregate.activities.filter((row) => !heldRows.includes(row)),
+          },
           deliveredAt: DateTime.formatIso(now),
         });
       }

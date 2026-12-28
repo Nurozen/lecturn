@@ -598,6 +598,92 @@ describe("delivery policy regressions", () => {
   });
 });
 
+describe("presence", () => {
+  const input = { ...state, phase: "waiting_for_input" as const };
+  const alerts = (h: ReturnType<typeof harness>) => h.sent.filter((message) => message.alert);
+  const publish = (
+    h: ReturnType<typeof harness>,
+    published: RelayAgentActivityState,
+    userPresent: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const delivery = yield* FcmDeliveries.FcmDeliveries;
+      if (published.environmentId === state.environmentId) h.current.state = published;
+      else h.current.otherStates = [published];
+      yield* delivery.enqueue({ target, state: published, userPresent });
+      yield* delivery.process(h.queued.at(-1));
+    });
+
+  it.effect.each(
+    (["waiting_for_approval", "waiting_for_input", "completed", "failed"] as const).flatMap(
+      (phase) => [
+        { phase, card: "a running card", baseline: aggregateFor([state]), cards: true },
+        { phase, card: "a new card", baseline: null, cards: true },
+        { phase, card: "no card", baseline: null, cards: false },
+      ],
+    ),
+  )("holds $phase with $card until the user leaves, then rings once", (row) => {
+    const h = harness();
+    h.current.target.last_aggregate_json = row.baseline ? encodeJson(row.baseline) : null;
+    h.current.target.preferences_json = encodeJson({
+      ...preferences,
+      liveActivitiesEnabled: row.cards,
+    });
+    const published = { ...state, phase: row.phase };
+    return Effect.gen(function* () {
+      yield* publish(h, published, true);
+      yield* publish(h, published, true);
+      expect(alerts(h)).toHaveLength(0);
+      expect(h.sent.every((message) => message.data.alert_id === undefined)).toBe(true);
+      // The activity card still shows the new state.
+      expect(h.sent.map((message) => message.data.activity_phase)).toEqual(
+        row.cards ? [row.phase, row.phase] : [],
+      );
+      yield* publish(h, published, false);
+      expect(alerts(h)).toHaveLength(1);
+      if (row.cards) yield* publish(h, published, false);
+      expect(alerts(h)).toHaveLength(1);
+    }).pipe(Effect.provide(h.layer));
+  });
+
+  it.effect(
+    "keeps a held alert through other computers' publishes and registration replays",
+    () => {
+      const h = harness();
+      h.current.target.last_aggregate_json = encodeJson(aggregateFor([state]));
+      const other = {
+        ...state,
+        environmentId: EnvironmentId.make("other-env"),
+        threadId: ThreadId.make("other-thread"),
+      };
+      return Effect.gen(function* () {
+        const delivery = yield* FcmDeliveries.FcmDeliveries;
+        yield* publish(h, input, true);
+        yield* publish(h, other, false);
+        yield* delivery.enqueue({ target, state: null, replay: true });
+        yield* delivery.process(h.queued.at(-1));
+        expect(alerts(h)).toHaveLength(0);
+        yield* publish(h, input, false);
+        expect(alerts(h).map((message) => message.data.alert_path)).toEqual([input.deepLink]);
+      }).pipe(Effect.provide(h.layer));
+    },
+  );
+
+  it.effect("drops a held alert that was handled, and rings for the next one", () => {
+    const h = harness();
+    h.current.target.last_aggregate_json = encodeJson(aggregateFor([state]));
+    return Effect.gen(function* () {
+      yield* publish(h, input, true);
+      yield* publish(h, state, true);
+      yield* publish(h, state, false);
+      expect(alerts(h)).toHaveLength(0);
+      yield* publish(h, input, true);
+      yield* publish(h, input, false);
+      expect(alerts(h)).toHaveLength(1);
+    }).pipe(Effect.provide(h.layer));
+  });
+});
+
 describe("notification-only environments", () => {
   it.effect("alerts independently while another environment has a live card", () => {
     const h = harness();
