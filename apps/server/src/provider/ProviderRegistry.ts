@@ -221,7 +221,7 @@ const shouldRetainMissingProviderModels = (provider: ServerProvider): boolean =>
 
   if (
     provider.driver === ProviderDriverKind.make("kiro") ||
-    provider.driver === ProviderDriverKind.make("__none__")
+    provider.driver === ProviderDriverKind.make("githubCopilot")
   ) {
     // Both are ready once the CLI and account check out, even when the model listing failed and
     // the snapshot fell back to the built-in list.

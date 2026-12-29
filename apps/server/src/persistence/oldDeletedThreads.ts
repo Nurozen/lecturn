@@ -6,7 +6,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 export const DELETED_THREAD_ERASURE_MIGRATION_ID = 111;
 
 /** On only for `1` or `true`: also erase what threads deleted before that update left behind. */
-export const EraseOldDeletedThreadsConfig = Config.String("LECTURN_ERASE_OLD_DELETED_THREADS").pipe(
+const EraseOldDeletedThreadsConfig = Config.String("LECTURN_ERASE_OLD_DELETED_THREADS").pipe(
   Config.withDefault(""),
   Config.map((value) => ["1", "true"].includes(value.trim().toLowerCase())),
 );

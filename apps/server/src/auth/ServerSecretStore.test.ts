@@ -147,7 +147,7 @@ const layerSlowSecretWriteFileSystem = Layer.effect(
 const layerSlowWriteContext = () =>
   Layer.merge(layerServerConfig(), layerSlowSecretWriteFileSystem);
 
-// Both callers read the empty secret before either repairs it, and the second removal of the
+// Callers that load apart both read the empty secret before either repairs it, and a second removal of the
 // secret file waits until the first caller has returned its key.
 const layerConcurrentEmptyRepairFileSystem = (firstReturned: Deferred.Deferred<void>) =>
   Layer.effect(
@@ -171,7 +171,8 @@ const layerConcurrentEmptyRepairFileSystem = (firstReturned: Deferred.Deferred<v
                         if (count === 2) {
                           yield* Deferred.succeed(readBarrier, void 0);
                         }
-                        yield* Deferred.await(readBarrier);
+                        // Callers of one store share a load, so a second read may never come.
+                        yield* Effect.raceFirst(Deferred.await(readBarrier), realDelay(50));
                         return yield* fileSystem.readFile(path);
                       }),
                 ),

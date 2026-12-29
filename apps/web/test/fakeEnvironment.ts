@@ -130,10 +130,13 @@ const makeServerConfig = (providers: ReadonlyArray<unknown>): ServerConfig => ({
 });
 let baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
 // A server only leaves threads out of the shell when it serves their families.
+const isOlder = (thread: FakeThread) =>
+  thread.olderSettled === true || thread.olderUnsettled === true;
+
 const serverConfig = (): ServerConfig => ({
   ...baseServerConfig,
   settings: { ...baseServerConfig.settings, ...serverSettings },
-  ...(threads.some((thread) => thread.olderSettled) ? { shellThreadFamilies: true } : {}),
+  ...(threads.some(isOlder) ? { shellThreadFamilies: true } : {}),
 });
 
 const project: OrchestrationProjectShell = {
@@ -242,6 +245,8 @@ export interface FakeThread {
   readonly sideChatOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
+  /** Lecturn: left out of the shell the same way, but with its composer in use. */
+  readonly olderUnsettled?: true;
   readonly id: ThreadId;
   readonly title: string;
   readonly tags?: ReadonlyArray<string>;
@@ -491,7 +496,7 @@ const handlers: Record<string, (input: never) => unknown> = {
           schemaVersion: 1,
           snapshotSequence: sequence,
           projects,
-          threads: threads.filter((thread) => !thread.olderSettled).map(shellOf),
+          threads: threads.filter((thread) => !isOlder(thread)).map(shellOf),
           archivedThreads: [],
         },
       },

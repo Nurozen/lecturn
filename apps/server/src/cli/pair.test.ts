@@ -710,7 +710,10 @@ describe("lecturn pair", () => {
             if (String(input) === "http://127.0.0.1:3773/.well-known/lecturn/environment") {
               return Response.json(testDescriptor);
             }
-            assert.equal(String(input), "https://pair-test.tail.ts.net/.well-known/lecturn/environment");
+            assert.equal(
+              String(input),
+              "https://pair-test.tail.ts.net/.well-known/lecturn/environment",
+            );
             return new Response(null, { status: 503 });
           }),
           Effect.flip,

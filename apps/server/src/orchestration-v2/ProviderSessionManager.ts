@@ -710,12 +710,10 @@ export const layerWithOptions = (
                 const agentDeviceEnvironment = deviceToolsAvailable
                   ? yield* resolveAgentDeviceEnvironment()
                   : undefined;
-                const appFields =
+                const app =
                   squire === undefined
                     ? yield* appCredentialFields(projectionStore, projectService, threadId)
-                    : {};
-                // Lecturn: issue trackers use the user's accounts, so apps and Squires get no tools.
-                if (squire === undefined && appFields.app === undefined) capabilities.add("issues");
+                    : undefined;
                 yield* mcpSessionRegistry.revokeThread(threadId);
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
@@ -723,7 +721,8 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
-                  ...(squire === undefined ? appFields : { squire }),
+                  ...(app === undefined ? {} : { ...app.fields, appUnknown: !app.resolved }),
+                  ...(squire === undefined ? {} : { squire }),
                 });
                 yield* mcpSessions.set({
                   ...credential.config,

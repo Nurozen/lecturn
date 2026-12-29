@@ -93,6 +93,7 @@ function layerExecutorFor(input: {
   readonly interrupt?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"];
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
   readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
+  readonly start?: ProviderTurnStartService.ProviderTurnStartServiceV2["Service"]["start"];
 }) {
   const record = (event: string) => Ref.update(input.events, (events) => [...events, event]);
   const layerDependencies = Layer.mergeAll(
@@ -130,20 +131,22 @@ function layerExecutorFor(input: {
     Layer.succeed(
       ProviderTurnStartService.ProviderTurnStartServiceV2,
       ProviderTurnStartService.ProviderTurnStartServiceV2.of({
-        failStartingRun: () => Effect.void,
-        start: () =>
-          Effect.gen(function* () {
-            yield* record("start");
-            if (
-              input.failFirstStart !== undefined &&
-              (yield* Ref.getAndSet(input.failFirstStart, false))
-            ) {
-              return yield* new ProviderTurnStartService.ProviderTurnStartError({
-                runId,
-                cause: "simulated first start failure",
-              });
-            }
-          }),
+        failStartingRun: () => record("fail"),
+        start:
+          input.start ??
+          (() =>
+            Effect.gen(function* () {
+              yield* record("start");
+              if (
+                input.failFirstStart !== undefined &&
+                (yield* Ref.getAndSet(input.failFirstStart, false))
+              ) {
+                return yield* new ProviderTurnStartService.ProviderTurnStartError({
+                  runId,
+                  cause: "simulated first start failure",
+                });
+              }
+            })),
       }),
     ),
     Layer.succeed(
@@ -228,6 +231,43 @@ it.effect.each([
       });
     }).pipe(Effect.provide(layer));
     assert.deepEqual(yield* Ref.get(events), dispatched);
+  }),
+);
+
+it.effect("passes a held start through on its last attempt and never fails the run (Lecturn)", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const held = EffectOutbox.makeOrchestrationEffectDeferral({
+      delayMs: 5_000,
+      reason: "Contextual conflict awaits review",
+    });
+    const start = (
+      outcome: ReturnType<ProviderTurnStartService.ProviderTurnStartServiceV2["Service"]["start"]>,
+    ) =>
+      Effect.flatMap(EffectWorker.OrchestrationEffectExecutorV2, (executor) =>
+        executor.execute(
+          {
+            ...restartEffect(now, { type: "detach" }),
+            request: { type: "provider-turn.start", runId },
+          },
+          { willRetry: false },
+        ),
+      ).pipe(Effect.provide(layerExecutorFor({ events, start: () => outcome })));
+    assert.strictEqual(yield* start(Effect.succeed(held)), held);
+    assert.deepEqual(yield* Ref.get(events), []);
+    // The same path settles the run once a real failure has used up its attempts.
+    yield* start(
+      Effect.fail(
+        new ProviderTurnStartService.ProviderTurnStartError({
+          runId,
+          attemptId,
+          rootNodeId: NodeId.make("node:effect-worker-start"),
+          cause: "provider refused",
+        }),
+      ),
+    );
+    assert.deepEqual(yield* Ref.get(events), ["fail"]);
   }),
 );
 

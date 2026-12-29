@@ -838,10 +838,12 @@ describe("checkpoint ref cleanup", () => {
         yield* service.runNow;
         expect(yield* listRefs()).toEqual(active.sort());
       }).pipe(
-        Effect.provide(Sqlite.layerMemory),
         Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({ LECTURN_ERASE_OLD_DELETED_THREADS: "1" }),
+          Layer.merge(
+            Sqlite.layerMemory,
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown({ LECTURN_ERASE_OLD_DELETED_THREADS: "1" }),
+            ),
           ),
         ),
       ),

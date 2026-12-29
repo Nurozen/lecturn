@@ -221,7 +221,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       fastModeDescriptor?.type === "boolean" ? fastModeDescriptor.currentValue : undefined;
     const launchArgSettings = yield* readClaudeLaunchArgSettings({
       // Lecturn: isolated inference takes nothing from the instance's --settings.
-      settings: claudeSettings,
+      settings: inference ? undefined : claudeSettings,
       cwd,
       fileSystem,
       path,

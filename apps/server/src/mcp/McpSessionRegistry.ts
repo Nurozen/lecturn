@@ -22,6 +22,8 @@ export interface McpCredentialRequest {
   readonly capabilities?: ReadonlySet<Exclude<McpInvocationContext.McpCapability, "squire">>;
   /** Only threads in an app-bound project get one; it grants that app's tools on `/mcp`. */
   readonly app?: McpInvocationContext.McpAppCaller;
+  /** The lookup for `app` failed, so the thread may be an app's: it gets no "issues". */
+  readonly appUnknown?: boolean;
   /**
    * A Squire home thread's credential: overrides every other capability field,
    * so it carries exactly `{"squire"}` plus this scope.
@@ -157,7 +159,10 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
                 "pull-requests",
                 ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
                 // Issues reach every project the user's accounts can read, so an app's thread has none.
-                ...(request.app === undefined ? (["issues"] as const) : (["app"] as const)),
+                ...(request.app === undefined && request.appUnknown !== true
+                  ? (["issues"] as const)
+                  : []),
+                ...(request.app === undefined ? [] : (["app"] as const)),
               ])
             : new Set<McpInvocationContext.McpCapability>(["squire"]),
         ...(request.squire === undefined

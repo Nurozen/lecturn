@@ -349,6 +349,7 @@ describe("SquireWorkspace", () => {
           yield* worker.drain();
           sweeps.push(keptBy(yield* sweepStorage(config.baseDir)));
           assert.isTrue(yield* fs.exists(scratch));
+          assert.equal(refs(scratch), scratchRefs);
           yield* orchestrator.dispatch({
             type: "thread.delete",
             commandId: CommandId.make("thread:delete"),
@@ -373,7 +374,8 @@ describe("SquireWorkspace", () => {
             .pipe(Effect.flip);
           assert.equal(removal._tag, "GitCommandError");
           assert.isTrue(yield* fs.exists(NodePath.join(scratch, "notes.md")));
-          assert.equal(refs(scratch), scratchRefs);
+          // Cleanup erases a deleted thread's checkpoints, and only those.
+          assert.equal(refs(scratch), "");
         }).pipe(
           Effect.provide(
             Layer.mergeAll(

@@ -3105,6 +3105,47 @@ effectIt.effect(
     }),
 );
 
+effectIt.effect.each([
+  { resumed: "natively", unsentResume: false, sent: "" },
+  {
+    resumed: "by sending the unsent request",
+    unsentResume: true,
+    sent: "HOOK\n\nOriginal request",
+  },
+])(
+  "gives fork hooks the text the provider gets when a stopped run goes on $resumed (Lecturn)",
+  ({ unsentResume, sent }) =>
+    Effect.gen(function* () {
+      const seen: Array<LecturnOrchestrationHooks.LecturnTurnStartInput> = [];
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        sideChat: { contextRun: "delivered", unsentResume },
+        hooks: {
+          ...LecturnOrchestrationHooks.noop,
+          beforeTurnStart: (hookInput) =>
+            Effect.sync(() => {
+              seen.push(hookInput);
+              return { contextPrefix: "HOOK" };
+            }),
+        },
+      });
+
+      yield* harness.start;
+
+      const run = harness.projection().runs.at(-1)!;
+      expect(seen).toMatchObject([
+        {
+          nativeResume: !unsentResume,
+          compaction: false,
+          // The resuming run's own id: what a hook stored for the stopped run is settled already.
+          message: { id: run.userMessageId, text: unsentResume ? "Original request" : "" },
+        },
+      ]);
+      expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([sent]);
+    }),
+);
+
 effectIt.effect(
   "ends the attempt without starting or settling the run when a fork hook defers (Lecturn)",
   () =>

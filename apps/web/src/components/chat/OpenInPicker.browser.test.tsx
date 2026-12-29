@@ -212,8 +212,9 @@ describe("remote editor links", () => {
     expect(state.openUrl).toHaveBeenCalledWith(expect.stringContaining("ssh-remote+sol"));
     expect(state.run).not.toHaveBeenCalled();
     // Speak it here: a real announcer timer left running would leak into the next test.
-    await act(async () => vi.runAllTimers());
+    await act(async () => vi.advanceTimersByTime(250));
     expect(spokenText()).toBe("Opened in VS Code");
+    await act(async () => vi.runAllTimers());
   });
 
   it("explains why a phone or tablet browser has no editor to open", async () => {

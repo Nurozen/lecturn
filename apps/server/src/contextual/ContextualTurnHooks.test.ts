@@ -542,7 +542,7 @@ it.layer(SqlitePersistence.layerMemory)("Contextual V2 turn hooks", (it) => {
     Effect.gen(function* () {
       const f = yield* harness();
       yield* projectDefaults(f.sql);
-      const create = <E>(target: C.ThreadId, commit: Effect.Effect<unknown, E>) =>
+      const create = <A, E>(target: C.ThreadId, commit: Effect.Effect<A, E>) =>
         f.hooks.contribution.aroundCommand!(
           {
             scope: "thread",
@@ -551,7 +551,7 @@ it.layer(SqlitePersistence.layerMemory)("Contextual V2 turn hooks", (it) => {
           commit,
         );
       const refused = C.ThreadId.make("created-refused");
-      yield* create(refused, Effect.fail("refused")).pipe(Effect.flip);
+      assert.equal(yield* create(refused, Effect.fail("refused")).pipe(Effect.flip), "refused");
       assert.isNull(yield* storedSettings(f.sql, refused));
 
       const kept = C.ThreadId.make("created-kept");

@@ -7,6 +7,7 @@ import {
   DeviceHostUnavailableError,
   EnvironmentId,
   type ModelSelection,
+  type OrchestrationProjectShell,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2PromptSuggestion,
@@ -861,6 +862,7 @@ function runBrowserAccessScenario(input: {
   readonly projectExists?: boolean;
   readonly deviceLayer?: Layer.Layer<DeviceService.DeviceService | ServerConfig.ServerConfig>;
   readonly delegatedBy?: ThreadId;
+  readonly projectShell?: ProjectService.ProjectService["Service"]["getShell"];
 }) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -876,6 +878,7 @@ function runBrowserAccessScenario(input: {
             ? Option.none()
             : Option.some(makeBrowserAccessProject(requestedProjectId)),
         ),
+      ...(input.projectShell === undefined ? {} : { getShell: input.projectShell }),
     });
 
     yield* Effect.gen(function* () {
@@ -5721,6 +5724,33 @@ it.effect(
         projectExists: false,
       });
       assert.isFalse(denied?.capabilities?.has("device"));
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 gives issue tools only to threads known to belong to no app (Lecturn)",
+  () =>
+    Effect.gen(function* () {
+      const issueTools = (
+        projectShell: ProjectService.ProjectService["Service"]["getShell"] | undefined,
+      ) =>
+        runBrowserAccessScenario({
+          enableAgentBrowserAccess: false,
+          projectOverride: false,
+          ...(projectShell === undefined ? {} : { projectShell }),
+        }).pipe(
+          Effect.map((config) => {
+            assert.isTrue(config?.capabilities?.has("pull-requests"));
+            return { issues: config?.capabilities?.has("issues"), app: config?.app?.appId };
+          }),
+        );
+      const shell = (fields: object) => () =>
+        Effect.succeedSome(fields as OrchestrationProjectShell);
+      assert.deepEqual(yield* issueTools(shell({})), { issues: true, app: undefined });
+      const appTools = yield* issueTools(shell({ appBinding: { appId: "dev.fixture" } }));
+      assert.isFalse(appTools.issues);
+      // An unreadable project may be an app's, so its thread gets no issue tools either.
+      assert.isFalse((yield* issueTools(() => Effect.die("unreadable"))).issues);
     }),
 );
 
