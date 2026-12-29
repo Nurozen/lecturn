@@ -544,16 +544,38 @@ const providerMessage = ({ installed, auth, status }: ServerProviderDelta): stri
 };
 
 /**
+ * Drivers whose sign-in label is a plan or a kind of account. Others put a login, the name of a
+ * key or an agent's own text in it.
+ */
+const PLAN_LABEL_DRIVERS: ReadonlyArray<string> = [
+  "antigravity",
+  "claudeAgent",
+  "codex",
+  "grok",
+  "kiro",
+  "muse",
+];
+
+/** How a provider is signed in, without whose account it is. */
+const filterProviderAuth = ({ auth, driver }: ServerProviderDelta): ServerProvider["auth"] =>
+  Struct.omit(auth, [
+    "action",
+    "email",
+    "profileId",
+    "workspaceId",
+    ...(PLAN_LABEL_DRIVERS.includes(driver) ? [] : (["label"] as const)),
+  ]);
+
+/**
  * A continuation group is named after a home folder, and only the settings page shows how to
- * update a provider or sign it in. The account keeps its email, not the ids the host matches it
- * by.
+ * update a provider or sign it in. Accounts of one provider are told apart by the names the owner
+ * gave them.
  */
 const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): Provider => {
   const {
     runtimePaths: _paths,
     unavailableReason: _reason,
     versionAdvisory: _advisory,
-    auth,
     continuation,
     discovery,
     message,
@@ -566,7 +588,7 @@ const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): 
   const shownMessage = message && providerMessage(whole);
   const shown: ServerProviderDelta = {
     ...provider,
-    auth: Struct.omit(auth, ["action", "profileId", "workspaceId"]),
+    auth: filterProviderAuth(whole),
     ...(skills && { skills: skills.map(filterSkill) }),
     ...(workspaceSnapshots && {
       workspaceSnapshots: workspaceSnapshots.map((snapshot) => ({
