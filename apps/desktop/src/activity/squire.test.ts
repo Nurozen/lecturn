@@ -142,7 +142,7 @@ describe("notch Squire rows", () => {
 
 describe("notch Squire press outcomes", () => {
   it("says an offer's Not now saved nothing, as info, while a card's Dismiss dismisses", () => {
-    const offer = { status: "Rule offer" };
+    const offer = { statusKind: "rule-offer" } as const;
     expect(squirePressSuccess(offer, "squire-dismiss")).toEqual({
       kind: "info",
       text: "No rule saved.",

@@ -20,9 +20,11 @@ import { makeThreadFixture } from "../../test-fixtures";
 import {
   CoalescedActivityPublication,
   activityRowVisualState,
+  activityStatus,
   withActivityAccountMarks,
   resolveActivityAction,
   boundedActivitySnapshot,
+  contextualActivityRows,
   watchActivityRows,
   scopedPullRequestProjectIds,
   threadActivityRows,
@@ -339,17 +341,45 @@ it("always retains the three latest interacted threads, including idle and offli
 });
 
 describe("native watch activity state", () => {
+  const environmentId = EnvironmentId.make("one");
+  const watchRow = (patch: Partial<(typeof snapshot)["watches"][number]>) => ({
+    ...watchActivityRows([
+      [environmentId, { ...snapshot, watches: [{ ...snapshot.watches[0]!, ...patch }] }],
+    ])[0]!,
+    // Display text is translated, so no state may come from it.
+    status: "Übersetzt",
+  });
   const row = {
-    ...watchActivityRows([[EnvironmentId.make("one"), snapshot]])[0]!,
-    status: "offline · checks pending",
+    ...watchRow({ managerStatus: "offline" }),
     checks: [{ name: "Tests", status: "pending" as const }],
   };
   it("keeps live CI active with a stopped manager but respects a disconnected monitor", () => {
     expect(activityRowVisualState(row)).toBe("active");
-    expect(activityRowVisualState({ ...row, status: "Offline · last observed" })).toBe("offline");
-    expect(activityRowVisualState({ ...row, status: "Monitor unavailable · last observed" })).toBe(
+    expect(activityRowVisualState({ ...row, ...activityStatus("offline", "Übersetzt") })).toBe(
       "offline",
     );
+  });
+  it("takes a watch's own state from the watch", () => {
+    const state = (patch: Parameters<typeof watchRow>[0]) =>
+      activityRowVisualState({ ...watchRow(patch), checks: [] });
+    expect(state({ managerStatus: "idle" })).toBe("idle");
+    expect(state({ managerStatus: "monitoring" })).toBe("active");
+    expect(state({ managerStatus: "working", error: "Could not read it" })).toBe("failed");
+    expect(watchRow({ error: "Could not read it" }).statusKind).toBe("watch-error");
+  });
+  it("shows an action in flight as active and a failed one as failed", () => {
+    expect(activityRowVisualState({ ...row, ...activityStatus("pending", "…") })).toBe("active");
+    expect(activityRowVisualState({ ...row, ...activityStatus("action-failed", "…") })).toBe(
+      "failed",
+    );
+  });
+  it("explains a failed action by its kind, whatever the status says", () => {
+    const failed = {
+      ...row,
+      ...activityStatus("action-failed", "Fehlgeschlagen"),
+      mergeStatus: "Branch is protected",
+    };
+    expect(contextualActivityRows([failed], [], [], [])[0]!.excerpt).toBe("Branch is protected");
   });
   it("prioritizes managing thread input over running checks", () => {
     const manager = {
@@ -366,9 +396,9 @@ describe("native watch activity state", () => {
         hasPendingUserInput: true,
       }),
     ).toBe("attention");
-    expect(activityRowVisualState({ ...row, status: "Offline · last observed" }, manager)).toBe(
-      "offline",
-    );
+    expect(
+      activityRowVisualState({ ...row, ...activityStatus("offline", "Übersetzt") }, manager),
+    ).toBe("offline");
   });
 });
 
@@ -941,6 +971,7 @@ describe("Squire notch actions", () => {
     expect(squireActivityRows([squireSource([])], [accepted.offer!], 1_000)[0]).toMatchObject({
       title: "Always allow this",
       status: "Rule offer",
+      statusKind: "rule-offer",
     });
     // Without the queue card the notch cannot tell whether the rule could match, so no offer.
     expect((await accept([])).offer).toBeNull();

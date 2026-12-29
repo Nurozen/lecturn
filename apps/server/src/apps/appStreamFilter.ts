@@ -53,6 +53,8 @@ import * as Struct from "effect/Struct";
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
   WITHHELD,
+  decidedFields,
+  isThreadRecordEvent,
   outsideMessage,
   outsideProviderSession,
   outsideProviderThread,
@@ -65,11 +67,20 @@ import {
   plainAddress,
   withPayload,
   withPlainAddresses,
+  withheldEvent,
   withoutFields,
   withoutFolder,
 } from "../orchestration-v2/outsideView.ts";
 import { isWrittenByServer } from "../orchestration-v2/UserFacingErrors.ts";
 import { messageForApps } from "./appsErrors.ts";
+import {
+  PROJECT_FIELDS,
+  PROVIDER_AUTH_FIELDS,
+  PROVIDER_FIELDS,
+  PROVIDER_INSTANCE_FIELDS,
+  SERVER_CONFIG_FIELDS,
+  SERVER_SETTINGS_FIELDS,
+} from "./outsideFields.ts";
 import { AppAuthorization } from "./services.ts";
 import { type AppSubject, parseAppSubject } from "./subjects.ts";
 
@@ -153,7 +164,7 @@ const filterProject = <
 ): Row => {
   const { faviconPath, repositoryIdentity, scripts, workspaceRoot } = project;
   return {
-    ...project,
+    ...decidedFields(project, PROJECT_FIELDS),
     ...(scripts && { scripts: withPlainAddresses(scripts) }),
     ...(repositoryIdentity && { repositoryIdentity: filterRepository(repositoryIdentity) }),
     ...(faviconPath &&
@@ -168,7 +179,7 @@ const filterProject = <
  * sidebar and the settings page, which an embed does not have.
  */
 const filterProjectShell = (whole: OrchestrationProjectShell): OrchestrationProjectShell => {
-  const project = filterProject(withoutFields(whole, ["notice"]));
+  const project = filterProject(whole);
   const { stave, workspaceRoot } = project;
   if (!stave) return project;
   const isAway = (path: string | undefined) => path !== undefined && isOutside(workspaceRoot, path);
@@ -305,6 +316,7 @@ const filterThreadEvent = (
   event: OrchestrationV2DomainEvent,
   ownEnvironmentId: EnvironmentId,
 ): OrchestrationV2DomainEvent | null => {
+  if (isThreadRecordEvent(event)) return withPayload(event, filterThreadRecord(event.payload));
   switch (event.type) {
     case "message.updated":
       return withPayload(event, outsideMessage(event.payload, ownEnvironmentId));
@@ -326,9 +338,24 @@ const filterThreadEvent = (
       return withPayload(event, withPlainAddresses(event.payload));
     case "checkpoint-scope.created":
       return withPayload(event, withoutFolder(event.payload));
-    // Thread events carry the whole thread as their payload; no other payload has its fields.
-    default:
+    case "thread.visit-recorded":
       return withPayload(event, filterThreadRecord(event.payload));
+    case "run.background-work-cancelled":
+    case "run-attempt.created":
+    case "run-attempt.updated":
+    case "node.updated":
+    case "provider-session.detached":
+    case "provider-turn.updated":
+    case "runtime-request.updated":
+    case "plan.updated":
+    case "checkpoint.captured":
+    case "checkpoint.rollback-requested":
+    case "context-handoff.updated":
+    case "context-transfer.created":
+    case "context-transfer.updated":
+      return event;
+    default:
+      return withheldEvent(event);
   }
 };
 
@@ -343,8 +370,11 @@ const filterThreadStreamItem = (
       const event = filterThreadEvent(item.event, ownEnvironmentId);
       return event === null ? null : { ...item, event };
     }
-    default:
+    case "synchronized":
+    case "unknown-event":
       return item;
+    default:
+      return withheldEvent(item);
   }
 };
 
@@ -418,36 +448,10 @@ export const filterProjectSnapshotForSubject =
     };
   };
 
-/**
- * Settings an embed's page never reads: the host's folders and addresses, and what only the
- * settings pages, voice input, scripts and usage reports use, all closed to connected apps.
- */
-const HOST_ONLY_SETTINGS = [
-  "worktreesDirectory",
-  "previousWorktreesDirectories",
-  "addProjectBaseDirectory",
-  "deviceHosts",
-  "easDeviceHosts",
-  "simlockDeviceHosts",
-  "textGenerators",
-  "usageLimitSources",
-  "secretProviders",
-  "observability",
-  "defaultProjectScripts",
-  "speechProjectCustomWords",
-  "threadTitleInstructions",
-  "branchNameInstructions",
-  "reviewGuideInstructions",
-  "sourceControlWritingStyle",
-  "usagePriceOverrides",
-  "usageModelAliases",
-  "sourceControlHosts",
-  "offeredSourceControlProviders",
-  "cloudSpeechCredentials",
-  "branchNamePrefix",
-  "keepAwakeWhileAgentsWork",
-  "requireConnectDeviceApproval",
-] as const satisfies ReadonlyArray<keyof ServerSettings>;
+const DEFAULTS_OF_WITHHELD_SETTINGS = withoutFields(
+  DEFAULT_SERVER_SETTINGS,
+  Struct.keys(SERVER_SETTINGS_FIELDS).filter((field) => SERVER_SETTINGS_FIELDS[field]),
+);
 
 /** The parts of a provider's config that the page reads for its models and icon. */
 export const SHOWN_PROVIDER_CONFIG = [
@@ -459,12 +463,9 @@ export const SHOWN_PROVIDER_CONFIG = [
 ];
 
 /** Without the instance's variables, binary and home folders. */
-const filterProviderInstance = ({
-  environment: _environment,
-  config,
-  ...instance
-}: ProviderInstanceConfig): ProviderInstanceConfig =>
-  Predicate.isObject(config)
+const filterProviderInstance = (whole: ProviderInstanceConfig): ProviderInstanceConfig => {
+  const { config, ...instance } = decidedFields(whole, PROVIDER_INSTANCE_FIELDS);
+  return Predicate.isObject(config)
     ? {
         ...instance,
         config: withPlainAddresses(
@@ -474,19 +475,17 @@ const filterProviderInstance = ({
         ),
       }
     : instance;
+};
 
 /** Settings are host-wide, but the embed's chat view reads only its own project's overrides. */
-const filterServerSettings = (
-  app: AppSubject,
-  { usageModelFilter: _filter, ...settings }: ServerSettings,
-): ServerSettings => {
+const filterServerSettings = (app: AppSubject, settings: ServerSettings): ServerSettings => {
   const ownEntry = <V>(byProject: Readonly<Record<ProjectId, V>>): Record<ProjectId, V> =>
     app.kind === "embed" && Object.hasOwn(byProject, app.projectId)
       ? ({ [app.projectId]: withPlainAddresses(byProject[app.projectId]) } as Record<ProjectId, V>)
       : {};
   return {
-    ...settings,
-    ...Struct.pick(DEFAULT_SERVER_SETTINGS, HOST_ONLY_SETTINGS),
+    ...decidedFields(settings, SERVER_SETTINGS_FIELDS),
+    ...DEFAULTS_OF_WITHHELD_SETTINGS,
     projectSettingsOverrides: ownEntry(settings.projectSettingsOverrides),
     projectScriptOverrides: ownEntry(settings.projectScriptOverrides),
     projectAutoPullOverrides: ownEntry(settings.projectAutoPullOverrides),
@@ -548,16 +547,31 @@ const providerMessage = ({ installed, auth, status }: ServerProviderDelta): stri
 };
 
 /**
- * A continuation group is named after a home folder, and only the settings page shows how to
- * update a provider or sign it in. The account keeps its email, not the ids the host matches it
- * by or the address of the host's own endpoint.
+ * Drivers whose sign-in label is a plan or a kind of account. Others put a login, the name of a
+ * key or an agent's own text in it.
+ */
+const PLAN_LABEL_DRIVERS: ReadonlyArray<string> = [
+  "antigravity",
+  "claudeAgent",
+  "codex",
+  "grok",
+  "kiro",
+  "muse",
+];
+
+/** How a provider is signed in, without whose account it is. */
+const filterProviderAuth = ({ auth, driver }: ServerProviderDelta): ServerProvider["auth"] =>
+  withoutFields(
+    decidedFields(auth, PROVIDER_AUTH_FIELDS),
+    PLAN_LABEL_DRIVERS.includes(driver) ? [] : ["label"],
+  );
+
+/**
+ * A continuation group is named after a home folder. Accounts of one provider are told apart by
+ * the names the owner gave them.
  */
 const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): Provider => {
   const {
-    runtimePaths: _paths,
-    unavailableReason: _reason,
-    versionAdvisory: _advisory,
-    auth,
     continuation,
     discovery,
     message,
@@ -566,11 +580,11 @@ const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): 
     usageLimits,
     updateState,
     ...provider
-  }: ServerProviderDelta = whole;
+  }: ServerProviderDelta = decidedFields(whole, PROVIDER_FIELDS);
   const shownMessage = message && providerMessage(whole);
   const shown: ServerProviderDelta = {
     ...provider,
-    auth: Struct.omit(auth, ["action", "endpoint", "profileId", "workspaceId"]),
+    auth: filterProviderAuth(whole),
     ...(skills && { skills: skills.map(filterSkill) }),
     ...(workspaceSnapshots && {
       workspaceSnapshots: workspaceSnapshots.map((snapshot) => ({
@@ -672,20 +686,10 @@ const withoutThemeCss = <Theme extends { readonly css?: string | undefined }>(
 
 /** The host's folders and addresses stay on the host; an embed knows its project's own folder. */
 const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig => {
-  const {
-    scratchWorkspaceRoot: _scratch,
-    newProjectsRoot: _projects,
-    remoteOpenTargets: _ssh,
-    directEndpoints: _endpoints,
-    managedPolicy: _policy,
-    // Sent as an event of its own, never in a snapshot.
-    usageLimitSources: _sources,
-    ...rest
-  } = config;
   const { localTracingEnabled, otlpTracesEnabled, otlpMetricsEnabled, otlpLogsEnabled } =
     config.observability;
   return {
-    ...rest,
+    ...decidedFields(config, SERVER_CONFIG_FIELDS),
     environment: filterEnvironment(config.environment),
     cwd: WITHHELD,
     keybindingsConfigPath: WITHHELD,

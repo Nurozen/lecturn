@@ -3,6 +3,8 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import {
   activityVisualState,
+  runActivityState,
+  watchManagerActivityState,
   activityVisualColor,
   activityVisualPresentation,
   threadActivityExcerpt,
@@ -80,29 +82,33 @@ describe("activity task context", () => {
 
 describe("compact activity cues", () => {
   it("does not confuse a passing check with completed work", () => {
-    expect(
-      activityVisualState({
-        status: "unassigned · checks passing",
-        checks: [{ status: "success" }],
-      }),
-    ).toBe("idle");
-    expect(activityVisualState({ status: "Merged", checks: [{ status: "success" }] })).toBe(
+    expect(activityVisualState({ checks: [{ status: "success" }] })).toBe("idle");
+    expect(activityVisualState({ states: ["complete"], checks: [{ status: "success" }] })).toBe(
       "complete",
     );
-    expect(activityVisualState({ status: "Idle", settled: true })).toBe("complete");
+    expect(activityVisualState({ states: ["idle"], settled: true })).toBe("complete");
   });
   it("prioritizes offline, blockers and failures over running work", () => {
-    expect(
-      activityVisualState({ status: "Offline · last observed", checks: [{ status: "pending" }] }),
-    ).toBe("offline");
-    expect(activityVisualState({ status: "Needs approval", checks: [{ status: "pending" }] })).toBe(
-      "attention",
-    );
-    expect(activityVisualState({ status: "working", checks: [{ status: "failure" }] })).toBe(
+    const pending = [{ status: "pending" }];
+    expect(activityVisualState({ states: ["offline"], checks: pending })).toBe("offline");
+    expect(activityVisualState({ states: ["attention"], checks: pending })).toBe("attention");
+    expect(activityVisualState({ states: ["active"], checks: [{ status: "failure" }] })).toBe(
       "failed",
     );
-    expect(activityVisualState({ checks: [{ status: "pending" }] })).toBe("active");
+    expect(activityVisualState({ states: [null, undefined], checks: pending })).toBe("active");
     expect(activityVisualState({ checks: [{ status: "neutral" }] })).toBe("idle");
+  });
+  it("reads run and watch states from their status values", () => {
+    expect(
+      (["starting", "running", "failed", "completed", "waiting", "cancelled"] as const).map(
+        runActivityState,
+      ),
+    ).toEqual(["active", "active", "failed", "complete", "idle", "idle"]);
+    expect(
+      (["working", "monitoring", "offline", "idle", "unassigned"] as const).map(
+        watchManagerActivityState,
+      ),
+    ).toEqual(["active", "active", "offline", "idle", "idle"]);
   });
   it("bounds the excerpt to current assistant text and keeps explicit blockers first", () => {
     const messages = [

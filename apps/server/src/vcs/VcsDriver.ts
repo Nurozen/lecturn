@@ -24,6 +24,9 @@ export interface VcsRestoreCheckpointInput {
   readonly fallbackToHead?: boolean;
 }
 
+/** Lecturn: told which files a restore left in place because Git ignores or ignored them. */
+export type VcsRestoreKeptPaths = (paths: ReadonlyArray<string>) => void;
+
 export const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES = 10_000_000;
 
 export interface VcsDiffCheckpointsInput {
@@ -65,6 +68,8 @@ export interface VcsAliasCheckpointRefsInput {
 export interface VcsCheckpointRestoreDeletions {
   readonly paths: ReadonlyArray<string>;
   readonly truncated: boolean;
+  /** Lecturn: files the checkpoint lacks that stay, because Git ignores or ignored them. */
+  readonly keptPaths?: ReadonlyArray<string>;
 }
 
 export interface VcsCheckpointOps {
@@ -73,7 +78,7 @@ export interface VcsCheckpointOps {
     input: Omit<VcsRestoreCheckpointInput, "fallbackToHead">,
   ) => Effect.Effect<boolean, VcsError>;
   readonly restoreCheckpoint: (
-    input: VcsRestoreCheckpointInput,
+    input: VcsRestoreCheckpointInput & { readonly onKept?: VcsRestoreKeptPaths },
   ) => Effect.Effect<boolean, VcsError>;
   /**
    * Dry run of the destructive half of `restoreCheckpoint`. Lists working-tree

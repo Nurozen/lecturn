@@ -14,7 +14,9 @@ import { DeviceService } from "../device/DeviceService.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { GitWorkflowService } from "../git/GitWorkflowService.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { TOOL_SEARCH } from "../mcp/McpToolExposure.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
+import { APP_THREAD_TOOLS } from "../mcp/toolkits/app/appThreadTools.ts";
 import {
   CLAUDE_PROVIDER,
   makeClaudeQueryOptions,
@@ -155,5 +157,13 @@ it.effect("agent context matches the committed budget", () =>
       measured,
       "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
     ).toEqual(budget);
+  }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+it.effect("every tool has a decision for the threads of connected apps", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    const tools = [...mcp.tools.map(({ tool }) => tool.name), TOOL_SEARCH];
+    expect(tools.toSorted()).toEqual(Object.keys(APP_THREAD_TOOLS).toSorted());
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );

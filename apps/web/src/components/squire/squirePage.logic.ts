@@ -212,7 +212,7 @@ export function squireRecentLabel(
   }
 }
 
-// The server titles a Squire proposal's card "New Squire: <name>".
+// Log rows written before they carried `name`: the stored card title is "New Squire: <name>".
 const SQUIRE_PROPOSAL_TITLE_PREFIX = "New Squire:";
 
 /** A proposal's Recent label: a Squire proposal names the Squire, a room proposal says so. */
@@ -372,9 +372,10 @@ export function squireHoldRuleLabel(
   names: SquireRuleNames,
 ): string | null {
   if (card === null || card.ruleId === null) return null;
-  return (
-    squireCardOrigins(card, rules, names).find((label) => label.startsWith("Auto by rule:")) ?? null
-  );
+  const rule = rules.find((candidate) => candidate.id === card.ruleId);
+  if (rule?.effect !== "allow") return null;
+  // The rule's own label is always the last origin.
+  return squireCardOrigins(card, rules, names).at(-1) ?? null;
 }
 
 /** Shown while any budget is spent, with `squireBudgetCaption`'s wording for the time. */

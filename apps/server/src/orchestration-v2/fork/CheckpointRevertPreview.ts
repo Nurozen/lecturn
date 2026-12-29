@@ -57,6 +57,9 @@ export const previewCheckpointRevert = Effect.fn("orchestrationV2.previewCheckpo
       removedPaths: deletions.paths.slice(0, ORCHESTRATION_REVERT_PREVIEW_MAX_PATHS),
       truncated:
         deletions.truncated || deletions.paths.length > ORCHESTRATION_REVERT_PREVIEW_MAX_PATHS,
+      ...(deletions.keptPaths === undefined || deletions.keptPaths.length === 0
+        ? {}
+        : { keptPaths: deletions.keptPaths.slice(0, ORCHESTRATION_REVERT_PREVIEW_MAX_PATHS) }),
     } satisfies OrchestrationPreviewCheckpointRevertResult;
   },
 );
