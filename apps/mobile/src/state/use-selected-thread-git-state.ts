@@ -46,6 +46,8 @@ export function useSelectedThreadGitState(repoKey?: string) {
     gitOperationLabel: gitActionState.currentLabel,
     sourceControlDiscovery,
     selectedThreadBranches,
-    selectedThreadBranchesLoading: selectedThreadBranchState.isPending,
+    // The branch list is a live stream: it stays pending while it listens for changes.
+    selectedThreadBranchesLoading:
+      selectedThreadBranchState.isPending && selectedThreadBranchState.data === null,
   };
 }

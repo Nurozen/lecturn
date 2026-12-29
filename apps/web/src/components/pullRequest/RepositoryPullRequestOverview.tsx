@@ -55,7 +55,7 @@ function RepositoryRow({
         {status.error ??
           (pr
             ? `${pr.state} #${pr.number} ${pr.title}`
-            : status.isPending
+            : status.isPending && status.data === null
               ? "Loading…"
               : "No pull request")}
       </span>
