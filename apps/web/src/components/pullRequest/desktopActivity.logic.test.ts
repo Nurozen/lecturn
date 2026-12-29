@@ -24,6 +24,7 @@ import {
   withActivityAccountMarks,
   resolveActivityAction,
   boundedActivitySnapshot,
+  contextualActivityRows,
   watchActivityRows,
   scopedPullRequestProjectIds,
   threadActivityRows,
@@ -371,6 +372,14 @@ describe("native watch activity state", () => {
     expect(activityRowVisualState({ ...row, ...activityStatus("action-failed", "…") })).toBe(
       "failed",
     );
+  });
+  it("explains a failed action by its kind, whatever the status says", () => {
+    const failed = {
+      ...row,
+      ...activityStatus("action-failed", "Fehlgeschlagen"),
+      mergeStatus: "Branch is protected",
+    };
+    expect(contextualActivityRows([failed], [], [], [])[0]!.excerpt).toBe("Branch is protected");
   });
   it("prioritizes managing thread input over running checks", () => {
     const manager = {

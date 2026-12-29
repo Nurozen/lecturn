@@ -6,7 +6,6 @@ import {
   ProviderInstanceId,
   type SagaWorkbenchWorkflow,
 } from "@lecturn/contracts";
-import type { ThreadStatusPill } from "../Sidebar.logic";
 import {
   parseSagaWorkbenchSearch,
   sagaAgentActivity,
@@ -143,7 +142,7 @@ describe("saga agent activity", () => {
     ["failed", "idle"],
     ["completed", "idle"],
   ] as const)("reads a %s pill as %s when its label is translated", (kind, activity) => {
-    const label = "Übersetzt" as ThreadStatusPill["label"];
+    const label = "Übersetzt";
     expect(
       sagaAgentActivity({ label, colorClass: "", dotClass: "", pulse: false, kind }).kind,
     ).toBe(activity);

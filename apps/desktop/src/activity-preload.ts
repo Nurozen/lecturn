@@ -14,6 +14,7 @@ import { ipcRenderer } from "electron";
 import { activityCheckSummary, activityCheckTally, checkPresentation } from "./activity/checks.ts";
 import {
   reconcilePeekRows,
+  restoreFailedDrafts,
   isViewedActivityThread,
   type ActivityMode,
   type ActivityInteraction,
@@ -829,14 +830,7 @@ window.addEventListener("DOMContentLoaded", () => {
     clearTimeout(pendingTimeout);
     snapshot = next;
     receivedAt = Date.now();
-    for (const [id, text] of sentDrafts) {
-      const row = next.rows.find((item) => item.id === id);
-      if (!row) sentDrafts.delete(id);
-      else if (row.statusKind === "action-failed") {
-        if (!drafts.has(id)) drafts.set(id, text);
-        sentDrafts.delete(id);
-      }
-    }
+    restoreFailedDrafts(next.rows, sentDrafts, drafts);
     pending = false;
     feedback.textContent = "";
     if (

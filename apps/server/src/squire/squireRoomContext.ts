@@ -102,8 +102,10 @@ export const shownToLeadMessageKey = (postKey: string) => `${SHOWN_TO_LEAD_KEY_P
  * A post the Jev router showed to the Lead without waking it: the
  * routed post itself, or the room's "· shown to Lead" system row.
  */
-const isShownToLead = (post: Pick<Post, "message_key" | "routing_json">) => {
-  if (post.message_key.startsWith(SHOWN_TO_LEAD_KEY_PREFIX)) return true;
+const isShownToLead = (post: Pick<Post, "author_kind" | "message_key" | "routing_json">) => {
+  // A client picks the key of a user's post, so the key alone proves nothing.
+  if (post.author_kind === "system" && post.message_key.startsWith(SHOWN_TO_LEAD_KEY_PREFIX))
+    return true;
   const via = Option.getOrNull(decodeRouting(post.routing_json))?.via;
   return via !== undefined && !isUnknownUnionMember(via) && via.kind === "jev" && via.shownToLead;
 };

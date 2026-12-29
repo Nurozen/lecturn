@@ -653,7 +653,7 @@ describe("resolveThreadStatusPill", () => {
 describe("resolveProjectStatusIndicator", () => {
   // Every label reads the same, as if translated: only the kind may decide.
   const pill = (kind: ThreadStatusPill["kind"]): ThreadStatusPill => ({
-    label: "Status" as ThreadStatusPill["label"],
+    label: "Status",
     colorClass: "",
     dotClass: "",
     pulse: false,

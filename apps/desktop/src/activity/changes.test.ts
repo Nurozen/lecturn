@@ -471,3 +471,17 @@ describe("foreground chat activity", () => {
     ).toMatchObject({ rowId: "pr-1", state: "failed" });
   });
 });
+
+it.each(["action-failed", "watch-error"] as const)(
+  "surfaces a blocker that returns with %s, whatever the status says",
+  (statusKind) => {
+    const tracker = new ActivityChangeTracker();
+    const start = { id: "answer", kind: "start" as const, at: 1_000 };
+    const blocked = { status: "Übersetzt", visualState: "attention" as const, userAction: start };
+    tracker.update([row({ status: "Needs input" })], 900);
+    tracker.update([row({ status: "Sending instruction…", userAction: start })], 1_000);
+    expect(tracker.update([row({ ...blocked, statusKind })], 1_100)).toMatchObject({
+      state: "attention",
+    });
+  },
+);

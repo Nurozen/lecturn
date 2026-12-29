@@ -72,6 +72,18 @@ interface LocalRepo {
   readonly unidentified: boolean;
   readonly blockers: ReadonlyArray<string>;
 }
+type PullRequestIdentity = "host" | "repository" | "sourceHost" | "sourceRepository";
+/** Whether pull requests can be matched to this checkout. Blocker text is for people only. */
+export const hasPullRequestIdentity = <
+  T extends Pick<LocalRepo, PullRequestIdentity | "unidentified" | "blockers">,
+>(
+  repo: T,
+): repo is T & { readonly [K in PullRequestIdentity]: string } =>
+  repo.host !== null &&
+  repo.repository !== null &&
+  repo.sourceHost !== null &&
+  repo.sourceRepository !== null &&
+  !repo.unidentified;
 const localKey = (repo: Pick<LocalRepo, "checkoutPath" | "repoName">) =>
   digest([repo.checkoutPath, repo.repoName]);
 const emptyProvider: ProviderAcceptanceEvidence = {
@@ -357,14 +369,7 @@ export const make = Effect.gen(function* () {
             input.acceptedRequirements?.filter(
               (row) => row.checkoutPath === repo.checkoutPath && row.kind === "pull-request",
             ) ?? [];
-          if (
-            provider === null ||
-            repo.host === null ||
-            repo.repository === null ||
-            repo.sourceHost === null ||
-            repo.sourceRepository === null ||
-            repo.unidentified
-          ) {
+          if (provider === null || !hasPullRequestIdentity(repo)) {
             complete = false;
             return [
               requirement(repo, {

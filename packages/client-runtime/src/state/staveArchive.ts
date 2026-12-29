@@ -226,7 +226,7 @@ export function staveRestoreSteps(
 
 export interface StaveArchiveUndo {
   readonly kind: "space" | "saga";
-  readonly title: "Space archived" | "Saga archived";
+  readonly title: string;
   readonly description: string;
   /** Archive entries to restore, saga space first, members in dependency order. */
   readonly paths: ReadonlyArray<string>;

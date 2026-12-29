@@ -314,6 +314,9 @@ describe("squireRoomContext (P19.2)", () => {
       yield* seed;
       yield* post({ author: researchId, body: "Is anyone on the formatter?" });
       assert.lengthOf(yield* collect(leadId, [], "lead"), 0);
+      // Only the router's own system row counts, not a user's post with such a key.
+      yield* post({ key: shownToLeadMessageKey("by-user") });
+      assert.lengthOf(yield* collect(leadId, [], "lead"), 0);
       yield* post({
         author: "system",
         body: "An Research weitergeleitet",
@@ -324,7 +327,7 @@ describe("squireRoomContext (P19.2)", () => {
       assert.strictEqual(block!.roomId, roomId);
       assert.deepStrictEqual(
         block!.posts.map((entry) => entry.author),
-        ["Research", "system"],
+        ["Research", "the user", "system"],
       );
 
       // A stored window is the Lead's cursor in a room it is not in.

@@ -42,10 +42,10 @@ export function showStaveArchiveUndoToast(
 }
 
 async function restoreArchive(environmentId: EnvironmentId, undo: StaveArchiveUndo) {
-  const noun = undo.kind;
+  const isSaga = undo.kind === "saga";
   const progressId = toastManager.add({
     type: "loading",
-    title: `Restoring ${noun}…`,
+    title: isSaga ? "Restoring saga…" : "Restoring space…",
     timeout: 0,
   });
   const final = await undoStaveArchive(webStaveArchiveClient(environmentId), undo);
@@ -55,13 +55,13 @@ async function restoreArchive(environmentId: EnvironmentId, undo: StaveArchiveUn
   if (final.status === "failed") {
     toastManager.add({
       type: "error",
-      title: `Could not restore ${noun}`,
+      title: isSaga ? "Could not restore saga" : "Could not restore space",
       description: final.message,
     });
   } else {
     toastManager.add({
       type: "success",
-      title: noun === "saga" ? "Saga restored" : "Space restored",
+      title: isSaga ? "Saga restored" : "Space restored",
     });
   }
 }
