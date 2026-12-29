@@ -4,10 +4,13 @@ import { describe, expect, it } from "@effect/vitest";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import type * as Cloudflare from "@alchemy.run/cloudflare";
 import * as FcmDeliveryQueueConsumer from "./FcmDeliveryQueueConsumer.ts";
 
@@ -97,7 +100,9 @@ function harness() {
     revokedEnvironments: [] as string[],
     linked: true,
     deliveryFailure: null as FcmClient.FcmClientError | null,
+    onSend: Effect.void as Effect.Effect<void>,
   };
+  const deviceLock = Semaphore.makeUnsafe(1);
   const layerServices = Layer.mergeAll(
     NodeCryptoLayer.layer,
     Layer.succeed(RelayConfiguration.RelayConfiguration, config),
@@ -112,23 +117,28 @@ function harness() {
         Effect.suspend(() =>
           current.deliveryFailure
             ? Effect.fail(current.deliveryFailure)
-            : Effect.sync(() => {
-                sent.push(input);
-                return { unregistered: false };
-              }),
+            : current.onSend.pipe(
+                Effect.map(() => {
+                  sent.push(input);
+                  return { unregistered: false };
+                }),
+              ),
         ),
     }),
     Layer.succeed(LiveActivities.LiveActivities, {
       register: () => Effect.void,
-      listTargets: () => Effect.sync(() => [current.target]),
+      listTargets: () => Effect.sync(() => [{ ...current.target }]),
       listIdleArmedTargets: () => Effect.succeed([]),
       markDelivery: (input) =>
         Effect.sync(() => {
           marked.push(input);
           current.target.last_aggregate_json = input.aggregate ? encodeJson(input.aggregate) : null;
         }),
-      withPushNotificationLock: (target, use) => use(target),
-      markPushNotified: () => Effect.void,
+      withPushNotificationLock: (target, use) => deviceLock.withPermit(use(target)),
+      markPushNotified: ({ events }) =>
+        Effect.sync(() => {
+          current.target.notified_push_events_json = encodeJson(events);
+        }),
       invalidateDeliveryToken: () => Effect.void,
     }),
     Layer.succeed(AgentActivityRows.AgentActivityRows, {
@@ -594,6 +604,175 @@ describe("delivery policy regressions", () => {
       yield* d.process(h.job);
       yield* d.process({ ...h.job, state: h.current.state });
       expect(h.sent.filter((x) => x.alert)).toHaveLength(1);
+    }).pipe(Effect.provide(h.layer));
+  });
+});
+
+describe("presence", () => {
+  const input = { ...state, phase: "waiting_for_input" as const };
+  const alerts = (h: ReturnType<typeof harness>) => h.sent.filter((message) => message.alert);
+  const publish = (
+    h: ReturnType<typeof harness>,
+    published: RelayAgentActivityState,
+    userPresent: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const delivery = yield* FcmDeliveries.FcmDeliveries;
+      if (published.environmentId === state.environmentId) h.current.state = published;
+      else h.current.otherStates = [published];
+      yield* delivery.enqueue({ target, state: published, userPresent });
+      yield* delivery.process(h.queued.at(-1));
+    });
+
+  it.effect.each(
+    (["waiting_for_approval", "waiting_for_input", "completed", "failed"] as const).flatMap(
+      (phase) => [
+        { phase, card: "a running card", baseline: aggregateFor([state]), cards: true },
+        { phase, card: "a new card", baseline: null, cards: true },
+        { phase, card: "no card", baseline: null, cards: false },
+      ],
+    ),
+  )("holds $phase with $card until the user leaves, then rings once", (row) => {
+    const h = harness();
+    h.current.target.last_aggregate_json = row.baseline ? encodeJson(row.baseline) : null;
+    h.current.target.preferences_json = encodeJson({
+      ...preferences,
+      liveActivitiesEnabled: row.cards,
+    });
+    const published = { ...state, phase: row.phase };
+    return Effect.gen(function* () {
+      yield* publish(h, published, true);
+      yield* publish(h, published, true);
+      expect(alerts(h)).toHaveLength(0);
+      expect(h.sent.every((message) => message.data.alert_id === undefined)).toBe(true);
+      // The activity card still shows the new state.
+      expect(h.sent.map((message) => message.data.activity_phase)).toEqual(
+        row.cards ? [row.phase, row.phase] : [],
+      );
+      yield* publish(h, published, false);
+      expect(alerts(h)).toHaveLength(1);
+      if (row.cards) yield* publish(h, published, false);
+      expect(alerts(h)).toHaveLength(1);
+    }).pipe(Effect.provide(h.layer));
+  });
+
+  it.effect(
+    "keeps a held alert through other computers' publishes and registration replays",
+    () => {
+      const h = harness();
+      h.current.target.last_aggregate_json = encodeJson(aggregateFor([state]));
+      const other = {
+        ...state,
+        environmentId: EnvironmentId.make("other-env"),
+        threadId: ThreadId.make("other-thread"),
+      };
+      return Effect.gen(function* () {
+        const delivery = yield* FcmDeliveries.FcmDeliveries;
+        yield* publish(h, input, true);
+        yield* publish(h, other, false);
+        yield* delivery.enqueue({ target, state: null, replay: true });
+        yield* delivery.process(h.queued.at(-1));
+        expect(alerts(h)).toHaveLength(0);
+        yield* publish(h, input, false);
+        expect(alerts(h).map((message) => message.data.alert_path)).toEqual([input.deepLink]);
+      }).pipe(Effect.provide(h.layer));
+    },
+  );
+
+  it.effect("drops a held alert that was handled, and rings for the next one", () => {
+    const h = harness();
+    h.current.target.last_aggregate_json = encodeJson(aggregateFor([state]));
+    return Effect.gen(function* () {
+      yield* publish(h, input, true);
+      yield* publish(h, state, true);
+      yield* publish(h, state, false);
+      expect(alerts(h)).toHaveLength(0);
+      yield* publish(h, input, true);
+      yield* publish(h, input, false);
+      expect(alerts(h)).toHaveLength(1);
+    }).pipe(Effect.provide(h.layer));
+  });
+
+  const done = { ...state, phase: "completed" as const };
+  const other = {
+    ...state,
+    threadId: ThreadId.make("other-thread"),
+    threadTitle: "Other thread",
+    deepLink: "/threads/env/other-thread",
+  };
+  const titles = (h: ReturnType<typeof harness>) =>
+    alerts(h).map((message) => message.data.alert_title);
+
+  it.effect.each([true, false])(
+    "rings a held completion after another thread's approval (present: %s)",
+    (present) => {
+      const h = harness();
+      h.current.target.last_aggregate_json = encodeJson(aggregateFor([state, other]));
+      const approval = { ...other, phase: "waiting_for_approval" as const };
+      return Effect.gen(function* () {
+        const delivery = yield* FcmDeliveries.FcmDeliveries;
+        h.current.otherStates = [other];
+        yield* publish(h, done, true);
+        h.current.otherStates = [approval];
+        yield* delivery.enqueue({ target, state: approval, userPresent: present });
+        yield* delivery.process(h.queued.at(-1));
+        // The server publishes held threads again once the user has left.
+        yield* publish(h, done, false);
+        yield* delivery.enqueue({ target, state: approval });
+        yield* delivery.process(h.queued.at(-1));
+        yield* publish(h, done, false);
+        expect(titles(h)).toEqual(["Other thread", "Fix notifications"]);
+      }).pipe(Effect.provide(h.layer));
+    },
+  );
+
+  it.effect("rings a held completion that newer work pushed off the card, once", () => {
+    const h = harness();
+    h.current.target.last_aggregate_json = encodeJson(aggregateFor([state]));
+    return Effect.gen(function* () {
+      yield* publish(h, done, true);
+      h.current.otherStates = Array.from({ length: 5 }, (_, index) => ({
+        ...other,
+        threadId: ThreadId.make(`newer-${index}`),
+      }));
+      const delivery = yield* FcmDeliveries.FcmDeliveries;
+      yield* delivery.enqueue({ target, state: h.current.otherStates[0]!, userPresent: true });
+      yield* delivery.process(h.queued.at(-1));
+      expect(h.marked.at(-1)?.aggregate?.activities.map((row) => row.threadId)).not.toContain(
+        state.threadId,
+      );
+      yield* publish(h, done, false);
+      yield* publish(h, done, false);
+      expect(new Set(titles(h))).toEqual(new Set(["Fix notifications"]));
+      // The phone shows one alert per alert_id, so the repeated publish stays quiet.
+      expect(new Set(alerts(h).map((message) => message.data.alert_id)).size).toBe(1);
+    }).pipe(Effect.provide(h.layer));
+  });
+
+  it.effect("keeps a delivered alert when another computer's job overlaps it", () => {
+    const h = harness();
+    const foreign = { ...other, environmentId: EnvironmentId.make("other-env") };
+    h.current.target.last_aggregate_json = encodeJson(aggregateFor([state, other, foreign]));
+    h.current.state = done;
+    h.current.otherStates = [other, foreign];
+    return Effect.gen(function* () {
+      const delivery = yield* FcmDeliveries.FcmDeliveries;
+      // The foreign job reads the device first and is slow to reach FCM.
+      h.current.onSend = Effect.suspend(() => {
+        h.current.onSend = Effect.void;
+        return Effect.sleep("1 second");
+      });
+      const slow = yield* Effect.forkChild(delivery.process({ ...h.job, state: foreign }));
+      yield* Effect.yieldNow;
+      const fast = yield* Effect.forkChild(delivery.process({ ...h.job, state: done }));
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(slow);
+      yield* Fiber.join(fast);
+      expect(titles(h)).toEqual(["Fix notifications"]);
+      const otherDone = { ...other, phase: "completed" as const };
+      h.current.otherStates = [otherDone, foreign];
+      yield* delivery.process({ ...h.job, state: otherDone });
+      expect(titles(h)).toEqual(["Fix notifications", "Other thread"]);
     }).pipe(Effect.provide(h.layer));
   });
 });
