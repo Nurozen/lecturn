@@ -1,7 +1,7 @@
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import { deviceRelayPublicationBlocked } from "../cloud/DeviceRelayReservation.ts";
 import { ThreadId as ThreadIdSchema, type PullRequestWatch } from "@lecturn/contracts";
-import { PullRequestWatchService } from "../pullRequest/PullRequestWatchService.ts";
+import { LecturnPullRequestWatchService } from "../pullRequest/LecturnPullRequestWatchService.ts";
 import { isSquireThread } from "../squire/squireThread.ts";
 import {
   SquireMobileAttention,
@@ -25,7 +25,8 @@ import {
 import {
   type SubagentRequestAwareness,
   projectThreadAwarenessV2,
-  subagentAwaitsApproval,
+  subagentAwaitsUser,
+  turnItemCanChangeUserWait,
 } from "@lecturn/shared/agentAwareness";
 import { turnItemUpdateCanEndBackgroundWork } from "@lecturn/shared/orchestrationV2PendingBackgroundWork";
 import { makeDrainableWorker } from "@lecturn/shared/DrainableWorker";
@@ -149,6 +150,7 @@ export function shouldPublishAgentAwarenessEvent(
     case "thread.active-reordered":
     case "thread.tags-updated":
     case "thread.visited":
+    case "thread.visit-recorded":
     case "thread.marked-unread":
     case "thread.runtime-mode-updated":
     case "thread.interaction-mode-updated":
@@ -161,7 +163,11 @@ export function shouldPublishAgentAwarenessEvent(
     case "provider-session.detached":
     case "provider-turn.updated":
     case "turn-item.updated":
-      return isTurnItemPayload(event.payload) && turnItemUpdateCanEndBackgroundWork(event.payload);
+      return (
+        isTurnItemPayload(event.payload) &&
+        (turnItemUpdateCanEndBackgroundWork(event.payload) ||
+          turnItemCanChangeUserWait(event.payload))
+      );
     case "message.updated":
     case "plan.updated":
     case "checkpoint-scope.created":
@@ -341,7 +347,7 @@ interface SubagentAlert {
 }
 
 const waitingApprovalId = (thread: AgentAwarenessThread | null) =>
-  thread !== null && thread.archivedAt === null && subagentAwaitsApproval(thread)
+  thread !== null && thread.archivedAt === null && subagentAwaitsUser(thread)
     ? thread.pendingRuntimeRequest?.id
     : undefined;
 
@@ -415,7 +421,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
   return input.threads
     .filter((thread) => {
       // Publishing a waiting subagent republishes its top-level thread.
-      if (subagentAwaitsApproval(thread)) return true;
+      if (subagentAwaitsUser(thread)) return true;
       const project = projectById.get(thread.projectId);
       if (!project) {
         return false;
@@ -516,7 +522,7 @@ export const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const appRegistrations = yield* AppRegistrationRepository;
-  const watches = yield* Effect.serviceOption(PullRequestWatchService);
+  const watches = yield* Effect.serviceOption(LecturnPullRequestWatchService);
   // Absent in runtimes built without Squires; reads no home thread while the switch is off.
   const squireAttention = yield* Effect.serviceOption(SquireMobileAttention);
   const random = yield* SecureRandom.SecureRandom;
@@ -1058,7 +1064,11 @@ export const make = Effect.gen(function* () {
       if (requestId !== entry.requestId) subagentRequests.set(childId, { ...entry, requestId });
       // The newest wait is the one to announce.
       if (pending === null || DateTime.isGreaterThan(child.updatedAt, pending.updatedAt)) {
-        pending = { requestId, updatedAt: child.updatedAt };
+        pending = {
+          requestId,
+          updatedAt: child.updatedAt,
+          waitsForInput: child.pendingRuntimeRequest?.kind === "user_input",
+        };
       }
     }
     return pending;

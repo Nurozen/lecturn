@@ -1,10 +1,11 @@
 import { hasPhoneConnectAccount } from "../../lib/androidHostAccess";
 import { PhoneConnectSidebarEntry } from "../cloud/PhoneConnectAccount";
 import { useAuth } from "@clerk/react";
-import { LogInIcon } from "lucide-react";
+import { LogInIcon, RotateCwIcon } from "lucide-react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
+import { retryClerkLoad, useClerkLoadFailed } from "./clerkLoadFailure";
 import { ConnectAccountMenu } from "./ConnectAccountMenu";
 import { useLecturnConnectAuthPrompt } from "./useLecturnConnectAuthPrompt";
 
@@ -31,8 +32,21 @@ function ConfiguredLecturnConnectSidebarSignIn({
   readonly labelClassName: string | undefined;
 }) {
   const { isLoaded, isSignedIn } = useAuth();
+  const loadFailed = useClerkLoadFailed();
   const { openAuthPrompt } = useLecturnConnectAuthPrompt();
 
+  if (loadFailed) {
+    return (
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <SidebarMenuButton onClick={retryClerkLoad}>
+            <RotateCwIcon />
+            <span className={labelClassName}>Retry Lecturn Connect</span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      </SidebarMenu>
+    );
+  }
   if (!isLoaded || isSignedIn) return null;
 
   return (

@@ -5,7 +5,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as SquireTools from "../../../squire/SquireTools.ts";
 import type * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { readMessages, writeMessages } from "../app/AppToolInterceptor.ts";
+import { readMessages, versionedResult, writeMessages } from "../app/AppToolInterceptor.ts";
 
 const JsonRpcId = Schema.Union([Schema.String, Schema.Number]);
 
@@ -104,7 +104,7 @@ export const make = Effect.gen(function* () {
             ),
           ),
         );
-      return answer(parsed.id, {
+      const callResult = {
         content: [
           { type: "text", text: result.text },
           ...("image" in result && result.image !== undefined
@@ -117,7 +117,8 @@ export const make = Effect.gen(function* () {
           : {}),
         // Lecturn: MCP Apps result `_meta` (the showcase card).
         ...("_meta" in result && result._meta !== undefined ? { _meta: result._meta } : {}),
-      });
+      };
+      return answer(parsed.id, versionedResult(request, callResult));
     });
   };
 });

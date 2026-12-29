@@ -150,6 +150,7 @@ async function renderTimeline(options: {
   providers?: ReadonlyArray<never>;
   /** The thread's own model, as its shell carries it. */
   threadInstanceId?: string;
+  entries?: Entry[];
 }) {
   await page.viewport(options.width, 900);
   if (options.embedded) document.documentElement.dataset.lecturnEmbed = "";
@@ -184,7 +185,7 @@ async function renderTimeline(options: {
       contentInsetEndAdjustment={0}
       liveFollowEnabled
       onIsAtEndChange={() => {}}
-      timelineEntries={turns(options.toolSource)}
+      timelineEntries={options.entries ?? turns(options.toolSource)}
     />
   );
   await testScreen.rerender(
@@ -349,6 +350,26 @@ describe("embed timeline at the pane width", () => {
     expect(fontSize(name)).toBeLessThan(fontSize(prose));
     expect(getComputedStyle(name).color).not.toBe(getComputedStyle(prose).color);
     expect(container.querySelector("[data-message-role='assistant'] img")).toBeNull();
+  });
+
+  it("names the agent above text it sent before its reply, and only there", async () => {
+    await using _setup = await setup();
+    const sent = {
+      id: "sent",
+      kind: "sent-message",
+      createdAt: at(36),
+      runId: LATEST,
+      text: "First look: less sweep helps.",
+    } as Entry;
+    const entries = turns(undefined);
+    await renderTimeline({
+      embedded: true,
+      width: PANE_WIDTH,
+      entries: [...entries.slice(4, 7), sent, entries[7]!],
+    });
+    const names = container.querySelectorAll<HTMLElement>("[data-testid='embed-agent-name']");
+    expect(Array.from(names, (name) => name.textContent)).toEqual(["Claude"]);
+    expect(names[0]!.parentElement!.textContent).toContain("less sweep helps");
   });
 
   it("leaves replies unnamed outside the embed", async () => {

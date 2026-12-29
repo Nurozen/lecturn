@@ -19,6 +19,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type ProjectSnapshot,
   ServerConfig,
+  DEFAULT_SERVER_SETTINGS,
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   ServerConfigStreamEvent as ServerConfigStreamEventSchema,
@@ -1079,6 +1080,7 @@ describe("app server settings filter", () => {
     const config = {
       ...every(ServerConfig, (key) => `host:${key}`),
       providers: [],
+      environmentThemes: [],
       settings: hostSettings,
       environment: { capabilities: {} },
       observability: { logsDirectoryPath: "/work/logs", otlpTracesUrl: "https://host.example" },
@@ -1111,6 +1113,36 @@ describe("app server settings filter", () => {
   });
 });
 
+it("sends an embed a theme's palette without its CSS", () => {
+  const embed = formatEmbedSubject(rocketwright, rocketProject);
+  const palette = {
+    id: "agent-look",
+    name: "Agent Look",
+    appearance: "dark",
+    canvas: "#101010",
+    accent: "#7aa2f7",
+  };
+  const themed = [{ ...palette, css: "[data-chat-header] { display: none; }" }];
+  const config = {
+    providers: [],
+    settings: DEFAULT_SERVER_SETTINGS,
+    environment: { capabilities: {} },
+    observability: {},
+    environmentThemes: themed,
+  } as unknown as ServerConfig;
+  const filter = filterServerConfigEventForSubject(embed);
+  const snapshot = { version: 1, type: "snapshot", config } as const;
+  const update = {
+    version: 1,
+    type: "environmentThemesUpdated",
+    payload: { themes: themed },
+  } as unknown as ServerConfigStreamEvent;
+  expect(filter(snapshot)).toMatchObject({ config: { environmentThemes: [palette] } });
+  expect(JSON.stringify([filter(snapshot), filter(update)])).not.toContain("data-chat-header");
+  expect(filter(update)).toMatchObject({ payload: { themes: [palette] } });
+  expect(filterServerConfigEventForSubject("owner")(update)).toBe(update);
+});
+
 /** Plain preferences: switches, numbers, model choices and names of the owner's own making. */
 const SHOWN_SETTINGS: ReadonlyArray<string> = [
   "autoResumeLimitedThreads",
@@ -1120,6 +1152,8 @@ const SHOWN_SETTINGS: ReadonlyArray<string> = [
   "branchNamingMode",
   "compactIdleThreads",
   "continueThreadsAfterServerUpdate",
+  "defaultAppearance",
+  "defaultAppearanceSetAt",
   "defaultAutoPull",
   "defaultModelSelection",
   "defaultRuntimeMode",
@@ -1185,9 +1219,11 @@ const WITHHELD_SETTINGS = [
   "defaultProjectScripts",
   "deviceHosts",
   "easDeviceHosts",
+  "keepAwakeWhileAgentsWork",
   "observability",
   "offeredSourceControlProviders",
   "previousWorktreesDirectories",
+  "requireConnectDeviceApproval",
   "reviewGuideInstructions",
   "secretProviders",
   "simlockDeviceHosts",
@@ -1205,12 +1241,12 @@ const WITHHELD_SETTINGS = [
 const SHOWN_CONFIG: ReadonlyArray<string> = [
   "auth",
   "availableEditors",
-  "environmentThemes",
   "keybindings",
   "lastEventLoopStall",
   "secretProviderSettings",
   "secretReferences",
   "secretRequestReferences",
+  "serverTime",
   "shellOlderSettled",
   "shellResumeCompletionMarker",
   "shellRevealInFileManager",
@@ -1225,6 +1261,7 @@ const SHOWN_CONFIG: ReadonlyArray<string> = [
 const NARROWED_CONFIG = [
   "cwd",
   "environment",
+  "environmentThemes",
   "issues",
   "keybindingsConfigPath",
   "observability",
@@ -1292,6 +1329,7 @@ const SHOWN_PROVIDER_USAGE: ReadonlyArray<string> = [
   "resetCredits",
   "unavailable",
   "windows",
+  "zeroSpendCap",
 ];
 
 describe("providers and usage in an embed", () => {
@@ -1353,7 +1391,12 @@ describe("providers and usage in an embed", () => {
       "versionAdvisory",
     ]);
     expect(Object.keys(auth).toSorted()).toEqual(SHOWN_PROVIDER_AUTH);
-    expect(missing(ServerProviderAuth, auth)).toEqual(["action", "profileId", "workspaceId"]);
+    expect(missing(ServerProviderAuth, auth).toSorted()).toEqual([
+      "action",
+      "endpoint",
+      "profileId",
+      "workspaceId",
+    ]);
     expect(Object.keys(usageLimits!).toSorted()).toEqual(SHOWN_PROVIDER_USAGE);
     expect(missing(ServerProviderUsageLimits, usageLimits!)).toEqual(["credentialFingerprint"]);
     expect(updateState).toEqual({ status: "failed", message: null, output: null });

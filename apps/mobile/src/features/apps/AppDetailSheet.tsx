@@ -90,6 +90,7 @@ export function AppDetailSheet(props: {
   return (
     <Sheet title={card.name} onClose={props.onClose}>
       <ScrollView
+        nestedScrollEnabled
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 16, gap: 20 }}
       >

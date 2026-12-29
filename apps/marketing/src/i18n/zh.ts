@@ -27,9 +27,9 @@ export const zh: Messages = {
     downloadForMac: "下载 macOS 版",
     downloadForWindows: "下载 Windows 版",
     downloadForLinux: "下载 Linux 版",
+    downloadForIos: "下载 iOS 版",
     sourceLink: "来偷我们的代码（合法的）",
     alsoOnPhone: "手机上也能用：",
-    iosSoon: "iOS · TestFlight 即将推出",
     androidSoon: "Android · 即将推出",
     harnessTitle: "自带订阅",
     harnessBody:

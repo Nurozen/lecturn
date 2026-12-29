@@ -235,9 +235,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       setNotificationStatus("enabled");
       // The switch already reflects permission. Report delivery readiness
       // separately from the access the user just allowed.
-      if (getAgentNotificationRegistrationEnabled()) {
-        Dialog.alert("Notifications enabled", "Agent notifications are enabled for this device.");
-      } else {
+      if (!getAgentNotificationRegistrationEnabled()) {
         Dialog.alert(
           "Couldn't finish enabling notifications",
           "Notification permission is allowed, but push notification setup hasn't completed. Check your internet connection and reopen Settings to retry. Push delivery will start once Lecturn Connect accepts this device's push token.",

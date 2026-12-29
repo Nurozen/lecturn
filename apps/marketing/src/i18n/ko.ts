@@ -27,9 +27,9 @@ export const ko: Messages = {
     downloadForMac: "macOS용 다운로드",
     downloadForWindows: "Windows용 다운로드",
     downloadForLinux: "Linux용 다운로드",
+    downloadForIos: "iOS용 다운로드",
     sourceLink: "코드 훔쳐 가기(합법적으로)",
     alsoOnPhone: "휴대폰에서도:",
-    iosSoon: "iOS · TestFlight 출시 예정",
     androidSoon: "Android · 출시 예정",
     harnessTitle: "쓰던 구독 그대로",
     harnessBody:

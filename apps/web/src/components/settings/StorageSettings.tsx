@@ -259,6 +259,10 @@ function RetentionControl({
   );
 }
 
+// Nothing can bring a No project folder's files back, so the server only removes an empty one.
+const NO_PROJECT_FOLDER_NOTE =
+  "Empty No project folders are removed too. One with anything in it is always kept.";
+
 const KEEP_WHEN_LABELS = {
   "any-local-files": "Any local files",
   "uncommitted-changes": "Uncommitted changes",
@@ -655,7 +659,7 @@ export function WorktreeCleanupSection() {
               title="Delete worktrees with deleted threads"
               status={ruleStatus("worktreeOnDelete")}
               managedPaths={lockablePath("worktreeOnDelete")}
-              description="Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept."
+              description={`Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept. ${NO_PROJECT_FOLDER_NOTE}`}
               serverScoped={!isProjectScope}
               control={
                 <Switch
@@ -683,7 +687,7 @@ export function WorktreeCleanupSection() {
               title="Delete inactive worktrees"
               status={ruleStatus("worktreeAfterDays")}
               managedPaths={lockablePath("worktreeAfterDays")}
-              description="Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."
+              description={`Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept. ${NO_PROJECT_FOLDER_NOTE}`}
               serverScoped={!isProjectScope}
               control={
                 <RetentionControl
@@ -716,7 +720,7 @@ export function WorktreeCleanupSection() {
                     ]
                       .filter(Boolean)
                       .join(". ")}
-                    description="Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept."
+                    description={`Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept. ${NO_PROJECT_FOLDER_NOTE}`}
                     serverScoped={!isProjectScope}
                     control={
                       <RetentionControl

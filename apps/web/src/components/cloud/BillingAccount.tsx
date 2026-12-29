@@ -7,6 +7,7 @@ import { openConnectSignIn } from "../../cloud/connectAuthCompatibility";
 import { configuredHostedAppUrl, isHostedStaticApp } from "../../hostedPairing";
 import { CreditCardIcon, RadioTowerIcon } from "lucide-react";
 import { Button } from "../ui/button";
+import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
 import type { PickedConnectAccount } from "../clerk/ConnectAccountPicker";
 import { useConnectSignOut } from "../clerk/useConnectSignOut";
 import { useLecturnConnectAuthPrompt } from "../clerk/useLecturnConnectAuthPrompt";
@@ -44,8 +45,15 @@ function HostedBillingAccount({
 }) {
   const auth = useAuth();
   const { isLoaded } = auth;
+  const loadFailed = useClerkLoadFailed();
   const userId = account ? account.accountId : auth.userId;
   const isSignedIn = account ? account.accountId != null : auth.isSignedIn;
+  if (loadFailed)
+    return (
+      <div className="p-8">
+        <Button onClick={retryClerkLoad}>Retry sign-in</Button>
+      </div>
+    );
   if (!isLoaded)
     return (
       <div className="p-8" role="status">

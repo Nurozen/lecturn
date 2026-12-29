@@ -59,7 +59,7 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { ContextualService } from "./contextual/ContextualService.ts";
 import { ExtensionsCloudClient } from "./extensions/ExtensionsCloudClient.ts";
 import { PullRequestWatchDiscovery } from "./pullRequest/PullRequestWatchDiscovery.ts";
-import { PullRequestWatchService } from "./pullRequest/PullRequestWatchService.ts";
+import { LecturnPullRequestWatchService } from "./pullRequest/LecturnPullRequestWatchService.ts";
 import { StaveLifecycleService } from "./stave/lifecycle/StaveLifecycleService.ts";
 import { SagaInferenceReactor } from "./stave/SagaInferenceReactor.ts";
 import { makeStaveAutoPullOwnerCheck } from "./stave/StaveAutoPullOwnership.ts";
@@ -315,12 +315,24 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
 
   if (serverConfig.autoBootstrapProjectFromCwd) {
     const threadModelSelection = getAutoBootstrapThreadModelSelection();
-    const { project } = yield* projects.bootstrap({
-      commandId: CommandId.make(yield* randomUUID),
-      projectId: ProjectId.make(yield* randomUUID),
-      title: path.basename(serverConfig.cwd) || "project",
-      workspaceRoot: serverConfig.cwd,
-    });
+    const bootstrapped = yield* projects
+      .bootstrap({
+        commandId: CommandId.make(yield* randomUUID),
+        projectId: ProjectId.make(yield* randomUUID),
+        title: path.basename(serverConfig.cwd) || "project",
+        workspaceRoot: serverConfig.cwd,
+      })
+      .pipe(
+        // A folder the project rules refuse must not stop the server from starting there.
+        Effect.catchTags({
+          ProjectInvalidError: (error) =>
+            Effect.logWarning("Skipped bootstrap project", { detail: error.detail }).pipe(
+              Effect.as(undefined),
+            ),
+        }),
+      );
+    if (bootstrapped === undefined) return {} satisfies AutoBootstrapWelcomeTargets;
+    const { project } = bootstrapped;
     const existingThread = (yield* threads.listActiveShellIndex()).find(
       (thread) => thread.projectId === project.id && isListedThreadLineage(thread.lineage),
     );
@@ -468,7 +480,7 @@ export const startLecturnReactors = Effect.gen(function* () {
         Effect.andThen(decisionWorker.value.start),
       ),
     );
-  const watches = yield* Effect.serviceOption(PullRequestWatchService);
+  const watches = yield* Effect.serviceOption(LecturnPullRequestWatchService);
   if (Option.isSome(watches)) yield* watches.value.start;
   const discovery = yield* Effect.serviceOption(PullRequestWatchDiscovery);
   if (Option.isSome(discovery)) yield* discovery.value.start;

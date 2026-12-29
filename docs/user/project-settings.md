@@ -180,9 +180,11 @@ project crumb.
 The Projects category, under Code, holds the project's name, icon, actions,
 checkouts and removal. Actions belong to a project: editing them creates the project's own list
 on each selected environment, and reset returns to the environment's shared list. A project's
-`lecturn.json` actions can be imported there. With the legacy sidebar enabled, right-click a
-project and choose **Project settings**. When using multiple Connect accounts, a selected
-account-scoped project applies changes only to that account's project group.
+`lecturn.json` actions can be imported there. When a project has several checkouts on one environment,
+choose one in the scope line at the top to see or change only that checkout's settings. With the
+legacy sidebar enabled, right-click a project and choose **Project settings**. When using multiple
+Connect accounts, a selected account-scoped project applies changes only to that account's project
+group.
 
 Settings a repository can also declare in `lecturn.json`, such as the workspace for new threads,
 resolve in one order: a project override, then the environment setting, then `lecturn.json`, then the
@@ -228,8 +230,9 @@ manually. Custom applies separate worktree rules to the selected project or chec
 captures and log retention remain machine-wide.
 
 Worktrees can be removed after a chosen number of inactive days, after a thread settles, after
-merging, or when they have no commits beyond the default branch. Set settled retention to 0 days
-to remove a worktree at the next cleanup after settlement. In repositories without remotes,
+merging, or when they have no commits beyond the default branch and their thread is settled or
+archived. Set settled retention to 0 days to remove a worktree at the next cleanup after
+settlement. In repositories without remotes,
 unchanged-worktree cleanup compares against the branch checked out in the project workspace;
 if that checkout has a detached HEAD, the worktree is kept. Only Lecturn-managed worktrees are eligible.
 Active sessions and shared worktrees prevent removal. **Keep worktrees with local changes** defaults
@@ -249,6 +252,14 @@ Existing prompts for deleting a worktree manually remain available when this pol
 Choose **Delete now** to run the enabled rules immediately. The latest results show which
 worktrees were removed or kept and why, plus any failures.
 Results also list folders in the worktree folder that no thread uses, with their sizes; cleanup never removes them, so remove them manually if you want.
+
+The inactive and settled retention periods and **Delete worktrees with deleted threads** also apply
+to the folders of [threads without a project](./thread-sidebar.md#start-without-a-project). Those folders are not
+Git repositories, so a deleted file could not be recovered. Lecturn therefore removes such a folder
+only when it is empty. A folder that holds anything, including hidden files, links, and subfolders,
+is always kept, whichever **Keep worktrees with local changes** rule you choose. An empty folder is
+also kept when its thread has an enabled scheduled task. Unless you deleted the thread, it stays,
+and its next turn starts in a new, empty folder. Folders that no thread uses are listed here too.
 
 Browser captures and rotated logs have separate retention periods. Expired capture links stop
 working. Current logs, message attachments, and browser profiles are kept.

@@ -9,10 +9,7 @@ import {
 } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@lecturn/shared/usageLimits";
-import {
-  defaultTextGenerationModel,
-  fallbackTextGenerationModelSelection,
-} from "@lecturn/shared/serverSettings";
+import { fallbackTextGenerationModelSelection } from "@lecturn/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@lecturn/provider-core/server/textGeneration";
 import { TextGenerationError } from "@lecturn/contracts";
@@ -171,8 +168,11 @@ export const makeTextGenerationFromRegistry = (
       const unusable =
         textGeneratorCannotRun ||
         (selected?.enabled === true &&
-          selected.status === "error" &&
-          (!selected.installed || selected.auth.status === "unauthenticated"));
+          (!isProviderTextGenerationCapable(selected) ||
+            selected.models.find((model) => model.slug === selection.model)
+              ?.supportsTextGeneration === false ||
+            (selected.status === "error" &&
+              (!selected.installed || selected.auth.status === "unauthenticated"))));
       if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
         const settings = yield* serverSettings.getSettings.pipe(
           Effect.mapError(
@@ -185,21 +185,25 @@ export const makeTextGenerationFromRegistry = (
           ),
         );
         selection =
-          fallbackTextGenerationModelSelection(settings.providerInstances, (instanceId, driver) => {
-            const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
-            return (
-              instanceId !== selection.instanceId &&
-              provider?.enabled === true &&
-              resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) &&
-              provider.installed &&
-              provider.auth.status !== "unauthenticated" &&
-              provider.status !== "error" &&
-              isProviderAvailable(provider) &&
-              isProviderTextGenerationCapable(provider) &&
-              (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(driver)) &&
-              !exhaustedUsageWindow(provider, now, defaultTextGenerationModel(driver))
-            );
-          }) ?? selection;
+          fallbackTextGenerationModelSelection(
+            settings.providerInstances,
+            (instanceId, driver, model) => {
+              const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
+              return (
+                instanceId !== selection.instanceId &&
+                provider?.enabled === true &&
+                resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) &&
+                provider.installed &&
+                provider.auth.status !== "unauthenticated" &&
+                provider.status !== "error" &&
+                isProviderAvailable(provider) &&
+                isProviderTextGenerationCapable(provider) &&
+                (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(driver)) &&
+                !exhaustedUsageWindow(provider, now, model)
+              );
+            },
+            { defaultModelSelection: settings.defaultModelSelection },
+          ) ?? selection;
       }
     }
     if (textGeneratorCannotRun && selection.instanceId === textGeneratorId) {

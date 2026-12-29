@@ -512,6 +512,8 @@ describe("Squire reactor and delivery integration", () => {
             const events = yield* OrchestrationEventStore.OrchestrationEventStore;
             const head = yield* events.latestApplicationSequence;
             yield* TestClock.adjust("21 seconds");
+            // The clock may still be reading when `settle` returns; its own retry waits 5 s.
+            yield* (yield* need(SquireClock.SquireClock)).runDue;
             yield* awaitMessageAfter(homeThreadId, head);
             yield* settle;
             const messages = yield* squireMessages(homeThreadId);

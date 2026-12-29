@@ -12,6 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import { Tool } from "effect/ai";
 
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -95,3 +96,10 @@ it.effect("refuses a preferences update when the caller's turn ends while it wai
     );
   }),
 );
+
+// Lecturn: an agent must not be able to let a new device in, or to stop asking for approval.
+it("offers agents no way to read or change device approval", () => {
+  for (const tool of Object.values(EnvironmentToolkit.tools)) {
+    expect(JSON.stringify(Tool.getJsonSchema(tool))).not.toMatch(/connectDevice/i);
+  }
+});

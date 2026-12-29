@@ -35,11 +35,18 @@ import {
   resolveClaudeModelCatalog,
 } from "../ClaudeModelCatalog.ts";
 import {
+  makeClaudeCodeModelRoutes,
+  resolveClaudeModelSettingsKey,
+} from "../ClaudeCodeModelRoutes.ts";
+import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
   type ProviderInstance,
 } from "@lecturn/provider-core/server/driver";
-import type { ServerProviderDraft } from "@lecturn/provider-core/server/snapshotProbe";
+import {
+  resolveProviderDetectionTimeoutMs,
+  type ServerProviderDraft,
+} from "@lecturn/provider-core/server/snapshotProbe";
 import { withInstanceIdentity } from "@lecturn/provider-core/server/instanceIdentity";
 import { enrichProviderSnapshotWithVersionAdvisory } from "@lecturn/provider-core/server/maintenanceResolver";
 import {
@@ -126,6 +133,23 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ? configDir
         : undefined,
     );
+    // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
+    const customHome =
+      effectiveConfig.homePath.trim().length > 0 ||
+      processEnv.CLAUDE_CONFIG_DIR !== (yield* HostProcess.Environment).CLAUDE_CONFIG_DIR;
+    // Only a successful probe records routes, so a failed one never sends turns back to slugs
+    // the backend rejects.
+    const modelRoutes = yield* makeClaudeCodeModelRoutes(
+      (cwd) =>
+        resolveClaudeModelSettingsKey(
+          customHome ? ["project", "local"] : ["user", "project", "local"],
+          cwd,
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        ),
+      stateDir,
+    );
     // One email can sign in to several organizations, so the workspace id
     // keeps each login's account metadata distinct.
     const capabilitiesCache = yield* makeClaudeCapabilitiesCache(
@@ -136,6 +160,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         Effect.map(([capabilities, workspaceId]) =>
           capabilities && workspaceId ? { ...capabilities, workspaceId } : capabilities,
         ),
+        Effect.tap((capabilities) =>
+          capabilities ? modelRoutes.record(capabilities.models ?? []) : Effect.void,
+        ),
+        Effect.ensuring(modelRoutes.settle),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       ),
@@ -195,6 +223,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         scopedLimitNames,
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
         modelCatalog,
+        routeModelCatalog: modelRoutes.route,
       },
     ).pipe(
       Effect.mapError(
@@ -211,6 +240,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       effectiveConfig,
       processEnv,
       modelCatalog,
+      modelRoutes.route,
     );
 
     const checkProvider = catalogService.refreshInBackground.pipe(
@@ -239,6 +269,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           Effect.map(stampIdentity),
         ),
       ),
+      // Disabled, failed version checks and interruption never reach the probe.
+      Effect.ensuring(modelRoutes.settle),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
@@ -267,6 +299,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           Effect.map(stampIdentity),
         ),
       checkProvider,
+      detectionTimeout: resolveProviderDetectionTimeoutMs("claude", processEnv),
       invalidateUsageCache: capabilitiesCache.invalidate,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(

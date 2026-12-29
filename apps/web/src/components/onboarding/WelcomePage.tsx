@@ -52,6 +52,7 @@ import { useAccountEmailWhenSeveral } from "../../cloud/useAccountEmailWhenSever
 import { useConnectAccountAuth } from "../../cloud/useConnectAccountAuth";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
 import { useLecturnConnectAuthPrompt } from "../clerk/useLecturnConnectAuthPrompt";
 import { completeOnboarding } from "../../onboarding/firstRun";
 import { isPhoneLocalOnboarding } from "../../onboarding/phoneAuth.logic";
@@ -98,6 +99,7 @@ import {
   useEnvironmentsWithScope,
 } from "../../state/session";
 import { terminalEnvironment } from "../../state/terminal";
+import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getProviderSummary } from "../settings/providerStatus";
 import { AddProviderInstanceDialog } from "../settings/AddProviderInstanceDialog";
@@ -729,6 +731,12 @@ function AgentsSection({
           onRefresh={async () =>
             (await refreshProviders({ environmentId, input: {} }))._tag === "Success"
           }
+          onCommandFinished={() =>
+            void refreshProviders({
+              environmentId,
+              input: { instanceId: terminalSession.providerInstanceId },
+            })
+          }
           onClose={() => {
             setTerminalSession(null);
             void refreshProviders({ environmentId, input: {} });
@@ -997,6 +1005,7 @@ function PhoneStep({ step, children }: { readonly step: number; readonly childre
 function PhoneConnectLink({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const { isLoaded, isSignedIn } = useConnectAccountAuth();
   const { accountIds } = useAtomValue(knownConnectAccountsAtom);
+  const loadFailed = useClerkLoadFailed();
   const { openAuthPrompt } = useLecturnConnectAuthPrompt();
   const linkState = useCloudLinkState(environmentId);
   const refreshLinkState = useEffectEvent(linkState.refresh);
@@ -1069,9 +1078,15 @@ function PhoneConnectLink({ environmentId }: { readonly environmentId: Environme
       <p className="text-sm text-foreground">
         Sign in to Lecturn Connect here, then in the app with the same account.
       </p>
-      <Button variant="outline" size="xs" disabled={!isLoaded} onClick={openAuthPrompt}>
-        Sign in to Lecturn Connect
-      </Button>
+      {loadFailed ? (
+        <Button variant="outline" size="xs" onClick={retryClerkLoad}>
+          Retry sign-in
+        </Button>
+      ) : (
+        <Button variant="outline" size="xs" disabled={!isLoaded} onClick={openAuthPrompt}>
+          Sign in to Lecturn Connect
+        </Button>
+      )}
     </>
   );
 }
@@ -1237,10 +1252,12 @@ function AgentRow({
 function AgentInstallTerminal({
   session,
   onRefresh,
+  onCommandFinished,
   onClose,
 }: {
   readonly session: AgentTerminalSession;
   readonly onRefresh: () => Promise<boolean>;
+  readonly onCommandFinished: () => void;
   readonly onClose: () => void;
 }) {
   const { command, cwd, driver, environmentId, keybindings, providerInstanceId, phoneLocalAuth } =
@@ -1272,6 +1289,22 @@ function AgentInstallTerminal({
     "preparing" | "ready" | "openFailed" | "writeFailed"
   >("preparing");
   const terminalReady = setupState === "ready" || setupState === "writeFailed";
+  const commandRunning = useThreadRunningTerminalIds({
+    environmentId,
+    threadId,
+  }).includes(terminalId);
+  const commandStartedRef = useRef(false);
+  const handleCommandFinished = useEffectEvent(onCommandFinished);
+
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- the shell stays open after an install or sign-in, so its command exiting is the only signal to check the agent again
+  useEffect(() => {
+    if (commandRunning) {
+      commandStartedRef.current = true;
+    } else if (commandStartedRef.current) {
+      commandStartedRef.current = false;
+      handleCommandFinished();
+    }
+  }, [commandRunning]);
 
   // StrictMode can finish a cancelled open after replacement setup; it must not close or pre-type into that
   // session.

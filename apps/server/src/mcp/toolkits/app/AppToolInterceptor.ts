@@ -127,6 +127,15 @@ const rewriteAnswer = Effect.fn("AppToolInterceptor.rewriteAnswer")(function* <E
   return writeMessages(response, read.value.sse, messages);
 });
 
+/** MCP 2026-07-28 requires `resultType` on a hand-written result; older versions stay as they are. */
+export const versionedResult = (
+  request: HttpServerRequest.HttpServerRequest,
+  result: Readonly<Record<string, unknown>>,
+) =>
+  request.headers["mcp-protocol-version"] === "2026-07-28"
+    ? { ...result, resultType: "complete" }
+    : result;
+
 /** The effect McpServer's answer for a name no registered tool has. */
 const isToolNotFound = (answer: JsonRpcMessage, name: string) =>
   isRecord(answer.error) &&
@@ -165,6 +174,7 @@ const answerAppCall = Effect.fn("AppToolInterceptor.answerAppCall")(
     source: AppToolSourceShape,
     scope: McpInvocationContext.McpAppInvocationScope,
     answer: JsonRpcMessage,
+    request: HttpServerRequest.HttpServerRequest,
     params: {
       readonly name: string;
       readonly arguments?: unknown;
@@ -180,9 +190,9 @@ const answerAppCall = Effect.fn("AppToolInterceptor.answerAppCall")(
       { threadId: scope.thread.threadId, tool: params.name, args, result },
       yield* Clock.currentTimeMillis,
     );
-    return { jsonrpc: "2.0", id: answer.id, result };
+    return { jsonrpc: "2.0", id: answer.id, result: versionedResult(request, result) };
   },
-  (effect, source, scope, answer, params) =>
+  (effect, _source, scope, answer, _request, params) =>
     effect.pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("app tool call failed", {
@@ -229,7 +239,7 @@ export const make = Effect.gen(function* () {
       return yield* rewriteAnswer(response, parsed.id, (answer) =>
         parsed.method === "tools/list"
           ? appendAppTools(tools, scope, answer)
-          : answerAppCall(tools, scope, answer, parsed.params),
+          : answerAppCall(tools, scope, answer, request, parsed.params),
       );
     });
   };

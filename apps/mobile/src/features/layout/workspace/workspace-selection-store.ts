@@ -27,9 +27,11 @@ import {
 } from "../../../state/threads";
 import {
   rememberedSettingsPage,
+  threadPageIsApps,
   workspaceSelectionsIn,
   type WorkspaceSelectionCheck,
 } from "./workspace-tab-navigation";
+import { workspaceTabOf, type WorkspaceTab } from "./workspace-tabs-state";
 
 // Only iOS columns reopen a remembered page; Android always opens a tab on its list.
 const REMEMBERS = Platform.OS === "ios";
@@ -118,6 +120,16 @@ function isAppProject(project: { readonly environmentId: string; readonly projec
     }),
   );
   return shell?.appBinding !== undefined;
+}
+
+/** The list an opened page belongs to; an app's chats and drafts are listed under Apps. */
+export function workspaceTabOfPage(page: {
+  readonly name: string;
+  readonly params?: object | undefined;
+}): WorkspaceTab {
+  return page.name === "Thread" && threadPageIsApps(page.params, isAppThread, isAppProject)
+    ? "apps"
+    : workspaceTabOf(page.name);
 }
 
 function environmentRemoved(environmentId: string) {

@@ -64,6 +64,7 @@ import { startI18n } from "./i18n/runtime";
 import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommands";
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
+import { pageAllowsThemeCss, setThemeCssPage } from "./themeCss";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadRoutes";
 
 /** Writes appearance settings onto the document, touching only the groups that changed. */
@@ -231,6 +232,15 @@ function startBrowserChromeThemeSync(router: AppRouter): void {
   router.subscribe("onResolved", resync);
 }
 
+/** Drops theme CSS before a page that must not have it renders, and restores it once it is gone. */
+function startThemeCssPageGate(router: AppRouter): void {
+  setThemeCssPage(router.state.location.pathname);
+  router.subscribe("onBeforeLoad", ({ toLocation }) => {
+    if (!pageAllowsThemeCss(toLocation.pathname)) setThemeCssPage(toLocation.pathname);
+  });
+  router.subscribe("onResolved", () => setThemeCssPage(router.state.location.pathname));
+}
+
 /** Chat overlays belong to the thread they were opened in, so leaving its route drops them. */
 function startThreadOverlayRetention(router: AppRouter): void {
   router.subscribe("onResolved", () => {
@@ -267,6 +277,8 @@ export function startAppServices(): AppRouter {
 
   installDesktopPasteAsText(window.desktopBridge, window);
 
+  // Ahead of everything that can apply a theme.
+  startThemeCssPageGate(router);
   startClientAppearance();
   startI18n();
   startDocumentTitle(router);

@@ -7,7 +7,7 @@ Step away without losing track of your agents. Notifications bring activity upda
 Managed notifications and Live Activities are part of paid [Lecturn Connect](./connect-subscription.md), including active trial and complimentary access. Signing in alone does not activate managed access. Local connections, direct pairing, SSH, and Tailscale remain free.
 
 1. Sign in to the same Lecturn Connect account on the hosting computer and iPhone. Link the computer and select it in the phone app. Keep the hosting app running and the computer online.
-2. On the hosting computer, open **Settings → Connections** and enable **Publish agent activity**.
+2. On the hosting computer, open **Settings → Relay** and enable **Publish agent activity**.
 3. In Lecturn on iPhone, open **Settings → Device Notifications** and allow the iOS permission prompt. If permission was previously denied, enable notifications for Lecturn in iOS Settings.
 4. Enable **Live Activity Updates** in Lecturn Settings. This setting requires successful device registration with Connect. If iOS has disabled Live Activities for Lecturn, allow them in the app's system settings too.
 5. Start a task on the connected computer. Check activity updates on your phone, then tap the activity to verify that Lecturn opens the linked conversation.

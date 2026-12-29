@@ -26,6 +26,12 @@ import UpstreamTurnItemConversationIndex from "./Migrations/082_TurnItemConversa
 import UpstreamCommandReadIndexes from "./Migrations/083_CommandReadIndexes.ts";
 import UpstreamLastExecutedRunIndex from "./Migrations/084_LastExecutedRunIndex.ts";
 import UpstreamTurnItemCounts from "./Migrations/085_TurnItemCounts.ts";
+import UpstreamQueuedTurnInputIndex from "./Migrations/086_QueuedTurnInputIndex.ts";
+import UpstreamProjectionProjectsCustomTitle from "./Migrations/087_ProjectionProjectsCustomTitle.ts";
+import UpstreamTurnItemTypeStatusIndex from "./Migrations/088_TurnItemTypeStatusIndex.ts";
+import UpstreamShellThreadReadIndexes from "./Migrations/089_ShellThreadReadIndexes.ts";
+import UpstreamAuthConnectDevices from "./Migrations/090_AuthConnectDevices.ts";
+import UpstreamAuthConnectDeniedRequests from "./Migrations/091_AuthConnectDeniedRequests.ts";
 import Squire from "./Migrations/082_Squire.ts";
 
 // Lecturn's ledger runs upstream's V2 migrations (published from 55) from 70.
@@ -224,6 +230,22 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("keeps the migrations that finished before a later one failed", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 100 });
+      yield* sql`CREATE INDEX auth_connect_devices ON auth_sessions(session_id)`;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.deepStrictEqual(
+        yield* history,
+        migrationManifest.filter(([id]) => id <= 108),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("reapplies peer link migrations whose ledger rows are missing", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -294,6 +316,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -335,6 +363,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT delivery_id FROM scheduled_task_webhook_pending`, [
         { delivery_id: "delivery-1" },
@@ -369,6 +403,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       yield* insertSearchMessage("after-upgrade");
 
@@ -412,6 +452,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
 
       assert.deepStrictEqual(yield* searchedMessageIds, ["under-upstream-id"]);
@@ -445,6 +491,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -470,6 +522,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -493,6 +551,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
       assert.deepStrictEqual(
@@ -519,6 +583,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -549,6 +619,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(
         (yield* indexNames).map((row) => row.name),
@@ -578,6 +654,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -597,6 +679,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT task_id, thread_mode FROM scheduled_tasks ORDER BY task_id`,
@@ -625,6 +713,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT thread_mode FROM scheduled_tasks`, [
         { thread_mode: "fresh_session" },
@@ -669,6 +763,40 @@ describe("runMigrations", () => {
         );
         assert.deepStrictEqual(yield* history, migrationManifest);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the schema and renamed projects a database built under upstream's ids", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 104 });
+      // Upstream published these as migrations 86 to 91.
+      yield* UpstreamQueuedTurnInputIndex;
+      yield* UpstreamProjectionProjectsCustomTitle;
+      yield* UpstreamTurnItemTypeStatusIndex;
+      yield* UpstreamShellThreadReadIndexes;
+      yield* UpstreamAuthConnectDevices;
+      yield* UpstreamAuthConnectDeniedRequests;
+      yield* sql`
+        INSERT INTO projection_projects
+          (project_id, title, has_custom_title, workspace_root, scripts_json, created_at, updated_at)
+        VALUES ('project-1', 'Renamed', 1, '/tmp/project-1', '[]', 'now', 'now')
+      `;
+      yield* sql`
+        INSERT INTO auth_connect_devices (proof_key_thumbprint, approved_at) VALUES ('key-1', 'now')
+      `;
+
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 105),
+      );
+      assert.deepStrictEqual(yield* sql`SELECT title, has_custom_title FROM projection_projects`, [
+        { title: "Renamed", has_custom_title: 1 },
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT proof_key_thumbprint FROM auth_connect_devices`, [
+        { proof_key_thumbprint: "key-1" },
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("runs the Squire migration again without touching its rows", () =>
@@ -719,6 +847,12 @@ describe("runMigrations", () => {
         [102, "CommandReadIndexes"],
         [103, "LastExecutedRunIndex"],
         [104, "TurnItemCounts"],
+        [105, "QueuedTurnInputIndex"],
+        [106, "ProjectionProjectsCustomTitle"],
+        [107, "TurnItemTypeStatusIndex"],
+        [108, "ShellThreadReadIndexes"],
+        [109, "AuthConnectDevices"],
+        [110, "AuthConnectDeniedRequests"],
         [82, "Squire"],
       ]);
       assert.equal(yield* squireTableCount, 13);

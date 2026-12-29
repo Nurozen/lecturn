@@ -71,6 +71,10 @@ const threadsLayer = Layer.mock(ThreadManagement.ThreadManagementService)({
     ) as never,
   listProjectThreads: ({ projectId }) =>
     Effect.succeed([...shells.values()].filter((shell) => shell.projectId === projectId)),
+  getShellSnapshot: (input) =>
+    Effect.succeed({
+      threads: [...shells.values()].filter((shell) => input?.threadIds?.includes(shell.id)),
+    } as never),
 });
 
 const projectsLayer = Layer.mock(ProjectService.ProjectService)({

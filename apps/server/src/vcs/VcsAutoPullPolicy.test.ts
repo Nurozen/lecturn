@@ -28,6 +28,7 @@ const toShell = ({ deletedAt: _deletedAt, ...project }: OrchestrationProject) =>
 const toRow = (project: OrchestrationProject): ProjectStore.ProjectRow => ({
   projectId: project.id,
   title: project.title,
+  hasCustomTitle: false,
   workspaceRoot: project.workspaceRoot,
   defaultModelSelection: project.defaultModelSelection,
   defaultThreadEnvMode: null,

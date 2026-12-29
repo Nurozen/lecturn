@@ -2,7 +2,7 @@
 
 Contextual brings relevant saved Decisions and selected Slack desktop messages into a thread when you send a new task. Enable it in the composer controls. The setting belongs to that thread; a project's default applies only to newly created threads. Existing threads keep their own setting.
 
-Open **Settings → Connections → Contextual** to select sources on the hosting computer, link membership funding, pause collection, inspect the archive, export it, or forget captured content. Remote clients control that host's sources; they do not read Slack on the phone or browser. Source and archive administration requires the host's administrative permission. Read-only connections can inspect attached evidence.
+Open **Settings → Sharing & access → Contextual** to select sources on the hosting computer, link membership funding, pause collection, inspect the archive, export it, or forget captured content. Remote clients control that host's sources; they do not read Slack on the phone or browser. Source and archive administration requires the host's administrative permission. Read-only connections can inspect attached evidence.
 
 Slack must be installed on the hosting Mac with a supported desktop cache. Contextual can capture messages present in that cache; it cannot promise complete channel history or recover messages Slack has already evicted. Select the workspaces and conversations you want to capture. Unselected conversations are excluded before storage. Collection status explains unsupported cache versions, missing access, and unavailable helpers.
 

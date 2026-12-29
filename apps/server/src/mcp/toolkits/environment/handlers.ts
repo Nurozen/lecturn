@@ -1,11 +1,10 @@
-import { OrchestratorMcpFailure, type ServerSettings } from "@lecturn/contracts";
+import type { ServerSettings } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
-import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { readCaller, unavailable } from "../../threadAccess.ts";
+import { readEnvironmentCaller, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
 export function preferences(settings: ServerSettings) {
@@ -30,15 +29,8 @@ export function preferences(settings: ServerSettings) {
   };
 }
 const access = Effect.gen(function* () {
-  const context = yield* readCaller();
-  const environment = yield* Environment.ServerEnvironment;
-  const descriptor = yield* environment.getDescriptor;
-  if (descriptor.environmentId !== context.scope.environmentId)
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "This credential belongs to another environment.",
-    });
-  return { ...context, descriptor, settings: yield* Settings.ServerSettingsService };
+  const context = yield* readEnvironmentCaller();
+  return { ...context, settings: yield* Settings.ServerSettingsService };
 });
 export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
   lecturn_environment_read: McpToolAccess.reads(() =>

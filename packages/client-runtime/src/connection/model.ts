@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@lecturn/contracts";
+import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@lecturn/contracts";
 import { RelayEnvironmentEndpointFailure } from "@lecturn/contracts/relay";
 import * as Schema from "effect/Schema";
 
@@ -67,6 +67,7 @@ export const ConnectionTransientReason = Schema.Literals([
   "relay-unavailable",
   "remote-unavailable",
   "session-pending",
+  "approval-pending",
 ]);
 export type ConnectionTransientReason = typeof ConnectionTransientReason.Type;
 
@@ -90,6 +91,7 @@ export const ConnectionFailureCause = Schema.Literals([
   "relay_error",
   "tunnel_pending",
   "tunnel_not_enabled",
+  "approval_pending",
 ]);
 export type ConnectionFailureCause = typeof ConnectionFailureCause.Type;
 
@@ -111,6 +113,8 @@ export class ConnectionTransientError extends Schema.TaggedError<ConnectionTrans
     reason: ConnectionTransientReason,
     detail: Schema.String,
     traceId: Schema.optionalKey(Schema.String),
+    /** The code this device shows while the host decides whether to trust it. */
+    verificationCode: Schema.optionalKey(Schema.String),
     ...ConnectionFailureFields,
   },
 ) {
@@ -162,6 +166,8 @@ export interface PreparedConnection {
    * authorizes as. A relay target carries its own account.
    */
   readonly accountId?: string;
+  /** What the server said about itself while this connection was prepared. */
+  readonly descriptor?: ExecutionEnvironmentDescriptor;
 }
 
 export type SupervisorConnectionPhase =

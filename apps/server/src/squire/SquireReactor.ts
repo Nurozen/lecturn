@@ -1311,7 +1311,8 @@ const make = Effect.gen(function* () {
       yield* onThreadLeftScope(event.threadId, leftScope);
       return true;
     }
-    return candidates.length > 0 || effects.length > 0;
+    // Releases up to 0.0.52 cannot decode a visit, so the cursor must be past it for a downgrade.
+    return candidates.length > 0 || effects.length > 0 || event?.type === "thread.visit-recorded";
   });
 
   const start: SquireReactor["Service"]["start"] = ({ turnedOn }) => {

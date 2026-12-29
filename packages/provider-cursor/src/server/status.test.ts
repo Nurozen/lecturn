@@ -1,5 +1,7 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { SDKModel } from "@cursor/sdk";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Fiber from "effect/Fiber";
@@ -19,7 +21,9 @@ import * as CursorSdk from "./CursorSdk.ts";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
 
 const decodeCursorSettings = Schema.decodeSync(CursorSettingsSchema);
-const layerCursorSdkInstalled = CursorSdk.layerFromRequire(() => ({}));
+const layerCursorSdkInstalled = CursorSdk.layerFromRequire(() => ({})).pipe(
+  Layer.provide(NodeServices.layer),
+);
 
 /** The shape of the SDK's CursorSdkError, which loads lazily. */
 const cursorSdkError = (message: string, fields: { code?: string; status: number }) =>
@@ -204,6 +208,34 @@ describe("checkCursorProviderStatus", () => {
     }),
   );
 
+  it.effect("allows slow SDK discovery with a configured readiness timeout", () =>
+    Effect.gen(function* () {
+      const fiber = yield* checkCursorProviderStatus(baseCursorSettings, {
+        CURSOR_API_KEY: "test-key",
+        LECTURN_CURSOR_PROBE_TIMEOUT_MS: "30000",
+      }).pipe(
+        Effect.provide(
+          CursorSdkCatalog.layerTest(() =>
+            Effect.sleep("20 seconds").pipe(
+              Effect.as({
+                user: {
+                  apiKeyName: "test",
+                  userEmail: "cursor@example.com",
+                  createdAt: "2026-01-01",
+                },
+                models: [sdkParameterizedModel],
+              }),
+            ),
+          ),
+        ),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("20 seconds");
+      expect((yield* Fiber.join(fiber)).status).toBe("ready");
+      // Provided outside the fork: building it reads a file, which TestClock does not wait for.
+    }).pipe(Effect.provide(layerCursorSdkInstalled)),
+  );
+
   it.effect("surfaces SDK authentication failures", () =>
     Effect.gen(function* () {
       const provider = yield* checkCursorProviderStatus(baseCursorSettings, {
@@ -379,6 +411,7 @@ describe("checkCursorProviderStatus", () => {
   it.effect("does not report a single slow catalog read as a provider error", () =>
     Effect.gen(function* () {
       let reads = 0;
+      const firstRead = yield* Deferred.make<void>();
       const fiber = yield* checkCursorProviderStatus(baseCursorSettings, {
         CURSOR_API_KEY: "test-cursor-key",
       }).pipe(
@@ -388,7 +421,7 @@ describe("checkCursorProviderStatus", () => {
             CursorSdkCatalog.layerTest(() => {
               reads += 1;
               return reads === 1
-                ? Effect.never
+                ? Effect.andThen(Deferred.succeed(firstRead, undefined), Effect.never)
                 : Effect.succeed({
                     user: {
                       apiKeyName: "test-key",
@@ -402,6 +435,8 @@ describe("checkCursorProviderStatus", () => {
         ),
         Effect.forkChild({ startImmediately: true }),
       );
+      // Moving the clock before the read has started would leave its timeout waiting forever.
+      yield* Deferred.await(firstRead);
       yield* TestClock.adjust("1 minute");
       const provider = yield* Fiber.join(fiber);
 
@@ -442,7 +477,7 @@ describe("checkCursorProviderStatus", () => {
               throw Object.assign(new Error(`Cannot find module '${id}'`), {
                 code: "MODULE_NOT_FOUND",
               });
-            }),
+            }).pipe(Layer.provide(NodeServices.layer)),
             CursorSdkCatalog.layerTest(() =>
               Effect.die("SDK catalog must not be used without the SDK"),
             ),

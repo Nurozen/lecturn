@@ -19,9 +19,20 @@ describe("deriveAuthClientMetadata", () => {
     expect(metadata).toMatchObject({
       browser: "Electron",
       deviceType: "desktop",
-      ipAddress: "127.0.0.1",
       os: "macOS",
     });
+    // The proxy or tunnel on this machine, never the device's own address.
+    expect(metadata).not.toHaveProperty("ipAddress");
+  });
+
+  it("cleans and shortens the names a client gives itself", () => {
+    const metadata = deriveAuthClientMetadata({
+      request: { headers: {}, source: { remoteAddress: "192.168.213.72" } } as never,
+      presented: { label: `Mac\n\u202EApprove${"x".repeat(5_000)}`, os: "\u2028\u0007" },
+    });
+
+    expect(metadata.label).toBe(`MacApprove${"x".repeat(90)}`);
+    expect(metadata).not.toHaveProperty("os");
   });
 
   it.each([

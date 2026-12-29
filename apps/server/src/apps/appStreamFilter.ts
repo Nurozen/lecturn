@@ -445,6 +445,8 @@ const HOST_ONLY_SETTINGS = [
   "offeredSourceControlProviders",
   "cloudSpeechCredentials",
   "branchNamePrefix",
+  "keepAwakeWhileAgentsWork",
+  "requireConnectDeviceApproval",
 ] as const satisfies ReadonlyArray<keyof ServerSettings>;
 
 /** The parts of a provider's config that the page reads for its models and icon. */
@@ -504,12 +506,14 @@ const opaque = (value: string) =>
 const filterUsageLimits = ({
   checkedAt,
   windows,
+  zeroSpendCap,
   externalUsage,
   resetCredits,
   unavailable,
 }: ServerProviderUsageLimits): ServerProviderUsageLimits => ({
   checkedAt,
   windows,
+  ...(zeroSpendCap !== undefined && { zeroSpendCap }),
   ...(externalUsage && { externalUsage }),
   ...(resetCredits && {
     resetCredits: {
@@ -546,7 +550,7 @@ const providerMessage = ({ installed, auth, status }: ServerProviderDelta): stri
 /**
  * A continuation group is named after a home folder, and only the settings page shows how to
  * update a provider or sign it in. The account keeps its email, not the ids the host matches it
- * by.
+ * by or the address of the host's own endpoint.
  */
 const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): Provider => {
   const {
@@ -566,7 +570,7 @@ const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): 
   const shownMessage = message && providerMessage(whole);
   const shown: ServerProviderDelta = {
     ...provider,
-    auth: Struct.omit(auth, ["action", "profileId", "workspaceId"]),
+    auth: Struct.omit(auth, ["action", "endpoint", "profileId", "workspaceId"]),
     ...(skills && { skills: skills.map(filterSkill) }),
     ...(workspaceSnapshots && {
       workspaceSnapshots: workspaceSnapshots.map((snapshot) => ({
@@ -661,6 +665,11 @@ const filterEnvironment = (
   capabilities: Struct.omit(environment.capabilities, ["serverInstallation"]),
 });
 
+/** The palettes the page can be drawn in. A theme's CSS restyles Lecturn's own pages only. */
+const withoutThemeCss = <Theme extends { readonly css?: string | undefined }>(
+  themes: ReadonlyArray<Theme>,
+) => themes.map((theme) => Struct.omit(theme, ["css"]) as Theme);
+
 /** The host's folders and addresses stay on the host; an embed knows its project's own folder. */
 const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig => {
   const {
@@ -683,6 +692,9 @@ const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig
     // An issue quotes the owner's keybindings file, which only the owner can mend.
     issues: [],
     providers: config.providers.map(filterProvider),
+    ...(config.environmentThemes && {
+      environmentThemes: withoutThemeCss(config.environmentThemes),
+    }),
     observability: {
       logsDirectoryPath: WITHHELD,
       localTracingEnabled,
@@ -730,9 +742,8 @@ export const filterServerConfigEventForSubject = (subject: string) => {
           ...event,
           payload: { sources: filterUsageLimitSources(providers, event.payload.sources) },
         };
-      // The palettes the page can be drawn in.
       case "environmentThemesUpdated":
-        return event;
+        return { ...event, payload: { themes: withoutThemeCss(event.payload.themes) } };
     }
   };
 };

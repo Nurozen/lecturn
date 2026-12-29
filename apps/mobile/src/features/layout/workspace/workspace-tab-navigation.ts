@@ -83,6 +83,31 @@ function samePullRequest(
   );
 }
 
+type AppThreadCheck = (selection: Omit<ThreadSelection, "key">) => boolean;
+type AppProjectCheck = (project: {
+  readonly environmentId: string;
+  readonly projectId: string;
+}) => boolean;
+
+/** Whether a Thread page shows a chat or draft in an app's workspace, which Apps lists. */
+export function threadPageIsApps(
+  params: object | undefined,
+  isAppThread: AppThreadCheck,
+  isAppProject: AppProjectCheck,
+): boolean {
+  const environmentId = stringParam(params, "environmentId");
+  const threadId = stringParam(params, "threadId");
+  if (environmentId && threadId) return isAppThread({ environmentId, threadId });
+  const draft = (params as { readonly draft?: object } | undefined)?.draft;
+  const draftEnvironmentId = stringParam(draft, "environmentId");
+  const projectId = stringParam(draft, "projectId");
+  return (
+    draftEnvironmentId !== undefined &&
+    projectId !== undefined &&
+    isAppProject({ environmentId: draftEnvironmentId, projectId })
+  );
+}
+
 /**
  * The page each tab shows in a root route chain: the newest chat, the newest pull request, and
  * the Settings page directly above the Settings route. Returns `previous` when nothing changed.
@@ -91,26 +116,13 @@ function samePullRequest(
 export function workspaceSelectionsIn(
   routes: readonly RouteLike[],
   previous: WorkspaceSelections,
-  isAppThread: (selection: Omit<ThreadSelection, "key">) => boolean = () => false,
-  isAppProject: (project: {
-    readonly environmentId: string;
-    readonly projectId: string;
-  }) => boolean = () => false,
+  isAppThread: AppThreadCheck = () => false,
+  isAppProject: AppProjectCheck = () => false,
 ): WorkspaceSelections {
   let next = previous;
   const thread = routes.findLast((route) => {
     if (route.name !== "Thread") return false;
-    const environmentId = stringParam(route.params, "environmentId");
-    const threadId = stringParam(route.params, "threadId");
-    if (environmentId && threadId) return !isAppThread({ environmentId, threadId });
-    const draft = (route.params as { readonly draft?: object } | undefined)?.draft;
-    const draftEnvironmentId = stringParam(draft, "environmentId");
-    const draftProjectId = stringParam(draft, "projectId");
-    return !(
-      draftEnvironmentId &&
-      draftProjectId &&
-      isAppProject({ environmentId: draftEnvironmentId, projectId: draftProjectId })
-    );
+    return !threadPageIsApps(route.params, isAppThread, isAppProject);
   });
   const environmentId = stringParam(thread?.params, "environmentId");
   const threadId = stringParam(thread?.params, "threadId");

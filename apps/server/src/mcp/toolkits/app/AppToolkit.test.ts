@@ -166,6 +166,7 @@ const layerRuntimePolicyFor = (supportedRuntimeModes?: ReadonlyArray<RuntimeMode
           Effect.succeedSome({
             projectId,
             title: "Counters",
+            hasCustomTitle: false,
             workspaceRoot,
             defaultModelSelection: null,
             defaultThreadEnvMode: null,

@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -29,88 +30,19 @@ import * as ServerOwnership from "../serverOwnership.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
-const workers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
+const workerData = vi.hoisted((): Array<unknown> => []);
+// Runs in each worker before its own source, to break the SQLite that only the worker sees.
+const workerPrelude = vi.hoisted(() => ({ source: "" }));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
   class RecordedWorker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
-      super(...args);
-      workers.push(this);
+      super(`${workerPrelude.source}${String(args[0])}`, args[1]);
+      workerData.push(args[1]?.workerData);
     }
   }
   return { ...actual, Worker: RecordedWorker };
-});
-
-it.effect("keeps writes moving past a 48 MiB WAL while a reader retains its snapshot", () => {
-  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-burst-"));
-  const dbPath = NodePath.join(tempDir, "state.sqlite");
-  const persistence = SqlitePersistence.layerFromPath(dbPath).pipe(
-    Layer.provide(NodeServices.layer),
-  );
-
-  return Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const checkpointWorker = workers.at(-1)!;
-    yield* sql`CREATE TABLE burst_probe(id INTEGER PRIMARY KEY, payload BLOB)`;
-    yield* sql`INSERT INTO burst_probe VALUES (1, NULL)`;
-    yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
-    const reader = yield* Effect.acquireRelease(
-      Effect.sync(() => new NodeSqlite.DatabaseSync(dbPath, { readOnly: true })),
-      (database) => Effect.sync(() => database.close()),
-    );
-    reader.exec("BEGIN");
-    assert.equal(reader.prepare("SELECT COUNT(*) AS count FROM burst_probe").get()?.count, 1);
-
-    yield* sql.withTransaction(
-      sql`INSERT INTO burst_probe VALUES (2, zeroblob(${48 * 1024 * 1024}))`,
-    );
-    const state = yield* Effect.callback<{
-      readonly log: number;
-      readonly checkpointed: number;
-      readonly blocked: boolean;
-    }>((resume) => {
-      const onMessage = (message: {
-        readonly type?: string;
-        readonly log?: number;
-        readonly checkpointed?: number;
-        readonly blocked?: boolean;
-      }) => {
-        if (
-          message.type === "checkpoint" &&
-          typeof message.log === "number" &&
-          message.log > 10_000 &&
-          typeof message.checkpointed === "number" &&
-          typeof message.blocked === "boolean"
-        ) {
-          checkpointWorker.off("message", onMessage);
-          resume(
-            Effect.succeed({
-              log: message.log,
-              checkpointed: message.checkpointed,
-              blocked: message.blocked,
-            }),
-          );
-        }
-      };
-      checkpointWorker.on("message", onMessage);
-      checkpointWorker.ref();
-      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
-      checkpointWorker.postMessage("barrier");
-      return Effect.sync(() => checkpointWorker.off("message", onMessage));
-    });
-    assert.isBelow(state.checkpointed, state.log);
-    assert.isFalse(state.blocked);
-
-    yield* sql.withTransaction(sql`INSERT INTO burst_probe VALUES (3, NULL)`);
-    assert.equal(reader.prepare("SELECT COUNT(*) AS count FROM burst_probe").get()?.count, 1);
-    reader.exec("COMMIT");
-    assert.equal(reader.prepare("SELECT COUNT(*) AS count FROM burst_probe").get()?.count, 3);
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(persistence),
-    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
-  );
 });
 
 // Linux names an open, already-deleted file "<path> (deleted)" in /proc/self/fd.
@@ -222,11 +154,11 @@ it.effect(
         database.close();
         return row?.id;
       };
-      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
       const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
-          exit.mockRestore();
+          kill.mockRestore();
           stderr.mockRestore();
         }),
       );
@@ -235,6 +167,12 @@ it.effect(
       const added = () => process.listeners("SIGTERM").filter((entry) => !before.includes(entry));
       const messages: Array<unknown> = [];
       const seen: Array<number> = [];
+      const signalAt = (ms: number) => {
+        const clock = vi.spyOn(performance, "now").mockReturnValue(ms);
+        for (const listener of added()) listener("SIGTERM");
+        clock.mockRestore();
+        seen.push(kill.mock.calls.length);
+      };
       let stop = () => {};
       // The span of the pending migration opens inside its transaction.
       const tracer = Tracer.make({
@@ -242,10 +180,10 @@ it.effect(
           if (options.name.startsWith("Migrator ")) {
             assert.equal(recordedId(), latestId - 1);
             stop();
-            for (const listener of added()) listener("SIGTERM");
-            seen.push(exit.mock.calls.length);
-            for (const listener of added()) listener("SIGTERM");
-            seen.push(exit.mock.calls.length);
+            signalAt(50);
+            // npx passes on the Ctrl+C that the terminal sent as well.
+            signalAt(51);
+            signalAt(1_050);
           }
           return new Tracer.NativeSpan(options);
         },
@@ -270,15 +208,113 @@ it.effect(
 
       assert.isTrue(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause));
       assert.equal(recordedId(), latestId);
-      assert.deepEqual(seen, [0, 1]);
-      assert.deepEqual(exit.mock.calls, [[130]]);
+      assert.deepEqual(seen, [0, 0, 1]);
+      assert.equal(stderr.mock.calls.length, 1);
+      assert.deepEqual(kill.mock.calls, [[process.pid, "SIGKILL"]]);
       // The desktop app and the service stop the server for good 5 s after the first signal.
       assert.include(
         String(stderr.mock.calls[0]?.[0]),
-        "If it is stopped before the update is done, the next start runs it again.",
+        "If it is stopped before the update is done, the next start continues it.",
       );
       assert.deepEqual(added(), []);
       assert.include(String(messages[0]), SERVER_DATA_UPDATE_STARTED);
+    }).pipe(Effect.scoped),
+);
+
+// Windows has no SIGTERM to hold: child.kill ends the process there.
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "a second stop signal ends the process inside a long statement, and the next start continues",
+  () =>
+    Effect.gen(function* () {
+      const tempDir = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-kill-")),
+        ),
+        (directory) =>
+          Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+      );
+      const dbPath = NodePath.join(tempDir, "state.sqlite");
+      const latestId = migrationManifest.at(-1)![0];
+      yield* runMigrations({ toMigrationInclusive: latestId - 1 }).pipe(
+        Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
+      );
+      const inDatabase = <A>(use: (database: NodeSqlite.DatabaseSync) => A) => {
+        const database = new NodeSqlite.DatabaseSync(dbPath);
+        try {
+          return use(database);
+        } finally {
+          database.close();
+        }
+      };
+      const recordedId = () =>
+        inDatabase(
+          (database) =>
+            database.prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations").get()?.id,
+        );
+      // Recording the migration now runs a statement that does not end.
+      const tables = Array.from({ length: 8 }, (_, index) => `effect_sql_migrations AS m${index}`);
+      inDatabase((database) =>
+        database.exec(
+          `CREATE TRIGGER endless AFTER INSERT ON effect_sql_migrations BEGIN SELECT SUM(m0.migration_id + m7.migration_id) FROM ${tables.join(", ")}; END`,
+        ),
+      );
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        [
+          "--eval",
+          `import * as NodeServices from "@effect/platform-node/NodeServices";
+           import * as Effect from "effect/Effect";
+           import * as Layer from "effect/Layer";
+           import * as Tracer from "effect/Tracer";
+           import * as SqlitePersistence from ${JSON.stringify(new URL("./Sqlite.ts", import.meta.url).href)};
+           // A second between two signals passes at once.
+           const now = performance.now.bind(performance);
+           performance.now = () => now() * 1e6;
+           class Span extends Tracer.NativeSpan {
+             attribute(key, value) {
+               super.attribute(key, value);
+               if (/^INSERT INTO .?effect_sql_migrations/.test(value)) process.stderr.write("RECORDING");
+             }
+           }
+           const layer = SqlitePersistence.layerFromPath(${JSON.stringify(dbPath)});
+           await Effect.runPromise(
+             Effect.scoped(Layer.build(layer.pipe(Layer.provide(NodeServices.layer)))).pipe(
+               Effect.withTracer(Tracer.make({ span: (options) => new Span(options) })),
+             ),
+           );`,
+        ],
+        { cwd: import.meta.dirname, stdio: ["ignore", "ignore", "pipe"] },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => child.kill("SIGKILL")));
+      const result = yield* Effect.promise(
+        () =>
+          new Promise<{ readonly signal: string | null; readonly output: string }>((resolve) => {
+            let output = "";
+            let sent = 0;
+            child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+              output += chunk;
+              if (sent === 0 && output.includes("RECORDING")) {
+                sent = 1;
+                child.kill("SIGTERM");
+              }
+              if (sent === 1 && output.includes("Press Ctrl+C again to stop now.")) {
+                sent = 2;
+                child.kill("SIGTERM");
+              }
+            });
+            child.once("close", (_code, signal) => resolve({ signal, output }));
+          }),
+      );
+      assert.equal(result.signal, "SIGKILL", result.output);
+      assert.equal(recordedId(), latestId - 1);
+
+      inDatabase((database) => database.exec("DROP TRIGGER endless"));
+      yield* Effect.scoped(
+        Layer.build(
+          SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      );
+      assert.equal(recordedId(), latestId);
     }).pipe(Effect.scoped),
 );
 
@@ -308,7 +344,13 @@ it.effect("announces an update only for a database that has data to update", () 
           ]),
         ),
       );
-      return messages.map(String).filter((message) => !message.startsWith("Migrations ran"));
+      return messages
+        .map(String)
+        .filter((message) =>
+          [SERVER_DATA_UPDATE_STARTED, SERVER_DATA_UPDATE_FINISHED].some((text) =>
+            message.includes(text),
+          ),
+        );
     });
     const newPath = NodePath.join(tempDir, "new.sqlite");
     assert.deepEqual(yield* open(newPath), []);
@@ -328,22 +370,24 @@ it.effect("says that the disk is full when an update cannot be written, and keep
       (directory) => Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
     );
     const dbPath = NodePath.join(tempDir, "state.sqlite");
-    const latestId = migrationManifest.at(-1)![0];
-    yield* runMigrations({ toMigrationInclusive: latestId - 1 }).pipe(
+    const beforeId = 103;
+    yield* runMigrations({ toMigrationInclusive: beforeId }).pipe(
       Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
     );
-    const prepare = NodeSqlite.DatabaseSync.prototype.prepare;
-    const spy = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "prepare").mockImplementation(function (
-      this: NodeSqlite.DatabaseSync,
-      sql,
-      ...rest
-    ) {
-      if (sql.includes("INSERT INTO orchestration_v2_projection_turn_item_counts")) {
-        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
-      }
-      return prepare.call(this, sql, ...rest);
-    });
-    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+    workerPrelude.source = `{
+      const { DatabaseSync } = require("node:sqlite");
+      const prepare = DatabaseSync.prototype.prepare;
+      DatabaseSync.prototype.prepare = function (sql, ...rest) {
+        if (sql.includes("INSERT INTO orchestration_v2_projection_turn_item_counts"))
+          throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+        return prepare.call(this, sql, ...rest);
+      };
+    }`;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        workerPrelude.source = "";
+      }),
+    );
     const messages: Array<string> = [];
     const error = yield* Effect.flip(
       Effect.scoped(
@@ -363,14 +407,51 @@ it.effect("says that the disk is full when an update cannot be written, and keep
     assert.equal(error._tag, "MigrationError");
     assert.include(messages.at(-1), "not enough free disk space");
     const database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
-    spy.mockRestore();
     assert.equal(
       database.prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations").get()?.id,
-      latestId - 1,
+      beforeId,
     );
     database.close();
   }).pipe(Effect.scoped),
 );
+
+it.effect("upgrades an existing database on a read-write worker connection", () => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-upgrade-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL;`;
+      yield* runMigrations({ toMigrationInclusive: 100 });
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+    const startedBefore = workerData.length;
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
+      `;
+      assert.deepStrictEqual(
+        rows.map((row) => [row.migration_id, row.name] as const),
+        migrationManifest,
+      );
+    }).pipe(
+      Effect.provide(
+        SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    );
+    assert.deepInclude(workerData.slice(startedBefore), {
+      filename: dbPath,
+      readOnly: false,
+      requireWal: false,
+      allowExtension: false,
+      prepareCacheSize: 200,
+    });
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+});
 
 it.effect("names a database file that is not SQLite", () => {
   const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-sqlite-notadb-"));

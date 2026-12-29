@@ -92,6 +92,11 @@ const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
   names.length === 0
     ? null
     : `mcp_servers={${names.map((name) => `${JSON.stringify(name)}={enabled=false}`).join(",")}}`;
+// Codex splits -c keys at the first "=" and on every dot, so only those names take a dotted flag.
+const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
+  names
+    .filter((name) => !name.includes(".") && !name.includes("="))
+    .flatMap((name) => ["--config", `mcp_servers.${name}.enabled=false`]);
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 /** These run isolated from the checkout, and their errors never carry conversation text. */
 const isPrivateOperation = (operation: string) =>
@@ -411,24 +416,31 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           : undefined;
         yield* isolation?.verify ?? Effect.void;
         // Inference isolation already turns off every MCP server Codex reports.
-        const mcpServersOff = inference
-          ? null
+        const enabledMcpServers: ReadonlyArray<string> = inference
+          ? []
           : yield* listEnabledMcpServers({
               binary,
               cwd: commandCwd,
               env: commandEnvironment,
               launchArgs: codexMcpListLaunchArgs(launchArgs),
-            }).pipe(Effect.map(codexMcpServersOff));
+            });
+        const mcpServersOff = codexMcpServersOff(enabledMcpServers);
+        // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
+        const launchArgsSetMcpTable = execLaunchArgs.some((arg) => /\bmcp_servers\s*=/.test(arg));
         const spawnCommand = yield* resolveSpawnCommand(
           binary,
           [
             "exec",
+            // Before launch args: a later table would replace servers their -c flags define.
+            ...(mcpServersOff ? ["--config", mcpServersOff] : []),
             ...execLaunchArgs,
             // Text generation needs only the prompt. A user's MCP server would
             // otherwise start and could act on it, as Claude's --strict-mcp-config
             // prevents for Claude.
             ...CODEX_NO_PLUGIN_ARGS,
-            ...(mcpServersOff ? ["--config", mcpServersOff] : []),
+            ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
+            // After launch args, so a launch arg's enabled=true cannot turn a server back on.
+            ...codexMcpServerOffFlags(enabledMcpServers),
             ...(inference ? ["--ignore-rules", ...inferenceArgs, ...(isolation?.args ?? [])] : []),
             "--ephemeral",
             "--skip-git-repo-check",

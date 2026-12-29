@@ -290,6 +290,20 @@ describe("buildProjectGroups", () => {
     expect(groups[1]?.label).toBe("julius/lecturn-fork");
   });
 
+  // regression: #15049 a rename to the repository name snapped back to the display path
+  it("labels a renamed group by its title even when it matches the repository name", () => {
+    const folderTitles = [
+      makeProject("lecturn", "/work/lecturn", { title: "lecturn" }),
+      makeProject("lecturn-2", "/work/lecturn-2", { title: "lecturn" }),
+    ];
+    const renamed = folderTitles.map((project) => ({ ...project, hasCustomTitle: true }));
+
+    const label = (projects: ReadonlyArray<EnvironmentProject>) =>
+      buildProjectGroups({ projects, settings: settings("repository") })[0]?.label;
+    expect(label(folderTitles)).toBe("Lecturn");
+    expect(label(renamed)).toBe("lecturn");
+  });
+
   it("applies a physical-project override without dropping its siblings", () => {
     const first = makeProject("lecturn", "/work/lecturn");
     const second = makeProject("lecturn-2", "/work/lecturn-2");

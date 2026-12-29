@@ -118,6 +118,10 @@ an active link between your account and the host.
 - **This device is still loading its Lecturn Connect sign-in.** Wait a moment;
   Lecturn retries on its own. If it keeps waiting, reload or restart Lecturn on
   this device.
+- **The host is waiting for you to approve this device.** The host requires
+  approval for new devices. Approve the code this device shows from a device
+  that is already connected, or run `lecturn auth connect-device approve <code>` on
+  the host. See [Approve new devices](./remote-access.md#approve-new-devices).
 - **Your account reached its tunnel limit.** Remove an environment you do not
   use from your account menu's **Lecturn Connect** page, then restart Lecturn on the host.
 
@@ -134,13 +138,13 @@ This app needs a newer Lecturn on the host. Update Lecturn on the host. See
 
 ## Lecturn Connect returned an error
 
-| Error                                                     | Fix                                                                                                                                                        |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `environment_link_limit_exceeded` or managed tunnel limit | Remove an unused environment, then restart Lecturn on the host.                                                                                            |
-| `auth_invalid` or `invalid_bearer`                        | Run `lecturn connect login`. If credentials were revoked, run `lecturn connect logout`, then `lecturn connect` again. Restart the server after signing in. |
-| Expired or invalid link proof                             | Check the host's date and time, update Lecturn, then restart it.                                                                                           |
-| HTTP 403 without a recognized error                       | Check relay access, proxies, and firewall rules. Keep any Cloudflare Ray ID for a bug report.                                                              |
-| HTTP 408, 429, or 5xx                                     | Wait a few minutes. Lecturn retries temporary failures on its own.                                                                                         |
+| Error                                                     | Fix                                                                                                                                                                                                  |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `environment_link_limit_exceeded` or managed tunnel limit | Remove an unused environment, then restart Lecturn on the host.                                                                                                                                      |
+| `auth_invalid` or `invalid_bearer`                        | Run `lecturn connect login`. If credentials were revoked, run `lecturn connect logout`, then `lecturn connect` again. Restart the server after signing in.                                           |
+| Expired or invalid link proof                             | Check the host's date and time, update Lecturn, then restart it.                                                                                                                                     |
+| HTTP 403 without a recognized error                       | If the host requires approval for new devices, update Lecturn on this device and approve it. Otherwise check relay access, proxies, and firewall rules. Keep any Cloudflare Ray ID for a bug report. |
+| HTTP 408, 429, or 5xx                                     | Wait a few minutes. Lecturn retries temporary failures on its own.                                                                                                                                   |
 
 After you fix a permanent rejection, restart the host's server with
 `lecturn service restart`. For a foreground server, stop it and run `lecturn serve` again.

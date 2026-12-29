@@ -1,11 +1,12 @@
 import { hasPhoneConnectAccount } from "../../lib/androidHostAccess";
 import { PhoneConnectAccountSection } from "../cloud/PhoneConnectAccount";
 import { useAtomValue } from "@effect/atom-react";
-import { AuthRelayReadScope, AuthRelayWriteScope } from "@lecturn/contracts";
+import { AuthAccessWriteScope, AuthRelayReadScope, AuthRelayWriteScope } from "@lecturn/contracts";
 import * as Option from "effect/Option";
 import { Link } from "@tanstack/react-router";
 
 import { connectAccountProfilesAtom } from "~/cloud/connectAccounts";
+import { useHostHoldsConnectDevices } from "~/cloud/connectDeviceApproval";
 import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { usePrimaryEnvironment } from "~/state/environments";
@@ -28,6 +29,9 @@ function ConfiguredRelaySettings() {
   const primaryEnvironmentId = primary?.environmentId ?? null;
   const canReadRelay = useEnvironmentScope(primaryEnvironmentId, AuthRelayReadScope);
   const canManageRelay = useEnvironmentScope(primaryEnvironmentId, AuthRelayWriteScope);
+  const canWriteAccess = useEnvironmentScope(primaryEnvironmentId, AuthAccessWriteScope);
+  const canRequireDeviceApproval = useHostHoldsConnectDevices(primaryEnvironmentId);
+  const requireConnectDeviceApproval = primary?.serverConfig?.settings.requireConnectDeviceApproval;
   const ownerId = link.data?.cloudUserId;
   const owner = ownerId ? profiles.get(ownerId) : undefined;
   const accountState = ownerId ? accounts.get(ownerId) : undefined;
@@ -113,6 +117,11 @@ function ConfiguredRelaySettings() {
           environmentId={link.target.environmentId}
           canReadRelay={canReadRelay}
           canManageRelay={canManageRelay}
+          connectDeviceApproval={
+            !canRequireDeviceApproval || requireConnectDeviceApproval === undefined
+              ? null
+              : { required: requireConnectDeviceApproval, canManage: canWriteAccess }
+          }
         />
       </SettingsSection>
     </>

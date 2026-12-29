@@ -5,7 +5,7 @@ import { LayoutGridIcon } from "lucide-react";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { isElectron } from "../../env";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
+import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { useServerConfigs, useThreadShells } from "../../state/entities";
 import { resolveActiveThreadRouteRef } from "../../threadRoutes";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
@@ -113,11 +113,19 @@ export function AppsSidebar() {
   const actions = useAppThreadActions();
   const handleNewThread = useNewThreadHandler();
   const { isMobile, setOpenMobile } = useSidebar();
-  const routeTarget = useThreadRouteTarget();
+  // A Settings or Usage modal keeps the thread behind it current.
+  const routeTarget = useShownThreadRouteTarget().shownTarget;
   const routeDraftThread = useComposerDraftStore((store) =>
     routeTarget?.kind === "draft" ? store.getDraftSession(routeTarget.draftId) : null,
   );
-  const routeThreadRef = resolveActiveThreadRouteRef(routeTarget, routeDraftThread);
+  const routeDraftRedirect = useComposerDraftStore((store) =>
+    routeTarget?.kind === "draft" ? store.getPromotedDraftRedirect(routeTarget.draftId) : null,
+  );
+  const routeThreadRef = resolveActiveThreadRouteRef(
+    routeTarget,
+    routeDraftThread,
+    routeDraftRedirect,
+  );
   const threads = useThreadShells();
 
   const selected = resolveAppsSidebarScope(apps, scopeKey);

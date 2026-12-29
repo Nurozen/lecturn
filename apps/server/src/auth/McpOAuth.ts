@@ -43,6 +43,7 @@ import * as ServerSecretStore from "./ServerSecretStore.ts";
 import {
   base64UrlDecodeUtf8,
   base64UrlEncode,
+  cleanClientName,
   deriveAuthClientMetadata,
   timingSafeEqualBase64Url,
 } from "./utils.ts";
@@ -53,7 +54,6 @@ import { requestUrl } from "../requestUrl.ts";
 
 const SIGNING_SECRET_NAME = "mcp-oauth-signing-key";
 const AUTHORIZATION_CODE_TTL_MS = 60_000;
-const MAX_CLIENT_NAME_LENGTH = 100;
 const MAX_REDIRECT_URIS = 5;
 const MAX_REDIRECT_URI_LENGTH = 512;
 const DEFAULT_CLIENT_NAME = "MCP client";
@@ -109,11 +109,7 @@ export const authorizationServerMetadata = (
 });
 
 /** The self-declared name titles the approval page, so it cannot reorder or break its text. */
-const displayName = (value: string) =>
-  value
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "")
-    .trim()
-    .slice(0, MAX_CLIENT_NAME_LENGTH) || DEFAULT_CLIENT_NAME;
+const displayName = (value: string) => cleanClientName(value) || DEFAULT_CLIENT_NAME;
 
 const parseRedirect = (value: string): URL | undefined => {
   // URL.hash misses empty fragments, which RFC 6749 §3.1.2 also forbids.

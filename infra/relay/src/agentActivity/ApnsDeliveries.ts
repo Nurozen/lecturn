@@ -1,6 +1,7 @@
 import { filterPermittedActivity } from "../teams/TeamNotifications.ts";
 import type {
   RelayAgentActivityAggregateState,
+  RelayAgentActivityState,
   RelayAgentAwarenessPreferences,
   RelayDeliveryKind,
   RelayDeliveryResult,
@@ -20,6 +21,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import {
+  isTerminalPhase,
   sanitizeAgentActivityAggregateState,
   sanitizeApnsNotificationPayload,
   statusForAgentActivity,
@@ -429,20 +431,41 @@ export interface PushNotificationDecision {
   readonly notifiedIfQueued: ReadonlyArray<NotifiedPushEvent>;
 }
 
-// The single decision point for the alert-push channel. An event rings once, and again only
-// after its thread was seen in another state (Input -> Working -> Input). Threads absent from
-// the aggregate are left alone: notification-only publishes carry just the published thread.
+// Sanitized like the card's rows, and absent once the state expired.
+function publishedRow(input: {
+  readonly state?: RelayAgentActivityState | null;
+  readonly publishingEnvironmentId: string | null;
+  readonly nowMs: number;
+}): AggregateRow | undefined {
+  const state = input.state;
+  if (!state || state.environmentId !== input.publishingEnvironmentId) return undefined;
+  const terminal = isTerminalPhase(state);
+  return makeAggregateState({
+    activeStates: terminal ? [] : [state],
+    terminalState: terminal ? state : null,
+    nowMs: input.nowMs,
+  })?.activities[0];
+}
+
+// The single decision point for the alert-push channel. Only the published state can ring: once,
+// and again only after its thread was seen in another state (Input -> Working -> Input). The
+// aggregate's rows may belong to unrelated threads, so they only clear events that moved on.
 // Every silent outcome (`userPresent` too) returns `notification: null` so it can ring later.
 export function decidePushNotification(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
+  readonly state?: RelayAgentActivityState | null;
   readonly nowMs: number;
   readonly userPresent?: boolean;
   readonly publishingEnvironmentId: string | null;
 }): PushNotificationDecision {
-  const rows = (input.aggregate?.activities ?? []).filter(
-    (row) => row.environmentId === input.publishingEnvironmentId,
-  );
+  const activity = publishedRow(input);
+  const rows = [
+    ...(activity ? [activity] : []),
+    ...(input.aggregate?.activities ?? []).filter(
+      (row) => row.environmentId === input.publishingEnvironmentId,
+    ),
+  ];
   const notified = parseNotifiedPushEvents(input.target.notified_push_events_json).filter(
     (event) => {
       const row = rows.find((candidate) => isSameThread(event, candidate));
@@ -463,17 +486,14 @@ export function decidePushNotification(input: {
   if (input.userPresent || !input.target.push_token || !preferences?.notificationsEnabled) {
     return silent;
   }
-  // Not just activities[0]: with per-row identity the first row is often an
-  // already-rung or stale one, and must not mask a new event further down.
-  const activity = rows.find(
-    (row) =>
-      isPushEventRow(row) &&
-      alertAllowedForPhase(preferences, row.phase) &&
-      // Completions replayed long after the fact must not ring.
-      (isAttentionPhase(row.phase) || isFreshTerminalRow(row, input.nowMs)) &&
-      !isNotifiedPushEvent(notified, row),
-  );
-  if (!activity) {
+  if (
+    !activity ||
+    !isPushEventRow(activity) ||
+    !alertAllowedForPhase(preferences, activity.phase) ||
+    // Completions replayed long after the fact must not ring.
+    !(isAttentionPhase(activity.phase) || isFreshTerminalRow(activity, input.nowMs)) ||
+    isNotifiedPushEvent(notified, activity)
+  ) {
     return silent;
   }
   return {
@@ -888,15 +908,11 @@ export class ApnsDeliveries extends Context.Service<
     readonly sendForTarget: (input: {
       readonly target: LiveActivities.TargetRow;
       readonly aggregate: RelayAgentActivityAggregateState | null;
+      /** The published state, the only one an alert push may ring for. */
+      readonly state?: RelayAgentActivityState | null;
       readonly nowMs: number;
       readonly userPresent?: boolean;
       /** Authenticated publisher origin, or null for a silent registration replay. */
-      readonly publishingEnvironmentId: string | null;
-    }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
-    readonly sendPushNotificationForTarget: (input: {
-      readonly target: LiveActivities.TargetRow;
-      readonly aggregate: RelayAgentActivityAggregateState | null;
-      readonly userPresent?: boolean;
       readonly publishingEnvironmentId: string | null;
     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
     readonly sendLiveActivity: (
@@ -1685,45 +1701,6 @@ const make = Effect.gen(function* () {
     }).pipe(withSpanAttributes({ "user.id": payload.target.userId }));
   });
 
-  const sendPushNotificationForTarget = Effect.fnUntraced(function* (
-    input: Parameters<ApnsDeliveries["Service"]["sendPushNotificationForTarget"]>[0],
-  ) {
-    // APNs can be disabled for relays that only serve Android devices.
-    if (!config.apns) return null;
-    const now = yield* DateTime.now;
-    const decision = decidePushNotification({
-      target: input.target,
-      aggregate: input.aggregate,
-      nowMs: now.epochMilliseconds,
-      userPresent: input.userPresent === true,
-      publishingEnvironmentId: input.publishingEnvironmentId,
-    });
-    const { notification } = decision;
-    const token = input.target.push_token;
-    if (
-      !notification ||
-      !token ||
-      !(yield* permitted(
-        input.target.user_id,
-        "push_notification",
-        undefined,
-        notification.environmentId,
-      ))
-    ) {
-      yield* persistNotifiedPushEvents(input.target, decision.notified);
-      return null;
-    }
-    const result = yield* deliveryQueue.enqueuePushNotification({
-      userId: input.target.user_id,
-      deviceId: input.target.device_id,
-      token,
-      bundleId: input.target.bundle_id,
-      apsEnvironment: input.target.aps_environment,
-      notification,
-    });
-    yield* persistNotifiedPushEvents(input.target, decision.notifiedIfQueued);
-    return result;
-  });
   const sendForTarget = Effect.fnUntraced(function* (
     input: Parameters<ApnsDeliveries["Service"]["sendForTarget"]>[0],
   ) {
@@ -1872,13 +1849,6 @@ const make = Effect.gen(function* () {
     sendLiveActivity,
     sendPushNotification,
     processSignedJob,
-    sendPushNotificationForTarget: Effect.fn(
-      "relay.apns_deliveries.send_push_notification_for_target",
-    )(function (input) {
-      return liveActivities.withPushNotificationLock(input.target, (target) =>
-        sendPushNotificationForTarget({ ...input, target }),
-      );
-    }),
     sendForTarget: Effect.fn("relay.apns_deliveries.send_for_target")(function (input) {
       return liveActivities.withPushNotificationLock(input.target, (target) =>
         sendForTarget({ ...input, target }),

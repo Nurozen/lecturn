@@ -26,6 +26,7 @@ const { exports } = loadCompiledMobileModule({
     "react/compiler-runtime": ReactCompilerRuntime,
     "@react-navigation/native": {},
     "@react-navigation/native-stack": { NativeStackView },
+    "../../components/ui/BottomSheetContext": { BottomSheetContext: React.createContext(false) },
     "../../components/ui/RoutedFormSheetContext": {
       RoutedFormSheetContext: React.createContext(false),
     },

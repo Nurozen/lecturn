@@ -56,8 +56,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const dir = yield* fileSystem.makeTempDirectoryScoped({
           prefix: "lecturn-appimage-install-",
         });
-        const appImagePath = path.join(dir, "Lecturn-Code.AppImage");
-        const stagedPath = path.join(dir, "Lecturn-Code-1.0.1.AppImage");
+        const appImagePath = path.join(dir, "Lecturn.AppImage");
+        const stagedPath = path.join(dir, "Lecturn-1.0.1.AppImage");
         const fdReportPath = path.join(dir, "relaunched-fds.txt");
         yield* fileSystem.writeFileString(appImagePath, "old AppImage");
         yield* fileSystem.writeFileString(

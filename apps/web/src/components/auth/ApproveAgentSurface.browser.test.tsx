@@ -1,3 +1,4 @@
+import { ConnectionTransientError } from "@lecturn/client-runtime/connection";
 import { ConnectMcpApprovalUnavailableError } from "@lecturn/client-runtime/state/connectMcpApproval";
 import * as Result from "effect/Result";
 import type { ReactNode } from "react";
@@ -154,6 +155,19 @@ describe("the hosted approval page", () => {
       "another account or an unreachable environment",
       Result.fail(new ConnectMcpApprovalUnavailableError({ cause: "refused" })),
       "Could not reach that environment through Lecturn Connect with this account.",
+      /To use a sign-in code instead, go back/,
+    ],
+    [
+      "an environment that still has to approve this browser",
+      Result.fail(
+        new ConnectMcpApprovalUnavailableError({
+          cause: new ConnectionTransientError({
+            reason: "approval-pending",
+            detail: "Approve this device on Studio Mac. It shows code K7QM-2XRD.",
+          }),
+        }),
+      ),
+      "This browser is waiting for approval. Approve this device on Studio Mac. It shows code K7QM-2XRD. Then reload this page.",
       /To use a sign-in code instead, go back/,
     ],
     [

@@ -75,6 +75,7 @@ function useMinuteClock(): string {
 export function AppsTree(props: {
   readonly appId?: AppId;
   readonly searchQuery: string;
+  readonly onOpenThread?: () => void;
   readonly contentBottomInset: number;
   readonly renderScrollComponent?: (props: ScrollViewProps) => ReactElement<ScrollViewProps>;
   readonly contentTopInset?: number;
@@ -108,10 +109,11 @@ export function AppsTree(props: {
   const selectDetail = useSelectWorkspaceDetail();
   const openThreadOverPage = useOpenThreadOverPage();
   // The Apps tab selects like any list; one app's page is drilled into, so iOS pushes over it.
-  const openThread = (params: ReactNavigation.RootParamList["Thread"]) =>
-    props.appId === undefined
-      ? selectDetail({ name: "Thread", params })
-      : openThreadOverPage(params);
+  const openThread = (params: ReactNavigation.RootParamList["Thread"]) => {
+    props.onOpenThread?.();
+    if (props.appId === undefined) selectDetail({ name: "Thread", params });
+    else openThreadOverPage(params);
+  };
   const selectThread = (thread: { readonly environmentId: EnvironmentId; readonly id: string }) =>
     openThread({ environmentId: String(thread.environmentId), threadId: String(thread.id) });
   const [detailAppId, setDetailAppId] = useState<AppId | null>(null);

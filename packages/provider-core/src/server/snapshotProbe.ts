@@ -45,6 +45,37 @@ export const isWindowsCommandNotFound = Effect.fn("isWindowsCommandNotFound")(fu
 export const DEFAULT_TIMEOUT_MS = 4_000;
 export const AUTH_PROBE_TIMEOUT_MS = 10_000;
 
+/** Node timers overflow above a signed 32-bit delay and then fire at once. */
+export const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+export const resolveProviderProbeTimeoutMs = (
+  provider: string,
+  defaultTimeoutMs: number,
+  environment: NodeJS.ProcessEnv = process.env,
+): number => {
+  const timeoutMs = Number(environment[`LECTURN_${provider.toUpperCase()}_PROBE_TIMEOUT_MS`]);
+  // Overrides only extend: callers nest these deadlines and size optional work inside them
+  // against the defaults.
+  return Number.isInteger(timeoutMs) &&
+    timeoutMs > defaultTimeoutMs &&
+    timeoutMs <= MAX_TIMER_DELAY_MS
+    ? timeoutMs
+    : defaultTimeoutMs;
+};
+
+export const DEFAULT_PROVIDER_DETECTION_TIMEOUT_MS = 15_000;
+
+/** The outer discovery limit. A check runs up to three probes in turn, so a longer probe limit raises it. */
+export const resolveProviderDetectionTimeoutMs = (
+  provider: string,
+  environment: NodeJS.ProcessEnv = process.env,
+  defaultTimeoutMs = DEFAULT_PROVIDER_DETECTION_TIMEOUT_MS,
+): number =>
+  Math.min(
+    defaultTimeoutMs + 3 * resolveProviderProbeTimeoutMs(provider, 0, environment),
+    MAX_TIMER_DELAY_MS,
+  );
+
 export const COMPACT_SLASH_COMMAND = {
   name: "compact",
   description: "Summarize the conversation and reduce context usage",
@@ -117,12 +148,26 @@ export function providerProbeEnvironment(environment: NodeJS.ProcessEnv): NodeJS
   return { ...environment, MISE_OFFLINE: "1" };
 }
 
+// A timed-out probe interrupts the child with SIGTERM and then waits for it to exit,
+// so a CLI that ignores SIGTERM would hold the caller's timeout open without this.
+const PROBE_FORCE_KILL_AFTER = "1 second";
+
+function withProbeForceKill(command: ChildProcess.Command): ChildProcess.Command {
+  if (!ChildProcess.isStandardCommand(command) || command.options.forceKillAfter !== undefined) {
+    return command;
+  }
+  return ChildProcess.make(command.command, command.args, {
+    ...command.options,
+    forceKillAfter: PROBE_FORCE_KILL_AFTER,
+  });
+}
+
 export const spawnAndCollect = Effect.fn("snapshotProbe.spawnAndCollect")(function* (
   binaryPath: string,
   command: ChildProcess.Command,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const child = yield* spawner.spawn(command);
+  const child = yield* spawner.spawn(withProbeForceKill(command));
   const [stdout, stderr, exitCode] = yield* Effect.all(
     [
       collectStreamAsString(child.stdout),

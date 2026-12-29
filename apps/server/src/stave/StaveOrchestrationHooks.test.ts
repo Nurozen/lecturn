@@ -56,6 +56,7 @@ const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "g
 const projectRow = (projectId: ProjectId, workspaceRoot: string): ProjectRow => ({
   projectId,
   title: projectId,
+  hasCustomTitle: false,
   workspaceRoot,
   defaultModelSelection: null,
   defaultThreadEnvMode: null,
@@ -584,6 +585,21 @@ it("maps V2 thread commands to the V1 admission intents", () => {
     }),
     null,
   );
+  const continued = {
+    type: "thread.metadata.update",
+    commandId: CommandId.make("meta-continued"),
+    threadId: THREAD,
+    continuation: { messageId: MessageId.make("continued"), text: "Go on" },
+  } as const;
+  assert.deepEqual(describeStaveThreadIntent({ ...continued, worktreePath: null }), {
+    intent: "thread.turn.start",
+    threadId: THREAD,
+  });
+  assert.deepEqual(describeStaveThreadIntent({ ...continued, worktreePath: "/spaces/x/wt" }), {
+    intent: "thread.meta.update",
+    threadId: THREAD,
+    worktreePath: "/spaces/x/wt",
+  });
   assert.deepEqual(describeStaveThreadIntent(delegatedTaskRequest), {
     intent: "thread.create",
     threadId: THREAD,

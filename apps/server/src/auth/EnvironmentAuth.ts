@@ -8,6 +8,7 @@ import {
   type AuthBrowserSessionResult,
   type AuthClientMetadata,
   type AuthClientSession,
+  type AuthConnectDevice,
   type AuthCreatePairingCredentialInput,
   type AuthEnvironmentScope,
   type AuthPairingLink,
@@ -34,6 +35,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -55,6 +57,8 @@ import { requestUrl } from "../requestUrl.ts";
 
 const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
 export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
+/** Sessions and pairing links Lecturn Connect minted for a device signed in to the linked account. */
+export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
 
 export interface IssuedPairingLink {
   readonly id: string;
@@ -337,6 +341,17 @@ export class ServerAuthCloudMintJwtSigningError extends Schema.TaggedError<Serve
   }
 }
 
+export class ServerAuthConnectDevicesError extends Schema.TaggedError<ServerAuthConnectDevicesError>()(
+  "ServerAuthConnectDevicesError",
+  {
+    ...serverAuthInternalErrorContext,
+  },
+) {
+  override get message(): string {
+    return "Failed to update Lecturn Connect devices.";
+  }
+}
+
 export const ServerAuthInternalError = Schema.Union([
   ServerAuthBootstrapCredentialValidationError,
   ServerAuthSessionCredentialValidationError,
@@ -360,6 +375,7 @@ export const ServerAuthInternalError = Schema.Union([
   ServerAuthCloudRelayIssuerMissingError,
   ServerAuthCloudHealthJwtSigningError,
   ServerAuthCloudMintJwtSigningError,
+  ServerAuthConnectDevicesError,
 ]);
 export type ServerAuthInternalError = typeof ServerAuthInternalError.Type;
 export const isServerAuthInternalError = Schema.is(ServerAuthInternalError);
@@ -431,6 +447,16 @@ export const serverAuthInvalidRequestReason = (
 ): "invalid_scope" | "scope_not_granted" =>
   error._tag === "ServerAuthInvalidScopeError" ? "invalid_scope" : "scope_not_granted";
 
+/** The credential is fine, but the host has not approved this Lecturn Connect device yet. */
+export class ServerAuthConnectApprovalPendingError extends Schema.TaggedError<ServerAuthConnectApprovalPendingError>()(
+  "ServerAuthConnectApprovalPendingError",
+  {},
+) {
+  override get message(): string {
+    return "This Lecturn Connect device is waiting for approval.";
+  }
+}
+
 export class ServerAuthMcpApprovalCodeError extends Schema.TaggedError<ServerAuthMcpApprovalCodeError>()(
   "ServerAuthMcpApprovalCodeError",
   { reason: Schema.Literals(["unknown_or_used", "not_a_pairing_code", "insufficient_scope"]) },
@@ -482,7 +508,10 @@ export class EnvironmentAuth extends Context.Service<
       },
     ) => Effect.Effect<
       AuthAccessTokenResult,
-      ServerAuthInvalidCredentialError | ServerAuthInvalidRequestError | ServerAuthInternalError
+      | ServerAuthInvalidCredentialError
+      | ServerAuthInvalidRequestError
+      | ServerAuthConnectApprovalPendingError
+      | ServerAuthInternalError
     >;
     readonly createPairingLink: (input?: {
       readonly ttl?: Duration.Duration;
@@ -492,10 +521,41 @@ export class EnvironmentAuth extends Context.Service<
       readonly proofKeyThumbprint?: string;
       readonly purpose?: "startup";
       readonly mcpApproval?: AuthMcpClientAccess;
+      readonly requiresConnectApproval?: boolean;
     }) => Effect.Effect<
       IssuedPairingLink,
       ServerAuthInternalError | ManagedLimits.ManagedPolicyRefusedError
     >;
+    /**
+     * The one-time credential Lecturn Connect hands a device. With approval required, an untrusted
+     * device key gets one that waits for approval, and keeps it across retries.
+     */
+    readonly issueConnectCredential: (input: {
+      readonly proofKeyThumbprint: string;
+      readonly requireApproval: boolean;
+    }) => Effect.Effect<
+      { readonly credential: string; readonly expiresAt: DateTime.Utc },
+      ServerAuthInternalError | ManagedLimits.ManagedPolicyRefusedError
+    >;
+    readonly approveConnectDevice: (
+      pairingLinkId: string,
+    ) => Effect.Effect<boolean, ServerAuthInternalError>;
+    /** Approves the waiting device that shows this code, for hosts without a client at hand. */
+    readonly approveConnectDeviceByCode: (
+      verificationCode: string,
+    ) => Effect.Effect<boolean, ServerAuthInternalError>;
+    /** Revokes the one trusted device that shows this code; two that share it are ambiguous. */
+    readonly revokeConnectDeviceByCode: (
+      verificationCode: string,
+    ) => Effect.Effect<"revoked" | "not-found" | "ambiguous", ServerAuthInternalError>;
+    readonly listConnectDevices: () => Effect.Effect<
+      ReadonlyArray<AuthConnectDevice>,
+      ServerAuthInternalError
+    >;
+    /** Stops trusting a device key and ends the sessions it holds. */
+    readonly revokeConnectDevice: (
+      proofKeyThumbprint: string,
+    ) => Effect.Effect<boolean, ServerAuthInternalError>;
     readonly issuePairingCredential: (
       input?: AuthCreatePairingCredentialInput,
     ) => Effect.Effect<
@@ -520,9 +580,10 @@ export class EnvironmentAuth extends Context.Service<
       ReadonlyArray<AuthClientSession>,
       ServerAuthInternalError
     >;
+    /** Ends one session, or with a Lecturn Connect device's session everything that device holds. */
     readonly revokeSession: (
       sessionId: AuthSessionId,
-    ) => Effect.Effect<boolean, ServerAuthInternalError>;
+    ) => Effect.Effect<"session" | "connect-device" | "not-found", ServerAuthInternalError>;
     readonly listClientSessions: (
       currentSessionId: AuthSessionId,
     ) => Effect.Effect<ReadonlyArray<AuthClientSession>, ServerAuthInternalError>;
@@ -998,21 +1059,33 @@ export const make = Effect.gen(function* () {
       readonly requiredScopes?: ReadonlyArray<AuthEnvironmentScope>;
       /** Only an agent sign-in opts in to spending a code issued for it. */
       readonly mcpApproval?: AuthMcpClientAccess;
+      /** Shown to approvers when the credential waits on Lecturn Connect device approval. */
+      readonly requestMetadata?: AuthClientMetadata;
     },
   ): Effect.Effect<
     ResolvedBootstrapGrant,
-    ServerAuthInvalidCredentialError | ServerAuthInternalError | ServerAuthScopeNotGrantedError
+    | ServerAuthInvalidCredentialError
+    | ServerAuthInternalError
+    | ServerAuthScopeNotGrantedError
+    | ServerAuthConnectApprovalPendingError
   > => {
     if (!devAuth?.matches(credential)) {
-      return bootstrapCredentials
-        .consume(credential, input)
-        .pipe(
-          Effect.mapError((cause) =>
-            cause._tag === "BootstrapCredentialScopeNotGrantedError"
-              ? new ServerAuthScopeNotGrantedError({})
+      return bootstrapCredentials.consume(credential, input).pipe(
+        Effect.catchTags({
+          BootstrapCredentialConnectApprovalPendingError: (pending) =>
+            recordConnectRequest(pending.pairingLinkId, input?.requestMetadata).pipe(
+              Effect.andThen(Effect.fail(new ServerAuthConnectApprovalPendingError({}))),
+            ),
+        }),
+        Effect.mapError((cause) =>
+          cause._tag === "BootstrapCredentialScopeNotGrantedError"
+            ? new ServerAuthScopeNotGrantedError({})
+            : cause._tag === "ServerAuthConnectApprovalPendingError" ||
+                cause._tag === "ServerAuthConnectDevicesError"
+              ? cause
               : toBootstrapExchangeError(cause),
-          ),
-        );
+        ),
+      );
     }
     return sessions.verify(credential).pipe(
       mapSessionVerificationErrors,
@@ -1033,12 +1106,27 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  // Lecturn Connect credential issuance, DPoP exchanges and device revocation take turns. Two mints
+  // at once would open two requests with one code, and a revoke landing between an exchange
+  // spending its credential and trusting the key would be undone by that exchange.
+  const connectTrustLock = yield* Semaphore.make(1);
+
   const exchangeBootstrapCredentialForAccessToken: EnvironmentAuth["Service"]["exchangeBootstrapCredentialForAccessToken"] =
     (credential, requestedScopes, requestMetadata, input) => {
       return resolveBootstrapGrant(credential, {
         ...input,
+        requestMetadata,
         ...(requestedScopes !== undefined ? { requestedScopes } : {}),
       }).pipe(
+        // Every Lecturn Connect key that gets in is remembered, so turning approval on later
+        // keeps the devices already in use and lists them for review.
+        Effect.tap((grant) =>
+          grant.subject === CLOUD_CONNECT_SUBJECT && input?.proofKeyThumbprint
+            ? bootstrapCredentials
+                .trustConnectDevice(input.proofKeyThumbprint, requestMetadata)
+                .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })))
+            : Effect.void,
+        ),
         Effect.flatMap((grant) =>
           Effect.gen(function* () {
             const grantedScopes =
@@ -1091,6 +1179,8 @@ export const make = Effect.gen(function* () {
             ),
           ),
         ),
+        (exchange) =>
+          input?.proofKeyThumbprint ? connectTrustLock.withPermits(1)(exchange) : exchange,
         Effect.withSpan("EnvironmentAuth.exchangeBootstrapCredentialForAccessToken"),
       );
     };
@@ -1113,6 +1203,7 @@ export const make = Effect.gen(function* () {
         ...(input?.proofKeyThumbprint ? { proofKeyThumbprint: input.proofKeyThumbprint } : {}),
         ...(input?.purpose ? { purpose: input.purpose } : {}),
         ...(input?.mcpApproval ? { mcpApproval: input.mcpApproval } : {}),
+        ...(input?.requiresConnectApproval ? { requiresConnectApproval: true } : {}),
       });
       return {
         id: issued.id,
@@ -1161,11 +1252,129 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.listPairingLinks"),
     );
 
-  const revokePairingLink: EnvironmentAuth["Service"]["revokePairingLink"] = (id) =>
-    bootstrapCredentials.revoke(id).pipe(
-      Effect.mapError((cause) => new ServerAuthPairingLinkRevocationError({ cause })),
-      Effect.withSpan("EnvironmentAuth.revokePairingLink"),
+  const revokePairingLink: EnvironmentAuth["Service"]["revokePairingLink"] = Effect.fn(
+    "EnvironmentAuth.revokePairingLink",
+  )(function* (id) {
+    return yield* Effect.gen(function* () {
+      const approvedKey = yield* bootstrapCredentials
+        .approvedConnectKeyOf(id)
+        .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+      const revoked = yield* bootstrapCredentials
+        .revoke(id)
+        .pipe(Effect.mapError((cause) => new ServerAuthPairingLinkRevocationError({ cause })));
+      // Approved requests are not listed, so this is a deny that arrived after an approval. It wins.
+      // The prompt can outlive the request, so an expired or spent one counts too, and so does a
+      // revoked one: a deny that failed here can be repeated.
+      if (Option.isNone(approvedKey)) return revoked;
+      yield* revokeConnectDeviceLocked(approvedKey.value);
+      return true;
+    }).pipe(Effect.uninterruptible, connectTrustLock.withPermits(1));
+  });
+
+  const recordConnectRequest = (pairingLinkId: string, client: AuthClientMetadata | undefined) =>
+    client === undefined
+      ? Effect.void
+      : bootstrapCredentials
+          .recordConnectRequestClient(pairingLinkId, client)
+          .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+
+  const issueConnectCredential: EnvironmentAuth["Service"]["issueConnectCredential"] = Effect.fn(
+    "EnvironmentAuth.issueConnectCredential",
+  )(function* ({ proofKeyThumbprint, requireApproval }) {
+    return yield* issueConnectCredentialLocked({ proofKeyThumbprint, requireApproval }).pipe(
+      connectTrustLock.withPermits(1),
     );
+  });
+  // Untraced: the issueConnectCredential span above already covers it.
+  const issueConnectCredentialLocked = Effect.fnUntraced(function* ({
+    proofKeyThumbprint,
+    requireApproval,
+  }: Parameters<EnvironmentAuth["Service"]["issueConnectCredential"]>[0]) {
+    const mustWait =
+      requireApproval &&
+      !(yield* bootstrapCredentials
+        .isConnectDeviceTrusted(proofKeyThumbprint)
+        .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause }))));
+    if (mustWait) {
+      const pending = yield* bootstrapCredentials
+        .findPendingConnect(proofKeyThumbprint)
+        .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+      if (Option.isSome(pending)) {
+        return { credential: pending.value.credential, expiresAt: pending.value.expiresAt };
+      }
+    }
+    const issued = yield* createPairingLink({
+      scopes: AuthStandardClientScopes,
+      subject: CLOUD_CONNECT_SUBJECT,
+      // Long enough for someone to notice the request and approve it.
+      ttl: mustWait ? Duration.minutes(10) : Duration.minutes(2),
+      label: "Lecturn Connect",
+      proofKeyThumbprint,
+      ...(mustWait ? { requiresConnectApproval: true } : {}),
+    });
+    return { credential: issued.credential, expiresAt: issued.expiresAt };
+  });
+
+  const approveConnectDevice: EnvironmentAuth["Service"]["approveConnectDevice"] = (
+    pairingLinkId,
+  ) =>
+    bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
+      connectTrustLock.withPermits(1),
+      Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
+      Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
+    );
+
+  const approveConnectDeviceByCode: EnvironmentAuth["Service"]["approveConnectDeviceByCode"] =
+    Effect.fn("EnvironmentAuth.approveConnectDeviceByCode")(function* (verificationCode) {
+      const wanted = normalizeVerificationCode(verificationCode);
+      const links = yield* bootstrapCredentials
+        .listActive()
+        .pipe(Effect.mapError((cause) => new ServerAuthPairingLinksListError({ cause })));
+      const matches = links.filter(
+        (link) =>
+          link.connectDeviceRequest !== undefined &&
+          normalizeVerificationCode(link.connectDeviceRequest.verificationCode) === wanted,
+      );
+      // Two waiting devices that share a code are ambiguous; approve neither.
+      if (matches.length !== 1) return false;
+      return yield* approveConnectDevice(matches[0]!.id);
+    });
+
+  const listConnectDevices: EnvironmentAuth["Service"]["listConnectDevices"] = () =>
+    bootstrapCredentials.listConnectDevices().pipe(
+      Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
+      Effect.withSpan("EnvironmentAuth.listConnectDevices"),
+    );
+
+  const revokeConnectDevice: EnvironmentAuth["Service"]["revokeConnectDevice"] = Effect.fn(
+    "EnvironmentAuth.revokeConnectDevice",
+  )(function* (proofKeyThumbprint) {
+    return yield* revokeConnectDeviceLocked(proofKeyThumbprint).pipe(
+      connectTrustLock.withPermits(1),
+    );
+  });
+  // Runs under connectTrustLock, which its callers take.
+  const revokeConnectDeviceLocked = Effect.fnUntraced(function* (proofKeyThumbprint: string) {
+    const removed = yield* bootstrapCredentials
+      .revokeConnectDevice(proofKeyThumbprint)
+      .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+    const revokedSessions = yield* sessions
+      .revokeByProofKey(proofKeyThumbprint)
+      .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+    return removed || revokedSessions > 0;
+  });
+
+  const revokeConnectDeviceByCode: EnvironmentAuth["Service"]["revokeConnectDeviceByCode"] =
+    Effect.fn("EnvironmentAuth.revokeConnectDeviceByCode")(function* (verificationCode) {
+      const wanted = normalizeVerificationCode(verificationCode);
+      const matches = (yield* listConnectDevices()).filter(
+        (device) => normalizeVerificationCode(device.verificationCode) === wanted,
+      );
+      if (matches.length === 0) return "not-found" as const;
+      if (matches.length > 1) return "ambiguous" as const;
+      yield* revokeConnectDevice(matches[0]!.proofKeyThumbprint);
+      return "revoked" as const;
+    });
 
   const issueSession: EnvironmentAuth["Service"]["issueSession"] = (input) =>
     sessions
@@ -1208,11 +1417,34 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.listSessions"),
     );
 
-  const revokeSession: EnvironmentAuth["Service"]["revokeSession"] = (sessionId) =>
-    sessions.revoke(sessionId).pipe(
+  const revokeOneSession = (sessionId: AuthSessionId) =>
+    sessions
+      .revoke(sessionId)
+      .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+
+  // An ended session no longer speaks for its device, which may be connected with a newer one.
+  const activeProofKeyOf = (sessionId: AuthSessionId) =>
+    sessions.listActive().pipe(
+      Effect.flatMap((active) =>
+        active.some((session) => session.sessionId === sessionId)
+          ? sessions.proofKeyThumbprintOf(sessionId)
+          : Effect.succeedNone,
+      ),
       Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })),
-      Effect.withSpan("EnvironmentAuth.revokeSession"),
     );
+
+  const revokeSession: EnvironmentAuth["Service"]["revokeSession"] = Effect.fn(
+    "EnvironmentAuth.revokeSession",
+  )(function* (sessionId) {
+    const proofKeyThumbprint = yield* activeProofKeyOf(sessionId);
+    // A Lecturn Connect device would otherwise mint itself a new session right away.
+    if (Option.isSome(proofKeyThumbprint)) {
+      return (yield* revokeConnectDevice(proofKeyThumbprint.value))
+        ? ("connect-device" as const)
+        : ("not-found" as const);
+    }
+    return (yield* revokeOneSession(sessionId)) ? ("session" as const) : ("not-found" as const);
+  });
 
   const revokeOtherSessionsExcept = (sessionId: AuthSessionId) =>
     sessions.revokeAllExcept(sessionId).pipe(
@@ -1284,15 +1516,31 @@ export const make = Effect.gen(function* () {
     if (currentSessionId === targetSessionId) {
       return yield* new ServerAuthForbiddenOperationError({});
     }
-    return yield* revokeSession(targetSessionId);
+    const proofKeyThumbprint = yield* activeProofKeyOf(targetSessionId);
+    // A Lecturn Connect device would otherwise mint itself a new session right away.
+    if (Option.isSome(proofKeyThumbprint)) {
+      const currentProofKey = yield* sessions
+        .proofKeyThumbprintOf(currentSessionId)
+        .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+      if (Option.getOrUndefined(currentProofKey) !== proofKeyThumbprint.value) {
+        return yield* revokeConnectDevice(proofKeyThumbprint.value);
+      }
+    }
+    return yield* revokeOneSession(targetSessionId);
   });
 
-  const revokeOtherClientSessions: EnvironmentAuth["Service"]["revokeOtherClientSessions"] = (
-    currentSessionId,
-  ) =>
-    revokeOtherSessionsExcept(currentSessionId).pipe(
-      Effect.withSpan("EnvironmentAuth.revokeOtherClientSessions"),
-    );
+  const revokeOtherClientSessions: EnvironmentAuth["Service"]["revokeOtherClientSessions"] =
+    Effect.fn("EnvironmentAuth.revokeOtherClientSessions")(function* (currentSessionId) {
+      const currentProofKey = yield* sessions
+        .proofKeyThumbprintOf(currentSessionId)
+        .pipe(Effect.mapError((cause) => new ServerAuthOtherSessionsRevocationError({ cause })));
+      return yield* Effect.gen(function* () {
+        yield* bootstrapCredentials
+          .revokeConnectDevicesExcept(Option.getOrNull(currentProofKey))
+          .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+        return yield* revokeOtherSessionsExcept(currentSessionId);
+      }).pipe(connectTrustLock.withPermits(1));
+    });
 
   const issueStartupPairingUrl: EnvironmentAuth["Service"]["issueStartupPairingUrl"] = (baseUrl) =>
     issueStartupPairingCredential().pipe(
@@ -1474,6 +1722,8 @@ export const make = Effect.gen(function* () {
       Effect.catchTags({
         ServerAuthInvalidCredentialError: () =>
           Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
+        ServerAuthConnectApprovalPendingError: () =>
+          Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
         ServerAuthScopeNotGrantedError: () =>
           Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "insufficient_scope" })),
       }),
@@ -1498,6 +1748,12 @@ export const make = Effect.gen(function* () {
     createBrowserSession,
     exchangeBootstrapCredentialForAccessToken,
     createPairingLink,
+    issueConnectCredential,
+    approveConnectDevice,
+    approveConnectDeviceByCode,
+    listConnectDevices,
+    revokeConnectDevice,
+    revokeConnectDeviceByCode,
     issuePairingCredential,
     issueStartupPairingCredential,
     listPairingLinks,
@@ -1521,6 +1777,8 @@ export const make = Effect.gen(function* () {
 
 const isMcpClientAccess = Schema.is(AuthMcpClientAccess);
 
+const normalizeVerificationCode = (code: string) => code.toUpperCase().replace(/[^0-9A-Z]/g, "");
+
 /** The level an approval code's subject names, or undefined for any other code. */
 const mcpApprovalLevel = (subject: string): AuthMcpClientAccess | undefined => {
   const level = subject.startsWith(MCP_APPROVAL_SUBJECT_PREFIX)
@@ -1530,7 +1788,7 @@ const mcpApprovalLevel = (subject: string): AuthMcpClientAccess | undefined => {
 };
 
 /** Subjects of sessions and links a pairing link created, keyed by how the client paired. */
-const LINK_PAIRED_SUBJECTS = { link: "one-time-token", connect: "cloud-connect" } as const;
+const LINK_PAIRED_SUBJECTS = { link: "one-time-token", connect: CLOUD_CONNECT_SUBJECT } as const;
 
 /**
  * Revokes sessions and unused links from pairing the policy no longer allows, so a policy rolled

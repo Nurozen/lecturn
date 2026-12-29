@@ -164,6 +164,22 @@ describe("SquireToolInterceptor on the bound /mcp", () => {
             })),
           );
 
+          // Only the protocol version that requires `resultType` gets it.
+          const versioned = yield* promise(() =>
+            client.post(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/call",
+                params: { name: roleTools[0], arguments: {} },
+              }),
+              "2026-07-28",
+            ),
+          );
+          assert.propertyVal(versioned.messages[0]?.result, "resultType", "complete");
+          stub.calls.pop();
+          assert.notProperty(preview.answer?.result, "resultType");
+
           // A refusal is a tool result the model reads, not a protocol error.
           const refused = yield* promise(() => client.callTool(roleTools[0]!, { refuse: true }));
           const refusedResult = refused.answer?.result as ToolResult | undefined;

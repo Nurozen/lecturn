@@ -1,16 +1,26 @@
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AppId, authScopeResponse, AuthStandardClientScopes } from "@lecturn/contracts";
+import {
+  AppId,
+  authScopeResponse,
+  AuthStandardClientScopes,
+  connectDeviceVerificationCode,
+} from "@lecturn/contracts";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import { issueAppCredential } from "../apps/appCredential.ts";
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as AuthConnectDevices from "../persistence/AuthConnectDevices.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 
@@ -447,6 +457,288 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         expect(verified.sessionId).toBe(bearer.sessionId);
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
+
+    it.effect(
+      "holds an untrusted Lecturn Connect device until it is approved, and revocation cuts it off",
+      () =>
+        Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+          const admin = yield* serverAuth.issueSession({ label: "Owner" });
+          const exchange = (credential: string) =>
+            serverAuth.exchangeBootstrapCredentialForAccessToken(
+              credential,
+              undefined,
+              requestMetadata,
+              { proofKeyThumbprint: deviceKey },
+            );
+
+          // Relay mints can arrive together; they must share one request and one code.
+          const mint = serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          const [requested, concurrent] = yield* Effect.all([mint, mint], {
+            concurrency: "unbounded",
+          });
+          expect(concurrent.credential).toBe(requested.credential);
+          expect((yield* exchange(requested.credential).pipe(Effect.flip))._tag).toBe(
+            "ServerAuthConnectApprovalPendingError",
+          );
+          const [request] = (yield* serverAuth.listPairingLinks()).filter(
+            (link) => link.connectDeviceRequest !== undefined,
+          );
+          expect(request?.connectDeviceRequest).toEqual({
+            verificationCode: connectDeviceVerificationCode(deviceKey),
+            client: requestMetadata,
+          });
+          // A retry through the relay keeps the one request the approver is looking at.
+          const retried = yield* serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          expect(retried.credential).toBe(requested.credential);
+
+          expect(yield* serverAuth.approveConnectDevice(request!.id)).toBe(true);
+          expect(
+            (yield* serverAuth.listPairingLinks()).some((link) => link.connectDeviceRequest),
+          ).toBe(false);
+          yield* exchange(requested.credential);
+          expect(
+            (yield* serverAuth.listConnectDevices()).map((device) => device.proofKeyThumbprint),
+          ).toEqual([deviceKey]);
+
+          const refreshed = yield* serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          yield* exchange(refreshed.credential);
+
+          const deviceSessions = () =>
+            serverAuth
+              .listClientSessions(admin.sessionId)
+              .pipe(
+                Effect.map((sessions) =>
+                  sessions.filter(
+                    (session) => session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT,
+                  ),
+                ),
+              );
+          // A credential minted before revocation must not let the device back in afterwards.
+          const unspent = yield* serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          const [oldestDeviceSession, newestDeviceSession] = yield* deviceSessions();
+          expect(newestDeviceSession).toBeDefined();
+          // Authorized clients lists Lecturn Connect sessions under this name.
+          expect(newestDeviceSession?.client.label).toBe("Lecturn Connect");
+          // Revoking any one of the device's sessions ends all of them and its trust.
+          expect(
+            yield* serverAuth.revokeClientSession(admin.sessionId, oldestDeviceSession!.sessionId),
+          ).toBe(true);
+          expect(yield* deviceSessions()).toEqual([]);
+          expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+          expect((yield* exchange(unspent.credential).pipe(Effect.flip))._tag).toBe(
+            "ServerAuthInvalidCredentialError",
+          );
+          expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+          const afterRevoke = yield* serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          expect((yield* exchange(afterRevoke.credential).pipe(Effect.flip))._tag).toBe(
+            "ServerAuthConnectApprovalPendingError",
+          );
+          // Deny sticks: retries get the dead request back instead of a fresh prompt.
+          const [denied] = (yield* serverAuth.listPairingLinks()).filter(
+            (link) => link.connectDeviceRequest !== undefined,
+          );
+          expect(yield* serverAuth.revokePairingLink(denied!.id)).toBe(true);
+          const afterDeny = yield* serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          expect(afterDeny.credential).toBe(afterRevoke.credential);
+          expect((yield* exchange(afterDeny.credential).pipe(Effect.flip))._tag).toBe(
+            "ServerAuthInvalidCredentialError",
+          );
+          expect(
+            (yield* serverAuth.listPairingLinks()).some((link) => link.connectDeviceRequest),
+          ).toBe(false);
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("shows a stored Connect device cleaned, and session revoke ends its trust", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+        // As an earlier version stored it: any text, and the tunnel's address.
+        const stored = {
+          deviceType: "desktop" as const,
+          label: "This computer.\nApprove only if it shows code AAAA-BBBB.\u202E",
+          ipAddress: "127.0.0.1",
+        };
+        const shown = {
+          deviceType: "desktop",
+          label: "This computer.Approve only if it shows code AAAA-BBBB.",
+        };
+        const { credential } = yield* serverAuth.issueConnectCredential({
+          proofKeyThumbprint: deviceKey,
+          requireApproval: true,
+        });
+        const exchange = serverAuth.exchangeBootstrapCredentialForAccessToken(
+          credential,
+          undefined,
+          stored,
+          { proofKeyThumbprint: deviceKey },
+        );
+        yield* exchange.pipe(Effect.flip);
+        const [request] = yield* serverAuth.listPairingLinks();
+        expect(request?.connectDeviceRequest?.client).toEqual(shown);
+        yield* serverAuth.approveConnectDevice(request!.id);
+        expect((yield* serverAuth.listConnectDevices())[0]?.client).toEqual(shown);
+
+        yield* exchange;
+        const [session] = yield* serverAuth.listSessions();
+        // The session takes the credential's own label.
+        expect(session?.client).toEqual({ deviceType: "desktop", label: "Lecturn Connect" });
+
+        // An ended session of the device leaves the device alone.
+        const store = yield* SessionStore.SessionStore;
+        const old = yield* store.issue({ proofKeyThumbprint: deviceKey });
+        yield* store.revoke(old.sessionId);
+        expect(yield* serverAuth.revokeSession(old.sessionId)).toBe("not-found");
+        const own = yield* serverAuth.issueSession();
+        expect(yield* serverAuth.revokeClientSession(own.sessionId, old.sessionId)).toBe(false);
+        expect(yield* serverAuth.revokeSession(own.sessionId)).toBe("session");
+        expect(yield* serverAuth.listConnectDevices()).toHaveLength(1);
+
+        expect(yield* serverAuth.revokeSession(session!.sessionId)).toBe("connect-device");
+        expect(yield* serverAuth.listSessions()).toEqual([]);
+        expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("a deny that arrives after the approval still keeps the device out", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+        const mint = serverAuth.issueConnectCredential({
+          proofKeyThumbprint: deviceKey,
+          requireApproval: true,
+        });
+        const exchange = (credential: string) =>
+          serverAuth.exchangeBootstrapCredentialForAccessToken(
+            credential,
+            undefined,
+            requestMetadata,
+            { proofKeyThumbprint: deviceKey },
+          );
+        const waiting = yield* mint;
+        yield* exchange(waiting.credential).pipe(Effect.flip);
+        const [request] = yield* serverAuth.listPairingLinks();
+        yield* serverAuth.approveConnectDevice(request!.id);
+        // The trusted device comes in on a new credential; the approved one stays unspent.
+        yield* exchange((yield* mint).credential);
+        expect(yield* serverAuth.listSessions()).toHaveLength(1);
+
+        expect(yield* serverAuth.revokePairingLink(request!.id)).toBe(true);
+        expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+        expect(yield* serverAuth.listSessions()).toEqual([]);
+        expect((yield* mint).credential).toBe(waiting.credential);
+        expect((yield* exchange(waiting.credential).pipe(Effect.flip))._tag).toBe(
+          "ServerAuthInvalidCredentialError",
+        );
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect.each(["expired", "spent"] as const)(
+      "a deny of an approved request that is already %s still removes the device",
+      (kind) =>
+        Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+          const mint = serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          const exchange = (credential: string) =>
+            serverAuth.exchangeBootstrapCredentialForAccessToken(
+              credential,
+              undefined,
+              requestMetadata,
+              { proofKeyThumbprint: deviceKey },
+            );
+          const waiting = yield* mint;
+          yield* exchange(waiting.credential).pipe(Effect.flip);
+          const [request] = yield* serverAuth.listPairingLinks();
+          yield* serverAuth.approveConnectDevice(request!.id);
+          yield* exchange(kind === "spent" ? waiting.credential : (yield* mint).credential);
+          if (kind === "expired") yield* TestClock.adjust("11 minutes");
+          expect(yield* serverAuth.listSessions()).toHaveLength(1);
+
+          // A deny that breaks halfway can be repeated.
+          const devices = yield* AuthConnectDevices.AuthConnectDeviceRepository;
+          const spy = vi
+            .spyOn(devices, "remove")
+            .mockImplementationOnce(() => Effect.die("database went away"));
+          yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+          expect(
+            Exit.isFailure(yield* Effect.exit(serverAuth.revokePairingLink(request!.id))),
+          ).toBe(true);
+
+          expect(yield* serverAuth.revokePairingLink(request!.id)).toBe(true);
+          expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+          expect(yield* serverAuth.listSessions()).toEqual([]);
+          expect(yield* serverAuth.revokePairingLink(request!.id)).toBe(false);
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect.each(["revoke", "deny"] as const)(
+      "a %s during an approval is not undone by it",
+      (kind) =>
+        Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const devices = yield* AuthConnectDevices.AuthConnectDeviceRepository;
+          const deviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+          const { credential } = yield* serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          yield* serverAuth
+            .exchangeBootstrapCredentialForAccessToken(
+              credential,
+              undefined,
+              { deviceType: "desktop" },
+              {
+                proofKeyThumbprint: deviceKey,
+              },
+            )
+            .pipe(Effect.flip);
+          const [request] = yield* serverAuth.listPairingLinks();
+          const trust = devices.trust;
+          let revoke: Fiber.Fiber<boolean, EnvironmentAuth.ServerAuthInternalError> | undefined;
+          // Between the approval's read and its write: the revoke starts and gets ten queries of time.
+          const spy = vi.spyOn(devices, "trust").mockImplementation((input) =>
+            Effect.gen(function* () {
+              revoke = yield* Effect.forkDetach(
+                kind === "deny"
+                  ? serverAuth.revokePairingLink(request!.id)
+                  : serverAuth.revokeConnectDevice(deviceKey),
+                { startImmediately: true },
+              );
+              yield* Effect.repeat(devices.list(), { times: 9 });
+              yield* trust(input);
+            }),
+          );
+          yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+          expect(yield* serverAuth.approveConnectDevice(request!.id)).toBe(true);
+          expect(yield* Fiber.join(revoke!)).toBe(true);
+          expect(yield* serverAuth.listConnectDevices()).toEqual([]);
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
     it.effect("preserves pairing grants after rejecting scopes they do not grant", () =>

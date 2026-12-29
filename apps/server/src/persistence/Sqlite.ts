@@ -51,17 +51,25 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     }),
   });
 
+// npx forwards the Ctrl+C that the terminal also sends, so one press arrives as two signals.
+const SAME_PRESS_MS = 1_000;
+
 // SSH launchers up to 0.0.52 send SIGTERM after 60 s without readiness, at every launch. The first
-// signal waits for the update, or a slow one would never finish; the second stops at once. That
-// rolls the update back, and the next start runs it again.
+// signal waits for the update, or a slow one would never finish. The next press kills this process:
+// process.exit would wait for the statement of the writer thread, up to minutes. That rolls back
+// only the running migration, and the next start goes on from there.
 const holdFirstStopSignal = Effect.acquireRelease(
   Effect.sync(() => {
-    let signals = 0;
+    let firstAt: number | null = null;
     const onSignal = () => {
-      signals += 1;
-      if (signals > 1) process.exit(130);
+      const now = performance.now();
+      if (firstAt !== null) {
+        if (now - firstAt >= SAME_PRESS_MS) process.kill(process.pid, "SIGKILL");
+        return;
+      }
+      firstAt = now;
       process.stderr.write(
-        "Lecturn finishes the update of your data before it stops. Press Ctrl+C again to stop now. If it is stopped before the update is done, the next start runs it again.\n",
+        "Lecturn finishes the update of your data before it stops. Press Ctrl+C again to stop now. If it is stopped before the update is done, the next start continues it.\n",
       );
     };
     process.on("SIGINT", onSignal);
@@ -102,7 +110,7 @@ const runUpdate = Effect.fn("SqlitePersistence.runUpdate")(function* () {
         ),
       )
         ? Effect.logError(
-            "There is not enough free disk space to update your data. Nothing was changed. Free some space, then start Lecturn again.",
+            "There is not enough free disk space to update your data. No data was lost. Free some space, then start Lecturn again to continue the update.",
           )
         : Effect.void,
     ),
@@ -137,12 +145,12 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
       if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
       yield* sql`PRAGMA journal_mode = WAL;`;
-      // FULL fsyncs every event commit on the main thread; NORMAL syncs only at WAL checkpoints.
+      // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
       yield* sql`PRAGMA synchronous = NORMAL;`;
       // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
-      // Keep statement journals and sort spills off the main thread's disk path.
+      // Keep statement journals and sort spills off the disk.
       // Large statements and open savepoints can increase peak memory use.
       yield* sql`PRAGMA temp_store = MEMORY;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
@@ -160,19 +168,19 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
 
 const layerSetup = makeLayerSetup(runUpdate());
 
-const makeLayerFromPath = <E, R>(setup: Layer.Layer<never, E, R>) =>
+const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<never, E, R>) =>
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
     return Layer.provideMerge(
-      setup,
+      makeSetup(dbPath),
       NodeSqliteClient.layer({
         filename: dbPath,
         readerWorker: true,
-        // Run checkpoint fsyncs off the event loop so slow disk flushes cannot stall clients.
-        checkpointWorker: true,
+        // A slow disk then delays writes instead of freezing every client.
+        writerWorker: true,
         spanAttributes: {
           "db.name": path.basename(dbPath),
           "service.name": "lecturn-server",
@@ -192,7 +200,7 @@ const makeLayerFromPath = <E, R>(setup: Layer.Layer<never, E, R>) =>
     );
   }, Layer.unwrap);
 
-export const layerFromPath = makeLayerFromPath(layerSetup);
+export const layerFromPath = makeLayerFromPath(() => layerSetup);
 
 export const layerMemory = Layer.provideMerge(
   layerSetup,
@@ -214,5 +222,5 @@ export const layerConfig = makeLayerConfig(layerFromPath);
 
 /** For CLI commands: pending migrations run only while no server owns the Lecturn home. */
 export const layerCliConfig = makeLayerConfig(
-  makeLayerFromPath(makeLayerSetup(runMigrationsAsOwner())),
+  makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
 );

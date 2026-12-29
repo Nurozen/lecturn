@@ -143,9 +143,11 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
           });
         } else {
           const configOptions = yield* runtime.getConfigOptions;
-          if (configOptions.some((option) => option.category === "model")) {
+          const modelOption = configOptions.find((option) => option.category === "model");
+          // Copilot reports its default as the current model without having applied it.
+          if (modelOption !== undefined) {
             yield* runtime
-              .setModel(modelSelection.model)
+              .setConfigOption(modelOption.id, modelSelection.model, { resendCurrentValue: true })
               .pipe(Effect.mapError(modelSelectionError));
           }
         }

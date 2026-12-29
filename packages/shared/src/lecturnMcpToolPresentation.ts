@@ -57,6 +57,8 @@ export type LecturnMcpToolSummaryAction =
   | "environment-link"
   | "environment-unlink"
   | "environment-update"
+  | "theme-read"
+  | "theme-set"
   | "attachment-prepare"
   | "attachment-discard"
   | "attachment-send"
@@ -70,7 +72,8 @@ export type LecturnMcpToolSummaryAction =
   | "browser"
   | "device"
   | "html-preview"
-  | "html-render";
+  | "html-render"
+  | "send-to-user";
 
 export interface LecturnMcpToolDefinition {
   readonly displayName: string;
@@ -381,6 +384,8 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",
   ),
+  lecturn_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
+  lecturn_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
   lecturn_thread_launch: tool(
     ["Launch", "Launching", "Launched", "a project thread"],
     "thread-create",
@@ -408,6 +413,7 @@ const LECTURN_MCP_TOOLS: Readonly<Record<string, LecturnMcpToolDefinition>> = {
   ),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
+  send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
 };
 
 export const LECTURN_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(LECTURN_MCP_TOOLS));

@@ -50,6 +50,7 @@ const state = vi.hoisted(() => ({
   scanError: null as string | null,
   scanPending: false,
   phase: "connected",
+  runningTerminalIds: null as unknown,
   openTerminal: vi.fn(),
   writeTerminal: vi.fn(),
   closeTerminal: vi.fn(),
@@ -72,6 +73,10 @@ vi.mock(import("../../cloud/publicConfig"), async (original) => ({
 vi.mock(import("@clerk/react"), async (original) => ({
   ...(await original()),
   useAuth: (() => state.auth) as never,
+}));
+vi.mock(import("../clerk/clerkLoadFailure"), async (original) => ({
+  ...(await original()),
+  useClerkLoadFailed: () => false,
 }));
 vi.mock(import("../clerk/useLecturnConnectAuthPrompt"), async (original) => ({
   ...(await original()),
@@ -158,12 +163,24 @@ vi.mock(import("../../state/terminal"), async (original) => {
     ...actual,
     terminalEnvironment: {
       ...actual.terminalEnvironment,
-      open: "openTerminal" as never,
-      write: "writeTerminal" as never,
-      close: "closeTerminal" as never,
-    },
+      open: "openTerminal",
+      write: "writeTerminal",
+      close: "closeTerminal",
+    } as never,
   };
 });
+vi.mock(import("../../state/terminalSessions"), async (original) => {
+  const { useAtomValue } = await import("@effect/atom-react");
+  return {
+    ...(await original()),
+    useThreadRunningTerminalIds: (() =>
+      useAtomValue(state.runningTerminalIds as Atom.Atom<ReadonlyArray<string>>)) as never,
+  };
+});
+vi.mock(import("../ThreadTerminalDrawer"), async (original) => ({
+  ...(await original()),
+  TerminalViewport: () => <div />,
+}));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: ((
@@ -354,7 +371,7 @@ function setup() {
   state.scanPending = false;
   state.phase = "connected";
   state.openTerminal.mockReset().mockResolvedValue(AsyncResult.success(undefined));
-  // Never settles, so the terminal view itself does not mount.
+  // Never settles, so the setup stays in its preparing state.
   state.writeTerminal.mockReset().mockReturnValue(new Promise(() => {}));
   state.closeTerminal.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   appAtomRegistry.set(knownConnectAccountsAtom, {
@@ -366,6 +383,7 @@ function setup() {
     connectAccountProfilesAtom,
     new Map([["user_2", { email: "work@example.test" }]]) as never,
   );
+  state.runningTerminalIds = Atom.make<ReadonlyArray<string>>([]).pipe(Atom.keepAlive);
   localStorage.removeItem(welcomeImportSelectionKey(primaryId));
   return now;
 }
@@ -662,6 +680,37 @@ it("offers Update for a signed-in agent whose version is broken, and keeps Start
   );
   expect(update?.getAttribute("href")).toContain("/settings/providers");
   expect(button("Import 2 projects and start").disabled).toBe(true);
+});
+
+it("checks an agent again once its install command finishes in the setup terminal", async () => {
+  using _now = setup();
+  appAtomRegistry.set(
+    sessionAtom(primaryId),
+    AsyncResult.success(session([AuthOrchestrationOperateScope, AuthTerminalOperateScope])),
+  );
+  appAtomRegistry.set(state.config as Atom.Writable<unknown>, {
+    cwd: "/Users/dev",
+    environment: { platform: { os: "darwin" } },
+    keybindings: [],
+    settings: { providerInstances: {}, projectSettingsOverrides: {} },
+  });
+  appAtomRegistry.set(state.providers as Atom.Writable<ReadonlyArray<ServerProvider>>, [
+    { ...readyClaude, installed: false, status: "error", auth: { status: "unknown" } },
+  ]);
+  await using _screen = await mountWelcome();
+  await vi.waitFor(() => button("Install"));
+  await click("Install");
+  await vi.waitFor(() => expect(state.writeTerminal).toHaveBeenCalledOnce());
+  const { terminalId } = state.openTerminal.mock.calls[0]![0].input;
+  const runningTerminalIds = state.runningTerminalIds as Atom.Writable<ReadonlyArray<string>>;
+  const recheck = { environmentId: primaryId, input: { instanceId: readyClaude.instanceId } };
+
+  await act(async () => appAtomRegistry.set(runningTerminalIds, [terminalId]));
+  expect(state.refreshProviders).not.toHaveBeenCalledWith(recheck);
+  // The shell stays open at its prompt after the install, so only the command exits.
+  await act(async () => appAtomRegistry.set(runningTerminalIds, []));
+  expect(state.refreshProviders).toHaveBeenCalledWith(recheck);
+  expect(state.closeTerminal).not.toHaveBeenCalled();
 });
 
 it("keeps an import opt-out on the page when storage cannot save it", async () => {

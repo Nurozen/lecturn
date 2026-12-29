@@ -17,6 +17,11 @@ import Migration0054 from "./Migrations/054_ThreadNotes.ts";
 import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import {
+  DATABASE_MIGRATION_PROGRESS_MESSAGE,
+  DATABASE_MIGRATIONS_FINISHED_MESSAGE,
+  DATABASE_MIGRATIONS_STARTED_MESSAGE,
+} from "@lecturn/shared/databaseMigrationLog";
 import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
@@ -146,6 +151,14 @@ import Migration0101 from "./Migrations/082_TurnItemConversationIndex.ts";
 import Migration0102 from "./Migrations/083_CommandReadIndexes.ts";
 import Migration0103 from "./Migrations/084_LastExecutedRunIndex.ts";
 import Migration0104 from "./Migrations/085_TurnItemCounts.ts";
+// Upstream published these as 86 to 91, which Lecturn's ledger already used
+// (ShellStopRequestIndex through SquireChatFirst), so they run here as 105 to 110.
+import Migration0105 from "./Migrations/086_QueuedTurnInputIndex.ts";
+import Migration0106 from "./Migrations/087_ProjectionProjectsCustomTitle.ts";
+import Migration0107 from "./Migrations/088_TurnItemTypeStatusIndex.ts";
+import Migration0108 from "./Migrations/089_ShellThreadReadIndexes.ts";
+import Migration0109 from "./Migrations/090_AuthConnectDevices.ts";
+import Migration0110 from "./Migrations/091_AuthConnectDeniedRequests.ts";
 
 // Upstream published a different migration 49. Its ledger skips Lecturn's
 // lifecycle schema, which must exist before pending migration 50 can run.
@@ -305,6 +318,18 @@ const TurnItemCountsCompatibility = Effect.gen(function* () {
   yield* Migration0104;
 });
 
+// Upstream 86 creates its index without IF NOT EXISTS. A database that already
+// ran it under upstream's id keeps that index, so only create it when missing.
+const QueuedTurnInputIndexCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_queued_input_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0105;
+});
+
 /**
  * Lecturn-only migrations at ids that a later upstream remap may also take.
  * The migrator skips an id once any migration is recorded there, so when a
@@ -457,6 +482,14 @@ const migrationEntries = [
   [102, "CommandReadIndexes", Migration0102],
   [103, "LastExecutedRunIndex", Migration0103],
   [104, "TurnItemCounts", TurnItemCountsCompatibility],
+  // Upstream 86 to 91. 87 to 91 only add what is missing, and the title backfill in 87
+  // only sets a flag, so a database that already ran them is safe to run again here.
+  [105, "QueuedTurnInputIndex", QueuedTurnInputIndexCompatibility],
+  [106, "ProjectionProjectsCustomTitle", Migration0106],
+  [107, "TurnItemTypeStatusIndex", Migration0107],
+  [108, "ShellThreadReadIndexes", Migration0108],
+  [109, "AuthConnectDevices", Migration0109],
+  [110, "AuthConnectDeniedRequests", Migration0110],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -564,33 +597,60 @@ export interface RunMigrationsOptions {
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
+  // The desktop waits past its readiness budget until the finished line follows this one.
+  if (yield* hasPendingMigrations()) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   const previewMigrations = includesV2 ? yield* reconcileV2PreviewMigration() : [];
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
   }
-  const ranMigrations = yield* run({ loader: makeMigrationLoader(toMigrationInclusive) });
-
   const sql = yield* SqlClient.SqlClient;
+  const ledger = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  const [latest] =
+    ledger.length === 0
+      ? []
+      : yield* sql<{
+          readonly id: number | null;
+        }>`SELECT MAX(migration_id) AS id FROM effect_sql_migrations`;
+  const latestRecordedId = latest?.id ?? 0;
+  const pending = migrationEntries.filter(
+    ([id]) =>
+      id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
+  );
+  // One transaction per migration: an index build on a large database can take minutes, and a
+  // restart then resumes after the last finished migration instead of rolling all of them back.
+  const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
+  for (const [index, [id, name]] of pending.entries()) {
+    if (latestRecordedId > 0) {
+      yield* Effect.log(DATABASE_MIGRATION_PROGRESS_MESSAGE).pipe(
+        Effect.annotateLogs({
+          migration: `${id}_${name}`,
+          progress: `${index + 1} of ${pending.length}`,
+        }),
+      );
+    }
+    executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+  }
+
   const recorded = yield* sql<{
     readonly migration_id: number;
     readonly name: string;
   }>`SELECT migration_id, name FROM effect_sql_migrations`;
   const recordedNames = new Map(recorded.map((row) => [row.migration_id, row.name]));
-  const repairedMigrations: Array<readonly [number, string]> = [];
   for (const [id, name, migration] of selfRepairingMigrations) {
     if (toMigrationInclusive !== undefined && id > toMigrationInclusive) continue;
     if (recordedNames.get(id) === name) continue;
     yield* migration;
-    repairedMigrations.push([id, name]);
+    executedMigrations.push([id, name]);
   }
 
-  const executedMigrations = [...previewMigrations, ...ranMigrations, ...repairedMigrations];
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")
-    : Effect.log("Migrations ran successfully").pipe(Effect.annotateLogs({ migrations }));
+    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
   const manifestNames = new Map<number, string>(migrationEntries.map(([id, name]) => [id, name]));
   const divergent = recorded.flatMap((row) => {
     const expected = manifestNames.get(row.migration_id);

@@ -5,10 +5,7 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
-import {
-  useDraftBackNavigation,
-  useWorkspaceBackNavigation,
-} from "../layout/workspace/useAndroidWorkspaceNavigation";
+import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import {
   threadTerminalMenu,
   useThreadGitMenuDefinition,
@@ -33,8 +30,7 @@ export function ThreadHeader(props: {
   const allows = (control: Parameters<typeof allowsThreadRouteControl>[1]) =>
     allowsThreadRouteControl(props.controls, control);
   const filesShown = props.hasThreadCwd && allows("files");
-  const workspaceBack = useWorkspaceBackNavigation("threads");
-  const draftBack = useDraftBackNavigation();
+  const goBack = useWorkspaceBackNavigation();
   const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
@@ -62,7 +58,7 @@ export function ThreadHeader(props: {
     <AppBar
       title={props.title}
       subtitle={props.subtitle}
-      onBackToList={props.draft ? draftBack : workspaceBack}
+      onBackToList={goBack}
       onCompose={props.draft ? undefined : startNewTask}
       backInSplitView={
         props.onReturnToThread

@@ -1749,7 +1749,10 @@ export function squireSidebarState(
 /** A Squire tool's bare name, however the provider namespaces it. */
 function squireToolName(toolName: string | null | undefined): string | null {
   if (toolName == null) return null;
-  return /(?:^|[._:/\s-])(squire_[a-z_]+)$/i.exec(toolName.trim())?.[1]?.toLowerCase() ?? null;
+  return (
+    /(?:^|[._:/\s-])(squire_[a-z_]+|send_to_user)$/i.exec(toolName.trim())?.[1]?.toLowerCase() ??
+    null
+  );
 }
 
 export function isSquireStayQuietTool(toolName: string | null | undefined): boolean {

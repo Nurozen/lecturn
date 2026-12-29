@@ -929,11 +929,16 @@ describe("app HTTP authorization", () => {
 
   // `/api/auth/pairing-token` also mints the codes that connect another app over MCP.
   it.effect(
-    "refuses minting pairing credentials and approval codes to app and embed sessions",
+    "refuses minting pairing credentials and approving devices to app and embed sessions",
     () =>
       Effect.gen(function* () {
         for (const subject of [appSession, embedSession]) {
-          for (const path of ["/api/auth/pairing-token", "/api/auth/pairing-links"]) {
+          for (const path of [
+            "/api/auth/pairing-token",
+            "/api/auth/pairing-links",
+            "/api/auth/connect-devices/approve",
+            "/api/auth/connect-devices/revoke",
+          ]) {
             expect(yield* httpAllowed(subject, path), path).toBe(false);
           }
         }

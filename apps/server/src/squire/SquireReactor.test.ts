@@ -1090,6 +1090,32 @@ describe("SquireReactor deferrals", () => {
       }),
     ),
   );
+
+  it.effect("the stored cursor passes each thread visit, which older releases cannot read", () =>
+    runIn(() =>
+      Effect.gen(function* () {
+        const repository = yield* SquireRepository.SquireRepository;
+        const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+        yield* setup();
+        const { drain } = yield* startReactor;
+        const now = yield* DateTime.now;
+        yield* write([
+          {
+            id: eventId(),
+            type: "thread.visit-recorded",
+            threadId: worker,
+            occurredAt: now,
+            payload: { lastVisitedAt: now },
+          },
+        ]);
+        yield* drain;
+        assert.strictEqual(
+          (yield* repository.readCursor).sequence,
+          yield* events.latestApplicationSequence,
+        );
+      }),
+    ),
+  );
 });
 
 describe("SquireReactor question cards", () => {
@@ -1868,7 +1894,7 @@ describe("SquireReactor question resolution", () => {
         const items = yield* SquireItems.SquireItems;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         yield* setup();
-        const { reactor, drain } = yield* startReactor;
+        const { reactor, fiber, drain } = yield* startReactor;
         const now = yield* DateTime.now;
         const runId = RunId.make("run:ask-thread");
         const question = yield* raise(reactor, drain, [
@@ -1885,6 +1911,8 @@ describe("SquireReactor question resolution", () => {
         // that only a live session takes an approval.
         assert.deepStrictEqual(yield* requestOf, { type: "approval", canRespond: false });
 
+        // Stopped, so the answer below meets a card the reactor has not caught up on.
+        yield* Fiber.interrupt(fiber);
         yield* orchestrator.dispatch({
           type: "runtime-request.respond",
           commandId: CommandId.make("client:respond:req-thread"),
@@ -1892,7 +1920,6 @@ describe("SquireReactor question resolution", () => {
           requestId: RuntimeRequestId.make("req-thread"),
           decision: "decline",
         });
-        // Answered before the reactor caught up, the card dispatches nothing.
         const stale = yield* items.answer({
           cardId: question.id,
           requestId: "client-late",
@@ -1902,7 +1929,7 @@ describe("SquireReactor question resolution", () => {
           code: "outdated",
           message: "This question was already answered in the thread.",
         });
-        yield* drain;
+        yield* (yield* startReactor).drain;
         assert.deepStrictEqual(yield* card(question.id), ["resolved", "answered"]);
         // A settled request offers nothing to answer.
         assert.isUndefined(yield* requestOf);

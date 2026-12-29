@@ -210,6 +210,36 @@ describe("CopilotAdapterV2 flavor", () => {
     }),
   );
 
+  it.effect("sends the selected model an ACP v2 session already reports as current", () =>
+    Effect.gen(function* () {
+      const writes: Array<string> = [];
+      const runtime = {
+        getConfigOptions: Effect.succeed([
+          { type: "select", id: "model", category: "model", currentValue: "auto", options: [] },
+        ]),
+        // As the real runtime: a value that already matches is not written unless asked to.
+        setConfigOption: (
+          configId: string,
+          value: string,
+          options?: { readonly resendCurrentValue?: boolean },
+        ) =>
+          Effect.sync(() => {
+            if (options?.resendCurrentValue === true) writes.push(`${configId}=${value}`);
+          }),
+        setModel: () => Effect.void,
+      } as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const applied = yield* flavor.applyModelSelection!({
+        runtime,
+        startResult: {
+          initializeResult: { protocolVersion: 2 },
+        } as unknown as AcpSessionRuntime.AcpSessionRuntimeStartResult,
+        modelSelection: { instanceId: ProviderInstanceId.make("githubCopilot"), model: "auto" },
+      });
+      assert.strictEqual(applied, "auto");
+      assert.deepStrictEqual(writes, ["model=auto"]);
+    }),
+  );
+
   it("renders a plan.md write as a plan step and surfaces it as the proposed plan", () => {
     const planPath = `${COPILOT_HOME}/session-state/session-1/plan.md`;
     const write = {

@@ -262,6 +262,7 @@ const load = (
             Effect.succeedSome({
               projectId,
               title: "billing-service",
+              hasCustomTitle: false,
               workspaceRoot: "/repo/billing",
               defaultModelSelection: null,
               defaultThreadEnvMode: null,

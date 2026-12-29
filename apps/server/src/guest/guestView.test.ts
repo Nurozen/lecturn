@@ -37,6 +37,7 @@ const FORK_THREAD_FIELDS = [
   "delegatedFrom",
   "forkOrigin",
   "importedFrom",
+  "lastTitleRegeneration",
   "linkOrigin",
   "opens",
   "squire",
@@ -66,6 +67,14 @@ describe("guestThread", () => {
     expect(Object.keys(guestDomainEvent(event)?.payload ?? {}).toSorted()).toEqual(
       [...GUEST_THREAD_FIELDS].toSorted(),
     );
+    const visit = {
+      type: "thread.visit-recorded",
+      payload: {
+        lastVisitedAt: "2026-12-28T00:00:00.000Z",
+        opens: { openedAt: 1, score: 1, picks: [{ query: "secret plan", at: 1 }] },
+      },
+    } as unknown as OrchestrationV2DomainEvent;
+    expect(guestDomainEvent(visit)?.payload).toEqual({ lastVisitedAt: "2026-12-28T00:00:00.000Z" });
     const other = { type: "run.updated", payload: { id: "run-1" } } as OrchestrationV2DomainEvent;
     expect(guestDomainEvent(other)).toBe(other);
   });

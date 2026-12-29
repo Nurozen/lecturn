@@ -4,8 +4,9 @@
  * The per-thread watermark keeps rejecting anything at or below a finished row.
  */
 import { ContextualError, MessageId, RunId, type ThreadId } from "@lecturn/contracts";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import { ContextualNotifications } from "./ContextualNotifications.ts";
 import { contextualBoundary, contextualNow, staleContextual } from "./ContextualSettings.ts";
 
 export type ContextualQueueState = "queued" | "preparing" | "held" | "ready" | "dispatching";
@@ -36,6 +37,8 @@ const contextualDispatchId = (runId: RunId) => `contextual-dispatch:${runId}`;
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const notifications = yield* Effect.serviceOption(ContextualNotifications);
+  const publish = Option.isSome(notifications) ? notifications.value.publish : Effect.void;
   const decodeRow = Effect.fn("Contextual.queueRow")(function* (row: QueueRow) {
     if (!row.event_json || FINISHED.includes(row.state as (typeof FINISHED)[number]))
       return yield* new ContextualError({ code: "invalid", message: "Invalid queued turn." });
@@ -111,8 +114,12 @@ export const make = Effect.gen(function* () {
         }
       }
       yield* sql`UPDATE contextual_turn_queue SET state=${state},preparation_id=${boundPreparationId},updated_at=${yield* contextualNow} WHERE event_id=${runId}`;
+      return (first.state === "held") !== (state === "held");
     },
     sql.withTransaction,
+    // Only a hold that starts or ends, so a retry that stays held does not wake itself.
+    Effect.tap((heldChanged) => (heldChanged ? publish : Effect.void)),
+    Effect.asVoid,
     Effect.mapError(contextualBoundary),
   );
   const finishRow = Effect.fn("ContextualTurnQueue.finishRow")(function* (

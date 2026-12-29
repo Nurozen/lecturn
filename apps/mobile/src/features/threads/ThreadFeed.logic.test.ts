@@ -183,6 +183,30 @@ describe("runs that stayed quiet", () => {
     expect(squireChatQuietRunIds(feed).size).toBe(0);
   });
 
+  it("counts an explicit send as speaking and never folds it into its wake", () => {
+    const sent: ThreadFeedEntry = {
+      type: "sent-message",
+      id: "sent",
+      createdAt: "2026-11-05T00:00:00.000Z",
+      runId: run("r1"),
+      text: "Deploy finished",
+    };
+    const started = [wake("wake-1", "r1", []), sent];
+    expect(ids(groupSquireUpdates(started, null))).toEqual(["sent"]);
+    expect(isUnseenSquireRun(started, run("r1"))).toBe(false);
+
+    const feed = [
+      ...started,
+      quietTool,
+      message("spoke", "r1", "assistant"),
+      wake("wake-2", "r2", []),
+      { ...quietTool, id: "quiet-2", runId: run("r2") } as ThreadFeedEntry,
+    ];
+    const quiet = squireChatQuietRunIds(feed);
+    expect(quiet.has(run("r1"))).toBe(false);
+    expect(ids(hideSquireQuietText(feed, quiet))).toContain("spoke");
+  });
+
   it("does not silence a run the user started, and never hides their message", () => {
     const feed = [
       message("ask", "r1", "user", "user"),

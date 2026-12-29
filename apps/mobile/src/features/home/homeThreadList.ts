@@ -5,6 +5,8 @@ import {
   buildProjectGroups,
   derivePhysicalProjectKey,
   deriveProjectGroupLabel,
+  pickableProjectGroups,
+  resolveScratchProjectScopeKey,
   buildSagaProjectTree,
   type SagaProjectIndexEntry,
 } from "@lecturn/client-runtime/state/project-grouping";
@@ -99,6 +101,24 @@ export function buildHomeProjectScopes(input: {
       };
     },
   );
+}
+
+/** The scope the thread list's project filter shows; an archived or unknown key shows all projects. */
+export function resolveHomeProjectFilterScope(
+  scopes: ReadonlyArray<HomeProjectScope>,
+  projects: ReadonlyArray<EnvironmentProject>,
+  options: {
+    readonly selectedProjectKey: string | null;
+    readonly projectGroupingMode: SidebarProjectGroupingMode;
+  },
+): HomeProjectScope | null {
+  // A legacy per-environment scratch key resolves here; the stored value is only
+  // rewritten when the user picks a filter.
+  const key = resolveScratchProjectScopeKey(options.selectedProjectKey, projects, {
+    sidebarProjectGroupingMode: options.projectGroupingMode,
+    sidebarProjectGroupingOverrides: {},
+  });
+  return pickableProjectGroups(scopes).find((scope) => scope.key === key) ?? null;
 }
 
 export function findHomeProjectScope(

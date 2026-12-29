@@ -57,8 +57,8 @@ function withFakeCopilot<A, E, R>(
     const requestLogPath = NodePath.join(dir, "requests.ndjson");
     const binaryPath = NodePath.join(dir, "copilot");
     const exports = Object.entries({
-      ...env,
       LECTURN_ACP_COPILOT: "1",
+      ...env,
       LECTURN_ACP_REQUEST_LOG_PATH: requestLogPath,
     }).map(([key, value]) => `export ${key}=${shellQuote(value)}`);
     NodeFS.writeFileSync(
@@ -141,6 +141,27 @@ it.layer(TestLayer)("CopilotTextGeneration", (it) => {
                   entry.params?.configId === "model"),
             ),
           ).toEqual([]);
+        }),
+      v2MockAgentPath,
+    ),
+  );
+
+  it.effect("sends the model an ACP v2 agent already reports as current", () =>
+    withFakeCopilot(
+      // The mock's plain profile is the one with a model option.
+      { LECTURN_ACP_COPILOT: "0", LECTURN_ACP_PROMPT_RESPONSE_TEXT: '{"title":"Fix the login"}' },
+      (textGeneration, readRequests) =>
+        Effect.gen(function* () {
+          yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "login redirects to a 404",
+            modelSelection: { instanceId: INSTANCE, model: "default" },
+          });
+          expect(
+            readRequests().flatMap((entry) =>
+              entry.method === "session/set_config_option" ? [entry.params] : [],
+            ),
+          ).toEqual([expect.objectContaining({ configId: "model", value: "default" })]);
         }),
       v2MockAgentPath,
     ),

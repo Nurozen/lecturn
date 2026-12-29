@@ -6,6 +6,7 @@ import { decisionFundingApprovalClient } from "../cloud/decisionFundingApproval"
 import { extensionFundingApprovalClient } from "../cloud/extensionsFundingApproval";
 import { openConnectSignIn } from "../cloud/connectAuthCompatibility";
 import { resolveClerkSignInProps } from "./clerk/authRedirect";
+import { retryClerkLoad, useClerkLoadFailed } from "./clerk/clerkLoadFailure";
 import { useConnectAccountPicker } from "./clerk/ConnectAccountPicker";
 import { AuthSurfaceShell } from "./auth/AuthSurfaceShell";
 import { Button } from "./ui/button";
@@ -44,6 +45,7 @@ export function ExtensionsFundingApprovalPage({
   const userId = account.accountId === undefined ? activeAccountId : account.accountId;
   const { user } = useUser();
   const clerk = useClerk();
+  const loadFailed = useClerkLoadFailed();
   const featureName = EXTENSION_FEATURE_LABELS[featureId];
   const [revision, setRevision] = useState(0);
   const key = `${userId ?? ""}:${featureId}:${challengeId}:${legacy}:${revision}`;
@@ -140,6 +142,10 @@ export function ExtensionsFundingApprovalPage({
         <p className="mt-5 text-sm" role="alert">
           This link is incomplete. Start a new request in Lecturn.
         </p>
+      ) : loadFailed ? (
+        <Button className="mt-5 w-full" onClick={retryClerkLoad}>
+          Retry sign-in
+        </Button>
       ) : !isLoaded ? (
         <p className="mt-5 text-sm" role="status">
           Loading your account…

@@ -335,6 +335,14 @@ describe("scoreThreadSearch beyond Latin text and titles", () => {
       ranges: [{ start: 0, end: 7 }],
     });
     expect(scoreThreadSearch("trim", subject, NOW)?.explain?.()).toBeUndefined();
+    // Nor is it in the flat lecturn-<hex> form used when a `lecturn` branch blocks nested refs.
+    const flat = thread("Add search", { branch: "lecturn-abcd1234" });
+    expect(scoreThreadSearch("lecturn", flat, NOW)).toBeNull();
+    expect(scoreThreadSearch("lecturn connect", flat, NOW)).toBeNull();
+    expect(scoreThreadSearch("abcd1234", flat, NOW)).not.toBeNull();
+    for (const query of ["lecturn-abcd", "lecturn-abcd1234 connect", "connect lecturn-abcd1234"]) {
+      expect(scoreThreadSearch(query, { ...flat, projectTitle: "connect" }, NOW)).not.toBeNull();
+    }
   });
 
   it("reads letters and numbers typed together, without forgiving typos in numbers", () => {
