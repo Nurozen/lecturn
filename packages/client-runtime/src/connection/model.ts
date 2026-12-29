@@ -189,7 +189,11 @@ export interface SupervisorConnectionState {
   readonly generation: number;
   readonly lastFailure: ConnectionAttemptError | null;
   readonly retryAt: number | null;
+  /** While connected: saved routes whose host refused this device's credential on the way. */
+  readonly refusedRouteIds: ReadonlyArray<string>;
 }
+
+export const NO_REFUSED_ROUTES: ReadonlyArray<string> = Object.freeze([]);
 
 export type ConnectionProjectionPhase = "disconnected" | "synchronizing" | "ready";
 
@@ -218,4 +222,5 @@ export const AVAILABLE_CONNECTION_STATE: SupervisorConnectionState = Object.free
   generation: 0,
   lastFailure: null,
   retryAt: null,
+  refusedRouteIds: NO_REFUSED_ROUTES,
 });

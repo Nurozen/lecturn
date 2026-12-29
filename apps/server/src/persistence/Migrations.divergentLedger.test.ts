@@ -83,6 +83,13 @@ describe("connected-app migrations on a divergent ledger", () => {
           [108, "ShellThreadReadIndexes"],
           [109, "AuthConnectDevices"],
           [110, "AuthConnectDeniedRequests"],
+          [111, "QueuedTurnInputIndexJsonValid"],
+          [112, "ProviderTurnAttemptIndex"],
+          [113, "TurnItemMessageOrdinalIndex"],
+          [114, "TurnItemInlineWorkOutput"],
+          [115, "RepairStaleTitleRegeneration"],
+          [116, "IssueTrackerBindings"],
+          [117, "ActiveShellIndexIndexes"],
           [79, "AppRegistrations"],
           [80, "ProjectionProjectsAppBinding"],
         ]);
@@ -120,6 +127,13 @@ describe("connected-app migrations on a divergent ledger", () => {
           { migration_id: 108, name: "ShellThreadReadIndexes" },
           { migration_id: 109, name: "AuthConnectDevices" },
           { migration_id: 110, name: "AuthConnectDeniedRequests" },
+          { migration_id: 111, name: "QueuedTurnInputIndexJsonValid" },
+          { migration_id: 112, name: "ProviderTurnAttemptIndex" },
+          { migration_id: 113, name: "TurnItemMessageOrdinalIndex" },
+          { migration_id: 114, name: "TurnItemInlineWorkOutput" },
+          { migration_id: 115, name: "RepairStaleTitleRegeneration" },
+          { migration_id: 116, name: "IssueTrackerBindings" },
+          { migration_id: 117, name: "ActiveShellIndexIndexes" },
         ]);
         // Every later start repairs again; the SQL is idempotent, so that is a no-op.
         yield* runMigrations();
@@ -188,6 +202,13 @@ describe("connected-app migrations on a divergent ledger", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
         [79, "AppRegistrations"],
       ]);
       yield* assertAppSchema;

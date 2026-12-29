@@ -12,6 +12,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
@@ -341,6 +342,11 @@ export const outsideProviderSession = (
   lastError: null,
 });
 
+/** The session that held a turn is for the provider; the thread's own is on its provider thread. */
+export const outsideProviderTurn = (
+  turn: OrchestrationV2ProviderTurn,
+): OrchestrationV2ProviderTurn => withoutFields(turn, ["nativeThreadRef"]);
+
 /** Clients read how a run's workspace was prepared, not the checkout it was given. */
 export function outsideRun(whole: OrchestrationV2Run): OrchestrationV2Run {
   const run = decidedFields(whole, RUN_FIELDS);
@@ -415,6 +421,7 @@ const THREAD_RECORD_EVENTS: Record<ThreadRecordEvent["type"], true> = {
   "thread.marked-unread": true,
   "thread.metadata-updated": true,
   "thread.pull-request-synced": true,
+  "thread.issue-synced": true,
   "thread.runtime-mode-updated": true,
   "thread.interaction-mode-updated": true,
   "thread.model-selection-updated": true,
@@ -472,6 +479,7 @@ export function outsideThreadProjection<Projection extends OrchestrationV2Thread
     checkpointScopes: projection.checkpointScopes.map(withoutFolder),
     subagents: projection.subagents.map(outsideSubagent),
     providerThreads: projection.providerThreads.map(outsideProviderThread),
+    providerTurns: projection.providerTurns.map(outsideProviderTurn),
     turnItems: projection.turnItems.flatMap((item) => share(item) ?? []),
     visibleTurnItems: outsideRows(projection.visibleTurnItems, share),
   };

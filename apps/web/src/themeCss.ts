@@ -93,10 +93,17 @@ export function applyThemeCss(css: string | undefined): void {
   writeThemeSheet();
 }
 
-/** Call with the router's path, which on desktop is not the window's. */
-export function setThemeCssPage(pathname: string): void {
-  pageAllowed = pageAllowsThemeCss(pathname);
+/** Whether the shown page may have theme CSS and the image published beside it. */
+export function shownPageAllowsThemeCss(): boolean {
+  return pageAllowed;
+}
+
+/** Call with the router's path, which on desktop is not the window's. True when the answer changed. */
+export function setThemeCssPage(pathname: string): boolean {
+  const changed = pageAllowed !== pageAllowsThemeCss(pathname);
+  if (changed) pageAllowed = !pageAllowed;
   writeThemeSheet();
+  return changed;
 }
 
 function writeThemeSheet(): void {

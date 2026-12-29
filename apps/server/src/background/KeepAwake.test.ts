@@ -358,7 +358,7 @@ describe("KeepAwake.layer", () => {
 
 describe("KeepAwake.inhibitorCommand", () => {
   it("blocks only automatic sleep and names Lecturn on Linux", () => {
-    expect(KeepAwake.inhibitorCommand("linux", 42)).toEqual({
+    expect(KeepAwake.inhibitorCommand("linux", 42, false)).toEqual({
       command: "systemd-inhibit",
       args: [
         "--what=idle",
@@ -370,6 +370,7 @@ describe("KeepAwake.inhibitorCommand", () => {
         "-f",
         "/dev/null",
       ],
+      stdin: "ignore",
     });
   });
 
@@ -378,7 +379,7 @@ describe("KeepAwake.inhibitorCommand", () => {
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const server = yield* spawner.spawn(ChildProcess.make("sleep", ["60"]));
-      const { command, args } = KeepAwake.inhibitorCommand(host, Number(server.pid))!;
+      const { command, args } = KeepAwake.inhibitorCommand(host, Number(server.pid), false)!;
       // CI has no logind, so Linux runs what `systemd-inhibit` would hold its lock for.
       const inhibitor = yield* spawner.spawn(
         host === "linux"

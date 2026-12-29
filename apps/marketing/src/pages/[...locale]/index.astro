@@ -1146,6 +1146,8 @@ const t = messagesFor(locale).home;
     .sec-cta { padding: 96px 0; }
     .container { padding-left: 20px; padding-right: 20px; }
     .hero-preview { display: none; }
+    /* A nowrap tag widens its column past the grid, which then clips the other column. */
+    .harness-tag { white-space: normal; }
     .endorsements-head {
       margin-bottom: 40px;
     }
@@ -1177,5 +1179,9 @@ const t = messagesFor(locale).home;
       padding: 16px;
       font-size: 11px;
     }
+  }
+
+  @media (max-width: 360px) {
+    .harness { padding-left: 12px; padding-right: 12px; }
   }
 </style>

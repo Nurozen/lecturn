@@ -1,8 +1,10 @@
 import {
   EnvironmentId,
+  IssueTrackerKind,
   ProjectId,
   ThreadId,
   type ScopedThreadRef,
+  type ThreadIssueLink,
   type ThreadPullRequestLink,
 } from "@lecturn/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -15,6 +17,7 @@ const state = vi.hoisted(() => ({
   workspaceRoot: "",
   folder: "",
   pullRequests: [] as unknown[],
+  issues: [] as unknown[],
   configLoaded: true,
 }));
 
@@ -41,6 +44,7 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
           worktreePath: state.folder,
           branch: null,
           pullRequests: state.pullRequests,
+          issues: state.issues,
         }) as never,
   useServerConfigs: (() =>
     new Map(
@@ -105,16 +109,31 @@ const linkedPullRequest: ThreadPullRequestLink = {
   stack: null,
 };
 
+const linkedIssue: ThreadIssueLink = {
+  projectId: ProjectId.make("project"),
+  tracker: IssueTrackerKind.make("github"),
+  host: "github.com",
+  scope: "acme/rockets",
+  key: "7",
+  url: "https://github.com/acme/rockets/issues/7",
+  source: "manual",
+  linkedAt: "2026-10-30T00:00:00.000Z",
+  displayKey: "#7",
+  title: "Engine stalls",
+};
+
 function setup(input: {
   workspaceRoot: string;
   folder: string;
   pullRequests?: ThreadPullRequestLink[];
+  issues?: ThreadIssueLink[];
   configLoaded?: boolean;
 }) {
   state.configLoaded = input.configLoaded ?? true;
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
+  state.issues = input.issues ?? [];
   useRightPanelStore.setState({ threadPanelVisibilityByThreadKey: {} });
   const anchor = document.createElement("div");
   document.body.append(anchor);
@@ -201,6 +220,18 @@ it("shows a linked pull request in a folder that is not a git repository", async
   await expect.element(page.getByRole("region", { name: "Workspace" })).toBeVisible();
   await expect.element(page.getByText("#27513")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Initialize Git" })).toBeVisible();
+});
+
+it("shows a linked issue once in a thread without a branch selector", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/space",
+    folder: "/work/space",
+    issues: [linkedIssue],
+  });
+  await using _screen = await render(<Panel fixture={fixture} />);
+  const row = page.getByRole("button", { name: "Issue #7: Engine stalls" });
+  await expect.element(row).toBeVisible();
+  expect(row.elements()).toHaveLength(1);
 });
 
 it("offers no Initialize Git before the server config says where No project lives", async () => {

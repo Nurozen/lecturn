@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell
 
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
 import {
-  resolveThreadListV2Status,
+  resolveThreadListV2RowStatus,
   threadHasUnseenCompletion,
   type ThreadListV2Status,
 } from "./threadListV2";
@@ -70,7 +70,7 @@ const DONE_STATUS_LABEL: ThreadStatusLabel = {
 export function resolveThreadStatusLabel(
   thread: EnvironmentThreadShell,
 ): ThreadStatusLabel | undefined {
-  const status = resolveThreadListV2Status(thread);
+  const status = resolveThreadListV2RowStatus(thread);
   const label = STATUS_LABEL_BY_STATUS[status];
   if (status === "working" && label !== undefined && thread.goal?.status === "active") {
     return { ...label, label: "Goal" };
@@ -86,7 +86,7 @@ export function resolveThreadStatusLabel(
 export function resolveThreadStatusBadge(
   thread: EnvironmentThreadShell,
 ): ThreadStatusLabel | undefined {
-  return resolveThreadListV2Status(thread) === "working"
+  return resolveThreadListV2RowStatus(thread) === "working"
     ? undefined
     : resolveThreadStatusLabel(thread);
 }

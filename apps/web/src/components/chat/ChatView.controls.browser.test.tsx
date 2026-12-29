@@ -2,6 +2,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  ComposerContextId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -13,6 +14,11 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
 } from "@lecturn/contracts";
+import {
+  encodeComposerContextClipboardHtml,
+  encodeComposerContextFragment,
+} from "@lecturn/shared/composerContextClipboard";
+import { formatComposerContextReference } from "@lecturn/shared/composerContextReferences";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -160,7 +166,7 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import ChatView from "../ChatView";
 import { toastManager } from "../ui/toast";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import {
   SQUIRE_THREAD_CONTROLS,
   type ChatViewControl,
@@ -624,6 +630,53 @@ describe("ChatView controls", () => {
       await using _screen = await mount(SQUIRE_THREAD_CONTROLS);
       await waitForTimeline();
       expect(modelRow()).toBeNull();
+    }
+  });
+
+  it("takes a pasted snapshot only where files are allowed", async () => {
+    seedHomeThread();
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    const record = {
+      version: 1 as const,
+      contextId: ComposerContextId.make("shot-1"),
+      kind: "image" as const,
+      label: "Shot",
+      attachmentId: "shot",
+      name: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+    };
+    const fragment = encodeComposerContextFragment({
+      version: 1,
+      source: { environmentId: ENVIRONMENT_ID },
+      records: [record],
+    });
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().clearComposerContent(threadRef),
+    };
+    const pasteSnapshot = async () => {
+      const clipboardData = new DataTransfer();
+      const reference = formatComposerContextReference(record);
+      clipboardData.items.add(new File(["shot"], "shot.png", { type: "image/png" }));
+      clipboardData.setData("text/plain", reference);
+      clipboardData.setData("text/html", encodeComposerContextClipboardHtml(reference, fragment!));
+      const editor = document.querySelector('[contenteditable="true"]')!;
+      await act(() =>
+        editor.dispatchEvent(
+          new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }),
+        ),
+      );
+      return useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt ?? "";
+    };
+    {
+      await using _screen = await mount(SQUIRE_THREAD_CONTROLS);
+      await waitForTimeline();
+      expect(await pasteSnapshot()).toBe("");
+    }
+    {
+      await using _screen = await mount();
+      await waitForTimeline();
+      expect(await pasteSnapshot()).toContain("Shot");
     }
   });
 

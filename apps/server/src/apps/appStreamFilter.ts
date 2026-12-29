@@ -58,6 +58,7 @@ import {
   outsideMessage,
   outsideProviderSession,
   outsideProviderThread,
+  outsideProviderTurn,
   outsideRows,
   outsideRun,
   outsideSubagent,
@@ -334,6 +335,8 @@ const filterThreadEvent = (
     case "provider-session.attached":
     case "provider-session.updated":
       return withPayload(event, outsideProviderSession(event.payload));
+    case "provider-turn.updated":
+      return withPayload(event, outsideProviderTurn(event.payload));
     case "thread.pull-request-link-updated":
       return withPayload(event, withPlainAddresses(event.payload));
     case "checkpoint-scope.created":
@@ -345,7 +348,6 @@ const filterThreadEvent = (
     case "run-attempt.updated":
     case "node.updated":
     case "provider-session.detached":
-    case "provider-turn.updated":
     case "runtime-request.updated":
     case "plan.updated":
     case "checkpoint.captured":
@@ -671,18 +673,27 @@ export const filterProviderInstallForSubject =
       ? state
       : { ...Struct.omit(state, ["executablePath"]), message: null };
 
-/** The folder the server is installed in is for the command that updates it by hand. */
+/** For the owner's sessions alone: issue pages, linking environments and updating the server. */
+const OWNER_CAPABILITIES = [
+  "issues",
+  "peerLinkPairingCodes",
+  "serverInstallation",
+  "serverUpdateStaging",
+] as const;
+
 const filterEnvironment = (
   environment: ServerConfig["environment"],
 ): ServerConfig["environment"] => ({
   ...environment,
-  capabilities: Struct.omit(environment.capabilities, ["serverInstallation"]),
+  capabilities: Struct.omit(environment.capabilities, OWNER_CAPABILITIES),
 });
 
-/** The palettes the page can be drawn in. A theme's CSS restyles Lecturn's own pages only. */
-const withoutThemeCss = <Theme extends { readonly css?: string | undefined }>(
+/** The palettes the page can be drawn in. A theme's CSS and image are for Lecturn's own pages. */
+const withoutThemeCss = <
+  Theme extends { readonly background?: string | undefined; readonly css?: string | undefined },
+>(
   themes: ReadonlyArray<Theme>,
-) => themes.map((theme) => Struct.omit(theme, ["css"]) as Theme);
+) => themes.map((theme) => Struct.omit(theme, ["background", "css"]) as Theme);
 
 /** The host's folders and addresses stay on the host; an embed knows its project's own folder. */
 const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig => {

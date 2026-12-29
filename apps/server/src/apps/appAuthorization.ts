@@ -228,6 +228,9 @@ const assetTargets = ({ resource }: AssetCreateUrlInput): ReadonlyArray<AccessTa
       return resource.app._tag === "app-path" ? null : [];
     case "github-media":
       return null;
+    // Outside readers are not told of a theme's image; the page draws the palette alone.
+    case "environment-theme-background":
+      return null;
   }
 };
 
@@ -682,7 +685,9 @@ const makeThreadIdForAttachment = (
       }
       for (const { thread_id: threadId } of rows) {
         if (toSafeThreadAttachmentSegment(threadId) !== segment) continue;
-        const referenced = yield* projections.getThreadAttachmentIds(threadId);
+        const referenced = yield* projections.getThreadAttachmentIds(threadId, {
+          includeShownByLiveFork: true,
+        });
         if (referenced.includes(attachmentId)) return Option.some(threadId);
       }
       return Option.none<ThreadId>();

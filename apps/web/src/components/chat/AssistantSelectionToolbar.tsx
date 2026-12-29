@@ -46,7 +46,7 @@ export function AssistantSelectionToolbar({
   onSaveNote?: ((selection: ThreadNoteSelection) => void) | undefined;
 }) {
   const [selection, setSelection] = useState<
-    (ThreadNoteSelection & { position: SelectionActionPoint }) | null
+    (ThreadNoteSelection & { position: SelectionActionPoint; noteable: boolean }) | null
   >(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
@@ -73,7 +73,9 @@ export function AssistantSelectionToolbar({
         return;
       }
       const role = selectionSourceRole(captured.source);
-      if (!onSaveNote && (role === "user" || !onCite)) {
+      const noteable =
+        onSaveNote !== undefined && !("citationNotesUnsupported" in captured.source.dataset);
+      if (!noteable && (role === "user" || !onCite)) {
         clear();
         return;
       }
@@ -141,6 +143,7 @@ export function AssistantSelectionToolbar({
         );
       setSelection({
         role,
+        noteable,
         sourceAnchor: { source: captured.source, range: captured.range, viewport },
         citation: {
           version: 1,
@@ -232,7 +235,7 @@ export function AssistantSelectionToolbar({
           {tooLong ? "Shorten selection" : "Cite"}
         </Button>
       ) : null}
-      {onSaveNote ? (
+      {selection.noteable && onSaveNote ? (
         <Button
           type="button"
           size="xs"
@@ -241,8 +244,10 @@ export function AssistantSelectionToolbar({
           aria-label={tooLong ? "Selection is too long to save" : "Save selection as a note"}
           onClick={() => {
             if (tooLong) return;
+            const { role, citation } = selection;
             onSaveNote({
-              ...selection,
+              role,
+              citation,
               sourceAnchor: {
                 ...selection.sourceAnchor,
                 range: selection.sourceAnchor.range.cloneRange(),

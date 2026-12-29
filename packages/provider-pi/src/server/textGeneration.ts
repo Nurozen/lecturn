@@ -6,11 +6,16 @@ import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { TextGenerationError } from "@lecturn/contracts";
+import { getModelSelectionStringOptionValue } from "@lecturn/shared/model";
+import { compareSemverVersions } from "@lecturn/shared/semver";
+import { parseGenericCliVersion } from "@lecturn/provider-core/server/snapshotProbe";
 import type { PiSettings } from "../settings.ts";
 
 import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug } from "./rpc.ts";
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
 import * as TextGenerationOperations from "@lecturn/provider-core/server/textGenerationOperations";
+import { isPiThinkingLevel } from "./modelCapabilities.ts";
+import { MINIMUM_PI_VERSION, runPiVersionCommand } from "./status.ts";
 
 const PI_TIMEOUT_MS = 180_000;
 
@@ -35,6 +40,39 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   const runPiJson: TextGenerationOperations.Runner = Effect.fn("PiTextGeneration.runPiJson")(
     function* (request) {
       const { operation, cwd, prompt, modelSelection } = request;
+      // Workflow inference never sees the user's workspace (tools are already disabled).
+      const commandCwd =
+        operation === "generateWorkflowSummary"
+          ? yield* fileSystem
+              .makeTempDirectoryScoped({ prefix: "lecturn-workflow-inference-" })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new TextGenerationError({
+                      operation,
+                      detail: "Could not isolate workflow inference.",
+                      cause,
+                    }),
+                ),
+              )
+          : cwd;
+      const thinking = getModelSelectionStringOptionValue(modelSelection, "thinking");
+      if (thinking !== undefined && isPiThinkingLevel(thinking)) {
+        const output = yield* runPiVersionCommand(piSettings, environment, commandCwd).pipe(
+          Effect.timeoutOption(4_000),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        const version =
+          Option.isSome(output) && output.value.code === 0
+            ? parseGenericCliVersion(`${output.value.stdout}\n${output.value.stderr}`)
+            : null;
+        if (version === null || compareSemverVersions(version, MINIMUM_PI_VERSION) < 0) {
+          return yield* new TextGenerationError({
+            operation,
+            detail: `Pi ${MINIMUM_PI_VERSION} or newer is required for text generation thinking options. Update Pi and try again.`,
+          });
+        }
+      }
 
       const resolvedLaunchArgs = resolvePiLaunchArgs(piSettings.launchArgs);
       if (!resolvedLaunchArgs.ok) {
@@ -54,22 +92,6 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         // Background naming/content helpers must never mutate the workspace.
         disableTools: true,
       });
-      // Workflow inference never sees the user's workspace (tools are already disabled).
-      const commandCwd =
-        operation === "generateWorkflowSummary"
-          ? yield* fileSystem
-              .makeTempDirectoryScoped({ prefix: "lecturn-workflow-inference-" })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new TextGenerationError({
-                      operation,
-                      detail: "Could not isolate workflow inference.",
-                      cause,
-                    }),
-                ),
-              )
-          : cwd;
       const connection = yield* makePiRpcConnection({
         command: piSettings.binaryPath || "pi",
         args: launch.args,
@@ -107,6 +129,14 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
                 : error,
             ),
           );
+      }
+
+      if (thinking !== undefined && isPiThinkingLevel(thinking)) {
+        // Pi rejects xhigh/max for models without a thinkingLevelMap entry; a stale saved
+        // level falls back to Pi's default instead of failing the whole generation.
+        yield* connection
+          .request({ type: "set_thinking_level", level: thinking })
+          .pipe(Effect.catchTags({ PiRpcError: () => Effect.void }));
       }
 
       yield* connection.request({ type: "prompt", message: prompt });

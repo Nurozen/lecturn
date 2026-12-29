@@ -28,21 +28,30 @@ const appToolsFor = Effect.fn("appMcpCredential.appToolsFor")(function* (
   return Option.getOrUndefined(yield* lookup.value(appId));
 });
 
+export interface AppCredentialFields {
+  readonly app?: McpAppCaller;
+  readonly appTools?: AppCredentialTools;
+}
+
+/** `resolved` is false when the read failed, so nobody knows whether an app owns the thread. */
 export const appCredentialFields: (
   projection: ProjectionStoreV2Shape,
   projects: Option.Option<ProjectService.ProjectService["Service"]>,
   threadId: ThreadId,
-) => Effect.Effect<{ readonly app?: McpAppCaller; readonly appTools?: AppCredentialTools }> =
+) => Effect.Effect<{ readonly resolved: boolean; readonly fields: AppCredentialFields }> =
   Effect.fn("appMcpCredential.appCredentialFields")(
     function* (projection, projects, threadId) {
-      if (Option.isNone(projects)) return {};
+      if (Option.isNone(projects)) return { resolved: true, fields: {} };
       const { projectId } = yield* projection.getThread(threadId);
       const binding = Option.getOrUndefined(yield* projects.value.getShell(projectId))?.appBinding;
-      if (binding === undefined) return {};
+      if (binding === undefined) return { resolved: true, fields: {} };
       const appTools = yield* appToolsFor(binding.appId);
       return {
-        app: { appId: binding.appId, projectId },
-        ...(appTools === undefined ? {} : { appTools }),
+        resolved: true,
+        fields: {
+          app: { appId: binding.appId, projectId },
+          ...(appTools === undefined ? {} : { appTools }),
+        },
       };
     },
     (effect, projection, projects, threadId) =>
@@ -51,7 +60,7 @@ export const appCredentialFields: (
           Effect.logWarning("Could not resolve the thread's connected app", {
             threadId,
             cause,
-          }).pipe(Effect.as({})),
+          }).pipe(Effect.as({ resolved: false, fields: {} })),
         ),
       ),
   );

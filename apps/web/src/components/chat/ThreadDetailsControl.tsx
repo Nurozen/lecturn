@@ -60,16 +60,14 @@ export function ThreadDetailsControl({
           tone === "muted" &&
             "text-muted-foreground/70 hover:text-foreground/80 redesign:text-muted-foreground",
           tone === "primary" &&
-            // The row surface forces a faint hover fill with !important; the solid pill keeps its own.
-            "text-primary hover:text-primary redesign:bg-primary redesign:text-primary-foreground redesign:hover:text-primary-foreground redesign:hover:!bg-primary/85 redesign:data-pressed:!bg-primary/85 redesign:dark:hover:!bg-primary/85 redesign:dark:data-pressed:!bg-primary/85",
+            // The row surface forces a faint hover fill with !important; the pill keeps its own.
+            "text-primary hover:text-primary redesign:bg-black/[0.035] redesign:text-foreground/80 redesign:hover:text-foreground redesign:hover:!bg-black/[0.06] redesign:data-pressed:!bg-black/[0.06] redesign:dark:bg-white/[0.08] redesign:dark:hover:!bg-white/[0.12] redesign:dark:data-pressed:!bg-white/[0.12]",
           tone === "destructive" &&
             "text-destructive hover:text-destructive data-pressed:text-destructive",
-          // PR row actions share one 20px pill with a 1px inset focus ring that stays clear of the
-          // label. The solid pill draws it in the canvas color so it shows against the fill.
+          // Keep the inset focus ring clear of the 20px PR action label.
           part === "meta" &&
             (tone === "primary" || tone === "destructive") &&
             "redesign:h-5 redesign:focus-visible:ring-offset-0 redesign:focus-visible:ring-1",
-          part === "meta" && tone === "primary" && "redesign:focus-visible:ring-background",
           part === "meta" &&
             tone === "destructive" &&
             "redesign:bg-destructive/10 redesign:hover:!bg-destructive/16 redesign:data-pressed:!bg-destructive/16 redesign:dark:hover:!bg-destructive/16 redesign:dark:data-pressed:!bg-destructive/16",

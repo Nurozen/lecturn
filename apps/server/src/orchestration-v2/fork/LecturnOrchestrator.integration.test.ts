@@ -1018,7 +1018,9 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
       const deleteAndClean = (threadId: ThreadId, planned: ReadonlyArray<string>) =>
         Effect.gen(function* () {
           // Everything the thread shows, which app copies read as "still in use".
-          const shown = yield* projections.getThreadAttachmentIds(threadId);
+          const shown = yield* projections.getThreadAttachmentIds(threadId, {
+            includeShownByLiveFork: true,
+          });
           yield* orchestrator.dispatch({
             type: "thread.delete",
             commandId: CommandId.make(`${threadId}:delete`),
@@ -1043,7 +1045,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
       // Deleting the child, then the source (reached only through the deleted
       // child), keeps what the live grandchild shows.
       assert.deepEqual(yield* deleteAndClean(childThreadId, []), [childImage]);
-      assert.deepEqual(yield* deleteAndClean(sourceThreadId, [sourceImage]), [sourceImage]);
+      assert.deepEqual(yield* deleteAndClean(sourceThreadId, []), [sourceImage]);
       assert.isTrue(yield* exists(sourceImage));
       assert.isTrue(yield* exists(childImage));
       // The grandchild still renders the deleted threads' history.

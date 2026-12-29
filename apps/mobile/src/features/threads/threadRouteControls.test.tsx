@@ -269,6 +269,7 @@ function interactiveLabels(resolved: typeof homeControls): ReadonlyArray<string>
   pressed = [];
   const props = {
     environmentId: "environment-1",
+    formatMessageTime: () => "9:41",
     threadId: "thread-1",
     threadTitle: "Release",
     dispatchingMessageId: null,

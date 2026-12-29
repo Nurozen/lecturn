@@ -327,25 +327,30 @@ export function NewTaskFlowProvider(
   // binding outlives the draft's project stamp (submit clears it).
   const updateFlow = (patch: Partial<NewTaskFlowState>) =>
     updateNewTaskFlowState(flowKey, { ...readFlow(), ...patch });
+  // A draft's project stamp is the selection: picking a project writes it, and uploads and
+  // the send read it, so the screen cannot show one project while the draft holds another.
+  const draftStamp = useComposerDraft(activeDraftKey).project;
+  const stampedProject =
+    draftStamp === undefined ? null : resolveNewTaskDraftProject(targetProjects, draftStamp);
   const selectedEnvironmentId =
-    selectedEnvironmentIdOverride !== null &&
+    stampedProject?.environmentId ??
+    (selectedEnvironmentIdOverride !== null &&
     targetProjects.some((project) => project.environmentId === selectedEnvironmentIdOverride)
       ? selectedEnvironmentIdOverride
-      : (projects[0]?.environmentId ?? null);
+      : (projects[0]?.environmentId ?? null));
   const projectsForEnvironment = pipe(
     projects,
     Arr.filter((project) => project.environmentId === selectedEnvironmentId),
   );
 
-  const activeDraft = useComposerDraft(activeDraftKey);
   // A route draft still waiting for its environment has no project yet: the
   // fallback would show, and could send to, another environment's project. A
   // draft's stamped project stays authoritative when it goes offline.
   const selectedProject =
     routeDraftResolution.kind === "pending"
       ? null
-      : activeDraft.project
-        ? resolveNewTaskDraftProject(targetProjects, activeDraft.project)
+      : draftStamp !== undefined
+        ? stampedProject
         : (targetProjects.find(
             (project) =>
               project.environmentId === selectedEnvironmentId &&

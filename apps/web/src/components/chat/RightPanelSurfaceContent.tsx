@@ -1,6 +1,7 @@
 import type {
   EditorId,
   EnvironmentId,
+  IssueTrackerKind,
   OrchestrationProjectShell,
   PreviewAnnotationPayload,
   ProjectId,
@@ -25,12 +26,17 @@ import { PullRequestDetailPanel } from "../pullRequest/PullRequestDetailPanel";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { ThreadPullRequestsPanel } from "../pullRequest/ThreadPullRequestsPanel";
+import { IssueDetailGhost } from "../issue/IssueDetailGhost";
 import { NotesPanel } from "../NotesPanel";
 
 const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
 );
 const DiffPanel = lazy(() => import("../DiffPanel"));
+// Lecturn: every embed loads this file, and none of them shows an issue.
+const IssueDetailPanel = lazy(() =>
+  import("../issue/IssueDetailPanel").then((module) => ({ default: module.IssueDetailPanel })),
+);
 const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
@@ -83,6 +89,7 @@ export function RightPanelSurfaceContent(props: {
   readonly notesAvailable: boolean;
   readonly terminal: RightPanelTerminalProps;
   readonly pullRequest: RightPanelPullRequestProps;
+  readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
 }) {
@@ -195,6 +202,42 @@ export function RightPanelSurfaceContent(props: {
         <div className="p-4 text-sm text-muted-foreground">
           Notes require an updated environment.
         </div>
+      );
+    case "issue":
+      if (!props.pullRequest.capabilityKnown) return <PullRequestDetailGhost />;
+      if (!props.issuesSupported) {
+        return (
+          <PullRequestsUnavailableState
+            title="Issues unavailable"
+            error="Update this environment's Lecturn server to browse issues."
+          />
+        );
+      }
+      return (
+        <Suspense fallback={<IssueDetailGhost seed={null} />}>
+          <IssueDetailPanel
+            key={surface.id}
+            environmentId={
+              (surface.environmentId as EnvironmentId | undefined) ?? props.environmentId
+            }
+            reference={{
+              projectId: surface.projectId as ProjectId,
+              tracker: surface.tracker as IssueTrackerKind,
+              ...(surface.host ? { host: surface.host } : {}),
+              scope: surface.scope,
+              key: surface.key,
+            }}
+            threadRef={threadRef}
+            onSelectPullRequest={(reference) => {
+              useRightPanelStore.getState().openPullRequest(threadRef, {
+                projectId: reference.projectId,
+                repository: reference.repository,
+                number: reference.number,
+                ...(reference.host ? { host: reference.host } : {}),
+              });
+            }}
+          />
+        </Suspense>
       );
     case "pull-requests":
       return <ThreadPullRequestsPanel threadRef={threadRef} />;

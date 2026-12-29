@@ -39,8 +39,8 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/Nurozen/lecturn/main/scripts/install.ps1 | iex
 ```
 
-The script downloads the executable from a Lecturn release. It puts `lecturn` in
-`~/.local/bin`. If that folder is not on your `PATH` yet, the installer says so
+The script downloads the executable from a Lecturn release. It puts the `lecturn`
+command in `~/.local/bin`. If that folder is not on your `PATH` yet, the installer says so
 and, for zsh, bash on Linux, and fish, prints a command to add it. On Windows,
 `lecturn` works in the same PowerShell window right away; add the folder to your
 `PATH` for new windows. If a `lecturn` that the installer or the desktop app did
@@ -64,9 +64,10 @@ Run `lecturn help` or `lecturn --help` for the full reference. To start in a new
 working directory, use an explicit path such as `lecturn ./my-project`. A bare
 directory name is accepted only if it already exists.
 
-If `lecturn` or `lecturn start` reports an already running server, connect to
-that server instead. Stop it before starting a replacement, or use a different
-`--base-dir` for an independent server.
+If `lecturn` or `lecturn start` reports an already running server, run the `lecturn pair`
+command it names and open the pairing URL to connect to that server. Stop it
+before starting a replacement, or use a different `--base-dir` for an
+independent server.
 
 With `npx`, run the same commands as `npx lecturn@latest <command>`. `npx lecturn`
 always runs the version npm picked, even when a `lecturn` is installed. Service

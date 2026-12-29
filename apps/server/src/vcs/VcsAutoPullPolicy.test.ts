@@ -444,6 +444,7 @@ function makeBroadcasterFixture(remote: VcsStatusRemoteResult | null) {
       Layer.mock(GitWorkflowService.GitWorkflowService)({
         localStatus: () => Effect.succeed(localStatus),
         currentBranch: () => Effect.succeed(localStatus.refName),
+        readRefSnapshot: () => Effect.succeed("refs"),
         remoteStatus: () =>
           Effect.sync(() => {
             state.remoteCalls += 1;

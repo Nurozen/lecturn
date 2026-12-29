@@ -1,0 +1,74 @@
+diff --git a/react.js b/react.js
+index 24cc6054d3fa59742c7f50457a18adf451128bbb..2003c1687f512b4bd251b7dc4697d7b7745a4ae0 100644
+--- a/react.js
++++ b/react.js
+@@ -6002,6 +6002,7 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+ }) {
+   const ctx = useStateContext();
+   const [containerLayoutEpoch] = useArr$(["containerLayoutEpoch"]);
++  const layoutPasses = React3__namespace.useRef(0);
+   React3__namespace.useLayoutEffect(() => {
+     {
+       sortContainerElements(ctx);
+@@ -6009,7 +6010,23 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+     {
+       const targetContainerIds = getContainerLayoutEffectScope(ctx);
+       if (targetContainerIds !== void 0) {
+-        measureContainersInLayoutEffect(ctx, targetContainerIds);
++        if (layoutPasses.current === 0) {
++          queueMicrotask(() => { layoutPasses.current = 0; });
++        }
++        // Correcting large estimates can mount one row per commit. Bound the
++        // synchronous chain below React's nested-update limit, then keep measuring
++        // the latest pending rows on the next frame. Idle lists schedule no work.
++        if (layoutPasses.current++ < 8) {
++          measureContainersInLayoutEffect(ctx, targetContainerIds);
++        } else {
++          ctx.pendingContainerIds = targetContainerIds;
++          ctx.state.scheduledWork.frame(() => {
++            const pendingIds = getContainerLayoutEffectScope(ctx);
++            if (pendingIds !== void 0) {
++              measureContainersInLayoutEffect(ctx, pendingIds);
++            }
++          }, "containerLayout");
++        }
+       }
+     }
+   }, [ctx, containerLayoutEpoch]);
+diff --git a/react.mjs b/react.mjs
+index 2cf1995d97cd101244b08b2b055265add859e064..e2c3af4b3060c57277b339d901be84b313efe3a5 100644
+--- a/react.mjs
++++ b/react.mjs
+@@ -5981,6 +5981,7 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+ }) {
+   const ctx = useStateContext();
+   const [containerLayoutEpoch] = useArr$(["containerLayoutEpoch"]);
++  const layoutPasses = React3.useRef(0);
+   React3.useLayoutEffect(() => {
+     {
+       sortContainerElements(ctx);
+@@ -5988,7 +5989,23 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+     {
+       const targetContainerIds = getContainerLayoutEffectScope(ctx);
+       if (targetContainerIds !== void 0) {
+-        measureContainersInLayoutEffect(ctx, targetContainerIds);
++        if (layoutPasses.current === 0) {
++          queueMicrotask(() => { layoutPasses.current = 0; });
++        }
++        // Correcting large estimates can mount one row per commit. Bound the
++        // synchronous chain below React's nested-update limit, then keep measuring
++        // the latest pending rows on the next frame. Idle lists schedule no work.
++        if (layoutPasses.current++ < 8) {
++          measureContainersInLayoutEffect(ctx, targetContainerIds);
++        } else {
++          ctx.pendingContainerIds = targetContainerIds;
++          ctx.state.scheduledWork.frame(() => {
++            const pendingIds = getContainerLayoutEffectScope(ctx);
++            if (pendingIds !== void 0) {
++              measureContainersInLayoutEffect(ctx, pendingIds);
++            }
++          }, "containerLayout");
++        }
+       }
+     }
+   }, [ctx, containerLayoutEpoch]);

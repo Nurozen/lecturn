@@ -13,13 +13,13 @@ import type {
 import type { ThreadListingCapabilitiesByEnvironment } from "@lecturn/client-runtime/state/thread-shell";
 import { effectiveSnoozed } from "@lecturn/client-runtime/state/thread-settled";
 import { sortSettledThreads } from "@lecturn/client-runtime/state/thread-sort";
+import { resolveListedAncestorThreadRef } from "@lecturn/client-runtime/state/threads";
 import type { AppId, AppStatus, EnvironmentId, ScopedThreadRef } from "@lecturn/contracts";
 import { expandAppOpenUrl } from "@lecturn/shared/appReferences";
 
 import {
   filterSidebarV2VisibleThreads,
   resolveProjectStatusIndicator,
-  resolveSidebarRowThreadId,
   resolveSidebarThreadSection,
   resolveSidebarThreadStatus,
   resolveThreadStatusPill,
@@ -354,10 +354,7 @@ export function appsSidebarActiveThreadKey(
   threads: ReadonlyArray<EnvironmentThreadShell>,
 ): string | null {
   if (routeThreadRef === null) return null;
-  const { environmentId, threadId } = routeThreadRef;
-  return scopedThreadKey(
-    scopeThreadRef(environmentId, resolveSidebarRowThreadId(threadId, environmentId, threads)),
-  );
+  return scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
 }
 
 /**

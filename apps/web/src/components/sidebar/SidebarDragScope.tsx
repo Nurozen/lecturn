@@ -958,10 +958,7 @@ export function SidebarContextDragList(
         endThreadContextDrag();
       },
       onMove: (point) => {
-        if (!pointerOutsideList(point)) {
-          endThreadContextDrag();
-          return false;
-        }
+        // Results cannot reorder, so their context preview starts inside the list.
         const count = contextDragThreadRefs(keyRef.current).length;
         moveThreadContextDragGhost(point, { title: titleOf(keyRef.current ?? ""), count });
         return true;

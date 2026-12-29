@@ -130,7 +130,7 @@ class LecturnWorkspaceNavigationView(
   private val onTabSelected by EventDispatcher()
   private val onNewThread by EventDispatcher()
   private val onOverlayChange by EventDispatcher()
-  var tabs by mutableStateOf(listOf("threads", "apps", "pullRequests", "usage", "settings"))
+  var tabs by mutableStateOf(listOf("threads", "apps", "pullRequests", "issues", "usage", "settings"))
   var selectedTab by mutableStateOf("threads")
   var rail by mutableStateOf(false)
   var floating by mutableStateOf(false)
@@ -430,6 +430,7 @@ class LecturnWorkspaceNavigationView(
     "threads" -> "Chats"
     "apps" -> "Apps"
     "pullRequests" -> "Pulls"
+    "issues" -> "Issues"
     "usage" -> "Usage"
     else -> "Settings"
   }
@@ -443,6 +444,7 @@ class LecturnWorkspaceNavigationView(
       "threads" -> R.drawable.lecturn_chats
       "apps" -> R.drawable.lecturn_apps
       "pullRequests" -> R.drawable.lecturn_pull_requests
+      "issues" -> R.drawable.lecturn_issues
       "usage" -> R.drawable.lecturn_usage
       else -> R.drawable.lecturn_settings
     }

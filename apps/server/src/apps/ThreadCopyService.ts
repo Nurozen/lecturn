@@ -464,7 +464,9 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     files: ReadonlyArray<string>,
   ) {
-    const referenced = new Set(yield* projections.getThreadAttachmentIds(threadId));
+    const referenced = new Set(
+      yield* projections.getThreadAttachmentIds(threadId, { includeShownByLiveFork: true }),
+    );
     for (const file of files) {
       const attachmentId = path.basename(file).replace(/\.[^.]*$/, "");
       if (referenced.has(attachmentId)) continue;

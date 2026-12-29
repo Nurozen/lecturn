@@ -67,6 +67,8 @@ export interface LecturnTurnStartInput {
   readonly message: OrchestrationV2ConversationMessage;
   /** True for a `/compact` run; augmentation is ignored for it. */
   readonly compaction: boolean;
+  /** True when a stopped turn goes on natively: no prompt is sent, so augmentation is ignored. */
+  readonly nativeResume?: boolean;
 }
 
 /**

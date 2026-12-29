@@ -82,7 +82,15 @@ export function createMarkdownRenderer({
     }
   };
 
-  const parse = (text: string): ReactElement => {
+  const render = (text: string): ReactElement => {
+    const key = keyPrefix + text;
+    const cached = rendered.get(key);
+    if (cached !== undefined) {
+      // Refresh its place in the eviction order.
+      rendered.delete(key);
+      rendered.set(key, cached);
+      return cached;
+    }
     const file = new VFile(text);
     const tree = processor.runSync(processor.parse(file), file) as Root;
     prepare(tree);
@@ -97,22 +105,10 @@ export function createMarkdownRenderer({
     });
   };
 
-  // The last uncached parse. A streamed block that finishes with its text unchanged becomes
-  // cacheable on the next delta; reusing it skips a parse and lets React keep its render.
-  let lastUncached: { readonly key: string; readonly element: ReactElement } | undefined;
-
-  return (text: string, cache: boolean): ReactElement => {
-    const key = keyPrefix + text;
-    const cached = rendered.get(key);
-    if (cached !== undefined) {
-      // Refresh its place in the eviction order.
-      rendered.delete(key);
-      rendered.set(key, cached);
-      return cached;
-    }
-    const element = lastUncached?.key === key ? lastUncached.element : parse(text);
-    if (cache) remember(key, element);
-    else lastUncached = { key, element };
-    return element;
-  };
+  return Object.assign(render, {
+    remember(text: string, element: ReactElement) {
+      const key = keyPrefix + text;
+      if (!rendered.has(key)) remember(key, element);
+    },
+  });
 }

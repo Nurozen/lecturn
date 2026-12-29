@@ -402,7 +402,11 @@ export function buildHomeThreadGroups(input: {
 
     const title =
       groupTitleByKey.get(group.key) ??
-      deriveProjectGroupLabel({ representative, members: group.projects });
+      deriveProjectGroupLabel({
+        groupKey: group.key,
+        representative,
+        members: group.projects,
+      });
     const groupMatches =
       query.length === 0 ||
       title.toLocaleLowerCase().includes(query) ||

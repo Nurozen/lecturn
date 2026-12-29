@@ -233,4 +233,6 @@ once next to the database for its write-ahead log.
 If you upgraded from Lecturn V1, its database (`state.sqlite`) is still kept
 next to the current one so you can roll back. `lecturn doctor` offers to delete
 it, but never selects that repair for you and `--fix` skips it: once it is
-gone, Lecturn V1 starts with no threads or settings.
+gone, Lecturn V1 starts with no threads or settings. It does not offer to
+delete it while any project or thread you have not deleted is missing from the
+current database, so the old file stays available for recovery.

@@ -17,6 +17,7 @@ import {
   outsideMessage,
   outsideProviderSession,
   outsideProviderThread,
+  outsideProviderTurn,
   outsideRun,
   outsideSubagent,
   outsideThread,
@@ -272,6 +273,8 @@ export function guestDomainEvent(
     case "provider-session.attached":
     case "provider-session.updated":
       return withPayload(event, outsideProviderSession(event.payload));
+    case "provider-turn.updated":
+      return withPayload(event, outsideProviderTurn(event.payload));
     case "thread.pull-request-link-updated":
       return withPayload(event, withPlainAddresses(event.payload));
     case "checkpoint-scope.created":
@@ -289,7 +292,6 @@ export function guestDomainEvent(
     case "run-attempt.updated":
     case "node.updated":
     case "provider-session.detached":
-    case "provider-turn.updated":
     case "runtime-request.updated":
     case "plan.updated":
     case "checkpoint.captured":

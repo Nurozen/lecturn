@@ -18,7 +18,7 @@ export type WorkspaceTab = NavigationTab;
 export type WorkspaceSearchTab = WorkspaceTab | "settings";
 export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
-/** Settings, Chats, Apps and pull requests pair a list with a detail column; Usage is one page. */
+/** Settings, Chats, Apps, pull requests and issues pair a list with a detail column; Usage is one page. */
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
   return settingsOpen || tab !== "usage";
 }
@@ -66,9 +66,11 @@ export function workspaceTabSearchLabel(tab: WorkspaceSearchTab): string {
     ? "Search apps"
     : tab === "pullRequests"
       ? "Search pull requests"
-      : tab === "settings"
-        ? "Search settings"
-        : "Search threads";
+      : tab === "issues"
+        ? "Search issues"
+        : tab === "settings"
+          ? "Search settings"
+          : "Search threads";
 }
 
 function emptyTab(): WorkspaceTabState {
@@ -78,6 +80,7 @@ function emptyTab(): WorkspaceTabState {
 /** The list a workspace page belongs to. */
 export function workspaceTabOf(routeName: string | undefined): WorkspaceTab {
   if (routeName === "AppThreads") return "apps";
+  if (routeName === "Issue") return "issues";
   return routeName === "PullRequest" ? "pullRequests" : "threads";
 }
 
@@ -91,6 +94,7 @@ export function initialWorkspaceTabsState(
       threads: emptyTab(),
       apps: emptyTab(),
       pullRequests: emptyTab(),
+      issues: emptyTab(),
       usage: emptyTab(),
       settings: emptyTab(),
     },
@@ -102,7 +106,7 @@ export type WorkspaceTabsAction =
   | { readonly type: "search"; readonly tab?: WorkspaceSearchTab }
   | { readonly type: "query"; readonly query: string; readonly tab?: WorkspaceSearchTab }
   | { readonly type: "expand"; readonly tab?: WorkspaceSearchTab }
-  | { readonly type: "cancel"; readonly tab?: WorkspaceSearchTab }
+  | { readonly type: "cancel"; readonly tab?: WorkspaceSearchTab; readonly scrollToTop?: boolean }
   | { readonly type: "scroll"; readonly tab: WorkspaceSearchTab; readonly offset: number };
 
 export function workspaceTabsReducer(
@@ -142,7 +146,8 @@ export function workspaceTabsReducer(
         ...current,
         query: "",
         searchMode: "resting",
-        scrollOffset: current.searchEntryOffset,
+        scrollOffset: action.scrollToTop ? 0 : current.searchEntryOffset,
+        searchEntryOffset: action.scrollToTop ? 0 : current.searchEntryOffset,
       };
       break;
     case "scroll":

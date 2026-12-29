@@ -11,7 +11,10 @@ vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: vi.fn() }));
 vi.mock("../../state/preferences", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
-  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+  return {
+    mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
+    updateMobilePreferencesAtom: Atom.make(null),
+  };
 });
 vi.mock("../layout/adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: harness.usesSplitView } }),

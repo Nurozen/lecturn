@@ -10,7 +10,9 @@ import { ScreenContent } from "../../../components/ui/ScreenContent";
 import { AppsScreen } from "../../apps/AppsScreen";
 import { AppsToolbar } from "../../apps/AppsToolbar.android";
 import { PullRequestsScreen } from "../../pull-requests/PullRequestsScreen";
-import { PullRequestToolbar } from "./PullRequestToolbar.android";
+import { ListSearchToolbar } from "./ListSearchToolbar.android";
+import { IssuesScreen } from "../../issues/IssuesScreen";
+import { selectedIssueKey } from "../../issues/issueParams";
 import { selectedPullRequestKey } from "../../pull-requests/pullRequestSelection";
 import { AndroidHomeFabLayout } from "../../home/AndroidHomeFab";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
@@ -30,6 +32,7 @@ export function AndroidWorkspaceSidebar() {
   const { fabSize } = useAndroidControlSizing();
   const { revealPrimarySidebar, startNewTask } = useAdaptiveWorkspaceLayout();
   const selectedPullRequest = useNavigationState(selectedPullRequestKey);
+  const selectedIssue = useNavigationState(selectedIssueKey);
   // Settings and Usage cover the sidebar.
   const coveredByPage =
     (useAndroidWorkspaceRoot()?.settingsOpen ?? false) || workspace.state.selectedTab === "usage";
@@ -57,8 +60,25 @@ export function AndroidWorkspaceSidebar() {
                 </ScreenContent>
               </View>
             </WorkspaceTabsContext>
-          ) : tab !== "pullRequests" ? (
+          ) : tab === "usage" ? (
             <View className="flex-1 bg-screen" />
+          ) : tab === "issues" ? (
+            <WorkspaceTabsContext value={context}>
+              <IssuesScreen
+                sidebar
+                selectedIssueKey={selectedIssue}
+                renderFrame={(filters, list) => (
+                  <View className="flex-1 bg-header">
+                    <ListSearchToolbar
+                      tab="issues"
+                      filters={filters}
+                      onRequestVisibility={revealPrimarySidebar}
+                    />
+                    <ScreenContent insetHorizontal>{list}</ScreenContent>
+                  </View>
+                )}
+              />
+            </WorkspaceTabsContext>
           ) : (
             <WorkspaceTabsContext value={context}>
               <PullRequestsScreen
@@ -66,7 +86,8 @@ export function AndroidWorkspaceSidebar() {
                 selectedPullRequestKey={selectedPullRequest}
                 renderFrame={(filters, list) => (
                   <View className="flex-1 bg-header">
-                    <PullRequestToolbar
+                    <ListSearchToolbar
+                      tab="pullRequests"
                       filters={filters}
                       onRequestVisibility={revealPrimarySidebar}
                     />
