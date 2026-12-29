@@ -1128,8 +1128,8 @@ it.effect.each(["committed", "unborn"] as const)(
         "rev-parse",
         ...(head === "committed" ? ["log"] : []),
         "config",
-        "config",
         "ls-files",
+        "config",
         ...(head === "committed" ? ["read-tree", "ls-files"] : []),
         "diff",
         "add",
@@ -1192,8 +1192,8 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         "rev-parse",
         "rev-parse",
         "config",
-        "config",
         "ls-files",
+        "config",
         "rev-parse",
         "read-tree",
         "ls-files",
@@ -1528,6 +1528,64 @@ it.effect("names the files a restore keeps because Git ignores them", () =>
     });
     assert.deepEqual(reported.sort(), kept);
     assert.equal(yield* fs.readFileString(path.join(cwd, "lib", "old.ts")), "tracked\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.each([{ changed: false }, { changed: true }])(
+  "a restore after more ignore rules than a checkpoint saves (rules changed=$changed)",
+  ({ changed }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      const exclude = path.join(cwd, ".git", "info", "exclude");
+      const rules = Array.from({ length: 8_000 }, (_, index) => `generated-${index}`);
+      yield* fs.writeFileString(exclude, `${rules.join("\n")}\n.env\n`);
+      yield* fs.writeFileString(path.join(cwd, ".env"), "TOKEN\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      if (changed) yield* fs.writeFileString(exclude, "");
+      yield* fs.writeFileString(path.join(cwd, "added.txt"), "turn\n");
+      yield* git(["add", "-f", ".env", "added.txt"]);
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "turn\n");
+
+      // With other rules now, nobody can tell which files Git ignored, so all of them stay.
+      const kept = changed ? [".env", "added.txt"] : [".env"];
+      const preview = yield* driver.checkpoints.listRestoreDeletions({ cwd, checkpointRef });
+      assert.deepEqual(preview.keptPaths, kept);
+      assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+      assert.equal(yield* fs.readFileString(path.join(cwd, ".env")), "TOKEN\n");
+      assert.equal(yield* fs.exists(path.join(cwd, "added.txt")), changed);
+      assert.equal(yield* fs.readFileString(path.join(cwd, "file.txt")), "unstaged\n");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("a restore removes what a killed one left, but not what a running one uses", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    const now = Date.UTC(2027, 0, 10);
+    yield* TestClock.setTime(now);
+    const hour = 3_600_000;
+    for (const [name, age] of [
+      ["lecturn-checkpoint-ignore-killed", 25 * hour],
+      ["lecturn-checkpoint-ignore-running", 23 * hour],
+      ["unrelated", 1_000 * hour],
+    ] as const) {
+      const folder = path.join(cwd, ".git", name);
+      yield* fs.makeDirectory(path.join(folder, "rules"), { recursive: true });
+      yield* fs.utimes(folder, (now - age) / 1000, (now - age) / 1000);
+    }
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    const left = (yield* fs.readDirectory(path.join(cwd, ".git"))).filter((name) =>
+      /^(?:lecturn-checkpoint-ignore-|unrelated)/.test(name),
+    );
+    assert.deepEqual(left.sort(), ["lecturn-checkpoint-ignore-running", "unrelated"]);
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 

@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -1177,26 +1178,26 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       );
 
       yield* Effect.gen(function* () {
-        const [sparseConfig, ignoreRulesTrailer] = yield* Effect.all(
-          [
-            execute({
-              operation,
-              cwd: input.cwd,
-              args: ["config", "--bool", "core.sparseCheckout"],
-              allowNonZeroExit: true,
-            }),
-            ignoreRules.readTrailer(operation, input.cwd, { gitCommonDir, prefix }).pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("checkpoint capture could not save ignore rules", {
-                  cwd: input.cwd,
-                  checkpointRef: input.checkpointRef,
-                  cause: String(cause),
-                }).pipe(Effect.as(null)),
-              ),
+        // Finding the rules scans the workspace once more, so it runs beside add. It reads the
+        // user's own index and files, and add writes neither.
+        const ignoreRulesTrailer = yield* ignoreRules
+          .readTrailer(operation, input.cwd, { gitCommonDir, prefix })
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("checkpoint capture could not save ignore rules", {
+                cwd: input.cwd,
+                checkpointRef: input.checkpointRef,
+                cause: String(cause),
+              }).pipe(Effect.as(null)),
             ),
-          ],
-          { concurrency: "unbounded" },
-        );
+            Effect.forkChild({ startImmediately: true }),
+          );
+        const sparseConfig = yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: ["config", "--bool", "core.sparseCheckout"],
+          allowNonZeroExit: true,
+        });
         let sparseCheckout = sparseConfig.stdout.trim() === "true";
         if (sparseCheckout) {
           const help = yield* execute({
@@ -1710,9 +1711,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 ),
               );
 
+        const savedRules = yield* Fiber.join(ignoreRulesTrailer);
         const trailers = [
           ...(headMark === undefined ? [] : [`${HEAD_MARK_TRAILER}: ${headMark}`]),
-          ...(ignoreRulesTrailer === null ? [] : [ignoreRulesTrailer]),
+          ...(savedRules === null ? [] : [savedRules]),
         ];
         const message = [`lecturn checkpoint ref=${input.checkpointRef}`, trailers.join("\n")]
           .filter((part) => part !== "")
@@ -1853,6 +1855,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         ],
         { concurrency: "unbounded" },
       );
+      yield* ignoreRules.removeLeftovers(repository.gitCommonDir);
       const { directory, ignored: ignoredAtCheckpoint } = yield* ignoreRules.open({
         operation,
         cwd: input.cwd,

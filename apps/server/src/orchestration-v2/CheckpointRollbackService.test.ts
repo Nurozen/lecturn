@@ -207,6 +207,7 @@ it.effect.each([
       const openEntered = Deferred.makeUnsafe<void>();
       const calls: string[] = [];
       const notices: string[] = [];
+      const stored: OrchestrationV2DomainEvent[] = [];
       let cleanupEntered = false;
       const providerThread = { id: providerThreadId, providerSessionId, providerInstanceId };
       const projection = {
@@ -289,6 +290,7 @@ it.effect.each([
             Layer.mock(EventSink.EventSinkV2)({
               write: ({ events }) =>
                 Effect.sync(() => {
+                  stored.push(...events);
                   const first = events[0];
                   if (first?.type === "turn-item.updated" && first.payload.type === "system_notice")
                     notices.push(first.payload.message);
@@ -413,11 +415,12 @@ it.effect.each([
             ? ["cleanup", ...(recreates ? ["prune", "create"] : []), ...rollbackCalls]
             : [...rollbackCalls, "cleanup"],
         );
-        // Lecturn: the thread names the files that a restore left because Git ignores them.
+        // Lecturn: the thread counts the files that a restore left because Git ignores them. Guests,
+        // embeds and connected apps read what the thread stores, so it never names one.
         if (order === "rollback-first" && restoreFiles) {
           assert.lengthOf(notices, 1);
           assert.include(notices[0], "2 files");
-          assert.include(notices[0], ".env, lib/new.ts");
+          assert.notMatch(JSON.stringify(stored), /\.env|new\.ts/);
         }
         if (leavesFolder) {
           const siblings = yield* fileSystem.readDirectory(path.dirname(worktreePath));

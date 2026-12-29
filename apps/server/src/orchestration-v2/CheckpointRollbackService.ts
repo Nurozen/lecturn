@@ -101,11 +101,9 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
     : ROLLBACK_FAILED_MESSAGE;
 }
 
-const KEPT_FILES_SHOWN = 10;
-
-function keptFilesMessage(paths: ReadonlyArray<string>): string {
-  const more = paths.length - KEPT_FILES_SHOWN;
-  return `Reverting left ${paths.length === 1 ? "1 file" : `${paths.length} files`} in place because Git ignores or ignored ${paths.length === 1 ? "it" : "them"}. If a reverted turn made ${paths.length === 1 ? "it" : "any of them"}, delete it yourself: ${paths.slice(0, KEPT_FILES_SHOWN).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+/** A count only: guests, embeds and connected apps read the notices a thread stores. */
+function keptFilesMessage(count: number): string {
+  return `Reverting left ${count === 1 ? "1 file" : `${count} files`} in place because Git ignores or may have ignored ${count === 1 ? "it" : "them"}. If a reverted turn made ${count === 1 ? "it" : "any of them"}, delete it yourself.`;
 }
 
 export interface CheckpointRollbackServiceV2Shape {
@@ -156,7 +154,7 @@ export const layer: Layer.Layer<
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
-    /** Lecturn: tells the thread about files a rollback left. Relative names only: guests see it. */
+    /** Lecturn: tells the thread about files a rollback left. Folder names only: guests see it. */
     const writeNotice = Effect.fn("CheckpointRollbackService.writeNotice")(
       function* (threadId: ThreadId, id: string, title: string, message: string) {
         const now = yield* DateTime.now;
@@ -420,13 +418,13 @@ export const layer: Layer.Layer<
               target: rollbackTarget,
               providerThreadTurns,
             });
-      let keptPaths: ReadonlyArray<string> = [];
+      let keptFiles = 0;
       if (input.restoreFiles !== false) {
         yield* checkpoints.restore({
           scope,
           checkpoint,
           onKept: (paths) => {
-            keptPaths = paths;
+            keptFiles = paths.length;
           },
         });
       }
@@ -506,13 +504,13 @@ export const layer: Layer.Layer<
           yield* eventSink.write({ events });
         }),
       );
-      if (keptPaths.length > 0) {
+      if (keptFiles > 0) {
         const stamp = DateTime.formatIso(yield* DateTime.now);
         yield* writeNotice(
           input.threadId,
           `rollback-kept:${input.threadId}:${stamp}`,
           "Ignored files kept",
-          keptFilesMessage(keptPaths),
+          keptFilesMessage(keptFiles),
         );
       }
     });

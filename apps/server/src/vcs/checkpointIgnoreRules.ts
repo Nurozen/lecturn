@@ -1,13 +1,15 @@
+// @effect-diagnostics nodeBuiltinImport:off - A plain hash of a string.
 /**
- * Lecturn: which files Git ignored when a checkpoint was taken, so a restore can keep them.
- *
- * The checkpoint's tree holds most ignore files. Those it cannot hold (info/exclude, the user's
- * global file, ignore files above the workspace, and ones that ignore themselves) are saved in the
- * checkpoint's commit message. For a checkpoint without them, the ones on disk stand in.
+ * Lecturn: which files Git ignored when a checkpoint was taken, so a restore can keep them. Rules
+ * its tree cannot hold are saved in its commit message, or only their hash when they are long. For
+ * a checkpoint with neither, the rules on disk stand in.
  */
+import * as NodeCrypto from "node:crypto";
+
 import { VcsProcessExitError } from "@lecturn/contracts";
 import { unquoteGitPatchPath } from "@lecturn/shared/gitPatchPath";
 import * as HostProcess from "@lecturn/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -19,7 +21,12 @@ import * as VcsProcess from "./VcsProcess.ts";
 
 const TRAILER = "Lecturn-Ignore-Rules";
 const TRAILER_PATTERN = new RegExp(`^${TRAILER}: ([A-Za-z0-9+/=]+)$`, "m");
+const HASH_TRAILER = "Lecturn-Ignore-Rules-Sha256";
+const HASH_TRAILER_PATTERN = new RegExp(`^${HASH_TRAILER}: ([0-9a-f]{64})$`, "m");
 const SAVED_RULES_MAX_CHARACTERS = 64 * 1024;
+const TEMPORARY_FOLDER_PREFIX = "lecturn-checkpoint-ignore-";
+// Far longer than a restore can run, so a folder this old belongs to one that was killed.
+const TEMPORARY_FOLDER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const IGNORE_LISTING_MAX_OUTPUT_BYTES = 128 * 1024 * 1024;
 
 /** `files` maps a folder ("" or "a/b/", from the repository root) to its .gitignore. */
@@ -49,6 +56,7 @@ const foldersAbove = (file: string) => {
 };
 
 const isIgnoreFile = (file: string) => /(?:^|\/)\.gitignore$/i.test(file);
+const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 const folderOf = (file: string) => file.slice(0, file.lastIndexOf("/") + 1);
 
 // Only the rules themselves: no comments, no blank lines.
@@ -140,8 +148,8 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     return matched;
   });
 
-  /** The commit message line that saves the rules a checkpoint's tree will not hold, if any. */
-  const readTrailer = Effect.fn("CheckpointIgnoreRules.readTrailer")(function* (
+  /** The rules on disk that a checkpoint's tree does not hold. */
+  const readUntracked = Effect.fn("CheckpointIgnoreRules.readUntracked")(function* (
     operation: string,
     cwd: string,
     { gitCommonDir, prefix }: Repository,
@@ -189,28 +197,46 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
       [readSharedRules(operation, cwd, gitCommonDir), readParents, readHidden],
       { concurrency: "unbounded" },
     );
-    const files: Record<string, string> = {};
-    let size = shared.global.length + shared.exclude.length;
-    if (size > SAVED_RULES_MAX_CHARACTERS) {
-      yield* Effect.logWarning("checkpoint capture found too many ignore rules to save", { cwd });
-      return null;
-    }
-    let skipped = 0;
-    for (const [folder, rules] of [...parents, ...hidden]) {
-      if (rules === "") continue;
-      size += folder.length + rules.length;
-      if (size > SAVED_RULES_MAX_CHARACTERS) skipped++;
-      else files[folder] = rules;
-    }
-    if (skipped > 0)
-      yield* Effect.logWarning("checkpoint capture left out ignore rules", { cwd, skipped });
-    if (size === 0) return null;
-    return `${TRAILER}: ${Buffer.from(encodeSavedRules({ ...shared, files })).toString("base64")}`;
+    const files = Object.fromEntries(
+      [...parents, ...hidden]
+        .filter(([, rules]) => rules !== "")
+        .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+    );
+    const saved = { ...shared, files };
+    return { saved, encoded: encodeSavedRules(saved) };
   });
+
+  /** The commit message line that saves the rules a checkpoint's tree will not hold, if any. */
+  const readTrailer = (operation: string, cwd: string, repository: Repository) =>
+    readUntracked(operation, cwd, repository).pipe(
+      Effect.map(({ saved, encoded }) => {
+        if (saved.global === "" && saved.exclude === "" && Object.keys(saved.files).length === 0)
+          return null;
+        return encoded.length > SAVED_RULES_MAX_CHARACTERS
+          ? `${HASH_TRAILER}: ${sha256(encoded)}`
+          : `${TRAILER}: ${Buffer.from(encoded).toString("base64")}`;
+      }),
+    );
+
+  /** Removes the folders that killed restores left in the repository, best effort. */
+  const removeLeftovers = Effect.fn("CheckpointIgnoreRules.removeLeftovers")(
+    function* (gitCommonDir: string) {
+      const now = yield* Clock.currentTimeMillis;
+      for (const name of yield* fileSystem.readDirectory(gitCommonDir)) {
+        if (!name.startsWith(TEMPORARY_FOLDER_PREFIX)) continue;
+        const folder = path.join(gitCommonDir, name);
+        const modified = Option.getOrUndefined((yield* fileSystem.stat(folder)).mtime);
+        if (modified === undefined || now - modified.getTime() < TEMPORARY_FOLDER_MAX_AGE_MS)
+          continue;
+        yield* fileSystem.remove(folder, { recursive: true, force: true });
+      }
+    },
+    (effect) => Effect.ignore(effect),
+  );
 
   /**
    * Returns a filter for quoted paths from the repository root: those the checkpoint's rules
-   * ignore, and those whose rules this clone does not have. It never fetches.
+   * ignore, and those whose rules cannot be read any more. It never fetches.
    */
   const open = Effect.fn("CheckpointIgnoreRules.open")(function* (input: {
     readonly operation: string;
@@ -260,9 +286,19 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
       { concurrency: "unbounded" },
     );
     const encoded = TRAILER_PATTERN.exec(message.stdout)?.[1];
+    const hash = HASH_TRAILER_PATTERN.exec(message.stdout)?.[1];
+    const present =
+      hash === undefined
+        ? undefined
+        : yield* readUntracked(operation, cwd, input.repository).pipe(
+            Effect.catchTags({ PlatformError: (cause) => Effect.fail(failure(cause)) }),
+          );
+    // The checkpoint's rules were too long to save and are different now, so any file might have
+    // been ignored.
+    const rulesLost = present !== undefined && sha256(present.encoded) !== hash;
     const saved =
       encoded === undefined
-        ? Option.none()
+        ? Option.fromUndefinedOr(present?.saved)
         : decodeSavedRules(Buffer.from(encoded, "base64").toString("utf8"));
     const shared = Option.isSome(saved)
       ? saved.value
@@ -280,7 +316,7 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     // check-ignore reads these copies, with a repository of its own so that the user's present
     // info/exclude does not count.
     const directory = yield* fileSystem
-      .makeTempDirectoryScoped({ directory: gitCommonDir, prefix: "lecturn-checkpoint-ignore-" })
+      .makeTempDirectoryScoped({ directory: gitCommonDir, prefix: TEMPORARY_FOLDER_PREFIX })
       .pipe(Effect.mapError(failure));
     const rules = path.join(directory, "rules");
     const gitDir = path.join(directory, "git");
@@ -353,6 +389,7 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     ) {
       const kept = new Set<string>();
       if (quoted.length === 0) return kept;
+      if (rulesLost) return new Set(quoted);
       const above = quoted.map((entry) => foldersAbove(unquoteGitPatchPath(entry)));
       yield* load(new Set(above.flat()));
       quoted.forEach((entry, index) => {
@@ -376,5 +413,5 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     return { directory, ignored };
   });
 
-  return { checkIgnore, readTrailer, open };
+  return { checkIgnore, readTrailer, removeLeftovers, open };
 });
