@@ -1,9 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
- * Every field a connected app, its embed or a guest can be sent, put through the server's filters.
- * A new field, event, item type, RPC method or command fails here: decide who may have it, then
- * withhold it in the filter, or declare it with `vp test run src/apps/outsideFields.test.ts -u`
- * and read what that changed.
+ * Every field a connected app, its embed or a guest can be sent, put through the server's filters,
+ * and every input an app or embed may send. A new one fails here until somebody decides on it;
+ * `HOW_TO_DECIDE` says how.
  */
 import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
@@ -38,14 +37,16 @@ const fixture = (name: string) =>
 const OWN_PROJECT = "project-1";
 const structNames = new Map<AST.AST, string>();
 
-const tagOf = (ast: AST.AST) =>
-  ast._tag === "Objects"
-    ? ast.propertySignatures
-        .filter(({ name }) => ["type", "kind", "_tag"].includes(String(name)))
-        .map(({ type }) =>
-          type._tag === "Literal" ? `{${String(type.literal).replaceAll(".", "/")}}` : "",
-        )[0]
-    : "";
+const tagOf = (ast: AST.AST): string | undefined =>
+  ast._tag === "Declaration" && ast.typeParameters.length === 1
+    ? tagOf(ast.typeParameters[0]!)
+    : ast._tag === "Objects"
+      ? ast.propertySignatures
+          .filter(({ name }) => ["type", "kind", "_tag"].includes(String(name)))
+          .map(({ type }) =>
+            type._tag === "Literal" ? `{${String(type.literal).replaceAll(".", "/")}}` : "",
+          )[0]
+      : "";
 
 const ADDRESS_FIELD =
   /(?:url|uri|href|link|remote|origin|host|hostname|endpoint|address)s?(?:\[\])?$/i;
@@ -130,8 +131,13 @@ const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Ar
         Object.fromEntries(entries.map(([key, values]) => [key, values[index % values.length]])),
       );
     }
-    default:
+    case "Null":
+    case "Undefined":
+    case "Void":
+    case "Never":
       return [];
+    default:
+      return textAt(path);
   }
 };
 const filled = (schema: Schema.Top, path: string) =>
@@ -201,6 +207,26 @@ const shownFields = (answers: ReadonlyArray<readonly [name: string, value: unkno
   for (const [name, value] of answers) visit(value, name.replaceAll(".", "/"));
   return byStruct(paths);
 };
+
+const declares = process.env.DECLARE_OUTSIDE_FIELDS !== undefined;
+type Sections = Readonly<Record<string, Readonly<Record<string, string>>>>;
+/** The fields of `sections` that `known` does not have, as `section struct.field`. */
+const fieldsMissingFrom = (known: Sections, sections: Sections) =>
+  Object.entries(sections).flatMap(([section, structs]) =>
+    Object.entries(structs).flatMap(([struct, fields]) => {
+      const listed = new Set(known[section]?.[struct]?.split(" "));
+      return fields
+        .split(" ")
+        .filter((field) => !listed.has(field))
+        .map((field) => `${section} ${struct}.${field}`);
+    }),
+  );
+
+const HOW_TO_DECIDE = `Outside readers are sent the \`app\` and \`guest\` fields already, apps and embeds may send the
+\`accepted\` ones, and \`refused\` calls are refused. Withhold a field in outsideFields.ts,
+outsideView.ts or appStreamFilter.ts; refuse an input in appAuthorization.ts. Then declare the rest:
+  DECLARE_OUTSIDE_FIELDS=1 vp test run src/apps/outsideFields.test.ts
+and check every line that changed in fixtures/outsideFields.json.`;
 
 /**
  * `outsideReasons.json` is written by hand. A folder without a reason there counts as another
@@ -296,7 +322,9 @@ it.effect("sends outside readers the declared fields and no others", () =>
     for (const method of Object.keys(APP_RPC_RULES).toSorted()) {
       const { successSchema, errorSchema } = requests.get(method)!;
       for (const schema of [successSchema.error, errorSchema]) {
-        if (schema) app.push(["error", filled(schema, "error").map(Filter.filterCallError)]);
+        if (!schema) continue;
+        const name = `error${tagOf(AST.toType(schema.ast)) ?? ""}`;
+        app.push([name, filled(schema, name).map(Filter.filterCallError)]);
       }
       const results = filled(successSchema.success ?? successSchema, method);
       const filterStream = STREAM_FILTERS[method];
@@ -326,9 +354,29 @@ it.effect("sends outside readers the declared fields and no others", () =>
         .map((method) => (method.includes(".") ? method : `stream.${method}`)),
       ...commands.filter((type) => !EMBED_COMMAND_TYPES.has(type)).map((type) => `command ${type}`),
     ]);
-    const shown = { app: shownFields(app), guest: shownFields(guest), refused };
-    const declared = `${JSON.stringify(shown, null, 2)}\n`;
-    yield* Effect.promise(() => expect(declared).toMatchFileSnapshot(fixture("outsideFields")));
+    const inputs = Object.keys(APP_RPC_RULES)
+      .toSorted()
+      .map((method) => {
+        const values = filled(requests.get(method)!.payloadSchema, method);
+        const isCommand = method === "orchestration.dispatchCommand";
+        return [
+          method,
+          isCommand ? values.filter(({ type }) => EMBED_COMMAND_TYPES.has(type)) : values,
+        ] as const;
+      });
+    const shown = {
+      app: shownFields(app),
+      guest: shownFields(guest),
+      accepted: shownFields(inputs),
+      refused,
+    };
+    if (declares) {
+      NodeFS.writeFileSync(fixture("outsideFields"), `${JSON.stringify(shown, null, 2)}\n`);
+    }
+    const declared = JSON.parse(NodeFS.readFileSync(fixture("outsideFields"), "utf8"));
+    const undecided = fieldsMissingFrom(declared, shown);
+    expect(undecided, `New: ${undecided.join(", ")}\n${HOW_TO_DECIDE}\n`).toEqual([]);
+    expect(shown, HOW_TO_DECIDE).toEqual(declared);
 
     const { folders, addresses } = JSON.parse(
       NodeFS.readFileSync(fixture("outsideReasons"), "utf8"),
