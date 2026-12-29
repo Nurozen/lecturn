@@ -6,6 +6,20 @@ import {
   ActivitySnapshotChangeTracker,
 } from "./changes.ts";
 
+/** The state the client publishes beside each status text these tests use. */
+const published: Readonly<Record<string, Partial<DesktopActivityRow>>> = {
+  Starting: { visualState: "active" },
+  Working: { visualState: "active" },
+  Settled: { visualState: "complete" },
+  Completed: { visualState: "complete" },
+  Done: { visualState: "complete" },
+  Offline: { visualState: "offline" },
+  "Needs input": { visualState: "attention" },
+  "Needs approval": { visualState: "attention" },
+  "Action failed": { visualState: "failed", statusKind: "action-failed" },
+  "Sending instruction…": { visualState: "active", statusKind: "pending" },
+  "Updating watch…": { visualState: "active", statusKind: "pending" },
+};
 const row = (patch: Partial<DesktopActivityRow> = {}): DesktopActivityRow => ({
   id: "thread-1",
   environmentId: "local",
@@ -15,6 +29,7 @@ const row = (patch: Partial<DesktopActivityRow> = {}): DesktopActivityRow => ({
   subtitle: "Model",
   status: "Idle",
   actions: [],
+  ...published[patch.status ?? ""],
   ...patch,
 });
 const pr = (checks: DesktopActivityRow["checks"], patch: Partial<DesktopActivityRow> = {}) =>
@@ -65,8 +80,8 @@ describe("semantic activity changes", () => {
     expect(activityChanges([first, second], [second])).toBeUndefined();
   });
   it("ignores entering and leaving temporary send/update states", () => {
-    for (const status of ["Sending instruction…", "Updating watch…", "Pending…"]) {
-      const temporary = row({ status, visualState: "active" });
+    for (const status of ["Sending instruction…", "Updating watch…", "Wird gesendet…"]) {
+      const temporary = row({ status, statusKind: "pending", visualState: "active" });
       expect(activityChanges([row()], [temporary])).toBeUndefined();
       expect(activityChanges([temporary], [row()])).toBeUndefined();
     }
@@ -369,14 +384,17 @@ describe("activity startup and reconnection", () => {
     expect(
       tracker.update({
         summary: "",
-        rows: [row({ status: "Needs input" }), { ...remote, status: "Offline" }],
+        rows: [
+          row({ status: "Needs input" }),
+          { ...remote, status: "Offline", ...published.Offline },
+        ],
         readyEnvironmentIds: ["local"],
       }),
     ).toMatchObject({ state: "attention" });
     expect(
       tracker.update({
         summary: "",
-        rows: [row({ status: "Needs input" }), { ...remote, status: "Done" }],
+        rows: [row({ status: "Needs input" }), { ...remote, status: "Done", ...published.Done }],
         readyEnvironmentIds: ["local", "remote"],
       }),
     ).toBeUndefined();
@@ -387,7 +405,7 @@ describe("activity startup and reconnection", () => {
     expect(
       tracker.update({
         summary: "",
-        rows: [{ ...remote, status: "Needs input" }],
+        rows: [{ ...remote, status: "Needs input", ...published["Needs input"] }],
         readyEnvironmentIds: ["remote"],
       }),
     ).toMatchObject({ state: "attention" });
@@ -428,7 +446,10 @@ describe("foreground chat activity", () => {
     expect(
       tracker.update({
         summary: "Activity",
-        rows: [row({ status: "Needs approval" }), { ...other, status: "Working" }],
+        rows: [
+          row({ status: "Needs approval" }),
+          { ...other, status: "Working", ...published.Working },
+        ],
         viewedThread,
       }),
     ).toMatchObject({ rowId: "other", state: "active" });
@@ -450,3 +471,17 @@ describe("foreground chat activity", () => {
     ).toMatchObject({ rowId: "pr-1", state: "failed" });
   });
 });
+
+it.each(["action-failed", "watch-error"] as const)(
+  "surfaces a blocker that returns with %s, whatever the status says",
+  (statusKind) => {
+    const tracker = new ActivityChangeTracker();
+    const start = { id: "answer", kind: "start" as const, at: 1_000 };
+    const blocked = { status: "Übersetzt", visualState: "attention" as const, userAction: start };
+    tracker.update([row({ status: "Needs input" })], 900);
+    tracker.update([row({ status: "Sending instruction…", userAction: start })], 1_000);
+    expect(tracker.update([row({ ...blocked, statusKind })], 1_100)).toMatchObject({
+      state: "attention",
+    });
+  },
+);

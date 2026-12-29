@@ -307,6 +307,15 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           ? "Auto balance unavailable"
           : "Auto balance"
     : undefined;
+  // Lecturn: the composer strip's shorter wording for the same states.
+  const autoEnvironmentShortLabel =
+    !automaticEnvironment || draftThread?.loadBalancedEnvironmentId
+      ? undefined
+      : loadBalancing.pending
+        ? "Checking…"
+        : loadBalancing.failed
+          ? "Unavailable"
+          : undefined;
 
   // A change in flight belongs to the draft and project it started on.
   const environmentChangeScope = `${draftId ?? ""}:${activeProjectKey ?? ""}`;
@@ -439,6 +448,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     refreshBeforeSend,
     onAutoEnvironmentStable,
     autoEnvironmentLabel,
+    autoEnvironmentShortLabel,
     isEnvironmentChanging,
     readPendingEnvironmentChange,
     onEnvironmentChangeStable,

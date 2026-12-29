@@ -97,10 +97,10 @@ export const FindPendingConnectPairingLinkInput = Schema.Struct({
 });
 export type FindPendingConnectPairingLinkInput = typeof FindPendingConnectPairingLinkInput.Type;
 
-export const GetUnrevokedAuthPairingLinkByIdInput = Schema.Struct({
+export const GetAuthPairingLinkByIdInput = Schema.Struct({
   id: Schema.String,
 });
-export type GetUnrevokedAuthPairingLinkByIdInput = typeof GetUnrevokedAuthPairingLinkByIdInput.Type;
+export type GetAuthPairingLinkByIdInput = typeof GetAuthPairingLinkByIdInput.Type;
 
 /** Unspent links bound to `proofKeyThumbprint`, or with `keepProofKeyThumbprint` every other bound one. */
 export const RevokeUnspentByProofKeyInput = Schema.Struct({
@@ -156,9 +156,9 @@ export class AuthPairingLinkRepository extends Context.Service<
     readonly getActiveById: (
       input: GetActiveAuthPairingLinkByIdInput,
     ) => Effect.Effect<Option.Option<AuthPairingLinkRecord>, AuthPairingLinkRepositoryError>;
-    /** Also finds a link that expired or was spent. */
-    readonly getUnrevokedById: (
-      input: GetUnrevokedAuthPairingLinkByIdInput,
+    /** Also finds a link that expired, was spent or was revoked. */
+    readonly getById: (
+      input: GetAuthPairingLinkByIdInput,
     ) => Effect.Effect<Option.Option<AuthPairingLinkRecord>, AuthPairingLinkRepositoryError>;
     /** The device's open or denied request, so its retries do not stack up or re-prompt. */
     readonly findPendingConnect: (
@@ -404,10 +404,10 @@ export const make = Effect.gen(function* () {
       `,
   });
 
-  const getUnrevokedPairingLinkRowById = SqlSchema.findOneOption({
-    Request: GetUnrevokedAuthPairingLinkByIdInput,
+  const getPairingLinkRowById = SqlSchema.findOneOption({
+    Request: GetAuthPairingLinkByIdInput,
     Result: AuthPairingLinkRawDbRow,
-    execute: ({ id }) => sql`${selectRow} WHERE id = ${id} AND revoked_at IS NULL`,
+    execute: ({ id }) => sql`${selectRow} WHERE id = ${id}`,
   });
 
   const findPendingConnectPairingLinkRow = SqlSchema.findOneOption({
@@ -468,17 +468,17 @@ export const make = Effect.gen(function* () {
       Effect.flatMap(decodeOptionalRow("AuthPairingLinkRepository.getActiveById:decodeRow")),
     );
 
-  const getUnrevokedById: AuthPairingLinkRepository["Service"]["getUnrevokedById"] = (input) =>
-    getUnrevokedPairingLinkRowById(input).pipe(
+  const getById: AuthPairingLinkRepository["Service"]["getById"] = (input) =>
+    getPairingLinkRowById(input).pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(
         toPersistenceSqlOrDecodeError(
-          "AuthPairingLinkRepository.getUnrevokedById:query",
-          "AuthPairingLinkRepository.getUnrevokedById:decodeRow",
+          "AuthPairingLinkRepository.getById:query",
+          "AuthPairingLinkRepository.getById:decodeRow",
           { pairingLinkId: input.id },
         ),
       ),
-      Effect.flatMap(decodeOptionalRow("AuthPairingLinkRepository.getUnrevokedById:decodeRow")),
+      Effect.flatMap(decodeOptionalRow("AuthPairingLinkRepository.getById:decodeRow")),
     );
 
   const findPendingConnect: AuthPairingLinkRepository["Service"]["findPendingConnect"] = (input) =>
@@ -643,7 +643,7 @@ export const make = Effect.gen(function* () {
     revoke,
     getByCredential,
     getActiveById,
-    getUnrevokedById,
+    getById,
     findPendingConnect,
     recordConnectRequestClient,
     revokeUnspentByProofKey,

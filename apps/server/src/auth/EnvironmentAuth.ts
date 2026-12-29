@@ -1263,11 +1263,12 @@ export const make = Effect.gen(function* () {
         .revoke(id)
         .pipe(Effect.mapError((cause) => new ServerAuthPairingLinkRevocationError({ cause })));
       // Approved requests are not listed, so this is a deny that arrived after an approval. It wins.
-      // The prompt can outlive the request, so an expired or spent one counts too.
+      // The prompt can outlive the request, so an expired or spent one counts too, and so does a
+      // revoked one: a deny that failed here can be repeated.
       if (Option.isNone(approvedKey)) return revoked;
       yield* revokeConnectDeviceLocked(approvedKey.value);
       return true;
-    }).pipe(connectTrustLock.withPermits(1));
+    }).pipe(Effect.uninterruptible, connectTrustLock.withPermits(1));
   });
 
   const recordConnectRequest = (pairingLinkId: string, client: AuthClientMetadata | undefined) =>

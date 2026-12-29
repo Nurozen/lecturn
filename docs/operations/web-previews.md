@@ -6,6 +6,12 @@ build embeds this exact hosted origin. Production and nightly aliases are not
 changed. Open the custom URL in the PR comment, not the generated `vercel.app`
 deployment URL.
 
+The `config` job runs the pull request's `apps/web/vercel.ts` and passes on the
+resulting JSON. The `deploy` job gets the Vercel variables. It uploads the pull
+request's source with that JSON as `vercel.json`, and takes its scripts and tool
+settings from the default branch. A pull request that changes
+`scripts/assign-web-preview.ts` therefore does not use its own version.
+
 These previews share production Clerk accounts and relay data. Clerk requires
 the same root domain when a preview uses production accounts. The Vercel Preview
 environment supplies public Clerk and relay configuration; it does not need a

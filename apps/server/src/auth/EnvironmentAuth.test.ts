@@ -9,6 +9,7 @@ import {
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -677,6 +678,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           yield* exchange(kind === "spent" ? waiting.credential : (yield* mint).credential);
           if (kind === "expired") yield* TestClock.adjust("11 minutes");
           expect(yield* serverAuth.listSessions()).toHaveLength(1);
+
+          // A deny that breaks halfway can be repeated.
+          const devices = yield* AuthConnectDevices.AuthConnectDeviceRepository;
+          const spy = vi
+            .spyOn(devices, "remove")
+            .mockImplementationOnce(() => Effect.die("database went away"));
+          yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+          expect(
+            Exit.isFailure(yield* Effect.exit(serverAuth.revokePairingLink(request!.id))),
+          ).toBe(true);
 
           expect(yield* serverAuth.revokePairingLink(request!.id)).toBe(true);
           expect(yield* serverAuth.listConnectDevices()).toEqual([]);

@@ -1,5 +1,6 @@
 // @effect-diagnostics globalDate:off -- UI activity timestamps use the device locale.
 // Type-only: the sandboxed desktop activity preload bundles this module and cannot require Effect.
+import type { PullRequestWatch } from "@lecturn/contracts";
 import type * as DateTime from "effect/DateTime";
 
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -96,28 +97,82 @@ export type ActivityVisualState =
   | "idle"
   | "offline";
 
-/** Shared state language for native activity, web cards, and phone controls. */
+const ACTIVITY_STATE_URGENCY: Record<ActivityVisualState, number> = {
+  offline: 5,
+  attention: 4,
+  failed: 3,
+  complete: 2,
+  active: 1,
+  idle: 0,
+};
+
+const CHECK_ACTIVITY_STATE: Readonly<Record<string, ActivityVisualState>> = {
+  "action-required": "attention",
+  failure: "failed",
+  pending: "active",
+};
+
+/**
+ * Shared state language for native activity, web cards, and phone controls: the most urgent of
+ * the given states. Callers name states; status text is translated, so it is never read here.
+ */
 export function activityVisualState(input: {
-  status?: string | undefined;
+  states?: readonly (ActivityVisualState | null | undefined)[] | undefined;
   checks?: readonly { status: string }[] | undefined;
   settled?: boolean | undefined;
 }): ActivityVisualState {
-  const status = input.status ?? "";
-  if (/offline|disconnected|unavailable/i.test(status)) return "offline";
-  if (
-    /approval|needs input|waiting for (your )?answer|blocked|action.required/i.test(status) ||
-    input.checks?.some((c) => c.status === "action-required")
-  )
-    return "attention";
-  if (/failed|failing|error/i.test(status) || input.checks?.some((c) => c.status === "failure"))
-    return "failed";
-  if (input.settled || /settled|merged|completed|\bdone\b/i.test(status)) return "complete";
-  if (
-    /working|running|starting|monitoring|sending|updating/i.test(status) ||
-    input.checks?.some((c) => c.status === "pending")
-  )
-    return "active";
-  return "idle";
+  return [
+    ...(input.states ?? []),
+    ...(input.checks ?? []).map((check) => CHECK_ACTIVITY_STATE[check.status]),
+    input.settled ? ("complete" as const) : null,
+  ].reduce<ActivityVisualState>(
+    (most, state) =>
+      state != null && ACTIVITY_STATE_URGENCY[state] > ACTIVITY_STATE_URGENCY[most] ? state : most,
+    "idle",
+  );
+}
+
+/** The state a thread's own run contributes. */
+export function runActivityState(
+  status: NonNullable<EnvironmentThreadShell["runtime"]>["status"],
+): ActivityVisualState {
+  switch (status) {
+    case "starting":
+    case "running":
+      return "active";
+    case "failed":
+      return "failed";
+    case "completed":
+      return "complete";
+    default:
+      return "idle";
+  }
+}
+
+/** The states a PR watch contributes besides its checks and its managing thread. */
+export function watchActivityStates(
+  watch: Pick<PullRequestWatch, "error" | "observation"> | null | undefined,
+): readonly (ActivityVisualState | null)[] {
+  return [
+    watch?.error ? "failed" : null,
+    watch?.observation?.state === "merged" ? "complete" : null,
+    watch?.observation?.checksState === "failing" ? "failed" : null,
+  ];
+}
+
+/** What the watch reports of its manager. `offline` means the manager stopped, not the PR monitor. */
+export function watchManagerActivityState(
+  status: PullRequestWatch["managerStatus"] | null | undefined,
+): ActivityVisualState {
+  switch (status) {
+    case "working":
+    case "monitoring":
+      return "active";
+    case "offline":
+      return "offline";
+    default:
+      return "idle";
+  }
 }
 
 export const activityVisualPresentation = {

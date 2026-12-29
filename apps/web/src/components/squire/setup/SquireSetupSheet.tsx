@@ -23,7 +23,7 @@ import {
   squireSetupSaveState,
   squireSetupSections,
   squireUpdatePatch,
-  SQUIRE_NO_SUPPORTED_PROVIDER,
+  squireHasNoSupportedProvider,
   type SquireProviderOption,
   type SquireSetupDraft,
   type SquireSetupSectionId,
@@ -295,7 +295,7 @@ export function SquireSetupForm(props: SquireSetupFormProps) {
             {...fields}
             options={options}
             providers={props.providers}
-            noSupportedProvider={reason === SQUIRE_NO_SUPPORTED_PROVIDER}
+            noSupportedProvider={canWrite && squireHasNoSupportedProvider(options)}
           />
         );
       case "brief":

@@ -149,10 +149,10 @@ export function squireResultKind(
  * reading like a dismissal or a saved rule.
  */
 export function squirePressSuccess(
-  row: Pick<SquireActivityRow, "status">,
+  row: Pick<SquireActivityRow, "statusKind">,
   kind: DesktopActivitySquireActionKind,
 ): { readonly kind: SquireResultKind; readonly text: string } | null {
-  const offer = row.status === "Rule offer";
+  const offer = row.statusKind === "rule-offer";
   if (kind === "squire-accept") return { kind: "success", text: offer ? "Rule saved." : "Sent." };
   if (kind === "squire-dismiss") {
     return offer

@@ -549,7 +549,13 @@ const make = Effect.gen(function* () {
         yield* kit.logRow(
           ctx,
           "card.created",
-          { kind: "proposal", origin: ctx.run.origin, caption: null, proposal: "squire" },
+          {
+            kind: "proposal",
+            origin: ctx.run.origin,
+            caption: null,
+            proposal: "squire",
+            name: args.name,
+          },
           { cardId },
         );
         yield* kit.logRow(

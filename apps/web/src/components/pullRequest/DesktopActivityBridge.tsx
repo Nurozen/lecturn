@@ -37,6 +37,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   CoalescedActivityPublication,
   watchActivityRows,
+  activityStatus,
   withActivityAccountMarks,
   contextualActivityRows,
   boundedActivitySnapshot,
@@ -193,13 +194,13 @@ function EnabledActivityBridge() {
           : {}),
         ...(!connectedIds.has(row.environmentId as EnvironmentId)
           ? {
-              status: "Offline · last observed",
+              ...activityStatus("offline", "Offline · last observed"),
               actions: row.actions.map((action) => ({ ...action, disabled: action.id !== "open" })),
             }
           : {}),
         ...(failedEnvironmentIds.includes(row.environmentId as EnvironmentId) && row.watchId
           ? {
-              status: "Monitor unavailable · last observed",
+              ...activityStatus("offline", "Monitor unavailable · last observed"),
               actions: row.actions.map((action) => ({ ...action, disabled: action.id !== "open" })),
             }
           : {}),
@@ -207,12 +208,12 @@ function EnabledActivityBridge() {
           ? {
               detail: [row.detail, failures[row.id]].filter(Boolean).join("\n"),
               mergeStatus: failures[row.id],
-              ...(acknowledged.has(row.id) ? {} : { status: "Action failed" }),
+              ...(acknowledged.has(row.id) ? {} : activityStatus("action-failed", "Action failed")),
             }
           : {}),
         ...(pending.has(row.id)
           ? {
-              status: pending.get(row.id) ?? "Updating…",
+              ...activityStatus("pending", pending.get(row.id) ?? "Updating…"),
               actions: row.actions.map((action) => ({ ...action, disabled: true })),
             }
           : {}),

@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
+import type { VcsRestoreKeptPaths } from "../vcs/VcsDriver.ts";
 
 const CHECKPOINT_REFS_PREFIX = "refs/lecturn/orchestration-v2/checkpoints";
 const ROOT_CHECKPOINT_SCOPE_NAME = "root";
@@ -139,6 +140,8 @@ export interface CheckpointServiceV2Shape {
   readonly restore: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly checkpoint: OrchestrationV2Checkpoint;
+    /** Lecturn: told which files stay because Git ignores or ignored them. */
+    readonly onKept?: VcsRestoreKeptPaths;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
   readonly deleteStaleRefs: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
@@ -540,6 +543,7 @@ export const layer: Layer.Layer<
             cwd: input.scope.cwd,
             checkpointRef: input.checkpoint.ref,
             fallbackToHead: false,
+            ...(input.onKept === undefined ? {} : { onKept: input.onKept }),
           });
           if (!restored) {
             return yield* new CheckpointRestoreError({

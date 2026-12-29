@@ -769,9 +769,10 @@ describe("ChatMarkdown file link pill", () => {
       return (top + bottom) / 2;
     };
     const label = pill.querySelector('[data-slot="context-chip-label"]')!;
-    expect(Math.abs(middle(label) - middle(pill))).toBeLessThan(0.4);
     const icon = pill.querySelector("svg, img")!;
-    expect(Math.abs(middle(icon) - middle(pill))).toBeLessThan(0.4);
+    // The label's own offset in the pill depends on the font, so compare the two with each other.
+    expect(Math.abs(middle(label) - middle(icon))).toBeLessThan(0.6);
+    expect(Math.abs(middle(label) - middle(pill))).toBeLessThan(1);
   });
 });
 

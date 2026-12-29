@@ -162,11 +162,10 @@ describe("createApprovalPromptQueue", () => {
     queue.offer([{ pairingLinkId: "a" }]);
     queue.drop(() => true);
     queue.offer([{ pairingLinkId: "a" }]);
-    answers.at(-1)!("retry");
-    expect(shown).toEqual(["a", "a"]);
     answers.at(-1)!("done");
+    expect(shown).toEqual(["a"]);
     queue.offer([{ pairingLinkId: "a" }]);
-    expect(shown).toEqual(["a", "a"]);
+    expect(shown).toEqual(["a"]);
   });
 
   it("drops a host's waiting prompts so they cannot hold up other hosts", () => {

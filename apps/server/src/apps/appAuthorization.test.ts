@@ -228,6 +228,10 @@ describe("app RPC allowlist", () => {
         yield* allowed(embedSession, O.subscribeThread, { threadId: rocketSecondThread }),
       ).toBe(false);
       expect(yield* allowed(embedSession, O.getTurnDiff, { threadId: otherAppThread })).toBe(false);
+      // It names local files that Git ignores.
+      const revert = { threadId: rocketThread };
+      expect(yield* allowed(embedSession, O.previewCheckpointRevert, revert)).toBe(false);
+      expect(yield* allowed(appSession, O.previewCheckpointRevert, revert)).toBe(false);
       expect(yield* allowed(embedSession, O.getThreadProjection, { threadId: normalThread })).toBe(
         false,
       );

@@ -73,20 +73,20 @@ export interface SagaAgentActivity {
   readonly kind: "running" | "waiting" | "idle";
   readonly label: string;
 }
-function sagaAgentActivity(status: ThreadStatusPill | null): SagaAgentActivity {
-  switch (status?.label) {
-    case "Pending Approval":
+export function sagaAgentActivity(status: ThreadStatusPill | null): SagaAgentActivity {
+  switch (status?.kind) {
+    case "pending-approval":
       return { kind: "waiting", label: "Waiting for human · approval" };
-    case "Awaiting Input":
+    case "awaiting-input":
       return { kind: "waiting", label: "Waiting for human · input" };
-    case "Plan Ready":
+    case "plan-ready":
       return { kind: "waiting", label: "Waiting for human · plan ready" };
-    case "Working":
+    case "working":
       return { kind: "running", label: "Running" };
-    case "Connecting":
+    case "connecting":
       return { kind: "running", label: "Connecting" };
     // V2: background tasks still outstanding after the run settled.
-    case "Waiting":
+    case "waiting":
       return { kind: "running", label: "Background tasks" };
     default:
       return { kind: "idle", label: "Idle" };

@@ -71,3 +71,19 @@ export function isViewedActivityThread(
     row.threadId === viewedThread.threadId,
   );
 }
+
+/** Puts a sent instruction back in its row's input when sending it failed. */
+export function restoreFailedDrafts(
+  rows: readonly DesktopActivityRow[],
+  sentDrafts: Map<string, string>,
+  drafts: Map<string, string>,
+): void {
+  for (const [id, text] of sentDrafts) {
+    const row = rows.find((item) => item.id === id);
+    if (!row) sentDrafts.delete(id);
+    else if (row.statusKind === "action-failed") {
+      if (!drafts.has(id)) drafts.set(id, text);
+      sentDrafts.delete(id);
+    }
+  }
+}
