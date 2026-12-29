@@ -4652,6 +4652,8 @@ export type OrchestrationPreviewCheckpointRevertInput =
 export const OrchestrationPreviewCheckpointRevertResult = Schema.Struct({
   removedPaths: Schema.Array(TrimmedNonEmptyString),
   truncated: Schema.Boolean,
+  /** Files the checkpoint lacks that stay, because Git ignores or ignored them. Capped alike. */
+  keptPaths: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type OrchestrationPreviewCheckpointRevertResult =
   typeof OrchestrationPreviewCheckpointRevertResult.Type;

@@ -277,11 +277,12 @@ it.effect.each([
                 }),
             }),
             Layer.mock(CheckpointService.CheckpointServiceV2)({
-              restore: () =>
+              restore: ({ onKept }) =>
                 Effect.gen(function* () {
                   assert.isTrue(
                     yield* fileSystem.exists(path.join(worktreePath, ".git")).pipe(Effect.orDie),
                   );
+                  if (order === "rollback-first") onKept?.([".env", "lib/new.ts"]);
                   calls.push("files");
                 }),
             }),
@@ -412,6 +413,12 @@ it.effect.each([
             ? ["cleanup", ...(recreates ? ["prune", "create"] : []), ...rollbackCalls]
             : [...rollbackCalls, "cleanup"],
         );
+        // Lecturn: the thread names the files that a restore left because Git ignores them.
+        if (order === "rollback-first" && restoreFiles) {
+          assert.lengthOf(notices, 1);
+          assert.include(notices[0], "2 files");
+          assert.include(notices[0], ".env, lib/new.ts");
+        }
         if (leavesFolder) {
           const siblings = yield* fileSystem.readDirectory(path.dirname(worktreePath));
           const kept = recreates

@@ -133,6 +133,7 @@ const TestLayer = Layer.mergeAll(
         Effect.succeed({
           paths: Array.from({ length: 205 }, (_, index) => `${input.cwd}/untracked-${index}.txt`),
           truncated: false,
+          keptPaths: Array.from({ length: 205 }, (_, index) => `kept-${index}.txt`),
         }),
     }),
   ),
@@ -1330,6 +1331,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
       assert.lengthOf(preview.removedPaths, 200);
       assert.isTrue(preview.truncated);
       assert.equal(preview.removedPaths[0], "/repo/preview/untracked-0.txt");
+      assert.lengthOf(preview.keptPaths ?? [], 200);
       const unknown = yield* previewCheckpointRevert({
         threadId,
         scopeId,
