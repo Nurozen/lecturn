@@ -263,7 +263,7 @@ export function appWorkingBadge(
 ): { readonly count: number; readonly variant: "warning" | "info" } | null {
   if (app.workingCount === 0 || state === "revoked" || state === "denied") return null;
   const approval = app.workspaces.some(
-    (workspace) => workspace.status?.label === "Pending Approval",
+    (workspace) => workspace.status?.kind === "pending-approval",
   );
   return { count: app.workingCount, variant: approval ? "warning" : "info" };
 }

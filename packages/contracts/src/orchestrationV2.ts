@@ -1403,6 +1403,8 @@ const SquireNotificationSource = Schema.Struct({
   eventCount: NonNegativeInt,
   /** The batch's event kinds in delivery order (`onboarding`, `pr-failed`, ...). */
   eventKinds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  /** Whether `summary` is a handoff line from another Squire, not a count. Absent on older rows. */
+  handoff: Schema.optionalKey(Schema.Boolean),
 });
 const OrchestrationV2NotificationOutcome = Schema.Literals([
   "completed",
@@ -1463,20 +1465,23 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       squireId: SquireId,
       eventCount: NonNegativeInt,
       eventKinds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+      handoff: Schema.optionalKey(Schema.Boolean),
     }).pipe(
       Schema.decodeTo(Schema.toType(SquireNotificationSource), {
-        decode: SchemaGetter.transform(({ squireId, eventCount, eventKinds }) => ({
+        decode: SchemaGetter.transform(({ squireId, eventCount, eventKinds, handoff }) => ({
           kind: "squire" as const,
           squireId,
           eventCount,
           ...(eventKinds === undefined ? {} : { eventKinds }),
+          ...(handoff === undefined ? {} : { handoff }),
         })),
-        encode: SchemaGetter.transform(({ squireId, eventCount, eventKinds }) => ({
+        encode: SchemaGetter.transform(({ squireId, eventCount, eventKinds, handoff }) => ({
           kind: "background_task" as const,
           work: "squire" as const,
           squireId,
           eventCount,
           ...(eventKinds === undefined ? {} : { eventKinds }),
+          ...(handoff === undefined ? {} : { handoff }),
         })),
       }),
     ),
