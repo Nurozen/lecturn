@@ -13,15 +13,18 @@ import type {
 } from "@lecturn/contracts";
 
 import {
+  isThreadRecordEvent,
   outsideMessage,
   outsideProviderSession,
   outsideProviderThread,
+  outsideRun,
   outsideSubagent,
   outsideThread,
   outsideThreadProjection,
   outsideTurnItem,
   withPayload,
   withPlainAddresses,
+  withheldEvent,
   withoutFields,
   withoutFolder,
   type MessageRecord,
@@ -215,7 +218,7 @@ function guestSubagent(subagent: OrchestrationV2Subagent): OrchestrationV2Subage
 }
 
 const guestRun = (run: OrchestrationV2Run): OrchestrationV2Run =>
-  withoutFields(run, ["sourcePlanRef", "workspacePreparation"]);
+  withoutFields(outsideRun(run), ["sourcePlanRef", "workspacePreparation"]);
 
 const guestProviderThread = (
   thread: OrchestrationV2ProviderThread,
@@ -246,42 +249,6 @@ export function guestThreadProjection<Projection extends OrchestrationV2ThreadPr
     contextTransfers: [],
   };
 }
-
-type ThreadRecordEvent = Extract<
-  OrchestrationV2DomainEvent,
-  { readonly payload: OrchestrationV2AppThread }
->;
-
-// Every event whose payload is the whole thread record; typecheck fails until a new one is listed.
-const THREAD_RECORD_EVENTS: Record<ThreadRecordEvent["type"], true> = {
-  "thread.created": true,
-  "thread.archived": true,
-  "thread.unarchived": true,
-  "thread.deleted": true,
-  "thread.settled": true,
-  "thread.unsettled": true,
-  "thread.snoozed": true,
-  "thread.unsnoozed": true,
-  "thread.pinned": true,
-  "thread.tags-updated": true,
-  "thread.auto-settle-set": true,
-  "thread.unpinned": true,
-  "thread.pin-reordered": true,
-  "thread.active-reordered": true,
-  "thread.visited": true,
-  "thread.marked-unread": true,
-  "thread.metadata-updated": true,
-  "thread.pull-request-synced": true,
-  "thread.runtime-mode-updated": true,
-  "thread.interaction-mode-updated": true,
-  "thread.model-selection-updated": true,
-  "thread.provider-switched": true,
-  "thread.imported": true,
-  "thread.guest-share-updated": true,
-};
-
-const isThreadRecordEvent = (event: OrchestrationV2DomainEvent): event is ThreadRecordEvent =>
-  Object.hasOwn(THREAD_RECORD_EVENTS, event.type);
 
 /** A wire event as a guest receives it, or null when it is withheld. */
 export function guestDomainEvent(
@@ -317,8 +284,19 @@ export function guestDomainEvent(
     case "context-transfer.created":
     case "context-transfer.updated":
       return null;
-    default:
+    case "run.background-work-cancelled":
+    case "run-attempt.created":
+    case "run-attempt.updated":
+    case "node.updated":
+    case "provider-session.detached":
+    case "provider-turn.updated":
+    case "runtime-request.updated":
+    case "plan.updated":
+    case "checkpoint.captured":
+    case "checkpoint.rollback-requested":
       return event;
+    default:
+      return withheldEvent(event);
   }
 }
 

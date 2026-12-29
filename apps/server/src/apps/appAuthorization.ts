@@ -99,7 +99,7 @@ export interface AppRpcRule<P> {
 type AppRpcTable = { readonly [M in WsRpcMethod]?: AppRpcRule<PayloadByMethod[M]> };
 
 /** What an embedded chat may do to its own threads; creation goes through `apps.createEmbedThread`. */
-const EMBED_COMMAND_TYPES: ReadonlySet<OrchestrationV2Command["type"]> = new Set([
+export const EMBED_COMMAND_TYPES: ReadonlySet<OrchestrationV2Command["type"]> = new Set([
   "message.dispatch",
   "run.interrupt",
   // Stop without a run id (the chat's Stop button) also ends the thread's background work.

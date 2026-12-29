@@ -14,6 +14,7 @@ import {
   OrchestrationV2TurnItem,
   OrchestrationV2ThreadTranscript,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  ProjectId,
   ThreadId,
 } from "@lecturn/contracts";
 import { expect, it } from "@effect/vitest";
@@ -36,7 +37,11 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
+import * as ProjectHttp from "../project/http.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as OrchestrationHttp from "./http.ts";
 import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
 import { EventSinkV2 } from "./EventSink.ts";
@@ -47,9 +52,9 @@ import { formatEmbedSubject } from "../apps/subjects.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
-class TranscriptTestApi extends HttpApi.make("environment").add(
-  EnvironmentHttpApi.groups.orchestration,
-) {}
+class TranscriptTestApi extends HttpApi.make("environment")
+  .add(EnvironmentHttpApi.groups.orchestration)
+  .add(EnvironmentHttpApi.groups.projects) {}
 const decodeTranscript = Schema.decodeUnknownEffect(
   Schema.toCodecJson(OrchestrationV2ThreadTranscript),
 );
@@ -155,6 +160,7 @@ const makeThreadRoutes = Effect.fnUntraced(function* (
   });
   const routes = HttpApiBuilder.layer(TranscriptTestApi).pipe(
     Layer.provide(OrchestrationHttp.layer),
+    Layer.provide(ProjectHttp.layer),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(environmentId),
@@ -174,7 +180,28 @@ const makeThreadRoutes = Effect.fnUntraced(function* (
       ),
     ),
     Layer.provide(Layer.succeedContext(services)),
-    Layer.provide(Layer.mock(ProjectEnrichmentService)({})),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectEnrichmentService)({}),
+        Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+        Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
+        Layer.mock(ProjectService.ProjectService)({
+          snapshot: Effect.succeed({
+            projects: [thread.projectId, ProjectId.make("other-project")].map((id) => ({
+              id,
+              title: id,
+              workspaceRoot: `/work/${id}`,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: "2026-09-29T00:00:00.000Z",
+              updatedAt: "2026-09-29T00:00:00.000Z",
+              deletedAt: null,
+            })),
+            updatedAt: "2026-09-29T00:00:00.000Z",
+          }),
+        }),
+      ),
+    ),
     Layer.provide(HttpPlatform.layer),
     Layer.provide(Etag.layerWeak),
     Layer.provide(NodeServices.layer),
@@ -535,6 +562,17 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
     subject = formatEmbedSubject(AppId.make("dev.example.app"), thread.projectId);
     expect((yield* shell("?omitOlderSettled=1")).olderSettled).toBeUndefined();
     // Nor the digest, which covers projects it cannot see.
-    expect((yield* shell("")).projectIdentities).toBeUndefined();
+    const outside = yield* shell("");
+    expect(outside.projectIdentities).toBeUndefined();
+    // The threads' project is not bound to the app, so the embed gets none of them.
+    expect(outside.threads).toEqual([]);
+
+    const projects = Effect.promise(async () => {
+      const response = await handler(new Request("http://localhost/api/projects"));
+      return (await response.json()) as { readonly projects: ReadonlyArray<{ id: string }> };
+    }).pipe(Effect.map((snapshot) => snapshot.projects.map(({ id }) => id)));
+    expect(yield* projects).toEqual([thread.projectId]);
+    subject = "owner";
+    expect(yield* projects).toEqual([thread.projectId, "other-project"]);
   }),
 );

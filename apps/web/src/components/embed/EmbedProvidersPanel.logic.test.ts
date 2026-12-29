@@ -30,22 +30,26 @@ const provider = (driver: string, overrides: Partial<ServerProvider> = {}): Serv
 const withSetup = { canAuthenticate: true, canInstall: true } as const;
 
 describe("deriveEmbedProviderRows", () => {
-  it("lists only enabled providers, with the account a ready one is signed in as", () => {
+  it("lists only enabled providers, with how a ready one is signed in", () => {
+    const plan = "ChatGPT Plus Subscription";
     const rows = deriveEmbedProviderRows([
-      provider("codex", { auth: { status: "authenticated", email: "pilot@example.com" } }),
+      provider("codex", { auth: { status: "authenticated", label: plan } }),
+      provider("codex", {
+        instanceId: ProviderInstanceId.make("codex_2"),
+        displayName: "ChatGPT - Work",
+        auth: { status: "authenticated", label: plan },
+      }),
+      provider("githubCopilot"),
       provider("cursor", { enabled: false, status: "disabled" }),
       provider("opencode", { discovery: { status: "detecting", phase: "provider" } }),
     ]);
     expect(
-      rows.map(({ instanceId, state, detail, account }) => ({
-        instanceId,
-        state,
-        detail,
-        account,
-      })),
+      rows.map(({ name, state, detail, account }) => ({ name, state, detail, account })),
     ).toEqual([
-      { instanceId: "codex", state: "ready", detail: null, account: "pilot@example.com" },
-      { instanceId: "opencode", state: "checking", detail: null, account: null },
+      { name: "Codex", state: "ready", detail: null, account: plan },
+      { name: "ChatGPT - Work", state: "ready", detail: null, account: plan },
+      { name: "GitHub Copilot", state: "ready", detail: null, account: "Signed in" },
+      { name: "OpenCode", state: "checking", detail: null, account: null },
     ]);
   });
 

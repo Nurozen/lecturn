@@ -46,6 +46,7 @@ import {
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as AppToolInterceptor from "./toolkits/app/AppToolInterceptor.ts";
+import { layerAppThreadTools } from "./toolkits/app/appThreadTools.ts";
 import * as SquireMcpGate from "./toolkits/squire/SquireMcpGate.ts";
 import * as SquireToolInterceptor from "./toolkits/squire/SquireToolInterceptor.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -1365,7 +1366,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     // The first protocol is the fallback for clients that offer an unknown version.
     protocols: [McpProtocol.v2025_06_18, McpProtocol.v2026_07_28],
     allowSessionTermination: true,
-    registrations,
+    registrations: Layer.merge(registrations, layerAppThreadTools),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
 /** Every tool the Lecturn MCP server advertises. AgentContextBudget.test.ts measures this set. */
