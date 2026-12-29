@@ -307,6 +307,7 @@ import {
 import { useBrowserHistoryStore } from "../browserHistoryStore";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { RevertPathList } from "./chat/RevertPathList";
 import { SettledThreadMetadata } from "./chat/SettledThreadMetadata";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { DraftImportSessionLink } from "./chat/DraftImportSessionLink";
@@ -465,8 +466,6 @@ const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 const EMPTY_FORK_POINTS: ReadonlyMap<MessageId, ThreadForkPoint> = new Map();
-/** Names enough at-risk files to be convincing without turning the dialog into a file listing. */
-const REVERT_DELETION_PREVIEW_LIMIT = 10;
 
 type ChatViewProps =
   | {
@@ -4601,27 +4600,22 @@ export default function ChatView(props: ChatViewProps) {
                   ? " “Revert files too” also undoes your own edits."
                   : " Files stay as they are because this thread shares the project directory."}
               </AlertDialogDescription>
-              {revertFilesAvailable && pendingRevert && pendingRevert.removedPaths.length > 0 ? (
-                <div className="text-sm text-muted-foreground">
-                  <p>
-                    {pendingRevert.removedPaths.length === 1
-                      ? "Revert files too will also permanently delete 1 untracked file:"
-                      : `Revert files too will also permanently delete ${pendingRevert.removedPaths.length} untracked files:`}
-                  </p>
-                  <ul className="mt-1 max-h-40 overflow-y-auto font-mono text-xs">
-                    {pendingRevert.removedPaths
-                      .slice(0, REVERT_DELETION_PREVIEW_LIMIT)
-                      .map((path) => (
-                        <li key={path} className="truncate">
-                          {path}
-                        </li>
-                      ))}
-                    {pendingRevert.removedPaths.length > REVERT_DELETION_PREVIEW_LIMIT ||
-                    pendingRevert.removedTruncated ? (
-                      <li>…and more</li>
-                    ) : null}
-                  </ul>
-                </div>
+              {revertFilesAvailable && pendingRevert ? (
+                <>
+                  <RevertPathList
+                    title={
+                      pendingRevert.removedPaths.length === 1
+                        ? "Revert files too will also permanently delete 1 untracked file:"
+                        : `Revert files too will also permanently delete ${pendingRevert.removedPaths.length} untracked files:`
+                    }
+                    paths={pendingRevert.removedPaths}
+                    truncated={pendingRevert.removedTruncated}
+                  />
+                  <RevertPathList
+                    title="These files stay because Git ignores or ignored them, even if a later turn made them:"
+                    paths={pendingRevert.keptPaths ?? []}
+                  />
+                </>
               ) : null}
             </AlertDialogHeader>
             <AlertDialogFooter>
