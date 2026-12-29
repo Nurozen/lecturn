@@ -1432,7 +1432,7 @@ it.effect("advertises thread families only to sessions that may read them", () =
   ),
 );
 
-it.effect("scopes an embed session's config, refresh and welcome to its own project", () =>
+it.effect("scopes an embed session's config, shell, status and welcome to its own project", () =>
   Effect.gen(function* () {
     const appId = AppId.make("dev.example.app");
     const projectId = ProjectId.make("project");
@@ -1491,6 +1491,15 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
     const refreshedFolders: Array<string> = [];
     const scannedFor: Array<ProjectId | undefined> = [];
     const responses = yield* Queue.unbounded<any>();
+    const favicon = yield* FileSystem.FileSystem.pipe(
+      Effect.flatMap((fs) => fs.makeTempFileScoped({ suffix: ".svg" })),
+    );
+    const projectShell = (id: string, workspaceRoot: string) => ({
+      id: ProjectId.make(id),
+      title: id,
+      workspaceRoot,
+      appBinding: { appId },
+    });
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
       Layer.mock(ExternalLauncher.ExternalLauncher)({
@@ -1557,6 +1566,39 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
         namedProjectsRoot: "/work/named",
       }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ProjectStore.ProjectStoreV2)({
+        listShells: () =>
+          Effect.succeed([
+            projectShell("project", "/work/rocket"),
+            projectShell("other-project", "/work/other"),
+          ] as never),
+        findActiveByWorkspaceRoot: () =>
+          Effect.succeedSome({ projectId, faviconPath: favicon } as never),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        readShellSnapshot: () =>
+          Effect.succeed(Effect.succeed({ threads: [], archivedThreads: [] } as never)),
+      }),
+      Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+        latestApplicationSequence: Effect.succeed(1),
+        streamProjectedApplicationEvents: () => Stream.never,
+      }),
+      Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({
+        getAvailable: () => Effect.succeed({} as never),
+        subscribeChanges: Effect.flatMap(PubSub.unbounded<never>(), PubSub.subscribe),
+      }),
+      Layer.mock(WorkspacePaths.WorkspacePaths)({ normalizeWorkspaceRoot: Effect.succeed }),
+      Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
+      Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({
+        resolvePath: () => Effect.succeed(favicon),
+      }),
+      Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
+        streamStatus: () =>
+          Stream.make({
+            _tag: "remoteUpdated",
+            remote: { pr: { url: "https://me@github.com/me/rocket/pull/1" } },
+          } as never),
+      }),
       Layer.mock(ContextualService)({
         status: () => Effect.succeed({ hostName: "box.tailnet", preparation: null } as never),
       }),
@@ -1598,7 +1640,9 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
         layerWsRpc(session, {}, yield* ServerBrowser.ServerBrowser, () => Effect.void, {
           secretReferences: true,
         }).pipe(
-          Layer.provide(services),
+          Layer.provide(
+            Layer.merge(services, Layer.succeed(AppServices.AppAuthorization, authorization)),
+          ),
           Layer.merge(
             AppRpcAuthorization.layer(session).pipe(
               Layer.provide(Layer.succeed(AppServices.AppAuthorization, authorization)),
@@ -1649,6 +1693,21 @@ it.effect("scopes an embed session's config, refresh and welcome to its own proj
     assert.deepEqual(install.values, [{ phase: "succeeded", message: null }]);
     yield* server.write(0, { _tag: "Ack", requestId: install.requestId });
     assert.equal((yield* Queue.take(responses))._tag, "Exit");
+
+    const shell = yield* call(ORCHESTRATION_V2_WS_METHODS.subscribeShell, {});
+    assert.lengthOf(shell.values[0].snapshot.projects, 1);
+    assert.notMatch(JSON.stringify(shell.values), /other/);
+    yield* server.write(0, { _tag: "Interrupt", requestId: shell.requestId, interruptors: [] });
+    assert.equal((yield* Queue.take(responses))._tag, "Exit");
+    const vcs = yield* call(WS_METHODS.subscribeVcsStatus, { cwd: "/work/rocket" });
+    assert.equal(vcs.values[0].remote.pr.url, "https://github.com/me/rocket/pull/1");
+    yield* server.write(0, { _tag: "Ack", requestId: vcs.requestId });
+    assert.equal((yield* Queue.take(responses))._tag, "Exit");
+    const asset = yield* call(WS_METHODS.assetsCreateUrl, {
+      resource: { _tag: "project-favicon", cwd: "/work/rocket" },
+    });
+    assert.include(asset.exit.value.relativeUrl, ".svg");
+    assert.notProperty(asset.exit.value, "sourcePath");
 
     const welcome = yield* call(WS_METHODS.subscribeServerLifecycle, {});
     assert.equal(welcome.values[0].type, "welcome");
