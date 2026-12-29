@@ -210,6 +210,13 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/check-embed-chunks.ts
 
+      # This build has no LECTURN_POSTHOG_KEY, so any key in it is a built-in one.
+      - name: Verify the server bundle has no built-in analytics key
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          test -s apps/server/dist/bin.mjs
+          ! grep -rlE 'phc_[[:alnum:]]{20,}' apps/server/dist
+
       # Browser tests run source modules; this boots the production chunk graph. The
       # desktop build above already produced apps/web/dist, and the client waits about
       # 15s for a session that never comes, so this runs here instead of in Test Web,
