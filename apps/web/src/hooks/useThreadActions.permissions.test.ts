@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
   familyLookupFails: false,
   worktreeThreadIds: [] as string[],
   worktreeLookupFails: false,
+  heldByWorkspace: false,
   scopes: new Map<string, Set<string>>(),
   threads: [] as {
     environmentId: EnvironmentId;
@@ -91,7 +92,10 @@ vi.mock("../state/use-atom-query-runner", () => ({
       : family === "worktreeThreadIds"
         ? state.worktreeLookupFails
           ? AsyncResult.failure(Cause.fail(new Error("Worktree lookup failed")))
-          : AsyncResult.success({ threadIds: state.worktreeThreadIds })
+          : AsyncResult.success({
+              threadIds: state.worktreeThreadIds,
+              ...(state.heldByWorkspace ? { heldByWorkspace: true } : {}),
+            })
         : state.sessionLookupFails
           ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
           : AsyncResult.success({
@@ -269,6 +273,7 @@ beforeEach(() => {
   state.familyThreads = [];
   state.worktreeThreadIds = [];
   state.worktreeLookupFails = false;
+  state.heldByWorkspace = false;
   state.scopes = new Map([
     [primary, new Set([AuthOrchestrationOperateScope])],
     [secondary, new Set<string>()],
@@ -480,6 +485,22 @@ describe("thread action permissions", () => {
     expect(actions).toContain("delete");
     expect(actions.includes("removeWorktree")).toBe(scenario.removes);
     expect(state.toasts).toEqual([]);
+  });
+
+  it("does not offer to remove a worktree that a project or Stave space holds", async () => {
+    state.scopes
+      .get(secondary)!
+      .add(AuthOrchestrationOperateScope)
+      .add(AuthSourceControlWriteScope);
+    state.serverConfig.shellThreadFamilies = true;
+    state.threads[0]!.worktreePath = "/worktrees/thread";
+    state.worktreeThreadIds = [target.threadId];
+    state.heldByWorkspace = true;
+    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+    expect(state.confirm).not.toHaveBeenCalled();
+    const actions = state.requests.map((request) => request.action);
+    expect(actions).toContain("delete");
+    expect(actions).not.toContain("removeWorktree");
   });
 
   it("does not request worktree removal after its grant is revoked during delete", async () => {

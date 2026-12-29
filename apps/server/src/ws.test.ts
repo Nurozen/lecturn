@@ -1857,7 +1857,7 @@ it.effect("keeps palette picks and linked machines out of an embed session's thr
   ),
 );
 
-it.effect("lists an archived thread among a worktree's threads", () =>
+it.effect.each([false, true])("lists a worktree's archived threads (held: %s)", (held) =>
   Effect.gen(function* () {
     const worktreePath = "/worktrees/shared";
     const row = (id: string) => ({ id: ThreadId.make(id), worktreePath });
@@ -1883,8 +1883,14 @@ it.effect("lists an archived thread among a worktree's threads", () =>
               worktreePath,
             })),
           ),
+        getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] } as never),
       }),
-      Layer.mock(ProjectStore.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
+      Layer.mock(ProjectStore.ProjectStoreV2)({
+        listShells: () =>
+          Effect.succeed(
+            held ? [{ id: ProjectId.make("inside"), workspaceRoot: worktreePath } as never] : [],
+          ),
+      }),
       Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
         latestApplicationSequence: Effect.succeed(1),
       }),
@@ -1932,7 +1938,7 @@ it.effect("lists an archived thread among a worktree's threads", () =>
       headers: Headers.empty,
     });
     const { exit } = yield* Queue.take(responses);
-    assert.deepEqual(exit.value?.threadIds, ["active", "archived"]);
+    assert.deepEqual(exit.value, { threadIds: ["active", "archived"], heldByWorkspace: held });
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

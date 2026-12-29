@@ -317,7 +317,7 @@ import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import { previewCheckpointRevert } from "./orchestration-v2/fork/CheckpointRevertPreview.ts";
 import {
   guardWorktreeRemoval,
-  listThreadIdsUsingWorktree,
+  readWorktreeUse,
 } from "./orchestration-v2/fork/WorktreeRemovalGuard.ts";
 import * as SquireRpcHandlers from "./squire/SquireRpcHandlers.ts";
 import * as SquireSwitch from "./squire/SquireSwitch.ts";
@@ -2450,8 +2450,8 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       ),
     [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
       // Lecturn: the rule vcsRemoveWorktree refuses by, so clients never offer a refused removal.
-      listThreadIdsUsingWorktree(input.worktreePath).pipe(
-        Effect.map((threadIds) => ({ threadIds })),
+      readWorktreeUse(input.worktreePath).pipe(
+        Effect.map(({ threadIds, owner }) => ({ threadIds, heldByWorkspace: owner !== null })),
         Effect.mapError(
           (cause) =>
             new OrchestrationV2GetShellSnapshotError({

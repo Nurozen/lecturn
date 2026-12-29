@@ -36,9 +36,10 @@ export class WorktreeStillInUseError extends Schema.TaggedError<WorktreeStillInU
   }
 }
 
-const readWorktreeUse = Effect.fn("orchestrationV2.readWorktreeUse")(function* (
+/** Active and archived, non-deleted threads that work in `worktreePath`, and what else holds it. */
+export const readWorktreeUse = Effect.fn("orchestrationV2.readWorktreeUse")(function* (
   worktreePath: string,
-  excludeThreadId: ThreadId | undefined,
+  options?: { readonly excludeThreadId?: ThreadId },
 ) {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -88,18 +89,9 @@ const readWorktreeUse = Effect.fn("orchestrationV2.readWorktreeUse")(function* (
       if (thread.worktreePath === null) threadIds.add(thread.id);
   }
 
-  if (excludeThreadId !== undefined) threadIds.delete(excludeThreadId);
+  if (options?.excludeThreadId !== undefined) threadIds.delete(options.excludeThreadId);
   return { threadIds: [...threadIds], owner };
 });
-
-/** Active and archived, non-deleted threads that work in `worktreePath`. */
-export const listThreadIdsUsingWorktree = (
-  worktreePath: string,
-  options?: { readonly excludeThreadId?: ThreadId },
-) =>
-  readWorktreeUse(worktreePath, options?.excludeThreadId).pipe(
-    Effect.map(({ threadIds }) => threadIds),
-  );
 
 /**
  * Runs `remove` only when nothing else uses the worktree; fails with
@@ -122,7 +114,7 @@ export const guardWorktreeRemoval = <A, E, R>(
   | FileSystem.FileSystem
   | Path.Path
 > =>
-  readWorktreeUse(worktreePath, options?.excludeThreadId).pipe(
+  readWorktreeUse(worktreePath, options).pipe(
     Effect.flatMap(({ threadIds, owner }): Effect.Effect<A, E | WorktreeStillInUseError, R> =>
       threadIds.length === 0 && owner === null
         ? remove
