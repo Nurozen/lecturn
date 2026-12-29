@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 
 import type { ApnsNotificationPayload } from "./apnsDeliveryJobs.ts";
 
-export function isTerminalPhase(state: RelayAgentActivityState): boolean {
+export function isTerminalPhase(state: Pick<RelayAgentActivityState, "phase">): boolean {
   return state.phase === "completed" || state.phase === "failed";
 }
 

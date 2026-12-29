@@ -8,7 +8,7 @@ For activity without ordinary alerts on Android 8 or newer, leave **Ongoing agen
 
 On iOS you can also add the **Agent Activity** widget to your Home Screen or Lock Screen. It shows the same agents as the Live Activity, using your Lecturn Connect sign-in. The widget refreshes when you open Lecturn and shows unfinished work as out of date after 10 minutes.
 
-Ordinary alerts stay quiet while the mobile app is in the foreground. Ongoing activity continues to update. Alerts for an environment also wait while you are actively using it in Lecturn on any device, such as your computer. An approval or input request that is still open rings within about 30 seconds after you stop; a finished or failed result rings only if you stop within about two minutes.
+Ordinary alerts stay quiet while the mobile app is in the foreground. Ongoing activity continues to update. Alerts for an environment also wait while you are actively using it in Lecturn on any device, such as your computer. An approval or input request that is still open rings once after you stop: within about 30 seconds if you switch away from Lecturn, or within about two minutes if you walk away and leave its window focused. A finished or failed result rings only within two minutes of finishing, so it may not ring if you walk away with the window still focused.
 
 Android notifications require Android 7.0 or newer and Google Play services. Android 16 and newer can promote ongoing activity to a Live Update, subject to system settings and device support. Other devices show a regular ongoing notification. If Live Updates don't appear on Android 16 or newer, check **Live Update Settings** in Lecturn's **Settings → Notifications**. Android 7's battery-saving modes can delay removal of expired cards.
 
