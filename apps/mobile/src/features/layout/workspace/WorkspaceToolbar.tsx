@@ -1,7 +1,7 @@
 import { useActiveNewTask } from "../../../state/active-new-task";
 import { Toolbar } from "../../../components/ui/Toolbar";
-import { useFocusEffect, useIsFocused, useNavigationState } from "@react-navigation/native";
-import { use, useCallback, useEffect, useRef } from "react";
+import { useIsFocused, useNavigationState } from "@react-navigation/native";
+import { use, useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { isDuoDevice } from "../../../lib/device-type";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { createNativeHeaderMenu } from "../../../components/ui/nativeHeaderMenu.ios";
@@ -44,6 +44,8 @@ export function WorkspaceToolbar(props: {
   const { layout, togglePrimarySidebar } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const searchRef = useRef<SearchBarCommands>(null);
+  // The text the native field last reported or was given.
+  const nativeQueryRef = useRef("");
   const settingsMenu = useSettingsEnvironmentMenu();
   // The Settings list takes the selected tab's place, so search follows it.
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
@@ -87,37 +89,61 @@ export function WorkspaceToolbar(props: {
   );
   // The sidebar remains visible while its detail owns navigation focus.
   const searchHostVisible = focused || settingsListOnTop || primaryColumn?.presented === true;
+  const setNativeQuery = (query: string) => {
+    nativeQueryRef.current = query;
+    searchRef.current?.setText(query);
+  };
+  const searchOpen = () =>
+    searchHostVisible &&
+    searchVisible &&
+    isTabActive(selectedTab) &&
+    shouldRestoreNativeSearch(tab, duoSearch);
+  const reopenSearch = () => {
+    // Integrated search collapses to its button when its screen reappears,
+    // which would hide the query that still filters the list.
+    if (!NATIVE_LIQUID_GLASS_SUPPORTED || !searchOpen()) return;
+    searchRef.current?.setActive(true);
+    if (tab.searchMode === "active") searchRef.current?.focus();
+  };
   const restoreSearch = () => {
     // A search cancelled while its screen was covered leaves its text in the native field.
-    if (tab.searchMode === "resting") searchRef.current?.setText("");
-    if (
-      searchHostVisible &&
-      searchVisible &&
-      isTabActive(selectedTab) &&
-      shouldRestoreNativeSearch(tab, duoSearch)
-    ) {
-      searchRef.current?.setText(tab.query);
-      // Integrated search collapses to its button when its screen reappears,
-      // which would hide the query that still filters the list.
-      if (NATIVE_LIQUID_GLASS_SUPPORTED) {
-        searchRef.current?.setActive(true);
-        if (tab.searchMode === "active") searchRef.current?.focus();
-      }
-    }
+    if (tab.searchMode === "resting") setNativeQuery("");
+    if (searchOpen()) setNativeQuery(tab.query);
+    reopenSearch();
   };
-  useFocusEffect(
-    useCallback(() => {
-      const frame = requestAnimationFrame(restoreSearch);
-      return () => cancelAnimationFrame(frame);
-    }, [restoreSearch]),
-  );
+  const onSearchReappear = useEffectEvent(restoreSearch);
+  const onSearchModeChange = useEffectEvent(() => {
+    // The user has just focused the field and may be typing in it already.
+    if (tab.searchMode === "active") reopenSearch();
+    else restoreSearch();
+  });
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to restore the native search bar's text and focus when its screen gets the focus back
+  useEffect(() => {
+    if (!focused) return;
+    const frame = requestAnimationFrame(() => onSearchReappear());
+    return () => cancelAnimationFrame(frame);
+  }, [focused]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to restore the native search bar's text and focus when its tab becomes active
   useEffect(() => {
     if (!tabActive) return;
-    const frame = requestAnimationFrame(restoreSearch);
+    const frame = requestAnimationFrame(() => onSearchReappear());
     return () => cancelAnimationFrame(frame);
+    // Never on a query change: the field already has typed text, and writing it back a frame
+    // later drops the letters typed since.
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Moving the search bar to the bottom toolbar restores its focus and query.
-  }, [restoreSearch, tabActive, bottomSearch]);
+  }, [tabActive, bottomSearch, searchHostVisible, searchVisible, selectedTab]);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to keep the native search open after its keyboard closes or its header is rebuilt
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => onSearchModeChange());
+    return () => cancelAnimationFrame(frame);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The mode change itself is the trigger.
+  }, [tab.searchMode]);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- the native search bar keeps its own text; a query changed elsewhere, such as by a filter, has to be pushed into it
+  useEffect(() => {
+    if (tab.query === nativeQueryRef.current) return;
+    nativeQueryRef.current = tab.query;
+    searchRef.current?.setText(tab.query);
+  }, [tab.query]);
   const composeButton = nativeToolbarCompose ? (
     <Toolbar.Button
       identifier="workspace-compose"
@@ -170,12 +196,14 @@ export function WorkspaceToolbar(props: {
                   onFocus: searchFocused,
                   onBlur: () => workspace.dispatch({ type: "expand", tab: selectedTab }),
                   onSearchButtonPress: () => searchRef.current?.blur(),
-                  onChangeText: ({ nativeEvent }) =>
+                  onChangeText: ({ nativeEvent }) => {
+                    nativeQueryRef.current = nativeEvent.text;
                     workspace.dispatch({
                       type: "query",
                       query: nativeEvent.text,
                       tab: selectedTab,
-                    }),
+                    });
+                  },
                   onCancelButtonPress: cancelSearch,
                 }
               : undefined,
