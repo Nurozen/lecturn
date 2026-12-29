@@ -139,6 +139,18 @@ const testLayer = ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer
 const test = it.layer(testLayer);
 const pr = { number: 7, url: "https://github.com/acme/app/pull/7" };
 
+it("matches pull requests by the checkout's identity, whatever its blockers say", () => {
+  const repo = {
+    host: "github.com",
+    repository: "acme/app",
+    sourceHost: "github.com",
+    sourceRepository: "acme/app",
+  };
+  const blockers = ["Übersetzt"];
+  expect(Evidence.hasPullRequestIdentity({ ...repo, unidentified: true, blockers })).toBe(false);
+  expect(Evidence.hasPullRequestIdentity({ ...repo, unidentified: false, blockers })).toBe(true);
+});
+
 test("Saga workbench fresh acceptance evidence", (it) => {
   it.effect("discovers a fork source independently from its upstream PR target", () =>
     Effect.gen(function* () {

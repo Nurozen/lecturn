@@ -8,6 +8,7 @@ import {
 } from "@lecturn/contracts";
 import {
   parseSagaWorkbenchSearch,
+  sagaAgentActivity,
   sagaSummarySourceTarget,
   sagaWorkflowLabel,
   sagaThreadActivity,
@@ -129,6 +130,22 @@ describe("saga agent activity", () => {
       sagaThreadActivity({ ...running, hasPendingUserInput: true, hasPendingApprovals: true }),
     ).toEqual({ kind: "waiting", label: "Waiting for human · approval" });
     expect(sagaThreadActivity(idle)).toEqual({ kind: "idle", label: "Idle" });
+  });
+  it.each([
+    ["pending-approval", "waiting"],
+    ["awaiting-input", "waiting"],
+    ["plan-ready", "waiting"],
+    ["working", "running"],
+    ["connecting", "running"],
+    ["waiting", "running"],
+    ["guest-request", "idle"],
+    ["failed", "idle"],
+    ["completed", "idle"],
+  ] as const)("reads a %s pill as %s when its label is translated", (kind, activity) => {
+    const label = "Übersetzt";
+    expect(
+      sagaAgentActivity({ label, colorClass: "", dotClass: "", pulse: false, kind }).kind,
+    ).toBe(activity);
   });
   it("rolls up attention before running before idle across member conversations", () => {
     const activity = (rows: readonly (typeof idle)[]) =>

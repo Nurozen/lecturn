@@ -1158,16 +1158,16 @@ describe("queue cards", () => {
     });
 
     it("falls back to how long a question's thread has waited", () => {
-      expect(squireQuestionWhyFallback("Plan the explorer", "8m")).toBe(
+      expect(squireQuestionWhyFallback("Plan the explorer", { text: "8m" })).toBe(
         "Plan the explorer has been waiting on you for 8m",
       );
       expect(squireQuestionWhyFallback("Plan the explorer", "now")).toBe(
         "Plan the explorer is waiting on you since just now",
       );
-      expect(squireQuestionWhyFallback(null, "2h")).toBe(
+      expect(squireQuestionWhyFallback(null, { text: "2h" })).toBe(
         "This thread has been waiting on you for 2h",
       );
-      expect(squireQuestionWhyFallback(" ", "")).toBe("This thread is waiting on you");
+      expect(squireQuestionWhyFallback(" ", null)).toBe("This thread is waiting on you");
     });
 
     it("hides a Why that only names the card or its thread, spacing and case aside", () => {

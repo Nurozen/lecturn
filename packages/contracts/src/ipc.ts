@@ -1120,6 +1120,14 @@ export const ActivityVisualState = Schema.Literals([
   "offline",
 ]);
 export type ActivityVisualState = typeof ActivityVisualState.Type;
+export const DesktopActivityStatusKind = Schema.Literals([
+  "pending",
+  "offline",
+  "action-failed",
+  "watch-error",
+  "rule-offer",
+]);
+export type DesktopActivityStatusKind = typeof DesktopActivityStatusKind.Type;
 export const DesktopActivityRowSchema = Schema.Struct({
   accountId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
   accountLabel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(80))),
@@ -1191,6 +1199,8 @@ export const DesktopActivityRowSchema = Schema.Struct({
   title: Schema.String,
   subtitle: Schema.String,
   status: Schema.String,
+  /** What logic may read of `status`, which is display text. Absent for a plain status. */
+  statusKind: Schema.optionalKey(DesktopActivityStatusKind),
   detail: Schema.optionalKey(Schema.String),
   actions: Schema.Array(
     Schema.Struct({

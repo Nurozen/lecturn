@@ -16,6 +16,9 @@ import {
 } from "@lecturn/client-runtime/state/pullRequestHandoff";
 import {
   activityVisualState,
+  runActivityState,
+  watchActivityStates,
+  watchManagerActivityState,
   describeThreadActivity,
   threadActivityExcerpt,
 } from "@lecturn/client-runtime/state/activityContext";
@@ -219,23 +222,22 @@ function WatchCard({
       candidate.slug === manager?.modelSelection.model ||
       (manager && candidate.aliases?.includes(manager.modelSelection.model)),
   );
-  const managerState = manager?.hasPendingApprovals
-    ? "Needs approval"
-    : manager?.hasPendingUserInput
-      ? "Needs input"
-      : (manager?.runtime?.status ??
-        (watch.managerStatus === "offline" ? "idle" : watch.managerStatus));
   const state = activityVisualState({
-    status:
+    states:
       environment?.connection.phase !== "connected"
-        ? "Offline"
+        ? ["offline"]
         : [
-            error || watch.error ? "Error" : "",
-            busy ? "Updating" : "",
-            observation?.state ?? "",
-            observation?.checksState ?? "",
-            managerState,
-          ].join(" · "),
+            error ? "failed" : null,
+            busy ? "active" : null,
+            ...watchActivityStates(watch),
+            manager?.hasPendingApprovals || manager?.hasPendingUserInput
+              ? "attention"
+              : manager?.runtime
+                ? runActivityState(manager.runtime.status)
+                : watch.managerStatus === "offline"
+                  ? "idle"
+                  : watchManagerActivityState(watch.managerStatus),
+          ],
     ...(watch.watching ? { checks: observation?.checks ?? [] } : {}),
   });
   const stateDetail = `${watch.watching ? "Watching" : "Paused"} · ${watch.managerStatus} · ${observation?.state ?? "Unobserved"}`;

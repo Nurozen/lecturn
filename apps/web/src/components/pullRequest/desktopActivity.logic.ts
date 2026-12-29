@@ -6,6 +6,8 @@ import {
   activityVisualState,
   describeThreadActivity,
   threadActivityExcerpt,
+  watchActivityStates,
+  watchManagerActivityState,
 } from "@lecturn/client-runtime/state/activityContext";
 import type {
   EnvironmentThread,
@@ -120,6 +122,16 @@ export function watchActivityRows(
           title: `${watch.reference.repository} #${watch.reference.number}`,
           subtitle: watch.observation?.title ?? "Awaiting observation",
           status: `${watch.error ? "Error · " : ""}${watch.observation?.state === "merged" ? "Merged · " : ""}${watch.managerStatus} · checks ${watch.observation?.checksState ?? "unknown"}`,
+          ...(watch.error ? { statusKind: "watch-error" as const } : {}),
+          visualState: activityVisualState({
+            states: [
+              ...watchActivityStates(watch),
+              // A stopped manager does not mean the PR monitor is disconnected.
+              watch.managerStatus === "offline"
+                ? "idle"
+                : watchManagerActivityState(watch.managerStatus),
+            ],
+          }),
           checkTotal: watch.observation?.checks.length ?? 0,
           checks: (watch.observation?.checks ?? []).slice(0, 50).map((check) => ({
             name: check.name.slice(0, 300),
@@ -293,6 +305,14 @@ export function threadActivityRows(
                 : isStoppedRuntime(threadRuntimeStatus(thread))
                   ? "Stopped"
                   : "Idle",
+      visualState:
+        thread.hasPendingApprovals || thread.hasPendingUserInput
+          ? "attention"
+          : threadRuntimeStatus(thread) === "failed"
+            ? "failed"
+            : isWorkingRuntime(threadRuntimeStatus(thread)) || hasBackgroundTasks(thread)
+              ? "active"
+              : "idle",
       actions: [
         { id: "open", label: "Open thread" },
         { id: "steer", label: "Steer thread" },
@@ -330,30 +350,33 @@ export function boundedActivitySnapshot(
   };
 }
 
-/** A stopped manager does not mean the PR monitor is disconnected. */
+const ACTIVITY_STATUS_STATE = {
+  pending: "active",
+  offline: "offline",
+  "action-failed": "failed",
+} as const;
+
+/** A status laid over a row's own: its text, and the kind and state that logic reads instead. */
+export function activityStatus(kind: keyof typeof ACTIVITY_STATUS_STATE, status: string) {
+  return { status, statusKind: kind, visualState: ACTIVITY_STATUS_STATE[kind] };
+}
+
+/** The row's own state, with its checks and, for a PR, its managing thread. */
 export function activityRowVisualState(
-  row: DesktopActivityRow,
+  row: Pick<DesktopActivityRow, "visualState" | "checks" | "watchId">,
   thread?: Pick<
     EnvironmentThreadShell,
     "hasPendingApprovals" | "hasPendingUserInput" | "runtime" | "settledOverride"
   >,
 ) {
-  const disconnected = /^(offline|monitor unavailable) · last observed$/i.test(row.status);
-  const status = disconnected
-    ? "offline"
-    : row.watchId
-      ? [
-          row.status.replace(/\boffline\b/gi, "idle"),
-          thread?.hasPendingApprovals
-            ? "approval"
-            : thread?.hasPendingUserInput
-              ? "needs input"
-              : "",
-          thread?.runtime?.status === "failed" ? "error" : "",
-        ].join(" · ")
-      : row.status;
   return activityVisualState({
-    status,
+    states: [
+      row.visualState,
+      row.watchId && (thread?.hasPendingApprovals || thread?.hasPendingUserInput)
+        ? "attention"
+        : null,
+      row.watchId && thread?.runtime?.status === "failed" ? "failed" : null,
+    ],
     checks: row.checks,
     settled: !row.watchId && thread?.settledOverride === "settled",
   });
@@ -396,7 +419,7 @@ export function contextualActivityRows(
       ...(label ? { projectLabel: label.slice(0, 300) } : {}),
       ...(project && label ? { projectIcon: activityProjectIcon(label, project.projectIcon) } : {}),
       projectKind: project?.stave ? (project.stave.isSaga ? "saga" : "space") : "project",
-      excerpt: (row.status === "Action failed"
+      excerpt: (row.statusKind === "action-failed"
         ? (row.mergeStatus ?? "Action failed")
         : thread
           ? threadActivityExcerpt(thread, messages)
@@ -591,6 +614,10 @@ export function squireActivityRows(
             card.status === "held"
               ? "Held"
               : `${SQUIRE_KIND_LABEL[card.kind]}${steer === null ? "" : ` · ${steer}`}`,
+          // The notch's hover peek lists a failing check with the other failures.
+          ...(card.status !== "held" && card.steerKind === "fix-failing-check"
+            ? { visualState: "failed" as const }
+            : {}),
           actions:
             card.status === "held"
               ? [
@@ -634,6 +661,7 @@ export function squireActivityRows(
       title: prompt.action,
       subtitle: offer.squireName,
       status: "Rule offer",
+      statusKind: "rule-offer",
       squire: {
         squireId: offer.card.squireId,
         cardId: offer.card.id,
@@ -664,7 +692,7 @@ export function squireActivityOverlay(
     pending.has(row.id)
       ? {
           ...row,
-          status: "Updating…",
+          ...activityStatus("pending", "Updating…"),
           actions: row.actions.map((action) => ({ ...action, disabled: true })),
         }
       : row,

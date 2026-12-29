@@ -26,8 +26,7 @@ const priority: Record<ActivityVisualState, number> = {
   offline: 4,
   idle: 5,
 };
-const transient = (row: DesktopActivityRow) =>
-  /^(sending|updating|pending)(\b|…)/i.test(row.status.trim());
+const transient = (row: DesktopActivityRow) => row.statusKind === "pending";
 const stateOf = (row: DesktopActivityRow) => row.visualState ?? activityVisualState(row);
 const identity = (row: DesktopActivityRow) =>
   JSON.stringify([
@@ -236,7 +235,8 @@ export class ActivityChangeTracker {
         !transient(row) &&
         state === "attention" &&
         this.stableStates.get(identity(row)) === "attention" &&
-        !/failed|error/i.test(row.status),
+        row.statusKind !== "action-failed" &&
+        row.statusKind !== "watch-error",
       );
       if (restoredBlocker) suppress.add(row.id);
       const matchingIntent =

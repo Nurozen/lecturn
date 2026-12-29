@@ -33,6 +33,7 @@ import {
   sortSidebarV2ProjectGroups,
   shouldNavigateAfterThreadPark,
   type SidebarListItem,
+  type ThreadStatusPill,
   type SidebarListMarker,
   type SidebarSection,
   resolveSidebarDropVerb,
@@ -650,36 +651,30 @@ describe("resolveThreadStatusPill", () => {
 });
 
 describe("resolveProjectStatusIndicator", () => {
-  it("ranks waiting below active work and above plan-ready", () => {
-    const waiting = {
-      label: "Waiting" as const,
-      colorClass: "text-sidebar-muted-foreground",
-      dotClass: "bg-sidebar-muted-foreground",
-      pulse: false,
-    };
+  // Every label reads the same, as if translated: only the kind may decide.
+  const pill = (kind: ThreadStatusPill["kind"]): ThreadStatusPill => ({
+    label: "Status",
+    colorClass: "",
+    dotClass: "",
+    pulse: false,
+    kind,
+  });
 
-    expect(
-      resolveProjectStatusIndicator([
-        waiting,
-        {
-          label: "Working",
-          colorClass: "text-sky-600",
-          dotClass: "bg-sky-500",
-          pulse: true,
-        },
-      ]),
-    ).toMatchObject({ label: "Working" });
-    expect(
-      resolveProjectStatusIndicator([
-        {
-          label: "Plan Ready",
-          colorClass: "text-violet-600",
-          dotClass: "bg-violet-500",
-          pulse: false,
-        },
-        waiting,
-      ]),
-    ).toMatchObject({ label: "Waiting" });
+  it("ranks statuses by kind, whatever their label says", () => {
+    const ranked = [
+      "pending-approval",
+      "awaiting-input",
+      "guest-request",
+      "failed",
+      "working",
+      "waiting",
+      "plan-ready",
+      "completed",
+    ] as const;
+    for (const [index, kind] of ranked.entries()) {
+      const rest = ranked.slice(index).toReversed().map(pill);
+      expect(resolveProjectStatusIndicator([null, ...rest])?.kind).toBe(kind);
+    }
   });
 });
 
