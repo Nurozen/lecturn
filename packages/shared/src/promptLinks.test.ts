@@ -215,4 +215,18 @@ describe("link round trips", () => {
       "lecturn-dev://apps/com.rw/threads/env-1/thread-1",
     );
   });
+
+  it("maps links in browsers without URL.canParse, such as Safari before 17", () => {
+    const canParse = URL.canParse;
+    Reflect.deleteProperty(URL, "canParse");
+    try {
+      expect(promptLinkAppPath("https://lecturn.cloudgatherer.net/new?prompt=hi")).toBe(
+        "/new?prompt=hi",
+      );
+      expect(promptLinkAppPath("https://lecturn.cloudgatherer.net/")).toBeNull();
+      expect(promptLinkAppPath("not a url")).toBeNull();
+    } finally {
+      URL.canParse = canParse;
+    }
+  });
 });

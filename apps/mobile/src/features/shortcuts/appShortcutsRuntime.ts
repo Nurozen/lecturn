@@ -4,18 +4,17 @@ import type { NavigationState } from "@react-navigation/native";
 import type { ScopedThreadRef } from "@lecturn/contracts";
 import { Atom } from "effect/reactivity";
 
+import { environmentCatalog } from "../../connection/catalog";
 import {
   loadRecentThreadShortcuts,
   saveRecentThreadShortcuts,
   type RecentThreadShortcut,
 } from "../../persistence/imperative";
-import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells } from "../../state/threads";
 import {
   activeThreadRef,
   buildShortcutActions,
-  filterRecentThreadShortcuts,
   shortcutHref,
   withRecentThreadShortcut,
 } from "./appShortcuts";
@@ -36,8 +35,7 @@ export function createRecentThreadShortcuts(dependencies: RecentThreadShortcutsD
   let recents: ReadonlyArray<RecentThreadShortcut> | null = null;
   let persistable = false;
   let active: RecentThreadShortcut | null = null;
-  // Lecturn: environments still in the catalog; null until the catalog is ready.
-  let environmentIds: ReadonlySet<string> | null = null;
+  let savedEnvironmentIds: ReadonlySet<string> | null = null;
   // Serialize saves so older lists cannot overwrite newer ones.
   let saveQueue: Promise<unknown> = Promise.resolve();
 
@@ -57,20 +55,20 @@ export function createRecentThreadShortcuts(dependencies: RecentThreadShortcutsD
     });
   };
 
+  const isSaved = (thread: RecentThreadShortcut) =>
+    savedEnvironmentIds?.has(thread.environmentId) ?? true;
+
   const withActive = (list: ReadonlyArray<RecentThreadShortcut>) => {
-    if (active === null) return list;
+    if (active === null || !isSaved(active)) return list;
     const next = withRecentThreadShortcut(list, active);
     if (next !== list) persistable = true;
     return next;
   };
 
-  const retained = (list: ReadonlyArray<RecentThreadShortcut>) =>
-    environmentIds === null ? list : filterRecentThreadShortcuts(list, environmentIds);
-
   const loaded = dependencies.load().then(
     (threads) => {
       persistable = true;
-      commit(withActive(retained(threads)));
+      commit(withActive(threads.filter(isSaved)));
     },
     (error: unknown) => {
       console.warn("[app-shortcuts] failed to load recent threads", error);
@@ -88,12 +86,11 @@ export function createRecentThreadShortcuts(dependencies: RecentThreadShortcutsD
       const updated = withActive(recents);
       if (updated !== recents) commit(updated);
     },
-    /** Removed environments leave both the launcher and the persisted recents. */
     retainEnvironments(next: ReadonlySet<string>): void {
-      environmentIds = next;
+      savedEnvironmentIds = next;
       if (recents === null) return;
-      const filtered = retained(recents);
-      if (filtered !== recents) commit(filtered);
+      const kept = recents.filter(isSaved);
+      if (kept.length !== recents.length) commit(kept);
     },
   };
 }
@@ -106,9 +103,6 @@ const activeThreadRefAtom = Atom.make<ScopedThreadRef | null>(null).pipe(
 const activeThreadShortcutAtom = Atom.make((get): RecentThreadShortcut | null => {
   const ref = get(activeThreadRefAtom);
   if (ref === null) return null;
-  // Lecturn: a thread of an environment the catalog no longer lists is not recorded.
-  const catalog = get(environmentCatalog.catalogValueAtom);
-  if (!catalog.isReady || !catalog.entries.has(ref.environmentId)) return null;
   const title = get(environmentThreadShells.threadShellAtom(ref))?.title ?? "";
   return { environmentId: ref.environmentId, threadId: ref.threadId, title };
 }).pipe(
@@ -154,6 +148,11 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     save: saveRecentThreadShortcuts,
     publish: (list) => QuickActions.setItems(buildShortcutActions(list)),
   });
+  const unsubscribe = appAtomRegistry.subscribe(
+    activeThreadShortcutAtom,
+    (active) => recents.recordActiveThread(active),
+    { immediate: true },
+  );
   const unsubscribeCatalog = appAtomRegistry.subscribe(
     environmentCatalog.catalogValueAtom,
     (catalog) => {
@@ -161,14 +160,9 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     },
     { immediate: true },
   );
-  const unsubscribe = appAtomRegistry.subscribe(
-    activeThreadShortcutAtom,
-    (active) => recents.recordActiveThread(active),
-    { immediate: true },
-  );
   return () => {
     subscription.remove();
-    unsubscribeCatalog();
     unsubscribe();
+    unsubscribeCatalog();
   };
 }

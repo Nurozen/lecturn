@@ -33,6 +33,7 @@ export interface VcsProcessInput {
   readonly spawnCwd?: string;
   readonly stdin?: string;
   readonly onStdoutChunk?: (chunk: Uint8Array) => void;
+  readonly onSpawn?: () => void;
   readonly env?: NodeJS.ProcessEnv;
   readonly allowNonZeroExit?: boolean;
   readonly timeoutMs?: number;
@@ -204,6 +205,12 @@ const canRetryFullFsync = (stderr: string) =>
   /fsync error on [^\r\n]+: operation not supported\r?$/im.test(stderr) ||
   /cannot update ref [^\r\n]+: couldn't write '[^\r\n]+\.lock'\r?$/im.test(stderr);
 
+// Git loses a large file's pack when batch flushes a small new file in the same `add`: it moves
+// the unfinished pack out of its own reach. Per-object flushes keep the pack where Git expects it.
+const canRetryBatchFsync = (args: ReadonlyArray<string>, stderr: string) =>
+  args.includes(BATCH_FSYNC_ARG) &&
+  /^fatal: unable to rename temporary file to '[^\r\n]+\.pack'\r?$/im.test(stderr);
+
 export const make = Effect.gen(function* () {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const hostPlatform = yield* HostProcess.Platform;
@@ -232,6 +239,7 @@ export const make = Effect.gen(function* () {
         ...(input.spawnCwd !== undefined ? { spawnCwd: input.spawnCwd } : {}),
         ...(input.stdin !== undefined ? { stdin: input.stdin } : {}),
         ...(input.onStdoutChunk !== undefined ? { onStdoutChunk: input.onStdoutChunk } : {}),
+        ...(input.onSpawn !== undefined ? { onSpawn: input.onSpawn } : {}),
         env: {
           ...(input.command === "git"
             ? unsetInheritedRepositoryEnv(process.env, hostPlatform)
@@ -307,6 +315,23 @@ export const make = Effect.gen(function* () {
     };
 
     let result = yield* spawn(input, baseError);
+
+    if (
+      input.operation === CHECKPOINT_CAPTURE_OPERATION &&
+      !input.allowNonZeroExit &&
+      result.code !== null &&
+      result.code !== 0 &&
+      input.command === "git" &&
+      canRetryBatchFsync(input.args, result.stderr)
+    ) {
+      result = yield* spawn(
+        {
+          ...input,
+          args: input.args.map((arg) => (arg === BATCH_FSYNC_ARG ? FULL_FSYNC_ARG : arg)),
+        },
+        baseError,
+      );
+    }
 
     if (
       hostPlatform === "darwin" &&

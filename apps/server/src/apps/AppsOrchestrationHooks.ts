@@ -157,7 +157,7 @@ const make = Effect.gen(function* () {
   const hostContextPrefix = Effect.fn("AppsOrchestrationHooks.hostContextPrefix")(function* (
     input: LecturnTurnStartInput,
   ) {
-    if (input.compaction) return;
+    if (input.compaction || input.nativeResume === true) return;
     const text = hostContextForTurn(
       yield* Ref.get(hostContext),
       input.thread.id,

@@ -85,20 +85,28 @@ const REMOTE_UPDATE_WAIT_MS =
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS +
   2 * (REMOTE_REUSE_READY_TIMEOUT_MS + SSH_READY_PROBE_TIMEOUT_MS) +
   1_000;
+// A launch waits this long for a server that holds the home to answer; its
+// last poll adds a reuse probe.
+const REMOTE_OWNER_WAIT_MS =
+  REMOTE_READY_TIMEOUT_MS + REMOTE_REUSE_READY_TIMEOUT_MS + SSH_READY_PROBE_TIMEOUT_MS;
 // A launch holds the home lock through up to two reuse probes, readiness, two
-// server exit waits, the runtime record wait, and the update wait; each probe
-// may overrun its deadline by one request.
+// server exit waits, the runtime record wait, the update wait, and the owner
+// wait; each probe may overrun its deadline by one request.
 const REMOTE_LAUNCH_LOCK_WAIT_SECONDS = Math.ceil(
   (REMOTE_READY_TIMEOUT_MS +
     2 * REMOTE_REUSE_READY_TIMEOUT_MS +
     2 * REMOTE_PID_EXIT_WAIT_MS +
     REMOTE_RUNTIME_RECORD_WAIT_SECONDS * 1000 +
     4 * SSH_READY_PROBE_TIMEOUT_MS +
-    REMOTE_UPDATE_WAIT_MS) /
+    REMOTE_UPDATE_WAIT_MS +
+    REMOTE_OWNER_WAIT_MS) /
     1000,
 );
 const REMOTE_LAUNCH_TIMEOUT_MS =
-  REMOTE_LAUNCH_LOCK_WAIT_SECONDS * 1000 + REMOTE_UPDATE_WAIT_MS + REMOTE_LAUNCH_BASE_TIMEOUT_MS;
+  REMOTE_LAUNCH_LOCK_WAIT_SECONDS * 1000 +
+  REMOTE_UPDATE_WAIT_MS +
+  REMOTE_OWNER_WAIT_MS +
+  REMOTE_LAUNCH_BASE_TIMEOUT_MS;
 
 export interface RemoteLecturnRunnerOptions {
   readonly nodeScriptPath?: string | null;
@@ -595,9 +603,9 @@ if ! lecturn_runtime_ready; then
   lecturn_fetch "$LECTURN_RELEASE_BASE_URL/v$LECTURN_ARCHIVE_VERSION/$LECTURN_ARCHIVE" "$LECTURN_STAGING/$LECTURN_ARCHIVE" @@LECTURN_ARCHIVE_DOWNLOAD_SECONDS@@
   LECTURN_EXPECTED="$(grep " \\*\\{0,1\\}$LECTURN_ARCHIVE$" "$LECTURN_STAGING/SHA256SUMS" | cut -d' ' -f1)"
   if command -v sha256sum >/dev/null 2>&1; then
-    LECTURN_ACTUAL="$(sha256sum "$LECTURN_STAGING/$LECTURN_ARCHIVE" | cut -d' ' -f1)"
+    LECTURN_ACTUAL="$(sha256sum < "$LECTURN_STAGING/$LECTURN_ARCHIVE" | cut -d' ' -f1)"
   else
-    LECTURN_ACTUAL="$(shasum -a 256 "$LECTURN_STAGING/$LECTURN_ARCHIVE" | cut -d' ' -f1)"
+    LECTURN_ACTUAL="$(shasum -a 256 < "$LECTURN_STAGING/$LECTURN_ARCHIVE" | cut -d' ' -f1)"
   fi
   if [ -z "$LECTURN_EXPECTED" ] || [ "$LECTURN_ACTUAL" != "$LECTURN_EXPECTED" ]; then
     printf 'Checksum mismatch for %s.\\n' "$LECTURN_ARCHIVE" >&2; exit 1
@@ -647,12 +655,14 @@ const REMOTE_UPDATING_MESSAGE =
 
 // The server logs a line before and after it updates existing data. Look at the last line since the
 // server was started, for the PID and log file given.
-const REMOTE_SERVER_LOGGED_UPDATE_SCRIPT = `server_logged_update() {
-  managed_server_running "$1" || return 1
-  case "$(grep -e '${REMOTE_SERVER_STARTED_LINE}' -e '${SERVER_DATA_UPDATE_STARTED}' -e '${SERVER_DATA_UPDATE_FINISHED}' "$2" 2>/dev/null | tail -n 1)" in
+const REMOTE_SERVER_LOGGED_UPDATE_SCRIPT = `log_ends_in_update() {
+  case "$(grep -e '${REMOTE_SERVER_STARTED_LINE}' -e '${SERVER_DATA_UPDATE_STARTED}' -e '${SERVER_DATA_UPDATE_FINISHED}' "$1" 2>/dev/null | tail -n 1)" in
     *'${SERVER_DATA_UPDATE_STARTED}'*) return 0 ;;
   esac
   return 1
+}
+server_logged_update() {
+  managed_server_running "$1" && log_ends_in_update "$2"
 }`;
 
 const REMOTE_LAUNCH_SCRIPT = `set -eu
@@ -785,6 +795,11 @@ server_running() {
     *Z*) return 1 ;;
   esac
 }
+# An older client replacing a same-or-newer server would run below the database's migrations.
+keeps_running_server() {
+  [ "$LECTURN_ARCHIVE_MODE" = "1" ] &&
+    "$RUNNER_FILE" __ssh-helper keep-server "$DEFAULT_RUNTIME_FILE" "$REMOTE_PID" >/dev/null 2>&1
+}
 @@LECTURN_MANAGED_SERVER_RUNNING_SCRIPT@@
 @@LECTURN_SERVER_LOGGED_UPDATE_SCRIPT@@
 # An update can take minutes and starts again if the server is stopped. A server
@@ -797,6 +812,47 @@ server_updating_data() {
 exit_while_updating_data() {
   printf '%s\\n' '@@LECTURN_UPDATING_MESSAGE@@' >&2
   exit 1
+}
+# The home's owner is another connection's managed server or a boot service's.
+home_owner_updating_data() {
+  for OWNER_DIR in "$DEFAULT_SERVER_HOME"/ssh-launch/*; do
+    [ "$(cat "$OWNER_DIR/managed" 2>/dev/null || true)" = "managed" ] || continue
+    if server_logged_update "$(cat "$OWNER_DIR/pid" 2>/dev/null || true)" "$OWNER_DIR/server.log"; then return 0; fi
+  done
+  log_ends_in_update "$DEFAULT_SERVER_HOME/userdata/logs/boot-service.log"
+}
+# Both are SQLite locks the OS drops with their holder: a server holds
+# server-owner.sqlite, and a boot service holds service-serving.lock from
+# before it starts a server, between two of them during its own update, until
+# it stops or idles behind another server.
+home_owned() {
+  if [ "$LECTURN_ARCHIVE_MODE" = "1" ]; then
+    "$RUNNER_FILE" __ssh-helper home-owned "$DEFAULT_SERVER_HOME" 2>/dev/null
+    return
+  fi
+  node - "$DEFAULT_SERVER_HOME" 2>/dev/null <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
+const held = (file) => {
+  if (!fs.existsSync(file)) return false;
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;");
+    return false;
+  } catch (error) {
+    return error?.errcode === 5;
+  } finally {
+    db.close();
+  }
+};
+const home = process.argv[2];
+process.exitCode =
+  held(path.join(home, "runtime", "service-serving.lock")) ||
+  held(path.join(home, "userdata", "server-owner.sqlite"))
+    ? 0
+    : 1;
+NODE
 }
 resolve_default_runtime_port() {
   if [ "$LECTURN_ARCHIVE_MODE" = "1" ]; then
@@ -927,12 +983,12 @@ if [ "$REMOTE_MANAGED" = "external" ]; then
   fi
 elif [ -n "$REMOTE_PORT" ] && managed_server_running "$REMOTE_PID"; then
   # Reconnect owns the local tunnel, not the lifetime of an already running
-  # server. A changed runner is the update path and still replaces it.
+  # server. A changed runner is the update path and replaces an older server.
   if [ "$RUNNER_CHANGED" -eq 1 ] && server_updating_data "$REMOTE_PID" "$LOG_FILE"; then
     # Without its runner file the next launch still replaces this server.
     rm -f "$RUNNER_FILE"
     exit_while_updating_data
-  elif [ "$RUNNER_CHANGED" -eq 1 ]; then
+  elif [ "$RUNNER_CHANGED" -eq 1 ] && ! keeps_running_server; then
     kill "$REMOTE_PID" 2>/dev/null || true
     wait_for_pid_exit "$REMOTE_PID"
     REMOTE_PID=""
@@ -993,6 +1049,26 @@ if [ -z "$REMOTE_PORT" ]; then
     REMOTE_MANAGED=""
   fi
 fi
+# A server that holds the home without answering yet is still starting, and a
+# boot service holds it between two servers while it updates. A second server
+# would lose the home to it or take the home from it, so wait while the home is
+# held and start one only once it is free. The managed server an update just
+# stopped may still be exiting. The sleep count bounds a host clock that stops.
+OWNER_WAITED=0
+OWNER_DEADLINE=$(($(date +%s) + @@LECTURN_READY_TIMEOUT_SECONDS@@))
+while [ -z "$REMOTE_PORT" ] && ! managed_server_running "$(cat "$PID_FILE" 2>/dev/null || true)" && home_owned; do
+  if adopt_default_server; then break; fi
+  REMOTE_PID=""
+  REMOTE_PORT=""
+  REMOTE_MANAGED=""
+  if [ "$OWNER_WAITED" -ge @@LECTURN_READY_TIMEOUT_SECONDS@@ ] || [ "$(date +%s)" -ge "$OWNER_DEADLINE" ]; then
+    if home_owner_updating_data; then exit_while_updating_data; fi
+    printf 'A Lecturn server or boot service holds %s but did not become ready, so no second server was started. Retry once it has started.\\n' "$DEFAULT_SERVER_HOME" >&2
+    exit 1
+  fi
+  sleep 1
+  OWNER_WAITED=$((OWNER_WAITED + 1))
+done
 if [ -z "$REMOTE_PORT" ]; then
   REMOTE_PORT="$(pick_port)" || true
   if [ -z "$REMOTE_PORT" ]; then
@@ -1179,6 +1255,7 @@ export function buildRemoteLaunchScript(input?: RemoteLecturnRunnerOptions): str
     LECTURN_STARTED_LINE: REMOTE_SERVER_STARTED_LINE,
     LECTURN_UPDATING_MESSAGE: REMOTE_UPDATING_MESSAGE,
     LECTURN_READY_TIMEOUT_MS: String(REMOTE_READY_TIMEOUT_MS),
+    LECTURN_READY_TIMEOUT_SECONDS: String(REMOTE_READY_TIMEOUT_MS / 1000),
     LECTURN_REUSE_READY_TIMEOUT_MS: String(REMOTE_REUSE_READY_TIMEOUT_MS),
     LECTURN_READY_PROBE_TIMEOUT_MS: String(SSH_READY_PROBE_TIMEOUT_MS),
     LECTURN_PID_EXIT_WAIT_TICKS: String(REMOTE_PID_EXIT_WAIT_MS / 100),
@@ -1187,14 +1264,17 @@ export function buildRemoteLaunchScript(input?: RemoteLecturnRunnerOptions): str
   });
 }
 
-function buildRemotePairingScript(stateKey: string, input?: RemoteLecturnRunnerOptions): string {
+export function buildRemotePairingScript(
+  stateKey: string,
+  input?: RemoteLecturnRunnerOptions,
+): string {
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
     LECTURN_STATE_KEY: stateKey,
     LECTURN_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteLecturnRunnerScript(input)),
   });
 }
 
-function buildRemoteStopScript(stateKey: string): string {
+export function buildRemoteStopScript(stateKey: string): string {
   return applyScriptPlaceholders(REMOTE_STOP_SCRIPT, {
     LECTURN_STATE_KEY: stateKey,
     LECTURN_MANAGED_SERVER_RUNNING_SCRIPT: REMOTE_MANAGED_SERVER_RUNNING_SCRIPT,
@@ -1202,7 +1282,7 @@ function buildRemoteStopScript(stateKey: string): string {
   });
 }
 
-function buildRemoteLogTailScript(stateKey: string): string {
+export function buildRemoteLogTailScript(stateKey: string): string {
   return applyScriptPlaceholders(REMOTE_LOG_TAIL_SCRIPT, {
     LECTURN_STATE_KEY: stateKey,
   });

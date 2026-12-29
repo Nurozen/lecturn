@@ -4,6 +4,16 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
+private val REVIEW_DIFF_EVENTS = arrayOf(
+  "onDebug",
+  "onVisibleFileChange",
+  "onToggleFile",
+  "onToggleViewedFile",
+  "onPressLine",
+  "onToggleComment",
+  "onPressNotice",
+)
+
 class LecturnReviewDiffModule : Module() {
   // One declaration per native view prop; splitting the definition would only scatter them.
   @Suppress("LongMethod")
@@ -59,14 +69,7 @@ class LecturnReviewDiffModule : Module() {
         view.setInitialFileId(fileId)
       }
 
-      Events(
-        "onDebug",
-        "onVisibleFileChange",
-        "onToggleFile",
-        "onToggleViewedFile",
-        "onPressLine",
-        "onToggleComment",
-      )
+      Events(REVIEW_DIFF_EVENTS)
 
       AsyncFunction("scrollToFile") {
           view: LecturnReviewDiffView,

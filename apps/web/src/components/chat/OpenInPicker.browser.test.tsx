@@ -244,7 +244,7 @@ describe("open in editor announcement", () => {
     await renderPicker();
     using _timers = fakeTimers();
     const spoken = async () => {
-      await act(async () => vi.runAllTimers());
+      await act(async () => vi.advanceTimersByTime(250));
       return spokenText();
     };
     const refuse = () =>

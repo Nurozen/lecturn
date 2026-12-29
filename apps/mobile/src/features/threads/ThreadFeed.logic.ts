@@ -70,6 +70,8 @@ export function squireUpdateRole(
       // A queued or local message carries no actor; only the user writes those.
       return (entry.message.createdBy ?? "user") === "user" ? "user" : "update";
     case "run-fold":
+      // The live "Working for" row of a run-less turn has no run to match above.
+      return entry.workingSince === undefined ? "update" : "keep";
     case "work-toggle":
     case "viewed-images":
       return "update";

@@ -25,6 +25,8 @@ import {
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
   PinnedRuntimeInstallError,
+  posixLauncherScript,
+  readPosixLauncherTarget,
   RuntimeReleaseArchivesPublished,
   type PinnedRuntimeProgress,
   prunePinnedRuntimes,
@@ -926,5 +928,38 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
         );
         assert.deepEqual(removed, ["1.1.0"]);
       }),
+  );
+});
+
+// The install script and `lecturn update` each replace a launcher only when they recognize it.
+it.layer(NodeServices.layer)("lecturn launcher", (it) => {
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "is the one the install script writes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const installer = yield* fs.readFileString(
+          path.resolve(import.meta.dirname, "../../../../scripts/install.sh"),
+        );
+        const start = installer.indexOf("nl='\n");
+        const end = installer.indexOf("\n}\n", installer.indexOf("launcher_script() {")) + 3;
+        assert.isTrue(start > 0 && end > start);
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-launcher-" });
+        const target = path.join(directory, "it's a home", "lecturn");
+        const written = yield* spawner.string(
+          ChildProcess.make("sh", [
+            "-c",
+            `${installer.slice(start, end)}launcher_script "$1"`,
+            "sh",
+            target,
+          ]),
+        );
+        assert.strictEqual(written, posixLauncherScript(target));
+        const launcher = path.join(directory, "lecturn");
+        yield* fs.writeFileString(launcher, written);
+        assert.strictEqual(yield* readPosixLauncherTarget(launcher), target);
+      }).pipe(Effect.scoped),
   );
 });

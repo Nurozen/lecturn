@@ -1,6 +1,6 @@
 /**
- * The intent stores the whole launch input with deterministic ids, so a crash between `thread.create` and the initial
- * message reconciles from the two receipts, never a second thread. Created threads are ordinary (unmarked).
+ * The intent stores the whole launch input with deterministic ids, so a crash during the launch reconciles from its
+ * receipts and the thread's own message, never a second thread. Created threads are ordinary (unmarked).
  * @module squire/SquireLaunchAction
  */
 import {
@@ -276,13 +276,22 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const receipts: SquireLaunchAction["Service"]["receipts"] = (intent) =>
-    Effect.all({
-      create: receiptStore.getByCommandId(intent.commandId).pipe(Effect.map(receiptState)),
-      message: receiptStore
-        .getByCommandId(initialMessageCommandId(intent.commandId))
-        .pipe(Effect.map(receiptState)),
-    }).pipe(Effect.mapError(failed(intent.commandId)));
+  // `thread.create` carries the first message, so only a retry after an older or partial launch
+  // has a message receipt of its own; otherwise the thread itself says whether it holds it.
+  const receipts: SquireLaunchAction["Service"]["receipts"] = Effect.fn(
+    "SquireLaunchAction.receipts",
+  )(
+    function* (intent) {
+      const create = receiptState(yield* receiptStore.getByCommandId(intent.commandId));
+      const message = receiptState(
+        yield* receiptStore.getByCommandId(initialMessageCommandId(intent.commandId)),
+      );
+      if (create.status !== "accepted" || message.status !== "absent") return { create, message };
+      const held = yield* threads.getMessagesById(intent.threadId, [intent.messageId]);
+      return held.has(intent.messageId) ? { create, message: create } : { create, message };
+    },
+    (effect, intent) => effect.pipe(Effect.mapError(failed(intent.commandId))),
+  );
 
   const launch: SquireLaunchAction["Service"]["launch"] = (intent) =>
     launches

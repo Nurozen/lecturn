@@ -209,6 +209,14 @@ export function observeAssistantCitationSource({
       if (rect.bottom <= scrollRect.top || rect.top >= scrollRect.bottom) return;
       activation.scrolled = true;
       request.onComplete();
+      // Screen readers follow focus, not scroll; leave someone already typing alone.
+      const active = root.ownerDocument.activeElement;
+      if (
+        !(active instanceof HTMLElement) ||
+        !(active.isContentEditable || active.matches("input, textarea, select"))
+      ) {
+        root.focus({ preventScroll: true });
+      }
       if (!range) {
         toastManager.add(
           request.citation.coordinateSpace === "raw-message"
@@ -355,6 +363,7 @@ export function AssistantCitationSource({
   role = "assistant",
   notes,
   viewport,
+  notesSupported = true,
   children,
 }: {
   messageId: MessageId;
@@ -365,6 +374,8 @@ export function AssistantCitationSource({
   role?: "user" | "assistant";
   notes?: readonly ThreadNoteHighlightSelector[] | undefined;
   viewport?: HTMLElement | null | undefined;
+  /** False for a source without a stored message, which a thread note could not find again. */
+  notesSupported?: boolean;
   children: ReactNode;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -387,6 +398,9 @@ export function AssistantCitationSource({
     <div
       ref={rootRef}
       data-citation-source-role={role}
+      data-citation-notes-unsupported={notesSupported ? undefined : ""}
+      tabIndex={-1}
+      className="outline-none"
       data-assistant-citation-source={messageId}
       data-assistant-citation-environment={threadRef?.environmentId}
       data-assistant-citation-thread={threadRef?.threadId}

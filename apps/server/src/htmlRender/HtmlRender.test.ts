@@ -282,6 +282,11 @@ describe("HtmlRender", () => {
       const reused = yield* htmlRender.publish({ locked: false, threadId, ...page });
       yield* mcpSessions.set({ ...session, browserToolsAvailable: true });
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(reused);
+      const first = yield* htmlRender.publish({ locked: false, threadId, ...page });
+      const second = yield* htmlRender.publish({ locked: false, threadId, ...page });
+      expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(first);
+      expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(second);
+      expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
 
       yield* htmlRender.publish({ locked: false, threadId, ...page });
       yield* mcpSessions.set({

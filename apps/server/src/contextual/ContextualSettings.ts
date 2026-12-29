@@ -6,6 +6,7 @@ import {
   ContextualSourcePolicy,
   type ContextualProjectSettingsUpdateRequest,
   type ContextualThreadSettingsUpdateRequest,
+  type OrchestrationV2ThreadContextualOption,
   type ProjectId,
   type ThreadId,
 } from "@lecturn/contracts";
@@ -105,6 +106,57 @@ export const initializeContextualThread = Effect.fn(
   yield* sql`INSERT OR IGNORE INTO contextual_thread_settings(thread_id, project_id, enabled, source_ids_json, updated_at)
     VALUES (${input.threadId}, ${input.projectId}, ${Number(enabled)}, ${yield* encodeIds(inherited.filter((id) => allowed.includes(id)))}, ${yield* contextualNow})`;
 });
+
+/**
+ * Stores a new thread's settings before its `thread.create` commits, because a create that carries
+ * the first message may start its run at once. False when the thread already exists (a replay).
+ */
+export const storeNewThreadSettings = Effect.fn("ContextualSettings.storeNewThreadSettings")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      threadId: ThreadId;
+      projectId: ProjectId;
+      contextual?: OrchestrationV2ThreadContextualOption;
+    },
+  ) {
+    const existing =
+      yield* sql`SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${input.threadId}`;
+    if (existing[0]) return false;
+    // A crash before an earlier commit can leave a row of a thread that never came to exist.
+    yield* sql`DELETE FROM contextual_thread_settings WHERE thread_id = ${input.threadId}`;
+    yield* initializeContextualThread(sql, input);
+    if (input.contextual === undefined) return true;
+    const rows = yield* sql<{
+      source_ids_json: string;
+    }>`SELECT source_ids_json FROM contextual_project_settings WHERE project_id = ${input.projectId}`;
+    const allowed = rows[0] ? yield* decodeIds(rows[0].source_ids_json) : [];
+    if (input.contextual.sourceIds.some((id) => !allowed.includes(id))) {
+      yield* Effect.logWarning("Ignored a new thread's Contextual sources outside its project", {
+        threadId: input.threadId,
+      });
+      return true;
+    }
+    yield* sql`UPDATE contextual_thread_settings SET enabled = ${Number(input.contextual.enabled)},
+      source_ids_json = ${yield* encodeIds(input.contextual.sourceIds)}, revision = 1
+      WHERE thread_id = ${input.threadId}`;
+    yield* appendContextualEvent(sql, {
+      threadId: input.threadId,
+      revision: 1,
+      kind: "settings-changed",
+      entityId: input.threadId,
+    });
+    return true;
+  },
+  (effect, sql) => sql.withTransaction(effect),
+);
+
+/** Takes back `storeNewThreadSettings` when the create did not commit. */
+export const dropUncommittedThreadSettings = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql`DELETE FROM contextual_thread_settings WHERE thread_id = ${threadId}
+    AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId})`.pipe(
+    Effect.asVoid,
+  );
 
 /** Applies lineage intent once; replay cannot overwrite later user settings. */
 export const applyContextualOrigin = Effect.fn("Contextual.applyOrigin")(function* (

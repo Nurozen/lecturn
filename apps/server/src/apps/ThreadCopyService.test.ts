@@ -566,6 +566,19 @@ const stagingEntries = Effect.map(ServerConfig.ServerConfig, (config) => {
   return NodeFS.existsSync(root) ? NodeFS.readdirSync(root) : [];
 });
 
+const forkThread = (sourceThreadId: ThreadId, targetThreadId: ThreadId, fromRun?: RunId) =>
+  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    orchestrator.dispatch({
+      type: "thread.fork",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${sourceThreadId}:fork:${targetThreadId}`),
+      sourceThreadId,
+      targetThreadId,
+      sourcePoint: fromRun ? { type: "run", runId: fromRun } : { type: "latest_stable" },
+    }),
+  );
+
 const sendMessage = (threadId: ThreadId, text: string) =>
   Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
     orchestrator.dispatch({
@@ -581,6 +594,28 @@ const sendMessage = (threadId: ThreadId, text: string) =>
       creationSource: "web",
     }),
   );
+
+/** The thread goes on with a turn of its own and is then forked; the fork shows all before it. */
+const continueAndFork = Effect.fn(function* (threadId: ThreadId) {
+  yield* sendMessage(threadId, "go on");
+  const run = (yield* projectionOf(threadId)).runs.at(-1)!;
+  const time = at(500);
+  yield* (yield* EventSink.EventSinkV2).write({
+    events: [
+      {
+        id: EventId.make(`${run.id}:completed`),
+        type: "run.updated",
+        threadId,
+        runId: run.id,
+        occurredAt: time,
+        payload: { ...run, status: "completed", startedAt: time, completedAt: time },
+      },
+    ],
+  });
+  const forkId = `${threadId}:fork` as ThreadId;
+  yield* forkThread(threadId, forkId, run.id);
+  assert.strictEqual((yield* projectionOf(forkId)).thread.forkedFrom?.type, "run");
+});
 
 const renameThread = (threadId: ThreadId, title: string) =>
   Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
@@ -1251,12 +1286,19 @@ describe("ThreadCopyService", () => {
             ]);
             // The card promoted for the kept copy is gone; only the new thread's remains.
             const store = yield* ProjectionStore.ProjectionStoreV2;
-            assert.deepEqual(yield* store.getThreadAttachmentIds(copyId), []);
+            assert.deepEqual(
+              yield* store.getThreadAttachmentIds(copyId, { includeShownByLiveFork: true }),
+              [],
+            );
             const files = yield* attachmentFiles;
             assert.lengthOf(files, 1);
             assert.sameMembers(
               files.map((file) => file.replace(/\.[^.]*$/, "")),
-              [...(yield* store.getThreadAttachmentIds(recopyId))],
+              [
+                ...(yield* store.getThreadAttachmentIds(recopyId, {
+                  includeShownByLiveFork: true,
+                })),
+              ],
             );
             assert.deepEqual(yield* stagingEntries, []);
           }),
@@ -1293,17 +1335,8 @@ describe("ThreadCopyService", () => {
 
       yield* user.run(
         Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
           const childId = `${copyId}:fork` as ThreadId;
-          yield* orchestrator.dispatch({
-            type: "thread.fork",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("fork:copy"),
-            sourceThreadId: copyId,
-            targetThreadId: childId,
-            sourcePoint: { type: "latest_stable" },
-          });
+          yield* forkThread(copyId, childId);
           const child = yield* projectionOf(childId);
           assert.deepEqual(transcript(child), ["question 1", "answer 1"]);
           assert.isUndefined(child.thread.copiedFrom);
@@ -1345,7 +1378,7 @@ describe("ThreadCopyService", () => {
           // Exactly the files the two copies reference: three assets, one each.
           const store = yield* ProjectionStore.ProjectionStoreV2;
           const referenced = yield* Effect.forEach(copies, (copy) =>
-            store.getThreadAttachmentIds(copy.threadId),
+            store.getThreadAttachmentIds(copy.threadId, { includeShownByLiveFork: true }),
           );
           const files = yield* attachmentFiles;
           assert.lengthOf(files, 3);
@@ -1385,6 +1418,39 @@ describe("ThreadCopyService", () => {
       yield* user.run(importBundle(empty));
       assert.deepEqual(yield* user.run(attachmentFiles), []);
       assert.deepEqual(yield* user.run(stagingEntries), []);
+    }),
+  );
+
+  it.effect("sweeping an import that committed keeps the files its forked copy shows", () =>
+    Effect.gen(function* () {
+      const sidecar = yield* startEnvironment("sidecar");
+      const user = yield* startEnvironment("user");
+      const source = yield* sidecar.run(createSourceThread("/work/rocket", "Thread"));
+      yield* sidecar.run(writeTurn(source.threadId, 1, { card: true }));
+      const bundle = yield* sidecar.run(exportAll);
+      yield* user.run(importBundle(bundle));
+      const copyId = copyThreadId(app, sidecar.environmentId, source.threadId);
+      yield* user.run(continueAndFork(copyId));
+      const files = yield* user.run(attachmentFiles);
+      assert.lengthOf(files, 1);
+
+      // What a server killed between the commit and the clean-up leaves behind.
+      const manifests = NodePath.join(
+        (yield* user.run(ServerConfig.ServerConfig)).stateDir,
+        "thread-copy-staging",
+        "killed",
+        "threads",
+      );
+      NodeFS.mkdirSync(manifests, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(manifests, "copy.json"),
+        JSON.stringify({ threadId: copyId, files }),
+      );
+      NodeFS.utimesSync(NodePath.dirname(manifests), 0, 0);
+      yield* TestClock.adjust("25 hours");
+      yield* user.run(importBundle({ ...bundle, projects: [], assets: [] }));
+      assert.deepEqual(yield* user.run(stagingEntries), []);
+      assert.deepEqual(yield* user.run(attachmentFiles), files);
     }),
   );
 
@@ -1968,6 +2034,10 @@ describe("copied card assets", () => {
             }
           }
           assert.isAtLeast(cards.length, 1);
+          // A fork that shows the same cards takes nothing from the copy's embed.
+          for (const threadId of new Set(cards.map((card) => card.threadId))) {
+            yield* continueAndFork(threadId);
+          }
 
           // A normal project whose thread id is shaped like a copy's, holding its own card.
           const normalProject = "normal-project" as ProjectId;

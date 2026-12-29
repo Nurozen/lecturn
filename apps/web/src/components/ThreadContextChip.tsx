@@ -38,7 +38,7 @@ export function ThreadContextChip(props: {
     <ContextChip
       kind="thread"
       {...(props.unreadable ? { state: "invalid" as const } : {})}
-      {...(location === null ? {} : { render: <Link {...location} /> })}
+      {...(location === null ? {} : { render: <Link {...location} draggable={false} /> })}
       aria-label={`Thread, ${title}`}
       data-markdown-copy={props.copyMarkdown}
       className="no-underline"

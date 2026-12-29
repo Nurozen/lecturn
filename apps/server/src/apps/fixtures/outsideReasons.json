@@ -94,6 +94,7 @@
       "payload{notification}.toolIcon{website}.faviconUrl",
       "payload{notification}.toolIcon{website}.pageUrl",
       "payload{web_search}.results[].url",
+      "records[]{image}.source{snap-shot}.appIconDataUrl",
       "threads[].turnItems[]{secret_request}.url",
       "turnItems[]{notification}.toolIcon{themed-logo}.logoUrl",
       "turnItems[]{notification}.toolIcon{website}.faviconUrl",

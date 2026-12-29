@@ -27,7 +27,7 @@ import {
 
 // Lecturn: what the fork adds to the thread record. Sharing one more needs a decision here.
 // Upstream's link fields name the owner's other machines and link sessions, and tags are
-// the owner's private labels, so guests do not get them either.
+// the owner's private labels, so guests do not get them either, nor the issues it is linked to.
 const FORK_THREAD_FIELDS = [
   "appData",
   "appOrigin",
@@ -37,6 +37,7 @@ const FORK_THREAD_FIELDS = [
   "delegatedFrom",
   "forkOrigin",
   "importedFrom",
+  "issues",
   "lastTitleRegeneration",
   "linkOrigin",
   "opens",
@@ -186,6 +187,7 @@ describe("other threads and host folders", () => {
         relationshipToParent: "fork",
       },
       forkedFrom: { type: "run", threadId: "other-parent", runId: "run-0" },
+      issues: [{ title: "other-issue" }],
     },
     runs: [
       {
@@ -225,6 +227,7 @@ describe("other threads and host folders", () => {
         nativeMetadata: { title: "T", cursorStoreCwd: "/Users/me/store" },
       },
     ],
+    providerTurns: [{ id: "turn", nativeThreadRef: { nativeId: "other-session" } }],
     providerSessions: [{ id: "session", status: "ready", cwd: "/Users/me/wt" }],
     checkpointScopes: [{ id: "scope", cwd: "/Users/me/wt" }],
     contextHandoffs: [{ id: "handoff", threadId: "other-parent" }],
@@ -286,11 +289,13 @@ describe("other threads and host folders", () => {
   it("stay out of every live event", () => {
     const records: ReadonlyArray<readonly [string, ReadonlyArray<unknown>]> = [
       ["thread.metadata-updated", [projection.thread]],
+      ["thread.issue-synced", [projection.thread]],
       ["run.created", projection.runs],
       ["run.updated", projection.runs],
       ["message.updated", projection.messages],
       ["subagent.updated", projection.subagents],
       ["provider-thread.updated", projection.providerThreads],
+      ["provider-turn.updated", projection.providerTurns],
       ["provider-session.attached", projection.providerSessions],
       ["provider-session.updated", projection.providerSessions],
       ["checkpoint-scope.created", projection.checkpointScopes],
@@ -361,6 +366,7 @@ describe("other threads and host folders", () => {
       messages: [sent, plain],
       subagents: [],
       providerThreads: [],
+      providerTurns: [],
       providerSessions: [],
       checkpointScopes: [],
       turnItems: [sent],
@@ -392,6 +398,7 @@ describe("a shared session and a link", () => {
       messages: [],
       subagents: [],
       providerThreads: [],
+      providerTurns: [],
       providerSessions: [session],
       checkpointScopes: [],
       turnItems: [],

@@ -304,6 +304,13 @@ describe("Lecturn fork ledger upgrade to orchestration V2", () => {
           [108, "ShellThreadReadIndexes"],
           [109, "AuthConnectDevices"],
           [110, "AuthConnectDeniedRequests"],
+          [111, "QueuedTurnInputIndexJsonValid"],
+          [112, "ProviderTurnAttemptIndex"],
+          [113, "TurnItemMessageOrdinalIndex"],
+          [114, "TurnItemInlineWorkOutput"],
+          [115, "RepairStaleTitleRegeneration"],
+          [116, "IssueTrackerBindings"],
+          [117, "ActiveShellIndexIndexes"],
         ]);
         for (const table of [
           "orchestration_v2_events",

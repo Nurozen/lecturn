@@ -38,6 +38,7 @@ import {
 } from "./composerDraftStore";
 import { startDefaultThemeAdoption } from "./hooks/useDefaultTheme";
 import { startEnvironmentThemeRepaint } from "./hooks/useEnvironmentTheme";
+import { reapplyThemeBackground, startThemeBackground } from "./themeBackground";
 import { readLocalStorageValue, subscribeLocalStorageKey } from "./hooks/useLocalStorage";
 import { startHostEnvironmentLookup } from "./state/primaryEnvironment";
 import {
@@ -232,13 +233,16 @@ function startBrowserChromeThemeSync(router: AppRouter): void {
   router.subscribe("onResolved", resync);
 }
 
-/** Drops theme CSS before a page that must not have it renders, and restores it once it is gone. */
+/** Drops theme CSS and its image before a page that must not have them, and restores them after. */
 function startThemeCssPageGate(router: AppRouter): void {
-  setThemeCssPage(router.state.location.pathname);
+  const setPage = (pathname: string) => {
+    if (setThemeCssPage(pathname)) reapplyThemeBackground();
+  };
+  setPage(router.state.location.pathname);
   router.subscribe("onBeforeLoad", ({ toLocation }) => {
-    if (!pageAllowsThemeCss(toLocation.pathname)) setThemeCssPage(toLocation.pathname);
+    if (!pageAllowsThemeCss(toLocation.pathname)) setPage(toLocation.pathname);
   });
-  router.subscribe("onResolved", () => setThemeCssPage(router.state.location.pathname));
+  router.subscribe("onResolved", () => setPage(router.state.location.pathname));
 }
 
 /** Chat overlays belong to the thread they were opened in, so leaving its route drops them. */
@@ -284,6 +288,7 @@ export function startAppServices(): AppRouter {
   startDocumentTitle(router);
   startHostEnvironmentLookup();
   startEnvironmentThemeRepaint();
+  startThemeBackground();
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();

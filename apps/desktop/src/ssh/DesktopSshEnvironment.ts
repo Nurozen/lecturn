@@ -3,9 +3,10 @@ import type {
   DesktopSshEnvironmentBootstrap,
   DesktopSshEnvironmentTarget,
 } from "@lecturn/contracts";
+import { CLI_RELEASE_BASE_URL_ENV } from "@lecturn/shared/cliRelease";
 import * as NetService from "@lecturn/shared/Net";
 import * as SshAuth from "@lecturn/ssh/auth";
-import { resolveSshTarget } from "@lecturn/ssh/command";
+import { resolveRemoteLecturnCliPackageSpec, resolveSshTarget } from "@lecturn/ssh/command";
 import { discoverSshHosts } from "@lecturn/ssh/config";
 import {
   SshCommandError,
@@ -27,6 +28,11 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Option from "effect/Option";
+import serverPackageJson from "../../../server/package.json" with { type: "json" };
+
+import type * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import type * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 
 import * as DesktopSshPasswordPrompts from "./DesktopSshPasswordPrompts.ts";
 
@@ -73,6 +79,32 @@ export interface DesktopSshEnvironmentLayerOptions {
   readonly resolveCliRunner?: Effect.Effect<SshTunnel.RemoteLecturnRunnerOptions>;
   readonly resolveLauncherId?: Effect.Effect<string | null>;
 }
+
+export const resolveDesktopSshCliRunner = (
+  environment: DesktopEnvironment.DesktopEnvironment["Service"],
+  settings: DesktopAppSettings.DesktopSettings,
+  env: NodeJS.ProcessEnv,
+): SshTunnel.RemoteLecturnRunnerOptions => {
+  const devRemoteEntryPath = Option.getOrUndefined(environment.devRemoteLecturnServerEntryPath);
+  if (environment.isDevelopment && devRemoteEntryPath !== undefined) {
+    return {
+      nodeScriptPath: devRemoteEntryPath,
+      nodeEngineRange: serverPackageJson.engines.node,
+    };
+  }
+  const releaseBaseUrl = env[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined;
+  return {
+    // A development build has no release of its own to download.
+    ...(environment.isDevelopment ? {} : { archiveVersion: environment.appVersion }),
+    ...(releaseBaseUrl === undefined ? {} : { releaseBaseUrl }),
+    packageSpec: resolveRemoteLecturnCliPackageSpec({
+      appVersion: environment.appVersion,
+      updateChannel: settings.updateChannel,
+      isDevelopment: environment.isDevelopment,
+    }),
+    nodeEngineRange: serverPackageJson.engines.node,
+  };
+};
 
 // Remote servers record this ID as their owner, so it has to outlive restarts,
 // updates and edits to a saved connection. Without a stored one there is none.

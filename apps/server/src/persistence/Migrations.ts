@@ -159,6 +159,15 @@ import Migration0107 from "./Migrations/088_TurnItemTypeStatusIndex.ts";
 import Migration0108 from "./Migrations/089_ShellThreadReadIndexes.ts";
 import Migration0109 from "./Migrations/090_AuthConnectDevices.ts";
 import Migration0110 from "./Migrations/091_AuthConnectDeniedRequests.ts";
+// Upstream published these as 92 to 98, which Lecturn's ledger already used
+// (ActiveTurnItemIndexes through DelegatedRecoveryIndexes), so they run here as 111 to 117.
+import Migration0111 from "./Migrations/092_QueuedTurnInputIndexJsonValid.ts";
+import Migration0112 from "./Migrations/093_ProviderTurnAttemptIndex.ts";
+import Migration0113 from "./Migrations/094_TurnItemMessageOrdinalIndex.ts";
+import Migration0114 from "./Migrations/095_TurnItemInlineWorkOutput.ts";
+import Migration0115 from "./Migrations/096_RepairStaleTitleRegeneration.ts";
+import Migration0116 from "./Migrations/097_IssueTrackerBindings.ts";
+import Migration0117 from "./Migrations/098_ActiveShellIndexIndexes.ts";
 
 // Upstream published a different migration 49. Its ledger skips Lecturn's
 // lifecycle schema, which must exist before pending migration 50 can run.
@@ -330,6 +339,18 @@ const QueuedTurnInputIndexCompatibility = Effect.gen(function* () {
   yield* Migration0105;
 });
 
+// Upstream 93 creates its index without IF NOT EXISTS. A database that already
+// ran it under upstream's id keeps that index, so only create it when missing.
+const ProviderTurnAttemptIndexCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_projection_provider_turns_attempt_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0112;
+});
+
 /**
  * Lecturn-only migrations at ids that a later upstream remap may also take.
  * The migrator skips an id once any migration is recorded there, so when a
@@ -490,6 +511,16 @@ const migrationEntries = [
   [108, "ShellThreadReadIndexes", Migration0108],
   [109, "AuthConnectDevices", Migration0109],
   [110, "AuthConnectDeniedRequests", Migration0110],
+  // Upstream 92. It replaces the index, so a database that already ran it is safe to run again.
+  [111, "QueuedTurnInputIndexJsonValid", Migration0111],
+  // Upstream 93 to 98. 95 adds its column only when missing and flags rows again; the others
+  // only add what is missing or clear stale markers, so all are safe to run again here.
+  [112, "ProviderTurnAttemptIndex", ProviderTurnAttemptIndexCompatibility],
+  [113, "TurnItemMessageOrdinalIndex", Migration0113],
+  [114, "TurnItemInlineWorkOutput", Migration0114],
+  [115, "RepairStaleTitleRegeneration", Migration0115],
+  [116, "IssueTrackerBindings", Migration0116],
+  [117, "ActiveShellIndexIndexes", Migration0117],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -598,10 +629,12 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   // The desktop waits past its readiness budget until the finished line follows this one.
-  if (yield* hasPendingMigrations()) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  const hasPending = yield* hasPendingMigrations();
+  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
-  const previewMigrations = includesV2 ? yield* reconcileV2PreviewMigration() : [];
+  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
+  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
   }

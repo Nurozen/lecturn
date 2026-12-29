@@ -43,9 +43,7 @@ export async function checkoutNewTaskBranch<E>(input: {
       Cause.fail(new Error("The selected project is unavailable. Reconnect and try again.")),
     );
   }
-  if (input.workspaceMode === "worktree") {
-    return AsyncResult.success(input.branch);
-  }
+  if (input.workspaceMode === "worktree") return AsyncResult.success(input.branch);
 
   const cwd = resolveProjectGitCwd({ project: input.project });
   if (!cwd) {
@@ -55,7 +53,8 @@ export async function checkoutNewTaskBranch<E>(input: {
   }
   const staveProject = isStaveProject(input.project);
 
-  // Remote refs omit local worktrees, and historical thread metadata can be stale.
+  // The picked ref's current flag, remote refs' missing worktrees and historical
+  // thread metadata can all be stale, so Git is asked again before choosing.
   const localName = localBranchName(input.branch);
   let cursor: number | undefined;
   for (;;) {

@@ -551,6 +551,7 @@ describe("palette picks", () => {
     checkpointScopes: [],
     subagents: [],
     providerThreads: [],
+    providerTurns: [],
     turnItems: [],
     visibleTurnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
@@ -630,6 +631,7 @@ describe("linked machines", () => {
     lineage: { rootThreadId: "t", parentThreadId: null, relationshipToParent: null },
     delegatedFrom: { environmentId: "vps", threadId: "vps-parent", title: "Private" },
     linkOrigin: { sessionId: "session", label: "VPS" },
+    issues: [{ title: "Private", url: "https://host.example/1" }],
     importedFrom: { ...imported, cwd: "/elsewhere", sessionId: "session", title: "Private" },
     guestShare: { ...share, host: "tunnel.host.example" },
   } as unknown as OrchestrationV2ThreadShell;
@@ -705,6 +707,7 @@ describe("linked machines", () => {
     checkpointScopes: [{ id: "scope", cwd: "/" }],
     subagents: [{ ...subagent, remoteChild, workflow: { ...workflow, runHandles } }],
     providerThreads: [],
+    providerTurns: [],
     turnItems: items,
     visibleTurnItems: rows(items),
   } as unknown as OrchestrationV2ThreadProjection;
@@ -726,6 +729,7 @@ describe("linked machines", () => {
     { kind: "snapshot", snapshotSequence: 1, projection },
     ...[
       ["thread.visited", linked],
+      ["thread.issue-synced", linked],
       ...projection.messages.map((message) => ["message.updated", message]),
       ["subagent.updated", projection.subagents[0]],
       ["run.updated", projection.runs[0]],
@@ -753,6 +757,7 @@ describe("linked machines", () => {
         )(Stream.fromIterable(streamItems)).pipe(Stream.runCollect);
         expect(first?.kind === "snapshot" && first.projection).toMatchObject(shown);
         expect(events.map((item) => item.kind === "event" && item.event.payload)).toMatchObject([
+          shown.thread,
           shown.thread,
           ...shown.messages,
           ...shown.subagents,
@@ -878,6 +883,7 @@ describe("threads outside the app's project", () => {
     checkpointScopes: [],
     subagents: [],
     providerThreads: [{ id: "p", nativeMetadata: { title: "T", cursorStoreCwd: "/home/me" } }],
+    providerTurns: [{ id: "turn", nativeThreadRef: { nativeId: "native" } }],
     turnItems: [sent],
     visibleTurnItems: [row],
   } as unknown as OrchestrationV2ThreadProjection;
@@ -890,6 +896,11 @@ describe("threads outside the app's project", () => {
     { kind: "snapshot", snapshotSequence: 1, projection },
     event("message.updated"),
     event("turn-item.updated"),
+    {
+      kind: "event",
+      sequence: 3,
+      event: { type: "provider-turn.updated", payload: projection.providerTurns[0] },
+    } as unknown as OrchestrationV2ThreadStreamItem,
   ];
   const outsiders = [
     formatAppSubject(rocketwright),
@@ -908,12 +919,14 @@ describe("threads outside the app's project", () => {
         for (const read of [whole, first?.kind === "snapshot" ? first.projection : undefined]) {
           expect(read?.messages).toEqual([shared]);
           expect(read?.providerThreads).toEqual([{ id: "p", nativeMetadata: { title: "T" } }]);
+          expect(read?.providerTurns).toEqual([{ id: "turn" }]);
           expect(read?.turnItems).toEqual([shared]);
           expect(read?.visibleTurnItems).toEqual([{ ...row, item: shared }]);
         }
         expect(events.map((item) => item.kind === "event" && item.event.payload)).toEqual([
           shared,
           shared,
+          { id: "turn" },
         ]);
         expect(filterTurnItemForSubject(subject, own)({ item: sent } as never)).toEqual({
           item: shared,
@@ -1054,7 +1067,7 @@ describe("app server settings filter", () => {
   });
 });
 
-it("sends an embed a theme's palette without its CSS", () => {
+it("sends an embed a theme's palette without its CSS and image", () => {
   const embed = formatEmbedSubject(rocketwright, rocketProject);
   const palette = {
     id: "agent-look",
@@ -1063,7 +1076,9 @@ it("sends an embed a theme's palette without its CSS", () => {
     canvas: "#101010",
     accent: "#7aa2f7",
   };
-  const themed = [{ ...palette, css: "[data-chat-header] { display: none; }" }];
+  const themed = [
+    { ...palette, background: "image-1", css: "[data-chat-header] { display: none; }" },
+  ];
   const config = {
     providers: [],
     settings: DEFAULT_SERVER_SETTINGS,
@@ -1079,7 +1094,9 @@ it("sends an embed a theme's palette without its CSS", () => {
     payload: { themes: themed },
   } as unknown as ServerConfigStreamEvent;
   expect(filter(snapshot)).toMatchObject({ config: { environmentThemes: [palette] } });
-  expect(JSON.stringify([filter(snapshot), filter(update)])).not.toContain("data-chat-header");
+  expect(JSON.stringify([filter(snapshot), filter(update)])).not.toMatch(
+    /data-chat-header|image-1/,
+  );
   expect(filter(update)).toMatchObject({ payload: { themes: [palette] } });
   expect(filterServerConfigEventForSubject("owner")(update)).toBe(update);
 });
@@ -1231,16 +1248,21 @@ describe("providers and usage in an embed", () => {
     });
   });
 
-  it("leaves where the server is installed and its own update out of the ready event", () => {
+  it("leaves what only the owner may do with the server out of the ready event", () => {
     const capabilities = { threadStop: true };
-    const serverInstallation = { kind: "npm-global", prefix: "/work/npm" };
+    const forOwner = {
+      issues: true,
+      peerLinkPairingCodes: true,
+      serverInstallation: { kind: "npm-global", prefix: "/work/npm" },
+      serverUpdateStaging: true,
+    };
     const ready = {
       version: 1,
       sequence: 2,
       type: "ready",
       payload: {
         at: checkedAt,
-        environment: { capabilities: { ...capabilities, serverInstallation } },
+        environment: { capabilities: { ...capabilities, ...forOwner } },
         updateOutcome: { reason: "/work/bin failed" },
       },
     } as unknown as ServerLifecycleStreamEvent;

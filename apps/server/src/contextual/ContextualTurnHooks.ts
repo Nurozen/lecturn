@@ -30,12 +30,12 @@ import { v2Messages } from "../threadDecisions/V2ProjectionSources.ts";
 import { ContextualLifecycle } from "./ContextualLifecycle.ts";
 import { ContextualNotifications } from "./ContextualNotifications.ts";
 import { ContextualRepository } from "./ContextualRepository.ts";
-import { ContextualService } from "./ContextualService.ts";
 import {
-  ContextualSettings,
   applyContextualOrigin,
   contextualNow,
+  dropUncommittedThreadSettings,
   initializeContextualThread,
+  storeNewThreadSettings,
 } from "./ContextualSettings.ts";
 import { ContextualTurnCoordinator } from "./ContextualTurnCoordinator.ts";
 import { ContextualTurnQueue, type ContextualQueuedTurn } from "./ContextualTurnQueue.ts";
@@ -70,8 +70,6 @@ export const make = Effect.gen(function* () {
   const queue = yield* ContextualTurnQueue;
   const coordinator = yield* ContextualTurnCoordinator;
   const lifecycle = yield* ContextualLifecycle;
-  const settings = yield* ContextualSettings;
-  const service = yield* ContextualService;
   const repository = yield* ContextualRepository;
   const notifications = yield* Effect.serviceOption(ContextualNotifications);
   const inFlight = new Map<RunId, InFlightRun>();
@@ -163,6 +161,11 @@ export const make = Effect.gen(function* () {
       // Retries of one run reuse the dispatch bound by the first attempt.
       const cached = inFlight.get(run.id);
       if (cached) return cached.prefix === undefined ? {} : { contextPrefix: cached.prefix };
+      if (input.nativeResume === true) {
+        // No prompt carries a packet. Pinned, so steering this run later cannot hold it.
+        inFlight.set(run.id, { threadId: thread.id, evidence: undefined, prefix: undefined });
+        return;
+      }
       // A deferred run whose row was canceled meanwhile (stop, delete, cancel) stays canceled.
       const prior = yield* sql<{
         state: string;
@@ -328,23 +331,31 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  /** thread.create's Lecturn `contextual` option (launchThread forwards it). */
-  const applyCreateOption = Effect.fn("ContextualTurnHooks.applyCreateOption")(
-    function* (command: OrchestrationV2ServerCommand) {
-      if (command.type !== "thread.create" || !("contextual" in command) || !command.contextual)
-        return;
-      const current = yield* settings.thread(command.threadId);
-      yield* service.updateThreadSettings({
-        threadId: command.threadId,
-        expectedRevision: current.revision,
-        enabled: command.contextual.enabled,
-        sourceIds: [...command.contextual.sourceIds],
-      });
-    },
-    Effect.catchCause((cause) =>
-      Effect.logWarning("Failed to apply the new thread's Contextual choice", { cause }),
-    ),
-  );
+  /** A failed store or publish never refuses a command: the thread then starts without Contextual. */
+  const logged = (message: string) =>
+    Effect.catchCause((cause) => Effect.logWarning(message, { cause }).pipe(Effect.as(false)));
+  const publish = Option.isSome(notifications) ? notifications.value.publish : Effect.void;
+
+  /** The settings, with thread.create's Lecturn `contextual` option, are stored before the commit. */
+  const createWithSettings = <A, E, R>(
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.create" }>,
+    commit: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    storeNewThreadSettings(sql, command).pipe(
+      logged("Failed to store the new thread's Contextual settings"),
+      Effect.flatMap((stored) =>
+        stored
+          ? commit.pipe(
+              Effect.onError(() =>
+                dropUncommittedThreadSettings(sql, command.threadId).pipe(
+                  Effect.ignoreCause({ log: true }),
+                ),
+              ),
+              Effect.tap(() => (command.contextual === undefined ? Effect.void : publish)),
+            )
+          : commit,
+      ),
+    );
   const applyProjectDeletion = Effect.fn("ContextualTurnHooks.applyProjectDeletion")(
     function* (projectId: ProjectId) {
       yield* lifecycle.applyProjectDeleted({ projectId, at: yield* contextualNow });
@@ -360,15 +371,13 @@ export const make = Effect.gen(function* () {
   const contribution: LecturnOrchestrationHooksContribution = {
     name: "contextual",
     aroundCommand: (input, commit) =>
-      commit.pipe(
-        Effect.tap(() =>
-          input.scope === "thread"
-            ? applyCreateOption(input.command)
-            : input.command.type === "project.delete"
-              ? applyProjectDeletion(input.command.projectId)
-              : Effect.void,
-        ),
-      ),
+      input.scope === "project"
+        ? input.command.type === "project.delete"
+          ? Effect.tap(commit, applyProjectDeletion(input.command.projectId))
+          : commit
+        : input.command.type === "thread.create"
+          ? createWithSettings(input.command, commit)
+          : commit,
     beforeTurnStart,
     onRunTerminal: (notice) => onRunTerminal(notice).pipe(Effect.ignoreCause({ log: true })),
     onThreadLifecycle: (notice) =>

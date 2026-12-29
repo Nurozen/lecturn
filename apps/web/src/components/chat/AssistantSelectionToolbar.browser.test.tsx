@@ -2,6 +2,7 @@ import { EnvironmentId, MessageId, ThreadId } from "@lecturn/contracts";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import "~/index.css";
@@ -48,7 +49,8 @@ vi.mock("~/speech/useTextFieldSpeech", () => ({
   ),
 }));
 
-import { ThreadNoteSelectionEditor } from "./AssistantSelectionToolbar";
+import { AssistantCitationSource } from "./AssistantCitationSource";
+import { AssistantSelectionToolbar, ThreadNoteSelectionEditor } from "./AssistantSelectionToolbar";
 
 // The mocked source observer is shared, so every test starts by resetting it.
 function setup() {
@@ -112,4 +114,49 @@ it("keeps the save-note editor open through its voice setup dialog", async () =>
 
   await press(document.body);
   expect(onCancel).toHaveBeenCalledOnce();
+});
+
+function SelectableTimeline() {
+  const [viewport, setViewport] = useState<HTMLElement | null>(null);
+  const source = { request: null, listRef: { current: null }, viewport };
+  return (
+    <div ref={setViewport} style={{ padding: 80 }}>
+      <AssistantCitationSource {...source} messageId={MessageId.make("stored")} itemKey="stored">
+        <p>A stored reply</p>
+      </AssistantCitationSource>
+      <AssistantCitationSource
+        {...source}
+        messageId={MessageId.make("sent")}
+        itemKey="sent"
+        notesSupported={false}
+      >
+        <p>Text an agent sent</p>
+      </AssistantCitationSource>
+      <AssistantSelectionToolbar
+        viewport={viewport}
+        threadRef={THREAD_REF}
+        onCite={() => true}
+        onSaveNote={() => {}}
+      />
+    </div>
+  );
+}
+
+const THREAD_REF = {
+  environmentId: EnvironmentId.make("environment"),
+  threadId: ThreadId.make("thread"),
+};
+
+it.each([
+  ["a note", "A stored reply", 1],
+  ["no note", "Text an agent sent", 0],
+])("offers Cite and %s for %j", async (_, text, noteButtons) => {
+  await using screen = await render(<SelectableTimeline />);
+  await userEvent.tripleClick(screen.getByText(text));
+  await expect
+    .element(page.getByRole("button", { name: "Cite selection in composer" }))
+    .toBeVisible();
+  expect(page.getByRole("button", { name: "Save selection as a note" }).elements()).toHaveLength(
+    noteButtons,
+  );
 });

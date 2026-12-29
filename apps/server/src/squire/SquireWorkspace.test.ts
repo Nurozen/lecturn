@@ -32,6 +32,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as GitManager from "../git/GitManager.ts";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { makeScriptedAdapterV2 } from "../orchestration-v2/Adapters/ScriptedAdapterV2.ts";
 import { isCheckpointRestoreIsolated } from "../orchestration-v2/CheckpointRestoreSafety.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
@@ -42,6 +43,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Settings from "../serverSettings.ts";
 import * as StorageCleanup from "../storageCleanup.ts";
@@ -116,7 +118,17 @@ const serverLayer = (dbPath: string, options: { readonly restart: boolean }) => 
 // home itself, so the scratch path sits inside it, and every rule is on.
 const sweepStorage = (baseDir: string) =>
   Effect.gen(function* () {
-    const context = yield* Layer.build(StorageCleanup.layer).pipe(
+    // Empty mocks: a sweep that renamed or re-branched a home's thread would fail the test.
+    const context = yield* Layer.build(
+      StorageCleanup.layer.pipe(
+        Layer.provide(
+          Layer.merge(
+            Layer.mock(GitWorkflow.GitWorkflowService)({}),
+            Layer.mock(ThreadManagement.ThreadManagementService)({}),
+          ),
+        ),
+      ),
+    ).pipe(
       Effect.provideService(Settings.ServerSettingsService, {
         getSettings: Effect.succeed({
           ...DEFAULT_SERVER_SETTINGS,
@@ -348,8 +360,8 @@ describe("SquireWorkspace", () => {
           // branchless thread is never a cleanup candidate); deleted threads
           // without a branch are not even read.
           assert.deepEqual(sweeps, [
-            ["kept:Thread is running or has pending work"],
-            ["kept:Thread is running or has pending work"],
+            ["kept:Thread has no branch"],
+            ["kept:Thread has no branch"],
             [],
           ]);
           assert.isTrue(yield* fs.exists(NodePath.join(scratch, "notes.md")));

@@ -69,6 +69,8 @@ export const SQUIRE_COMMAND_RULES = {
   "thread.pull-request.link": "squire",
   "thread.pull-request.unlink": "squire",
   "thread.pull-request-link.sync": "squire",
+  "thread.issue.link": "squire",
+  "thread.issue.unlink": "squire",
   "thread.pull-request.watch": "squire",
   "thread.pull-request.sync": "squire",
   "thread.pull-request-watch.sync": "squire",

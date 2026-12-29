@@ -158,6 +158,13 @@ export function classifyReachability(
       restart,
     );
   }
+  if (status === 530 && cloudflareError === "1016") {
+    return fail(
+      "dns_failed",
+      "The Lecturn Connect address no longer points to this machine's tunnel (Cloudflare error 1016). Lecturn Connect may have removed this environment.",
+      "Link this environment again. Turn Lecturn Connect off and on in Settings > Sharing & access, or run `lecturn connect link` and then restart Lecturn.",
+    );
+  }
   if (status !== null) {
     const code = cloudflareError === undefined ? "" : ` (Cloudflare error ${cloudflareError})`;
     return fail(

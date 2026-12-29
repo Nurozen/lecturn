@@ -45,9 +45,10 @@ describe("createMarkdownRenderer", () => {
         {source}
       </ReactMarkdown>,
     );
-    const element = render(source, true);
+    const element = render(source);
     expect(renderToStaticMarkup(element)).toBe(expected);
-    expect(render(source, true)).toBe(element);
+    render.remember(source, element);
+    expect(render(source)).toBe(element);
   });
 
   it("renders what react-markdown renders while a reply streams through the incremental parser", () => {
@@ -62,7 +63,7 @@ describe("createMarkdownRenderer", () => {
         rehypePlugins: CHAT_MARKDOWN_REHYPE_PLUGINS,
         components: {},
         urlTransform,
-      })(source, false);
+      })(source);
       expect(renderToStaticMarkup(streamed)).toBe(
         renderToStaticMarkup(
           <ReactMarkdown
@@ -91,28 +92,31 @@ describe("createMarkdownRenderer", () => {
       });
     const streamed = counted(urlTransform);
 
-    const growing = streamed("[a](https://a.example)", false);
-    const finished = streamed("[a](https://a.example) done", false);
+    const growing = streamed("[a](https://a.example)");
+    const finished = streamed("[a](https://a.example) done");
     expect(parses).toBe(2);
     expect(finished).not.toBe(growing);
     // The next delta makes the finished block cacheable with the same text.
-    expect(streamed("[a](https://a.example) done", true)).toBe(finished);
-    expect(streamed("[a](https://a.example) done", true)).toBe(finished);
+    streamed.remember("[a](https://a.example) done", finished);
+    expect(streamed("[a](https://a.example) done")).toBe(finished);
+    expect(streamed("[a](https://a.example) done")).toBe(finished);
     expect(parses).toBe(2);
 
-    // Only the latest uncached parse is kept, and only for its own renderer.
-    streamed("one", false);
-    streamed("two", false);
-    expect(renderToStaticMarkup(streamed("one", true))).toBe("<p>one</p>");
+    // A block that was never remembered is parsed again, and each renderer keeps its own.
+    streamed("one");
+    streamed("two");
+    expect(renderToStaticMarkup(streamed("one"))).toBe("<p>one</p>");
     expect(parses).toBe(5);
-    const other = counted((url) => `${url}#other`)("[a](https://a.example) done", true);
+    const other = counted((url) => `${url}#other`)("[a](https://a.example) done");
     expect(parses).toBe(6);
     expect(renderToStaticMarkup(other)).toContain('href="https://a.example#other"');
   });
 
   it("keeps cached messages when one far larger than the cache is rendered", () => {
-    const element = render("Kept *message*", true);
-    render("x".repeat(600_000), true);
-    expect(render("Kept *message*", true)).toBe(element);
+    const element = render("Kept *message*");
+    render.remember("Kept *message*", element);
+    const large = "x".repeat(600_000);
+    render.remember(large, render(large));
+    expect(render("Kept *message*")).toBe(element);
   });
 });

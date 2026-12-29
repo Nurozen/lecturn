@@ -28,8 +28,8 @@ import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
-import { ProjectSourcesSection } from "./components/ProjectSourcesSection";
-import { SourceControlSignInSection } from "./components/SourceControlSignInSection";
+import { IssueTrackerSection } from "./components/IssueTrackerSection";
+import { SourceControlProvidersSection } from "./components/SourceControlProvidersSection";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
@@ -50,7 +50,7 @@ type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
 
 const PAGE_TITLES: Record<SettingsPage, string> = {
   threads: "Threads",
-  "source-control": "Source control",
+  "source-control": "Source control & issues",
   worktrees: "Worktrees",
   maintenance: "Maintenance",
 };
@@ -404,20 +404,12 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
             {props.page === "source-control" ? (
               <>
                 {projectSelected ? null : (
-                  <SourceControlSignInSection
+                  <SourceControlProvidersSection
                     environments={selectedTargets}
                     canWrite={(environmentId) => writableEnvironments.has(environmentId)}
                   />
                 )}
-                {projectSelected ? null : (
-                  <ProjectSourcesSection
-                    targets={displayTargets}
-                    disabled={disabledFor("offeredSourceControlProviders")}
-                    onChange={(kind, value) =>
-                      write({ offeredSourceControlProviders: { [kind]: value } })
-                    }
-                  />
-                )}
+                {projectSelected ? null : <IssueTrackerSection environments={selectedTargets} />}
                 <SettingsSection title="Pull requests">
                   <SettingsSwitchRow
                     icon={PullRequestGlyph.merged}

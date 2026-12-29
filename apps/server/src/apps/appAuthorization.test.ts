@@ -456,6 +456,7 @@ describe("app RPC allowlist", () => {
           app: { _tag: "app-path", path: "/private/Secret.app" },
         }),
       ).toBe(false);
+      expect(yield* asset({ _tag: "environment-theme-background", themeId: "look" })).toBe(false);
       expect(
         yield* asset({ _tag: "github-media", cwd: "/work/rocket", url: "https://github.com/x" }),
       ).toBe(false);

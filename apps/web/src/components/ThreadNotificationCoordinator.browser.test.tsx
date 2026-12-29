@@ -335,6 +335,20 @@ describe("squire notifications", () => {
     openSquire("lead");
     expect(state.close).toHaveBeenCalledExactlyOnceWith("toast-1");
   });
+
+  it("closes a Squire's toast when its environment is removed, not when another one is", async () => {
+    await using app = setup();
+    registry.set(shellAtom("env-2"), { status: "disconnected", snapshot: Option.none() });
+    registry.set(environmentIdsAtom, ["env-1", "env-2"]);
+    pushSquireNotifications([1]);
+    await app.render();
+    pushSquireNotifications([1, 2]);
+    expect(state.add).toHaveBeenCalledTimes(1);
+    registry.set(environmentIdsAtom, ["env-1"]);
+    expect(state.close).not.toHaveBeenCalled();
+    registry.set(environmentIdsAtom, ["env-2"]);
+    expect(state.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+  });
 });
 
 describe("app thread notifications", () => {

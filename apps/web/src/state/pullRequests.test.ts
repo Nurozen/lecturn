@@ -44,11 +44,13 @@ import {
   observePullRequestChecks,
   observePullRequestMetadata,
   newestPullRequestSummary,
+  newestDisplayedPullRequestSummary,
   rememberPullRequestListAnswer,
   restorePullRequestList,
   restoredPullRequestList,
   threadPullRequestLinkToSummary,
   observeFailedPullRequestList,
+  usePullRequestHostList,
   usePullRequestList,
 } from "./pullRequests";
 
@@ -154,6 +156,15 @@ describe("pull request summary cache", () => {
     const older = summary({ updatedAt: "2026-09-11T00:00:00Z", observedAt: 999 });
     expect(newestPullRequestSummary(older, reopened)).toBe(reopened);
     expect(newestPullRequestSummary(reopened, older)).toBe(reopened);
+    const edited = summary({ title: "Accepted title" });
+    expect(newestPullRequestSummary(summary(), edited)).toBe(edited);
+    const loaded = summary();
+    expect(newestDisplayedPullRequestSummary(loaded, false, edited, loaded, [])).toBe(loaded);
+    expect(newestDisplayedPullRequestSummary(summary(), true, edited, loaded, [])).toBe(edited);
+    const titleEdit = { reference: loaded, title: "Pending title" };
+    expect(newestDisplayedPullRequestSummary(loaded, true, null, loaded, [titleEdit])?.title).toBe(
+      "Pending title",
+    );
   });
 
   it("reuses saved thread state while detail is stale and lets newer detail replace it", () => {
@@ -542,6 +553,24 @@ describe("pull request list answers across a reload", () => {
       message: "Relay could not reach the environment endpoint (endpoint_request_failed).",
     });
   });
+
+  it.each([
+    ["host lists", usePullRequestHostList],
+    ["lists", usePullRequestList],
+  ] as const)(
+    "shows a shared pull request from the first environment asked in %s",
+    (_, useList) => {
+      for (const environmentId of [local, remote])
+        listAnswers.set(environmentId, Atom.make(AsyncResult.success(answer([listEntry(1)]))));
+      for (const targets of [
+        [local, remote],
+        [remote, local],
+      ]) {
+        const view = useList(targets.map((environmentId) => ({ environmentId, input })));
+        expect(view.data?.entries.map((row) => row.environmentId)).toEqual([targets[0]]);
+      }
+    },
+  );
 
   it("removes the composite snapshots it replaced", () => {
     const storage = makeStorage();

@@ -108,6 +108,19 @@ describe("mobile slash commands", () => {
     // A Squire's home thread offers neither, as with the provider's `/compact`.
     expect(build(false, true, false)).toEqual([]);
   });
+
+  it("leaves /model out where the model picker is denied, as on a Squire's home thread", () => {
+    const build = (offersModelPicker?: boolean) =>
+      buildComposerSlashCommandItems({
+        query: "mod",
+        atMessageStart: true,
+        hasThread: true,
+        ...(offersModelPicker === undefined ? {} : { offersModelPicker }),
+        selectedProviderStatus: null,
+      }).map((item) => item.id);
+    expect(build()).toEqual(["cmd:model"]);
+    expect(build(false)).toEqual([]);
+  });
 });
 
 describe("mobile model mentions", () => {
