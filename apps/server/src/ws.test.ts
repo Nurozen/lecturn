@@ -1916,6 +1916,100 @@ it.effect("keeps palette picks and linked machines out of an embed session's thr
   ),
 );
 
+it.effect.each([false, true])("lists a worktree's archived threads (held: %s)", (held) =>
+  Effect.gen(function* () {
+    const worktreePath = "/worktrees/shared";
+    const row = (id: string) => ({ id: ThreadId.make(id), worktreePath });
+    const responses = yield* Queue.unbounded<any>();
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        readShellSnapshot: (options) =>
+          Effect.succeed(
+            Effect.succeed({
+              schemaVersion: 1,
+              snapshotSequence: 1,
+              threads: [row("active")],
+              archivedThreads: options?.location === "active" ? [] : [row("archived")],
+            } as never),
+          ),
+      }),
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        getThreadWorktreePaths: (options) =>
+          Effect.succeed(
+            ["active", ...(options?.includeArchived === true ? ["archived"] : [])].map((id) => ({
+              threadId: ThreadId.make(id),
+              worktreePath,
+            })),
+          ),
+        getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] } as never),
+      }),
+      Layer.mock(ProjectStore.ProjectStoreV2)({
+        listShells: () =>
+          Effect.succeed(
+            held ? [{ id: ProjectId.make("inside"), workspaceRoot: worktreePath } as never] : [],
+          ),
+      }),
+      Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+        latestApplicationSequence: Effect.succeed(1),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: process.cwd(),
+      }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(ownEnvironmentId),
+      }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) => Queue.offer(responses, response),
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("worktree-session"),
+            subject: "owner",
+            method: "bearer-access-token",
+            scopes: [],
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(services),
+          Layer.merge(Layer.succeed(RpcScopeAuthorization)((effect) => effect)),
+        ),
+      ),
+    );
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("threads"),
+      tag: ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds as never,
+      payload: { worktreePath },
+      headers: Headers.empty,
+    });
+    const { exit } = yield* Queue.take(responses);
+    assert.deepEqual(exit.value, { threadIds: ["active", "archived"], heldByWorkspace: held });
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+    Effect.scoped,
+  ),
+);
+
 it.effect("keeps the stored mentions of a message an embed session sends back", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread-mentions");

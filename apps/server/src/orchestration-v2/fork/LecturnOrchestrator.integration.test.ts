@@ -33,6 +33,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -72,7 +73,7 @@ import {
   type LecturnCheckpointRestoreInput,
   type LecturnThreadLifecycleNotice,
 } from "./LecturnOrchestrationHooks.ts";
-import { guardWorktreeRemoval, listThreadIdsUsingWorktree } from "./WorktreeRemovalGuard.ts";
+import { guardWorktreeRemoval, readWorktreeUse } from "./WorktreeRemovalGuard.ts";
 
 const decodeEffectRequest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationEffectRequestV2),
@@ -1351,10 +1352,10 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
         commandId: CommandId.make("archive-sharer"),
         threadId: sharer,
       });
-      assert.deepEqual(
-        yield* listThreadIdsUsingWorktree("/worktrees/shared/", { excludeThreadId: owner }),
-        [sharer],
-      );
+      assert.deepEqual(yield* readWorktreeUse("/worktrees/shared/", { excludeThreadId: owner }), {
+        threadIds: [sharer],
+        owner: null,
+      });
       const refused = yield* Effect.flip(
         guardWorktreeRemoval("/worktrees/shared", Effect.succeed("removed"), {
           excludeThreadId: owner,
@@ -1372,6 +1373,60 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
         }),
         "removed",
       );
+    }),
+  );
+
+  it.effect.each([
+    { user: "a project rooted in it", root: ["wt", "app"], space: false },
+    { user: "the Stave space it belongs to", root: [], space: true },
+  ])("refuses to remove a worktree threads reach through $user", ({ root, space }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const base = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-worktree-guard-" });
+      const worktree = path.join(base, "wt");
+      yield* fs.makeDirectory(path.join(worktree, "app"), { recursive: true });
+      if (space) yield* fs.writeFileString(path.join(base, ".stave.yaml"), "version: 1\n");
+      const projectId = ProjectId.make(`project:guard-${space}`);
+      yield* seedProject(projectId, path.join(base, ...root));
+      const user = ThreadId.make(`thread:guard-${space}`);
+      yield* createThread(user, projectId);
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make(`archive-guard-${space}`),
+        threadId: user,
+      });
+      assert.deepEqual(yield* readWorktreeUse(worktree), {
+        threadIds: [user],
+        owner: space ? "stave-space" : "project",
+      });
+      const refused = yield* Effect.flip(guardWorktreeRemoval(worktree, Effect.succeed("removed")));
+      assert.equal(refused._tag, "WorktreeStillInUseError");
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(`delete-guard-${space}`),
+        threadId: user,
+      });
+      // The project or space still owns the folder without any thread.
+      yield* Effect.flip(guardWorktreeRemoval(worktree, Effect.succeed("removed")));
+    }),
+  );
+
+  it.effect("refuses to remove a worktree another thread stores under a symlinked path", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const base = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-worktree-guard-" });
+      const worktree = path.join(base, "real", "wt");
+      yield* fs.makeDirectory(worktree, { recursive: true });
+      yield* fs.symlink(path.join(base, "real"), path.join(base, "alias"));
+      const user = ThreadId.make("thread:guard-alias");
+      yield* createThread(user, ProjectId.make("project:alias"), path.join(base, "alias", "wt"));
+      assert.deepEqual(yield* readWorktreeUse(worktree), {
+        threadIds: [user],
+        owner: null,
+      });
     }),
   );
 

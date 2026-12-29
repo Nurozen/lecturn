@@ -315,7 +315,10 @@ import { listExternalSessions } from "./provider/externalSessions.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import { previewCheckpointRevert } from "./orchestration-v2/fork/CheckpointRevertPreview.ts";
-import { guardWorktreeRemoval } from "./orchestration-v2/fork/WorktreeRemovalGuard.ts";
+import {
+  guardWorktreeRemoval,
+  readWorktreeUse,
+} from "./orchestration-v2/fork/WorktreeRemovalGuard.ts";
 import * as SquireRpcHandlers from "./squire/SquireRpcHandlers.ts";
 import * as SquireSwitch from "./squire/SquireSwitch.ts";
 import { refuseSquireWorkspacePath } from "./squire/SquireWorkspace.ts";
@@ -1590,6 +1593,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
     | CheckpointStore.CheckpointStore
     | FileSystem.FileSystem
     | Path.Path
+    | ProjectStore.ProjectStoreV2
   >();
 
   const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -2160,7 +2164,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
 
   // Rows the shell can omit, read with the same snapshot sequence the shell uses.
   const readOmittableShellRows = Effect.fn("ws.orchestrationV2.readOmittableShellRows")(function* (
-    options: { readonly familyOf: ThreadId } | { readonly worktreePath: string },
+    options: { readonly familyOf: ThreadId },
     message: string,
   ) {
     const { threads, snapshotSequence } = yield* loadShellSnapshotParts({
@@ -2445,10 +2449,18 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         ),
       ),
     [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
-      readOmittableShellRows(
-        { worktreePath: input.worktreePath },
-        "Failed to load the worktree's threads",
-      ).pipe(Effect.map(({ threads }) => ({ threadIds: threads.map((thread) => thread.id) }))),
+      // Lecturn: the rule vcsRemoveWorktree refuses by, so clients never offer a refused removal.
+      readWorktreeUse(input.worktreePath).pipe(
+        Effect.map(({ threadIds, owner }) => ({ threadIds, heldByWorkspace: owner !== null })),
+        Effect.mapError(
+          (cause) =>
+            new OrchestrationV2GetShellSnapshotError({
+              message: "Failed to load the worktree's threads",
+              cause,
+            }),
+        ),
+        Effect.provide(forkReadContext),
+      ),
     [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) =>
       Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
         Effect.andThen(

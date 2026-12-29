@@ -29,8 +29,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import type * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -56,6 +58,9 @@ import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import type * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@lecturn/provider-core/server/failure";
 import * as LecturnOrchestrationHooks from "./fork/LecturnOrchestrationHooks.ts";
+import { guardWorktreeRemoval } from "./fork/WorktreeRemovalGuard.ts";
+import type * as ProjectionStore from "./ProjectionStore.ts";
+import type * as ProjectStore from "./ProjectStore.ts";
 import { randomUuidV4 } from "@lecturn/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -271,6 +276,12 @@ const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const lecturnHooks = yield* LecturnOrchestrationHooks.resolve;
+  const worktreeUseContext = yield* Effect.context<
+    | ProjectionStore.ProjectionStoreV2
+    | ProjectStore.ProjectStoreV2
+    | FileSystem.FileSystem
+    | Path.Path
+  >();
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -931,41 +942,50 @@ const make = Effect.gen(function* () {
             if (branchRename !== null) yield* Fiber.interrupt(branchRename);
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
+            // Another thread can join the worktree during a long setup; the guard then keeps it.
             // Forget worktrees only after removal succeeds; failed removals must not reuse partially written checkouts.
-            yield* git
-              .removeWorktree({ cwd: project.workspaceRoot, path: removedPath, force: true })
-              .pipe(
-                Effect.andThen(
-                  removedBranch === null
-                    ? Effect.void
-                    : git
-                        .deleteLocalBranch({
-                          cwd: project.workspaceRoot,
-                          refName: removedBranch,
-                          force: true,
+            yield* guardWorktreeRemoval(
+              removedPath,
+              Effect.suspend(() =>
+                git
+                  .removeWorktree({ cwd: project.workspaceRoot, path: removedPath, force: true })
+                  .pipe(
+                    Effect.andThen(
+                      removedBranch === null
+                        ? Effect.void
+                        : git
+                            .deleteLocalBranch({
+                              cwd: project.workspaceRoot,
+                              refName: removedBranch,
+                              force: true,
+                            })
+                            .pipe(Effect.ignoreCause({ log: true })),
+                    ),
+                    Effect.andThen(
+                      threads
+                        .dispatch({
+                          type: "thread.metadata.update",
+                          commandId: CommandId.make(`${input.commandId}:cancel-workspace`),
+                          threadId,
+                          worktreePath: null,
+                          branch: null,
                         })
-                        .pipe(Effect.ignoreCause({ log: true })),
-                ),
-                Effect.andThen(
-                  threads
-                    .dispatch({
-                      type: "thread.metadata.update",
-                      commandId: CommandId.make(`${input.commandId}:cancel-workspace`),
-                      threadId,
-                      worktreePath: null,
-                      branch: null,
-                    })
-                    .pipe(Effect.ignore),
-                ),
-                Effect.catchCause((removeCause) =>
-                  Effect.logWarning("Failed to remove an abandoned thread worktree", {
-                    commandId: input.commandId,
-                    threadId,
-                    path: removedPath,
-                    cause: removeCause,
-                  }),
-                ),
-              );
+                        .pipe(Effect.ignore),
+                    ),
+                  ),
+              ),
+              { excludeThreadId: threadId },
+            ).pipe(
+              Effect.provide(worktreeUseContext),
+              Effect.catchCause((removeCause) =>
+                Effect.logWarning("Failed to remove an abandoned thread worktree", {
+                  commandId: input.commandId,
+                  threadId,
+                  path: removedPath,
+                  cause: removeCause,
+                }),
+              ),
+            );
           }
         }),
       ),
