@@ -1,4 +1,4 @@
-import type { SquireSnapshotEntry } from "@lecturn/client-runtime/state/squire";
+import * as SquireState from "@lecturn/client-runtime/state/squire";
 import {
   RunId,
   SquireId,
@@ -8,7 +8,7 @@ import {
   type ThreadId,
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   SQUIRE_ACTIVITY_KINDS,
@@ -37,7 +37,7 @@ const entry = (
     homeThreadId?: string | null;
     budget?: { steersLeft: number; threadsLeft: number; recommendingUntil?: string };
   } = {},
-): SquireSnapshotEntry => ({
+): SquireState.SquireSnapshotEntry => ({
   ...decodeSnapshot({
     squire: {
       id,
@@ -411,6 +411,14 @@ describe("squireHoldRuleLabel", () => {
 
   it("names the rule that started a hold, as the notch does", () => {
     expect(squireHoldRuleLabel(card("rule-1"), [rule], names)).toMatch(/^Auto by rule: Release/);
+  });
+
+  it("finds the rule's label by its place, whatever the label says", () => {
+    const origins = vi
+      .spyOn(SquireState, "squireCardOrigins")
+      .mockReturnValue(["Erwähnt", "Automatisch: Release"]);
+    expect(squireHoldRuleLabel(card("rule-1"), [rule], names)).toBe("Automatisch: Release");
+    origins.mockRestore();
   });
 
   it("says nothing for a hold no rule started, or while the card or rules load", () => {

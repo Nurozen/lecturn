@@ -3,6 +3,13 @@ import type { DesktopActivityRow, DesktopActivitySnapshot } from "@lecturn/contr
 import type { ActivityChange } from "./changes.ts";
 import { ActivityAttentionGate, isUserPresent, isCurrentActivityAnnouncement } from "./presence.ts";
 
+const visualStates: Readonly<Record<string, DesktopActivityRow["visualState"]>> = {
+  Working: "active",
+  Completed: "complete",
+  Failed: "failed",
+  "Needs input": "attention",
+  "Needs approval": "attention",
+};
 const row = (id: string, status: string): DesktopActivityRow => ({
   id,
   environmentId: "local",
@@ -11,6 +18,7 @@ const row = (id: string, status: string): DesktopActivityRow => ({
   title: id,
   subtitle: "main",
   status,
+  ...(visualStates[status] ? { visualState: visualStates[status] } : {}),
   actions: [],
 });
 const snapshot = (

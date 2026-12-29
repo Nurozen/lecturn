@@ -4,7 +4,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import type { CheckpointStoreError } from "./Errors.ts";
-import type { VcsCheckpointOps, VcsCheckpointRestoreDeletions } from "../vcs/VcsDriver.ts";
+import type {
+  VcsCheckpointOps,
+  VcsCheckpointRestoreDeletions,
+  VcsRestoreKeptPaths,
+} from "../vcs/VcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 
 export interface CaptureCheckpointInput {
@@ -77,7 +81,7 @@ export class CheckpointStore extends Context.Service<
     ) => Effect.Effect<VcsCheckpointRestoreDeletions, CheckpointStoreError>;
 
     readonly restoreCheckpoint: (
-      input: RestoreCheckpointInput,
+      input: RestoreCheckpointInput & { readonly onKept?: VcsRestoreKeptPaths },
     ) => Effect.Effect<boolean, CheckpointStoreError>;
 
     readonly diffCheckpoints: (

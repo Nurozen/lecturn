@@ -230,6 +230,7 @@ describe("archive undo", () => {
       },
     });
     expect(undo).toMatchObject({
+      kind: "saga",
       title: "Saga archived",
       description: "Restore it any time from New project → Stave.",
     });

@@ -72,9 +72,8 @@ function retryDelayMs(failures: number, random: number): number {
 }
 
 const TelemetryEnvConfig = Config.all({
-  posthogKey: Config.String("LECTURN_POSTHOG_KEY").pipe(
-    Config.withDefault(buildPosthogKey || "phc_XOWci4oZP4VvLiEyrFqkFjP4CZn55mjYYBMREK5Wd6m"),
-  ),
+  // Never add a built-in key here: a build without its own key sends nothing.
+  posthogKey: Config.String("LECTURN_POSTHOG_KEY").pipe(Config.withDefault(buildPosthogKey)),
   posthogHost: Config.String("LECTURN_POSTHOG_HOST").pipe(
     Config.withDefault(buildPosthogHost || "https://us.i.posthog.com"),
   ),
@@ -140,6 +139,7 @@ function serverOsFromNodePlatform(platform: string): ClientOs {
 /** @public */
 export const make = Effect.gen(function* () {
   const telemetryConfig = yield* TelemetryEnvConfig;
+  const hasKey = telemetryConfig.posthogKey.trim() !== "";
   const hostEnvironment = yield* HostProcess.Environment;
   const awaitingShellConsent = hostEnvironment.LECTURN_DESKTOP_SHELL_DISCOVERY_PENDING === "1";
   // A managed policy can switch analytics off over the environment, never on.
@@ -147,7 +147,7 @@ export const make = Effect.gen(function* () {
     ManagedPolicy.deniedBy(yield* ManagedPolicy.ManagedPolicy, "telemetry") === undefined;
   // A cached PATH does not establish consent from the current login shell.
   const telemetryEnabled = Effect.suspend(() => {
-    if (!telemetryConfig.enabled || !policyAllows) return Effect.succeed(false);
+    if (!hasKey || !telemetryConfig.enabled || !policyAllows) return Effect.succeed(false);
     if (!awaitingShellConsent) return Effect.succeed(true);
     if (hostEnvironment.LECTURN_DESKTOP_SHELL_DISCOVERY_PENDING === "1")
       return Effect.succeed(false);

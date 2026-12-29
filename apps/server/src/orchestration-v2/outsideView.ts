@@ -8,6 +8,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type {
   EnvironmentId,
+  OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
@@ -16,6 +17,16 @@ import type {
   OrchestrationV2TurnItem,
 } from "@lecturn/contracts";
 import * as Predicate from "effect/Predicate";
+
+import {
+  MESSAGE_AND_ITEM_FIELDS,
+  PROVIDER_SESSION_FIELDS,
+  PROVIDER_THREAD_FIELDS,
+  RUN_FIELDS,
+  SUBAGENT_FIELDS,
+  THREAD_FIELDS,
+  TURN_ITEM_TYPES,
+} from "../apps/outsideFields.ts";
 
 /** Stands in for an id or folder that clients require but an outside reader never uses. */
 export const WITHHELD = "withheld";
@@ -54,6 +65,16 @@ export function withoutFields<Value extends object>(
     Object.entries(record).filter(([field]) => !fields.includes(field)),
   ) as Value;
 }
+
+/** The record with the fields that `decided` sends; one it does not name is withheld. */
+export const decidedFields = <Value extends object>(
+  record: Value,
+  decided: Readonly<Record<string, boolean>>,
+): Value =>
+  withoutFields(
+    record,
+    Object.keys(record).filter((field) => decided[field] !== true),
+  );
 
 const ADDRESS_START = /^((?:[a-z0-9-]+::)?[a-z][a-z0-9+.-]*:\/\/|\/+)?/i;
 /** A path part such as `/@scope`, which a page's address may have. */
@@ -254,7 +275,7 @@ export function outsideMessage<Value extends MessageRecord>(
   ownEnvironmentId: EnvironmentId | null,
 ): Value {
   // `linkedSender` names a thread on another of the owner's machines.
-  let shown = withoutMentionIds(withoutFields(message, ["linkedSender"]), ownEnvironmentId);
+  let shown = withoutMentionIds(decidedFields(message, MESSAGE_AND_ITEM_FIELDS), ownEnvironmentId);
   const wake = shown.notification && withPlainSource(shown.notification);
   if (wake !== shown.notification) shown = { ...shown, notification: wake };
   if (!String(message.messageId ?? message.id).startsWith(LINK_ANSWER_MESSAGE_ID)) return shown;
@@ -286,7 +307,7 @@ const PULL_REQUEST_FIELDS = ["branchPullRequest", "linkedPullRequest", "pullRequ
  */
 export function outsideThread<Thread extends object>(thread: Thread & ThreadRecord): Thread {
   const { importedFrom, guestShare, lastTitleRegeneration } = thread;
-  const shown = withoutFields<Thread>(thread, ["delegatedFrom", "linkOrigin"]);
+  const shown = decidedFields<Thread>(thread, THREAD_FIELDS);
   const links = PULL_REQUEST_FIELDS.filter((field) => Object.hasOwn(thread, field));
   if (!importedFrom && !guestShare && !lastTitleRegeneration && links.length === 0) return shown;
   return {
@@ -314,10 +335,15 @@ export const withoutFolder = <Value extends { readonly cwd: string }>(record: Va
  */
 export const outsideProviderSession = (
   session: OrchestrationV2ProviderSession,
-): OrchestrationV2ProviderSession => ({ ...session, cwd: WITHHELD, lastError: null });
+): OrchestrationV2ProviderSession => ({
+  ...decidedFields(session, PROVIDER_SESSION_FIELDS),
+  cwd: WITHHELD,
+  lastError: null,
+});
 
 /** Clients read how a run's workspace was prepared, not the checkout it was given. */
-export function outsideRun(run: OrchestrationV2Run): OrchestrationV2Run {
+export function outsideRun(whole: OrchestrationV2Run): OrchestrationV2Run {
+  const run = decidedFields(whole, RUN_FIELDS);
   const { workspacePreparation } = run;
   if (workspacePreparation?.type !== "existing_worktree") return run;
   return { ...run, workspacePreparation: { ...workspacePreparation, worktreePath: WITHHELD } };
@@ -327,7 +353,7 @@ export function outsideRun(run: OrchestrationV2Run): OrchestrationV2Run {
 export function outsideSubagent<
   Subagent extends { readonly workflow?: object | undefined; readonly remoteChild?: unknown },
 >(subagent: Subagent): Subagent {
-  const local = withoutFields(subagent, ["remoteChild"]);
+  const local = decidedFields(subagent, SUBAGENT_FIELDS);
   const workflow = local.workflow && withoutFields(local.workflow, ["runHandles"]);
   return workflow === local.workflow ? local : { ...local, workflow };
 }
@@ -335,26 +361,24 @@ export function outsideSubagent<
 /** Drops the folder a provider keeps the session under, which only the provider reads. */
 export function outsideProviderThread<
   Thread extends { readonly nativeMetadata?: object | null | undefined },
->(thread: Thread): Thread {
+>(whole: Thread): Thread {
+  const thread = decidedFields(whole, PROVIDER_THREAD_FIELDS);
   const nativeMetadata =
     thread.nativeMetadata && withoutFields(thread.nativeMetadata, ["cursorStoreCwd"]);
   return nativeMetadata === thread.nativeMetadata ? thread : { ...thread, nativeMetadata };
 }
 
-/** Null for a link request, which names the owner's other machines and their addresses. */
+/** Null for an item type that `TURN_ITEM_TYPES` withholds or does not name. */
 export function outsideTurnItem<
   Item extends {
     readonly type: string;
-    readonly remoteChild?: unknown;
     readonly outcome?: unknown;
     readonly source?: unknown;
   } & MessageRecord,
->(item: Item, ownEnvironmentId: EnvironmentId | null): Item | null {
+>(whole: Item, ownEnvironmentId: EnvironmentId | null): Item | null {
+  if (!(TURN_ITEM_TYPES as Readonly<Record<string, boolean>>)[whole.type]) return null;
+  const item = decidedFields(whole, MESSAGE_AND_ITEM_FIELDS);
   switch (item.type) {
-    case "link_request":
-      return null;
-    case "subagent":
-      return withoutFields(item, ["remoteChild"]);
     case "user_message":
       return outsideMessage(item, ownEnvironmentId);
     case "notification":
@@ -365,6 +389,46 @@ export function outsideTurnItem<
       return item;
   }
 }
+
+type ThreadRecordEvent = Extract<
+  OrchestrationV2DomainEvent,
+  { readonly payload: OrchestrationV2AppThread }
+>;
+
+// Every event whose payload is the whole thread record; typecheck fails until a new one is listed.
+const THREAD_RECORD_EVENTS: Record<ThreadRecordEvent["type"], true> = {
+  "thread.created": true,
+  "thread.archived": true,
+  "thread.unarchived": true,
+  "thread.deleted": true,
+  "thread.settled": true,
+  "thread.unsettled": true,
+  "thread.snoozed": true,
+  "thread.unsnoozed": true,
+  "thread.pinned": true,
+  "thread.tags-updated": true,
+  "thread.auto-settle-set": true,
+  "thread.unpinned": true,
+  "thread.pin-reordered": true,
+  "thread.active-reordered": true,
+  "thread.visited": true,
+  "thread.marked-unread": true,
+  "thread.metadata-updated": true,
+  "thread.pull-request-synced": true,
+  "thread.runtime-mode-updated": true,
+  "thread.interaction-mode-updated": true,
+  "thread.model-selection-updated": true,
+  "thread.provider-switched": true,
+  "thread.imported": true,
+  "thread.guest-share-updated": true,
+};
+
+export const isThreadRecordEvent = (
+  event: OrchestrationV2DomainEvent,
+): event is ThreadRecordEvent => Object.hasOwn(THREAD_RECORD_EVENTS, event.type);
+
+/** For an event no case names: typecheck fails, and a server that meets one does not send it. */
+export const withheldEvent = (_event: never): null => null;
 
 /** Keeps an unchanged event itself, so the wire caches keyed by it still hit. */
 export const withPayload = <Event extends OrchestrationV2DomainEvent>(

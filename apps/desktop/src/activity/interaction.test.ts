@@ -4,8 +4,16 @@ import {
   activityPeekRows,
   nextActivityMode,
   reconcilePeekRows,
+  restoreFailedDrafts,
   isViewedActivityThread,
 } from "./interaction.ts";
+const visualStates: Readonly<Record<string, DesktopActivityRow["visualState"]>> = {
+  Working: "active",
+  Done: "complete",
+  Failed: "failed",
+  "Needs input": "attention",
+  "Needs approval": "attention",
+};
 const row = (
   id: string,
   status: string,
@@ -15,6 +23,7 @@ const row = (
   title: id,
   subtitle: "",
   status,
+  ...(visualStates[status] ? { visualState: visualStates[status] } : {}),
   environmentId: "env",
   projectId: "project",
   actions: [],
@@ -88,4 +97,29 @@ it("omits the foreground conversation before ranking peek rows without hiding an
     "remote",
   ]);
   expect(rows.filter((item) => !isViewedActivityThread(item, undefined))).toEqual(rows);
+});
+
+it("restores a sent draft by the failure's kind, whatever the status says", () => {
+  const sent = new Map([
+    ["failed", "Try again"],
+    ["edited", "Old text"],
+    ["running", "Keep waiting"],
+    ["gone", "Row closed"],
+  ]);
+  const drafts = new Map([["edited", "New text"]]);
+  const failed = { statusKind: "action-failed", visualState: "failed" } as const;
+  restoreFailedDrafts(
+    [
+      { ...row("failed", "Fehlgeschlagen"), ...failed },
+      { ...row("edited", "Fehlgeschlagen"), ...failed },
+      row("running", "Working"),
+    ],
+    sent,
+    drafts,
+  );
+  expect([...drafts]).toEqual([
+    ["edited", "New text"],
+    ["failed", "Try again"],
+  ]);
+  expect([...sent.keys()]).toEqual(["running"]);
 });

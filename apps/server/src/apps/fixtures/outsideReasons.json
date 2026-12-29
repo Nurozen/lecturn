@@ -35,13 +35,13 @@
       "turnItems[]{file_change}.changes[].path"
     ],
     "repeats what the caller asked about": [
-      "error.resource{draft-workspace-file}.cwd",
-      "error.resource{draft-workspace-file}.path",
-      "error.resource{github-media}.cwd",
-      "error.resource{media-file}.path",
-      "error.resource{project-favicon}.cwd",
-      "error.resource{project-favicon}.path",
-      "error.resource{workspace-file}.path",
+      "error{AssetWorkspaceContextNotFoundError}.resource{draft-workspace-file}.cwd",
+      "error{AssetWorkspaceContextNotFoundError}.resource{draft-workspace-file}.path",
+      "error{AssetWorkspaceContextNotFoundError}.resource{github-media}.cwd",
+      "error{AssetWorkspaceContextNotFoundError}.resource{media-file}.path",
+      "error{AssetWorkspaceContextNotFoundError}.resource{project-favicon}.cwd",
+      "error{AssetWorkspaceContextNotFoundError}.resource{project-favicon}.path",
+      "error{AssetWorkspaceContextNotFoundError}.resource{workspace-file}.path",
       "providers[].workspaceSnapshots[].cwd",
       "resource{native-app-icon}.app{app-path}.path"
     ]
@@ -100,6 +100,8 @@
       "turnItems[]{notification}.toolIcon{website}.pageUrl",
       "turnItems[]{web_search}.results[].url"
     ],
-    "repeats what the caller asked about": ["error.resource{github-media}.url"]
+    "repeats what the caller asked about": [
+      "error{AssetWorkspaceContextNotFoundError}.resource{github-media}.url"
+    ]
   }
 }

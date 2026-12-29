@@ -37,6 +37,7 @@ export interface PendingRevert {
   readonly routeThreadKey: string;
   /** Untracked files "Revert files too" would permanently delete. */
   readonly removedPaths: ReadonlyArray<string>;
+  readonly keptPaths?: ReadonlyArray<string> | undefined;
   readonly removedTruncated: boolean;
 }
 
@@ -183,6 +184,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
             ? {
                 ...current,
                 removedPaths: preview.value.removedPaths,
+                keptPaths: preview.value.keptPaths,
                 removedTruncated: preview.value.truncated,
               }
             : current,

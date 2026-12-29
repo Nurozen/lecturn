@@ -101,6 +101,11 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
     : ROLLBACK_FAILED_MESSAGE;
 }
 
+/** A count only: guests, embeds and connected apps read the notices a thread stores. */
+function keptFilesMessage(count: number): string {
+  return `Reverting left ${count === 1 ? "1 file" : `${count} files`} in place because Git ignores or may have ignored ${count === 1 ? "it" : "them"}. If a reverted turn made ${count === 1 ? "it" : "any of them"}, delete it yourself.`;
+}
+
 export interface CheckpointRollbackServiceV2Shape {
   readonly execute: (input: {
     readonly threadId: ThreadId;
@@ -149,9 +154,9 @@ export const layer: Layer.Layer<
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
-    /** Lecturn: says in the thread where the files of a moved folder are. Name only: guests see it. */
-    const noticeLeftoverFolder = Effect.fn("CheckpointRollbackService.noticeLeftoverFolder")(
-      function* (threadId: ThreadId, stamp: string, asidePath: string) {
+    /** Lecturn: tells the thread about files a rollback left. Folder names only: guests see it. */
+    const writeNotice = Effect.fn("CheckpointRollbackService.writeNotice")(
+      function* (threadId: ThreadId, id: string, title: string, message: string) {
         const now = yield* DateTime.now;
         yield* eventSink.write({
           events: [
@@ -161,7 +166,7 @@ export const layer: Layer.Layer<
               threadId,
               occurredAt: now,
               payload: {
-                id: TurnItemId.make(`turn-item:rollback-leftover:${threadId}:${stamp}`),
+                id: TurnItemId.make(`turn-item:${id}`),
                 threadId,
                 runId: null,
                 nodeId: null,
@@ -172,8 +177,8 @@ export const layer: Layer.Layer<
                 ordinal: yield* projections.getNextTurnItemOrdinal(threadId),
                 type: "system_notice",
                 status: "completed",
-                title: "Old worktree folder kept",
-                message: `The worktree folder had files but no checkout. Lecturn renamed it to ${path.basename(asidePath)}, in the same parent folder, before it restored the files.`,
+                title,
+                message,
                 startedAt: now,
                 completedAt: now,
                 updatedAt: now,
@@ -183,7 +188,7 @@ export const layer: Layer.Layer<
         });
       },
       Effect.catchCause((cause) =>
-        Effect.logWarning("Could not show where a leftover worktree folder went", { cause }),
+        Effect.logWarning("Could not show a rollback notice", { cause }),
       ),
     );
 
@@ -339,7 +344,16 @@ export const layer: Layer.Layer<
               const reportMoved = Effect.logWarning(
                 "Moved a leftover worktree folder aside before a restore",
                 { threadId: input.threadId, worktreePath, asidePath },
-              ).pipe(Effect.andThen(noticeLeftoverFolder(input.threadId, stamp, asidePath)));
+              ).pipe(
+                Effect.andThen(
+                  writeNotice(
+                    input.threadId,
+                    `rollback-leftover:${input.threadId}:${stamp}`,
+                    "Old worktree folder kept",
+                    `The worktree folder had files but no checkout. Lecturn renamed it to ${path.basename(asidePath)}, in the same parent folder, before it restored the files.`,
+                  ),
+                ),
+              );
               yield* Effect.acquireUseRelease(
                 fileSystem.rename(worktreePath, asidePath),
                 () => recreate,
@@ -404,7 +418,16 @@ export const layer: Layer.Layer<
               target: rollbackTarget,
               providerThreadTurns,
             });
-      if (input.restoreFiles !== false) yield* checkpoints.restore({ scope, checkpoint });
+      let keptFiles = 0;
+      if (input.restoreFiles !== false) {
+        yield* checkpoints.restore({
+          scope,
+          checkpoint,
+          onKept: (paths) => {
+            keptFiles = paths.length;
+          },
+        });
+      }
       if (staleCheckpoints.length > 0) {
         yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleCheckpoints });
       }
@@ -481,6 +504,15 @@ export const layer: Layer.Layer<
           yield* eventSink.write({ events });
         }),
       );
+      if (keptFiles > 0) {
+        const stamp = DateTime.formatIso(yield* DateTime.now);
+        yield* writeNotice(
+          input.threadId,
+          `rollback-kept:${input.threadId}:${stamp}`,
+          "Ignored files kept",
+          keptFilesMessage(keptFiles),
+        );
+      }
     });
 
     return CheckpointRollbackServiceV2.of({

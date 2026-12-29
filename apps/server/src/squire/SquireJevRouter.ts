@@ -33,6 +33,7 @@ import * as SquireDelivery from "./SquireDelivery.ts";
 import * as SquireRepository from "./SquireRepository.ts";
 import * as SquireRoomStore from "./SquireRoomStore.ts";
 import * as SquireScope from "./SquireScope.ts";
+import { shownToLeadMessageKey } from "./squireRoomContext.ts";
 
 /** Server settings, tuned on `room.routed` and `room.rerouted` rows. */
 const JEV_FLOOR = 0.6;
@@ -359,7 +360,7 @@ const make = Effect.gen(function* () {
         if (shownToLead) {
           // The Lead reads this row as room context instead of being woken.
           yield* rooms.insertPost({
-            message_key: `jev-shown:${post.message_key}`,
+            message_key: shownToLeadMessageKey(post.message_key),
             room_id: post.room_id,
             author_kind: "system",
             author_id: null,
