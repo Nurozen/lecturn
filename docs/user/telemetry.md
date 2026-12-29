@@ -8,6 +8,9 @@ model, reasoning effort, permission mode, turn and request results, duration, re
 token counts when available. Child-agent token counts are reported separately from the main
 agent's. Model names are sent only when they appear in a provider's public model list.
 
+Official releases include the key these events are sent with. A server you build yourself has no
+key and sends no product events unless you set `LECTURN_POSTHOG_KEY`.
+
 Product events do not include prompts, responses, file contents, authentication tokens, conversation IDs,
 raw provider events, or child-agent output.
 
