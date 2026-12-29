@@ -1,14 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
- * Every text a connected app, its embed or a guest can be sent, put through the server's filters.
- * A new field fails here: decide who may read it, then withhold it in the filter, or declare it
- * with `vp test run src/apps/outsideFields.test.ts -u` and read what that changed.
+ * Every field a connected app, its embed or a guest can be sent, put through the server's filters.
+ * A new field, event, item type, RPC method or command fails here: decide who may have it, then
+ * withhold it in the filter, or declare it with `vp test run src/apps/outsideFields.test.ts -u`
+ * and read what that changed.
  */
 import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
 
 import {
   GuestStreamEvent,
+  OrchestrationV2Command,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadBoundedSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
@@ -27,7 +29,7 @@ import * as Struct from "effect/Struct";
 
 import * as GuestView from "../guest/guestView.ts";
 import { outsideMessage, outsideTurnItem } from "../orchestration-v2/outsideView.ts";
-import { APP_RPC_RULES } from "./appAuthorization.ts";
+import { APP_RPC_RULES, EMBED_COMMAND_TYPES } from "./appAuthorization.ts";
 import * as Filter from "./appStreamFilter.ts";
 import { formatEmbedSubject, parseAppSubject } from "./subjects.ts";
 
@@ -59,6 +61,13 @@ const addresses = (marker: string) => [
 const textAt = (path: string) =>
   ADDRESS_FIELD.test(path) ? addresses(`<<${path}>>`) : [`<<${path}>>`];
 
+/** Numbers and switches cannot name their field, so each gets a number of its own. */
+const FIRST_NUMBER = 1_000_000_000;
+const numberedPaths: Array<string> = [];
+const numberAt = (path: string) => FIRST_NUMBER + numberedPaths.push(path) - 1;
+/** The fixed words of the schemas; a filter's own wording is not among them. */
+const words = new Set<unknown>();
+
 /** One value per variant of a schema; a text reads `<<struct.field>>`. */
 const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Array<any> => {
   switch (ast._tag) {
@@ -83,8 +92,10 @@ const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Ar
     }
     case "Number":
     case "Boolean":
-      return [1];
+      return [numberAt(path)];
     case "Literal":
+      if (typeof ast.literal !== "string") return [numberAt(path)];
+      if (ast.literal !== "") words.add(ast.literal);
       return [ast.literal];
     case "Suspend": {
       const inner = ast.thunk();
@@ -95,7 +106,9 @@ const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Ar
     case "Arrays":
       return [[...ast.elements, ...ast.rest].flatMap((type) => fill(type, `${path}[]`, seen))];
     case "Declaration":
-      return ast.typeParameters.flatMap((type) => fill(type, path, seen));
+      return ast.typeParameters.length === 0
+        ? textAt(path)
+        : ast.typeParameters.flatMap((type) => fill(type, path, seen));
     case "Objects": {
       // A struct is named after the place it is first met in, so its uses share one entry.
       const name = structNames.get(ast) ?? path.split(".").slice(-2).join(".");
@@ -124,18 +137,69 @@ const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Ar
 const filled = (schema: Schema.Top, path: string) =>
   fill(AST.toType(schema.ast), path.replaceAll(".", "/"));
 
-/** What is left, as `struct: fields`. */
-const shownFields = (values: ReadonlyArray<unknown>) => {
-  const fields = [...JSON.stringify(values).matchAll(/<<(.*?)>>/g)].map(([, field]) => field!);
-  const byStruct = Object.groupBy([...new Set(fields)].toSorted(), (field) =>
-    field.slice(0, field.lastIndexOf(".")),
-  );
+const splitPath = (path: string) => {
+  const dot = path.lastIndexOf(".");
+  return [path.slice(0, dot), path.slice(dot + 1)] as const;
+};
+
+/** Paths as `struct: fields`. */
+const byStruct = (paths: Iterable<string>) => {
+  const groups = Object.groupBy([...new Set(paths)].toSorted(), (path) => splitPath(path)[0]);
   return Object.fromEntries(
-    Object.entries(byStruct).map(([struct, own]) => [
+    Object.entries(groups).map(([struct, own]) => [
       struct,
-      own!.map((field) => field.slice(struct.length + 1)).join(" "),
+      own!.map((path) => splitPath(path)[1]).join(" "),
     ]),
   );
+};
+
+/** The fields a value was filled for; a fixed word names none. */
+const pathsIn = (value: unknown): ReadonlyArray<string> =>
+  Array.isArray(value)
+    ? value.flatMap(pathsIn)
+    : typeof value === "string"
+      ? [...value.matchAll(/<<(.*?)>>/g)].map(([, path]) => path!)
+      : typeof value === "number" && value >= FIRST_NUMBER
+        ? [numberedPaths[value - FIRST_NUMBER]!]
+        : [];
+
+/**
+ * What is left of the filled values. A fixed word belongs to the struct its neighbors name; a
+ * struct of fixed words alone is named after its own field, wherever it is used.
+ */
+const shownFields = (answers: ReadonlyArray<readonly [name: string, value: unknown]>) => {
+  const paths = new Set<string>();
+  /** Whether anything of the value is left. */
+  const visit = (value: unknown, path: string): boolean => {
+    if (Array.isArray(value)) {
+      return value.map((entry) => visit(entry, `${path}[]`)).includes(true);
+    }
+    if (value === null || typeof value !== "object") {
+      const found = pathsIn(value);
+      for (const field of words.has(value) ? [path] : found) paths.add(field);
+      return found.length > 0 || words.has(value);
+    }
+    const entries = Object.entries(value);
+    const named = entries.flatMap(([key, entry]) =>
+      key.startsWith("<<")
+        ? pathsIn(key)
+        : pathsIn(entry).filter((found) => splitPath(found.replaceAll("[]", ""))[1] === key),
+    )[0];
+    const kind = entries.find(([key]) => ["type", "kind", "_tag"].includes(key))?.[1];
+    const tag = words.has(kind) ? `{${String(kind).replaceAll(".", "/")}}` : "";
+    const struct = named === undefined ? `${splitPath(path)[1]}${tag}` : splitPath(named)[0];
+    const left = entries.filter(([key, entry]) => {
+      for (const field of pathsIn(key)) paths.add(field);
+      const field = `${struct}.${key.startsWith("<<") || key === OWN_PROJECT ? "*" : key}`;
+      if (!visit(entry, field)) return false;
+      // Its own fields can be listed under another place that uses the same struct.
+      if (typeof entry === "object") paths.add(Array.isArray(entry) ? `${field}[]` : field);
+      return true;
+    });
+    return left.length > 0;
+  };
+  for (const [name, value] of answers) visit(value, name.replaceAll(".", "/"));
+  return byStruct(paths);
 };
 
 /**
@@ -145,14 +209,6 @@ const shownFields = (values: ReadonlyArray<unknown>) => {
 const PLAIN = "in its plain form: scheme, host and path";
 const LOADED = "without its user part; the page or picture is loaded with the rest";
 const FOLDER_FIELD = /(?:cwd|path|root|dir|directory|folder)s?(?:\[\])?$/i;
-const fieldsLike = (name: RegExp, ...shown: ReadonlyArray<Readonly<Record<string, string>>>) => {
-  const all = shown
-    .flatMap(Object.entries<string>)
-    .flatMap(([struct, fields]) =>
-      fields.split(" ").flatMap((field) => (name.test(field) ? [`${struct}.${field}`] : [])),
-    );
-  return [...new Set(all)].toSorted();
-};
 
 const embed = formatEmbedSubject("dev.example.app" as never, OWN_PROJECT as never);
 const own = "own-environment" as never;
@@ -236,19 +292,20 @@ const inOwnProject = (value: any): any => {
 it.effect("sends outside readers the declared fields and no others", () =>
   Effect.gen(function* () {
     const { requests } = WsRpcGroup as unknown as { requests: ReadonlyMap<string, any> };
-    const app: Array<unknown> = [];
+    const app: Array<readonly [string, unknown]> = [];
     for (const method of Object.keys(APP_RPC_RULES).toSorted()) {
       const { successSchema, errorSchema } = requests.get(method)!;
       for (const schema of [successSchema.error, errorSchema]) {
-        if (schema) app.push(filled(schema, "error").map(Filter.filterCallError));
+        if (schema) app.push(["error", filled(schema, "error").map(Filter.filterCallError)]);
       }
       const results = filled(successSchema.success ?? successSchema, method);
       const filterStream = STREAM_FILTERS[method];
-      app.push(
+      app.push([
+        method,
         filterStream ? yield* filterStream(results) : results.map(FILTERS[method] ?? ((v) => v)),
-      );
+      ]);
     }
-    for (const [name, schema, filter] of ROUTES) app.push(filled(schema, name).map(filter));
+    for (const [name, schema, filter] of ROUTES) app.push([name, filled(schema, name).map(filter)]);
     const guest = [
       filled(GuestStreamEvent, "guest").map(({ item, ...rest }) => [
         rest,
@@ -261,8 +318,15 @@ it.effect("sends outside readers the declared fields and no others", () =>
         page,
         items.map((row: any) => ({ ...row, item: GuestView.guestTurnItem(row.item, own) })),
       ]),
-    ];
-    const shown = { app: shownFields(app), guest: shownFields(guest) };
+    ].map((value) => ["guest", value] as const);
+    const commands = filled(OrchestrationV2Command, "command").map(({ type }) => type);
+    const refused = byStruct([
+      ...[...requests.keys()]
+        .filter((method) => !Object.hasOwn(APP_RPC_RULES, method))
+        .map((method) => (method.includes(".") ? method : `stream.${method}`)),
+      ...commands.filter((type) => !EMBED_COMMAND_TYPES.has(type)).map((type) => `command ${type}`),
+    ]);
+    const shown = { app: shownFields(app), guest: shownFields(guest), refused };
     const declared = `${JSON.stringify(shown, null, 2)}\n`;
     yield* Effect.promise(() => expect(declared).toMatchFileSnapshot(fixture("outsideFields")));
 
@@ -270,13 +334,14 @@ it.effect("sends outside readers the declared fields and no others", () =>
       NodeFS.readFileSync(fixture("outsideReasons"), "utf8"),
     );
     const named = (reasons: object) => Object.values(reasons).flat().toSorted();
-    expect(fieldsLike(FOLDER_FIELD, shown.app, shown.guest)).toEqual(named(folders));
-    expect(fieldsLike(ADDRESS_FIELD, shown.app, shown.guest)).toEqual(named(addresses));
     const sent = JSON.stringify([app, guest]);
-    const addressesWith = (pattern: RegExp) =>
+    const textsWith = (pattern: RegExp) =>
       [...new Set([...sent.matchAll(pattern)].map(([, field]) => field!))].toSorted();
+    const texts = textsWith(/<<(.*?)>>/g);
+    expect(texts.filter((field) => FOLDER_FIELD.test(field))).toEqual(named(folders));
+    expect(texts.filter((field) => ADDRESS_FIELD.test(field))).toEqual(named(addresses));
     const { [PLAIN]: _plain, [LOADED]: loaded, ...asIs } = addresses;
-    expect(addressesWith(/us\/?er@host\/<<(.*?)>>/g)).toEqual(named(asIs));
-    expect(addressesWith(/<<([^<>]*?)>>\?query/g)).toEqual(named({ ...asIs, loaded }));
+    expect(textsWith(/us\/?er@host\/<<(.*?)>>/g)).toEqual(named(asIs));
+    expect(textsWith(/<<([^<>]*?)>>\?query/g)).toEqual(named({ ...asIs, loaded }));
   }),
 );
