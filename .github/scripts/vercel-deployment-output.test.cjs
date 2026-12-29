@@ -8,7 +8,7 @@ const { test } = require("node:test");
 // The fork's only deploy that reads the URL back; web-production.yml never parses Vercel's stdout.
 const preview = readFileSync(join(__dirname, "../workflows/web-preview.yml"), "utf8");
 const stepPattern =
-  /        name: Deploy preview\n        shell: bash\n        run: \|\n((?:          .*\n|\n)+)/g;
+  /        name: Deploy preview\n        working-directory: main\n        env:\n(?:          .*\n)+        shell: bash\n        run: \|\n((?:          .*\n|\n)+)/g;
 const steps = Array.from(preview.matchAll(stepPattern), (match) => ["web preview", match[1]]);
 assert.equal(steps.length, 1, "Expected the preview step");
 
@@ -35,6 +35,7 @@ function runStep(script, stdout, exitCode = 0) {
           VERCEL_ORG_ID: "fixture-org",
           VERCEL_PROJECT_ID: "fixture-project",
           PR_NUMBER: "1",
+          GITHUB_WORKSPACE: directory,
           GITHUB_OUTPUT: outputFile,
           FIXTURE_STDOUT: stdout,
           FIXTURE_EXIT: String(exitCode),
