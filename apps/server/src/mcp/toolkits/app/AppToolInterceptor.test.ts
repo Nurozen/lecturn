@@ -28,6 +28,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as AppToolInterceptor from "./AppToolInterceptor.ts";
 
 const app = { appId: AppId.make("dev.lecturn.counter"), projectId: ProjectId.make("project-app") };
@@ -137,14 +138,18 @@ const serveMcp = (fake: FakeApp) =>
       ),
     );
     const serverLayer = McpHttpServer.layerMcpTransport(
-      McpHttpServer.toolkitRegistration(
-        ProbeToolkit,
-        McpToolAccess.toLayer(ProbeToolkit, {
-          send_to_user: recordCall,
-          undecided: recordCall,
-        }),
+      Layer.merge(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            send_to_user: recordCall,
+            undecided: recordCall,
+          }),
+        ),
+        McpHttpServer.layerToolSearch,
       ),
     ).pipe(
+      Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
       Layer.provide(Layer.succeed(AppToolInterceptor.AppToolSource, fakeAppSource(fake))),
@@ -181,7 +186,10 @@ const serveMcp = (fake: FakeApp) =>
               ),
             });
             expect(response.status).toBe(200);
-            return yield* decodeAnswer(yield* response.json);
+            // `tool_search` answers as an event stream, after its list_changed notification.
+            const body = yield* response.text;
+            const [, answer = body] = [...body.matchAll(/^data: (.*)$/gm)].at(-1) ?? [];
+            return yield* decodeAnswer(JSON.parse(answer));
           });
         return {
           listToolNames: send("tools/list", {}).pipe(
@@ -312,6 +320,17 @@ it.effect("refuses an app thread a built-in tool that nobody decided on", () =>
       expect(builtInCalls).toEqual([]);
       expect((yield* plain.callTool("undecided", {})).error).toBeUndefined();
       expect(builtInCalls).toHaveLength(1);
+
+      const search = (thread: typeof plain) =>
+        thread.callTool("tool_search", { query: "built-in" });
+      const names = ({ result }: { readonly result?: unknown }) =>
+        (
+          result as {
+            readonly structuredContent: { readonly tools: ReadonlyArray<{ name: string }> };
+          }
+        ).structuredContent.tools.map(({ name }) => name);
+      expect(names(yield* search(appThread))).toEqual(["send_to_user"]);
+      expect(names(yield* search(plain))).toEqual(["send_to_user", "undecided"]);
     }),
   ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );

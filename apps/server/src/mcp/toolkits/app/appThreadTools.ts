@@ -88,13 +88,18 @@ export const APP_THREAD_TOOLS: Readonly<Record<string, boolean>> = {
   write_pull_request_guides: true,
 };
 
+export const mayUseTool = (
+  scope: McpInvocationContext.McpInvocationScope | undefined,
+  tool: string,
+): boolean => scope?.app === undefined || APP_THREAD_TOOLS[tool] === true;
+
 /** A refused tool answers as if it did not exist, so an app's own tool of that name still runs. */
 export const layerAppThreadTools = McpServer.visibility(
   // Untraced: it runs once per tool on every list request.
   Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
     if (method !== "tools/list" && method !== "tools/call") return true;
     const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-    return Option.getOrUndefined(scope)?.app === undefined || APP_THREAD_TOOLS[target] === true;
+    return mayUseTool(Option.getOrUndefined(scope), target);
   }),
   { global: true },
 );
