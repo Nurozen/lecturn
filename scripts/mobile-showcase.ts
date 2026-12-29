@@ -3588,12 +3588,13 @@ Object.assign(CAPTURE_STEPS, {
 // Capture-only (batch-d4000a).
 Object.assign(CAPTURE_STEPS, {
   issues: { steps: [{ wait: 3_000 }] },
-  "issues-menu": { steps: [{ tap: /, switch list$/ }], close: "dismiss" },
-  "issues-views": { steps: [{ tap: /^Saved issue views$/ }], close: "dismiss" },
+  // uiautomator reads no labels while the list's footer never rests, so Android taps by position.
+  "issues-menu": { steps: [{ tap: /, switch list$/, only: "ios" }, { tapAt: [0.13, 0.085], only: "android" }], close: "dismiss" },
+  "issues-views": { steps: [{ tap: /^Saved issue views$/, only: "ios" }, { tapAt: [0.12, 0.169], only: "android" }], close: "dismiss" },
   "pulls-views": { steps: [{ tap: /^Saved pull request views$/ }], close: "dismiss" },
   "pr-diff": { steps: [{ wait: 4_000 }] },
   "pr-large": { steps: [{ wait: 4_000 }] },
-  "pr-large-open": { steps: [{ wait: 4_000 }, { tap: /too large to display/i, optional: true }, { tapAt: [0.45, 0.2] }, { wait: 4_000 }] },
+  "pr-large-open": { steps: [{ wait: 4_000 }, { tap: /too large to display/i, optional: true }, { tapAt: [0.45, 0.17] }, { wait: 2_000 }, { tapAt: [0.45, 0.315] }, { wait: 4_000 }] },
   "squire-slash": { steps: [{ field: /.*/, last: true }, { type: "/mo" }] },
   "composer-slash": { steps: [{ field: /.*/, last: true }, { type: "/mo" }] },
 } satisfies typeof CAPTURE_STEPS);
