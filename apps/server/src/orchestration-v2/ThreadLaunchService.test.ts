@@ -5,6 +5,7 @@ import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import { createPendingAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
@@ -60,6 +61,7 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as LecturnOrchestrationHooks from "./fork/LecturnOrchestrationHooks.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
@@ -136,6 +138,8 @@ interface HarnessOptions {
   readonly getLaunchSettings?: ServerSettings.ServerSettingsService["Service"]["getSettings"];
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
+  /** Folders other projects are rooted in, as the project store lists them. */
+  readonly projectRoots?: () => ReadonlyArray<string>;
 }
 
 function makeHarness(options: HarnessOptions = {}) {
@@ -240,23 +244,13 @@ function makeHarness(options: HarnessOptions = {}) {
         folderForThread: () => Effect.succeedNone,
       }),
   );
-  const layerLaunch = ThreadLaunch.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        layerExternalServices,
-        layerThreadManagement,
-        layerReceipts,
-        layerOrchestrator,
-        IdAllocator.layer,
-        options.getLaunchSettings === undefined
-          ? Layer.empty
-          : Layer.mock(ServerSettings.ServerSettingsService)({
-              getSettings: options.getLaunchSettings,
-            }),
-      ),
-    ),
-  );
   const layerProjectedProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
+    listShells: () =>
+      Effect.sync(() =>
+        (options.projectRoots?.() ?? []).map(
+          (workspaceRoot) => ({ id: otherProjectId, workspaceRoot }) as never,
+        ),
+      ),
     get: (requestedProjectId) =>
       Effect.succeed(
         requestedProjectId === projectId
@@ -280,6 +274,25 @@ function makeHarness(options: HarnessOptions = {}) {
           : Option.none(),
       ),
   });
+  const layerLaunch = ThreadLaunch.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerProjectedProjects,
+        ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+        NodeServices.layer,
+        layerExternalServices,
+        layerThreadManagement,
+        layerReceipts,
+        layerOrchestrator,
+        IdAllocator.layer,
+        options.getLaunchSettings === undefined
+          ? Layer.empty
+          : Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: options.getLaunchSettings,
+            }),
+      ),
+    ),
+  );
   const layerTitleRegeneration = ThreadTitleRegeneration.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -2366,10 +2379,25 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
 
-it.effect("cancelling a setup keeps the worktree another thread joined meanwhile", () =>
+it.effect.each([
+  { user: "another thread joined meanwhile", joins: "real" },
+  { user: "another thread joined under a symlinked path", joins: "alias" },
+  { user: "another project is rooted in", joins: null },
+])("cancelling a setup keeps a worktree $user", ({ joins }) =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const base = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-launch-shared-" });
+    const worktreePath = path.join(base, "real", "wt");
+    yield* fs.makeDirectory(path.join(worktreePath, "app"), { recursive: true });
+    yield* fs.symlink(path.join(base, "real"), path.join(base, "alias"));
     const entered = yield* Deferred.make<void>();
     const harness = makeHarness({
+      createWorktree: (input) =>
+        Effect.succeed({
+          worktree: { path: worktreePath, refName: input.newRefName, headSha: "abc" },
+        } as never),
+      projectRoots: () => (joins === null ? [path.join(worktreePath, "app")] : []),
       runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
     });
     yield* Effect.gen(function* () {
@@ -2385,23 +2413,28 @@ it.effect("cancelling a setup keeps the worktree another thread joined meanwhile
         }),
       );
       yield* Deferred.await(entered);
-      const joined = yield* launches.launch(
-        launchInput({
-          command: "launch:joined",
-          thread: "thread:joined",
-          workspace: { type: "existing_worktree", worktreePath: "/repo-worktrees/feature" },
-        }),
-      );
-      yield* threads.dispatch({
-        type: "thread.archive",
-        commandId: CommandId.make("archive:joined"),
-        threadId: joined.threadId,
-      });
+      if (joins !== null) {
+        const joined = yield* launches.launch(
+          launchInput({
+            command: "launch:joined",
+            thread: "thread:joined",
+            workspace: {
+              type: "existing_worktree",
+              worktreePath: path.join(base, joins, "wt"),
+            },
+          }),
+        );
+        yield* threads.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("archive:joined"),
+          threadId: joined.threadId,
+        });
+      }
       assert.isTrue(yield* tracker.cancel(launched.threadId));
       assert.isEmpty(harness.removeWorktree.mock.calls);
       assert.isEmpty(harness.deleteLocalBranch.mock.calls);
     }).pipe(Effect.provide(harness.layer));
-  }),
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("cancels tracked setup before provider work is released", () =>

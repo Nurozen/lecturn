@@ -523,6 +523,7 @@ export function useThreadActions() {
         input: { worktreePath },
       });
       return occupants._tag === "Success" &&
+        occupants.value.heldByWorkspace !== true &&
         !occupants.value.threadIds.some(
           (threadId) => threadId !== threadRef.threadId && deletedIds?.has(threadId) !== true,
         )

@@ -73,7 +73,7 @@ import {
   type LecturnCheckpointRestoreInput,
   type LecturnThreadLifecycleNotice,
 } from "./LecturnOrchestrationHooks.ts";
-import { guardWorktreeRemoval, listThreadIdsUsingWorktree } from "./WorktreeRemovalGuard.ts";
+import { guardWorktreeRemoval, readWorktreeUse } from "./WorktreeRemovalGuard.ts";
 
 const decodeEffectRequest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationEffectRequestV2),
@@ -1352,10 +1352,10 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
         commandId: CommandId.make("archive-sharer"),
         threadId: sharer,
       });
-      assert.deepEqual(
-        yield* listThreadIdsUsingWorktree("/worktrees/shared/", { excludeThreadId: owner }),
-        [sharer],
-      );
+      assert.deepEqual(yield* readWorktreeUse("/worktrees/shared/", { excludeThreadId: owner }), {
+        threadIds: [sharer],
+        owner: null,
+      });
       const refused = yield* Effect.flip(
         guardWorktreeRemoval("/worktrees/shared", Effect.succeed("removed"), {
           excludeThreadId: owner,
@@ -1397,7 +1397,10 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
         commandId: CommandId.make(`archive-guard-${space}`),
         threadId: user,
       });
-      assert.deepEqual(yield* listThreadIdsUsingWorktree(worktree), [user]);
+      assert.deepEqual(yield* readWorktreeUse(worktree), {
+        threadIds: [user],
+        owner: space ? "stave-space" : "project",
+      });
       const refused = yield* Effect.flip(guardWorktreeRemoval(worktree, Effect.succeed("removed")));
       assert.equal(refused._tag, "WorktreeStillInUseError");
       yield* orchestrator.dispatch({
@@ -1420,7 +1423,10 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
       yield* fs.symlink(path.join(base, "real"), path.join(base, "alias"));
       const user = ThreadId.make("thread:guard-alias");
       yield* createThread(user, ProjectId.make("project:alias"), path.join(base, "alias", "wt"));
-      assert.deepEqual(yield* listThreadIdsUsingWorktree(worktree), [user]);
+      assert.deepEqual(yield* readWorktreeUse(worktree), {
+        threadIds: [user],
+        owner: null,
+      });
     }),
   );
 
