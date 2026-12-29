@@ -114,11 +114,9 @@ async function mountToolbar(deviceType = "phone") {
       />
     );
   }
-  // Unfolded, the list column stays on screen while its detail holds the focus.
-  const primaryColumn =
-    deviceType === "duo-unfolded"
-      ? { presented: true, selectedThreadKey: null, selectedPullRequestKey: null }
-      : null;
+  // Beside a detail, the list column stays on screen while the detail holds the focus.
+  const hasColumn = deviceType === "duo-unfolded" || deviceType === "pad";
+  let presented = true;
   const registry = AtomRegistry.make();
   const root = createRoot(document.createElement("div"));
   let tabActive = true;
@@ -130,7 +128,13 @@ async function mountToolbar(deviceType = "phone") {
             <NativeWorkspaceTabActivityContext
               value={{ active: tabActive, isActive: () => tabActive }}
             >
-              <NativePrimaryColumnContext value={primaryColumn}>
+              <NativePrimaryColumnContext
+                value={
+                  hasColumn
+                    ? { presented, selectedThreadKey: null, selectedPullRequestKey: null }
+                    : null
+                }
+              >
                 <WorkspaceToolbar onNewTask={() => {}} />
               </NativePrimaryColumnContext>
               <Capture />
@@ -152,6 +156,7 @@ async function mountToolbar(deviceType = "phone") {
   await render();
   settle();
   return {
+    unmount: () => act(() => root.unmount()),
     [Symbol.dispose]: () => {
       act(() => root.unmount());
       vi.unstubAllGlobals();
@@ -170,14 +175,20 @@ async function mountToolbar(deviceType = "phone") {
       const { text } = native;
       return { reported: () => act(async () => search()!.onChangeText?.(event({ text }))) };
     },
+    clearField: () => {
+      native.text = "";
+      return act(async () => search()!.onChangeText?.(event({ text: "" })));
+    },
     set: async (next: {
       focused?: boolean;
       tabActive?: boolean;
+      presented?: boolean;
       sidebarTabs?: "picker" | null;
     }) => {
       if (next.focused !== undefined) harness.focused = next.focused;
       if (next.sidebarTabs !== undefined) harness.sidebarTabs = next.sidebarTabs;
       if (next.tabActive !== undefined) tabActive = next.tabActive;
+      if (next.presented !== undefined) presented = next.presented;
       await render();
     },
     transitionEnd: () => harness.transitionEnd(),
@@ -268,8 +279,95 @@ it("keeps a search open when its keyboard closes", async () => {
   await toolbar.blurField();
   // UIKit can empty the field it closes without reporting the change.
   toolbar.native.text = "";
-  expect(toolbar.settle()).toContain("setActive true");
+  expect(toolbar.settle()).toEqual(['setText "ap"', "setActive true"]);
   expect(toolbar.native.text).toBe("ap");
+});
+
+it("puts the query back when a field emptied while closed is focused again", async () => {
+  using toolbar = await mountToolbar();
+  await searchFor(toolbar, "ap");
+  await toolbar.blurField();
+  toolbar.settle();
+  toolbar.native.text = "";
+  await toolbar.focusField();
+  toolbar.settle();
+  expect(toolbar.native.text).toBe("ap");
+
+  // A letter reported before the frame wins over the query from before the focus.
+  await toolbar.blurField();
+  toolbar.settle();
+  await toolbar.focusField();
+  await toolbar.key("p").reported();
+  const l = toolbar.key("l");
+  expect(toolbar.settle()).toEqual(["setActive true", "focus"]);
+  await l.reported();
+  expect(toolbar.native.text).toBe("appl");
+});
+
+it.each([
+  { deviceType: "duo-unfolded", sent: ['setText ""', "setActive true"] },
+  { deviceType: "phone", sent: [] },
+])("clearing a closed search on $deviceType sends $sent", async ({ deviceType, sent }) => {
+  using toolbar = await mountToolbar(deviceType);
+  await searchFor(toolbar, "ap");
+  await toolbar.clearField();
+  expect(toolbar.settle()).toEqual([]);
+  await toolbar.key("a").reported();
+  await toolbar.blurField();
+  toolbar.settle();
+  await toolbar.clearField();
+  expect(toolbar.settle()).toEqual(sent);
+});
+
+it.each([
+  { deviceType: "pad", focused: false },
+  { deviceType: "duo-unfolded", focused: true },
+])(
+  "restores the query when its column is shown again ($deviceType, focused: $focused)",
+  async ({ deviceType, focused }) => {
+    using toolbar = await mountToolbar(deviceType);
+    await searchFor(toolbar, "ap");
+    await toolbar.set({ focused, presented: false });
+    toolbar.settle();
+    toolbar.transitionEnd();
+    expect(toolbar.settle()).toEqual([]);
+    toolbar.native.text = "";
+    await toolbar.set({ presented: true });
+    toolbar.settle();
+    expect(toolbar.native.text).toBe("ap");
+  },
+);
+
+it("restores the query of another section that searches for the same text", async () => {
+  using toolbar = await mountToolbar();
+  await toolbar.dispatch({ type: "search", tab: "apps" });
+  await toolbar.dispatch({ type: "query", tab: "apps", query: "ap" });
+  await searchFor(toolbar, "ap");
+  toolbar.native.text = "";
+  await toolbar.dispatch({ type: "select", tab: "apps" });
+  toolbar.settle();
+  expect(toolbar.native.text).toBe("ap");
+});
+
+it("leaves the field of a hidden tab alone", async () => {
+  using toolbar = await mountToolbar("pad");
+  await searchFor(toolbar, "ap");
+  await toolbar.set({ focused: false, presented: false, tabActive: false });
+  toolbar.settle();
+  await toolbar.set({ presented: true });
+  expect(toolbar.settle()).toEqual([]);
+});
+
+it("drops its pending frames when it unmounts", async () => {
+  using toolbar = await mountToolbar();
+  await searchFor(toolbar, "ap");
+  await toolbar.set({ focused: false });
+  await toolbar.blurField();
+  toolbar.settle();
+  await toolbar.set({ focused: true });
+  await toolbar.focusField();
+  await toolbar.unmount();
+  expect(toolbar.settle()).toEqual([]);
 });
 
 it("shows a query changed outside the field", async () => {

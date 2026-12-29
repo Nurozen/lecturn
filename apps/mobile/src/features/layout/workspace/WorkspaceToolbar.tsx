@@ -112,11 +112,15 @@ export function WorkspaceToolbar(props: {
     reopenSearch();
   };
   const onSearchReappear = useEffectEvent(restoreSearch);
-  const onSearchModeChange = useEffectEvent(() => {
-    // The user has just focused the field and may be typing in it already.
-    if (tab.searchMode === "active") reopenSearch();
+  const onSearchModeChange = useEffectEvent((queryAtChange: string) => {
+    // A field the user has just focused may hold a letter not reported yet, so only a query that
+    // was there before goes back: UIKit can empty a closed field without reporting it.
+    const typing = tab.searchMode === "active" && (tab.query === "" || tab.query !== queryAtChange);
+    if (typing) reopenSearch();
     else restoreSearch();
   });
+  // Clearing the text of a Duo's search must not close it, even with the keyboard away.
+  const emptiedWhileExpanded = tab.searchMode === "expanded" && tab.query === "";
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to restore the native search bar's text and focus when its screen gets the focus back
   useEffect(() => {
     if (!focused) return;
@@ -134,10 +138,11 @@ export function WorkspaceToolbar(props: {
   }, [tabActive, bottomSearch, searchHostVisible, searchVisible, selectedTab]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to keep the native search open after its keyboard closes or its header is rebuilt
   useEffect(() => {
-    const frame = requestAnimationFrame(() => onSearchModeChange());
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The mode change itself is the trigger, not the query it reads.
+    const queryAtChange = tab.query;
+    const frame = requestAnimationFrame(() => onSearchModeChange(queryAtChange));
     return () => cancelAnimationFrame(frame);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The mode change itself is the trigger.
-  }, [tab.searchMode]);
+  }, [tab.searchMode, emptiedWhileExpanded]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- the native search bar keeps its own text; a query changed elsewhere, such as by a filter, has to be pushed into it
   useEffect(() => {
     if (tab.query === nativeQueryRef.current) return;
