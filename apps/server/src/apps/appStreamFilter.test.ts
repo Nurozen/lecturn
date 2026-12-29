@@ -34,6 +34,7 @@ import {
 } from "@lecturn/contracts";
 import { derive } from "@lecturn/provider-core/server/IdAllocator";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
+import { collectProviderUsageLimits } from "@lecturn/shared/usageLimits";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1317,7 +1318,6 @@ const SHOWN_PROVIDER: ReadonlyArray<string> = [
 ];
 const SHOWN_PROVIDER_AUTH: ReadonlyArray<string> = [
   "canLogout",
-  "email",
   "label",
   "status",
   "subscriptionSharing",
@@ -1366,6 +1366,50 @@ describe("providers and usage in an embed", () => {
     expect(filterProvidersForSubject("owner")(providers)).toBe(providers);
   });
 
+  it("shows how a provider is signed in, not whose account it is", () => {
+    const usageLimits = { checkedAt, windows };
+    const as = (instanceId: string, driver: string, auth: object, fields: object = {}) =>
+      provider(instanceId, instanceId, {
+        driver,
+        auth: { status: "authenticated", email: "me@host.example", ...auth },
+        ...fields,
+      });
+    const plan = "ChatGPT Plus Subscription";
+    const providers = [
+      as("codex", "codex", { label: plan, workspaceId: "ws-1" }, { usageLimits }),
+      as(
+        "codex_work",
+        "codex",
+        { label: plan, workspaceId: "ws-2" },
+        { displayName: "ChatGPT - Work", usageLimits },
+      ),
+      as("githubCopilot", "githubCopilot", { type: "github", label: "GitHub @me-of-host" }),
+      as("cursor", "cursor", { type: "api-key", label: "Cursor API key (me of host)" }),
+      as("later", "later", { label: "me of host" }),
+    ];
+    const filter = filterServerConfigEventForSubject(embed);
+    const statuses = (type: string) =>
+      filter({
+        version: 1,
+        type,
+        payload: { providers },
+      } as unknown as ServerConfigStreamEvent);
+    const shown = filterProvidersForSubject(embed)(providers);
+    expect(statuses("providerStatuses")).toMatchObject({ payload: { providers: shown } });
+    expect(statuses("providerStatusDeltas")).toMatchObject({ payload: { providers: shown } });
+    expect(JSON.stringify(shown)).not.toMatch(/me@host|me-of-host|me of host/);
+    expect(shown.map(({ displayName, auth }) => [displayName, auth])).toEqual([
+      [undefined, { status: "authenticated", label: plan }],
+      ["ChatGPT - Work", { status: "authenticated", label: plan }],
+      [undefined, { status: "authenticated", type: "github" }],
+      [undefined, { status: "authenticated", type: "api-key" }],
+      [undefined, { status: "authenticated" }],
+    ]);
+    const installed = shown.map((entry) => ({ ...entry, installed: true }));
+    const usage = collectProviderUsageLimits(shown[1]!.instanceId, installed, [], 0);
+    expect(usage?.accounts.map(({ instanceId }) => instanceId)).toEqual(["codex", "codex_work"]);
+  });
+
   // A new field fails here until someone decides who may read it.
   it("has a decision for every field of a provider", () => {
     const every = (schema: { readonly fields: object }) =>
@@ -1373,6 +1417,7 @@ describe("providers and usage in an embed", () => {
     const [shown] = filterProvidersForSubject(embed)([
       {
         ...every(ServerProvider),
+        driver: "codex",
         skills: [],
         workspaceSnapshots: [],
         auth: { ...every(ServerProviderAuth), action: { url: "https://sign-in.example" } },
@@ -1393,6 +1438,7 @@ describe("providers and usage in an embed", () => {
     expect(Object.keys(auth).toSorted()).toEqual(SHOWN_PROVIDER_AUTH);
     expect(missing(ServerProviderAuth, auth).toSorted()).toEqual([
       "action",
+      "email",
       "endpoint",
       "profileId",
       "workspaceId",

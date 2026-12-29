@@ -249,7 +249,7 @@
     "providerThreads[].pendingBackgroundTasks[]{subagent}": "childThreadId command description itemId nativeItemId parentTaskId providerInstanceId sourceThreadId taskId",
     "providerTurns[].tokenUsage": "promptCacheExpiresAt updatedAt",
     "providerTurns[].turnTokenUsage": "models[]",
-    "providers[].auth": "email label type",
+    "providers[].auth": "label type",
     "providers[].compatibilityAdvisory": "message recommendedRange recommendedVersion",
     "providers[].models[]": "aliases[] name shortName slug subProvider",
     "providers[].setup": "documentationUrl",

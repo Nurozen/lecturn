@@ -66,7 +66,8 @@ const fill = (ast: AST.AST, path: string, seen: ReadonlyArray<AST.AST> = []): Ar
     case "TemplateLiteral":
     case "Any":
     case "ObjectKeyword":
-      return textAt(path);
+      // A sign-in label is shown for the drivers whose label is a plan.
+      return path.endsWith("providers[].driver") ? [...textAt(path), "codex"] : textAt(path);
     case "Unknown": {
       // A provider's config is open, and the filter names the keys it keeps.
       if (!path.endsWith("providerInstances.*.config")) return textAt(path);

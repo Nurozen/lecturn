@@ -34,6 +34,7 @@ export interface EmbedProviderRow {
   readonly state: EmbedProviderState;
   /** What to do about a provider that is not ready; null when there is nothing to do. */
   readonly detail: string | null;
+  /** The plan or kind of account; the server does not tell an embed whose account it is. */
   readonly account: string | null;
 }
 
@@ -86,7 +87,10 @@ export function deriveEmbedProviderRows(
         version: status.version,
         state,
         detail: settled ? null : embedProviderStatusMessage(status),
-        account: state === "ready" ? (status.auth.email ?? status.auth.label ?? null) : null,
+        account:
+          state === "ready" && status.auth.status === "authenticated"
+            ? (status.auth.label ?? "Signed in")
+            : null,
       };
     });
 }
