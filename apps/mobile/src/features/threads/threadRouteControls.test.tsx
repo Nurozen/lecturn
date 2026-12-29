@@ -55,6 +55,7 @@ const EVERY_CONTROL: Record<ThreadRouteControl, true> = {
   "usage-limits": true,
   contextual: true,
   "queued-runs": true,
+  "issue-links": true,
   agents: true,
   previews: true,
   "artifact-templates": true,

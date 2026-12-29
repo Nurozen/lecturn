@@ -926,6 +926,40 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("prunes a deleted thread's refs from submodules and nested submodules", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, repo, worktree, command, addThread, listRefs } =
+          yield* checkpointCleanupFixture();
+        const submodule = `${worktree}/module name`;
+        for (const [cwd, name] of [
+          [worktree, "module name"],
+          [submodule, "child"],
+        ] as const) {
+          yield* command(cwd, ["-c", "protocol.file.allow=always", "submodule", "add", repo, name]);
+        }
+        const nested = [submodule, `${submodule}/child`];
+        const deleted = yield* addThread("deleted", { deleted: true });
+        const old = yield* addThread("old", { deleted: beforeUpdate });
+        const active = yield* addThread("active");
+        for (const cwd of nested)
+          for (const ref of [...deleted, ...old, ...active])
+            yield* command(cwd, ["update-ref", ref, "HEAD"]);
+        yield* service.runNow;
+        const kept = [...old, ...active].sort();
+        expect(yield* listRefs()).toEqual(kept);
+        for (const cwd of nested) {
+          const { stdout } = yield* command(cwd, [
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/lecturn/",
+          ]);
+          expect(stdout.trim().split("\n").sort()).toEqual(kept);
+        }
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
   it.live("cleans more checkpoint refs than default git output holds", () =>
     runCleanupTest(
       Effect.gen(function* () {

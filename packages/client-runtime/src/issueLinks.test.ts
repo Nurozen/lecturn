@@ -1,7 +1,7 @@
 import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveIssueLinkTarget } from "./issueLinks.ts";
+import { projectShowsIssues, resolveIssueLinkTarget } from "./issueLinks.ts";
 
 const project = (id: string, repository: string) =>
   ({
@@ -65,10 +65,32 @@ describe("resolveIssueLinkTarget", () => {
     expect(custom?.ref).toMatchObject({ projectId: "custom", host: "code.acme.test", key: "7" });
   });
 
+  it("never reads an issue through a connected app's project", () => {
+    const app = { ...(project("app", "acme/web") as object), appBinding: {} } as never;
+    const url = "https://github.com/acme/web/issues/7";
+    expect(resolveIssueLinkTarget({ url, projects: [app] })).toBeNull();
+    // Not even as the preferred one, while a listed project is on the same host.
+    const target = resolveIssueLinkTarget({
+      url,
+      projects: [app, project("p1", "acme/api")],
+      preferredProjectId: "app",
+    });
+    expect(target?.ref.projectId).toBe("p1");
+  });
+
   it.each([
     "https://github.com.evil.example/acme/web/issues/7",
     "https://github.com/acme/web/pull/7",
   ])("leaves %s an ordinary link", (url) => {
     expect(resolveIssueLinkTarget({ url, projects })).toBeNull();
   });
+});
+
+it("shows issues only on a capable environment, and never for a connected app's project", () => {
+  const app = { appBinding: {} } as never;
+  expect(projectShowsIssues({ issues: true }, {})).toBe(true);
+  expect(projectShowsIssues({ issues: true }, null)).toBe(true);
+  expect(projectShowsIssues({ issues: true }, app)).toBe(false);
+  expect(projectShowsIssues({}, {})).toBe(false);
+  expect(projectShowsIssues(undefined, {})).toBe(false);
 });

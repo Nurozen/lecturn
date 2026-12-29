@@ -530,7 +530,6 @@ export default function ChatView(props: ChatViewProps) {
   const openAtNewestAppCard = routeKind === "server" && props.openAtNewestAppCard === true;
   const allows = (control: ChatViewControl) => allowsChatViewControl(controls, control);
   const embedded = parentPanel !== undefined;
-  const forkAllowed = allows("fork") && !embedded;
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
@@ -674,6 +673,8 @@ export default function ChatView(props: ChatViewProps) {
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const embedPresentation = useEmbedPresentation();
+  // Lecturn: the server refuses a fork from an embed.
+  const forkAllowed = allows("fork") && !embedded && embedPresentation === null;
   const navigate = useEmbedAwareNavigate();
   // Selects primitives: an object here is new on every router store update, which
   // re-renders ChatView on unrelated navigation state changes.

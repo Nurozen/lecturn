@@ -30,6 +30,8 @@ import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
+import * as IssueService from "../issue/IssueService.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -1831,6 +1833,136 @@ it.effect("lists pull request watch tools only to threads that are not delegated
       expect(childTools).toContain("link_pull_request");
       expect(childTools).not.toContain("watch_pull_request");
       expect(childTools).not.toContain("unwatch_pull_request");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("offers the issue tools only to threads that hold the issues capability", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const base = { environmentId, issuedAt: 1 } as const;
+      const threadScope = (
+        token: string,
+        capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+      ): McpInvocationContext.McpThreadInvocationScope => ({
+        ...base,
+        requestNamespace: token,
+        thread: {
+          threadId: ThreadId.make(`thread-${token}`),
+          providerSessionId: token,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(capabilities),
+      });
+      const clientScope = (
+        token: string,
+        linked: boolean,
+      ): McpInvocationContext.McpInvocationScope => ({
+        ...base,
+        requestNamespace: token,
+        thread: undefined,
+        client: { sessionId: token, label: token, access: "full-access", linked },
+        capabilities: new Set(["orchestration", "worktree", "pull-requests"]),
+      });
+      const threads = new Map([
+        ["ownerToken", threadScope("ownerToken", ["orchestration", "issues"])],
+        // A thread whose app could not be looked up has no "app" to filter by.
+        ["unknownAppToken", threadScope("unknownAppToken", ["orchestration"])],
+        ["squireToken", threadScope("squireToken", ["squire"])],
+      ]);
+      // A client's token has a dot, a thread's never does.
+      const clients = new Map([
+        ["Bearer outside.token", clientScope("outside.token", false)],
+        ["Bearer peer.token", clientScope("peer.token", true)],
+      ]);
+      const OpenToolkit = Toolkit.make(Tool.make("open_to_all", { success: Schema.Void }));
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.merge(
+          McpHttpServer.layerIssuesToolkit,
+          McpHttpServer.toolkitRegistration(
+            OpenToolkit,
+            McpToolAccess.toLayer(OpenToolkit, {
+              open_to_all: McpToolAccess.reads(() => Effect.void),
+            }),
+          ),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+        Layer.provide(AppToolInterceptor.layerNoAppTools),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (token) => Effect.succeed(threads.get(token)),
+          }),
+        ),
+        Layer.provide(
+          Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+            authenticate: (request) =>
+              Effect.succeed(clients.get(request.headers.authorization ?? "")),
+          }),
+        ),
+        Layer.provide(
+          Layer.mergeAll(
+            McpToolAccessTestkit.liveThreadsLayer,
+            Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(IssueService.IssueService)({}),
+            Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+            Layer.mock(Orchestrator.OrchestratorV2)({}),
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const listedTools = (token: string) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+          };
+          const initialize = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const listed = yield* httpClient.post("/mcp", {
+            headers: {
+              ...headers,
+              "mcp-session-id": initialize.headers["mcp-session-id"]!,
+              "mcp-protocol-version": "2025-06-18",
+            },
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+              "application/json",
+            ),
+          });
+          const body = (yield* listed.json) as {
+            readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
+          };
+          return body.result.tools.map((tool) => tool.name);
+        });
+
+      expect((yield* listedTools("ownerToken")).toSorted()).toEqual([
+        "comment_on_issue",
+        "create_issue",
+        "link_issue",
+        "list_issues",
+        "list_thread_issues",
+        "open_to_all",
+        "read_issue",
+        "set_issue_state",
+        "unlink_issue",
+      ]);
+      // The Squire gate already lists only its role's tools.
+      expect(yield* listedTools("squireToken")).toEqual([]);
+      for (const token of ["unknownAppToken", "outside.token", "peer.token"]) {
+        expect(yield* listedTools(token), token).toEqual(["open_to_all"]);
+      }
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

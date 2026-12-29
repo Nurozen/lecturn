@@ -18,8 +18,9 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
-// The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
-// takes 6-11s; importing it here keeps that out of the test's timeout.
+// The root route loads AppShell lazily and the chat route ChatView, whose first transform (React
+// Compiler over ~4k lines) takes 6-11s; importing both keeps that out of the test's timeout.
+import "~/components/AppShell";
 import "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
@@ -136,7 +137,8 @@ it("a machine chip stashed in one thread restores with its machine in another", 
     await userEvent.click(editor);
     await userEvent.keyboard("{ControlOrMeta>}s{/ControlOrMeta}");
   };
-  await vi.waitFor(() => expect(editor.element().textContent).toContain("Deploy on"));
+  // The page is still mounting here, which outlasts vi.waitFor's 1s on a slow runner.
+  await expect.element(editor).toHaveTextContent("Deploy on Build box");
   // A draft can't stash until the shell snapshot lists its project.
   await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
   await pressStashShortcut();

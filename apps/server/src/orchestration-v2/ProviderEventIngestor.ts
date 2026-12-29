@@ -470,12 +470,23 @@ export const layer: Layer.Layer<
         function* (input) {
           switch (input.event.type) {
             case "app_thread.created": {
-              const offered = input.event.appThread;
-              const existing = yield* projections.getThread(offered.id).pipe(
+              const existing = yield* projections.getThread(input.event.appThread.id).pipe(
                 Effect.catchTags({
                   ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
                 }),
               );
+              // Lecturn: a session that offers its own thread (Claude's /rename) sends the copy its
+              // turn started with. Only the title is news, and Squire alone names a Squire thread.
+              const offered =
+                existing === null || existing.id !== input.threadId
+                  ? input.event.appThread
+                  : {
+                      ...existing,
+                      title:
+                        existing.squire === undefined
+                          ? input.event.appThread.title
+                          : existing.title,
+                    };
               if (
                 existing !== null &&
                 (input.event.createOnly === true ||
