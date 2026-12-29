@@ -4387,6 +4387,13 @@ describe("Squire home thread event rows", () => {
     expect(squireEventBatchLabel(batch(["message"], "1 Squire event: message"))).toBe(
       "Squire update · message",
     );
+    // A server that says which it is decides, whatever its summary reads.
+    const marked = (handoff: boolean) => {
+      const item = batch(["message"], "1 Squire-Ereignis");
+      return squireEventBatchLabel({ ...item, source: { ...item.source, handoff } });
+    };
+    expect(marked(false)).toBe("Squire update · message");
+    expect(marked(true)).toBe("Squire update · 1 Squire-Ereignis");
   });
 
   it("leaves other notifications alone", () => {

@@ -17,6 +17,9 @@ import { useThreadProjection } from "../../state/use-thread-detail";
 import {
   activityVisualColor,
   activityVisualState,
+  runActivityState,
+  watchActivityStates,
+  watchManagerActivityState,
   activityVisualPresentation,
   describeThreadActivity,
   threadActivityExcerpt,
@@ -368,28 +371,31 @@ function PullRequestWatchControls({
   const managerProvider = config?.providers.find(
     (provider) => provider.instanceId === manager?.providerInstanceId,
   );
+  const managerBlocked = manager?.hasPendingApprovals || manager?.hasPendingUserInput;
   const managerVisualState = activityVisualState({
-    status: !connected
-      ? "offline"
-      : manager?.hasPendingApprovals
-        ? "approval"
-        : manager?.hasPendingUserInput
-          ? "needs input"
-          : (manager?.runtime?.status ?? watch?.managerStatus ?? "idle"),
+    states: [
+      !connected
+        ? "offline"
+        : managerBlocked
+          ? "attention"
+          : manager?.runtime
+            ? runActivityState(manager.runtime.status)
+            : watchManagerActivityState(watch?.managerStatus),
+    ],
     settled: manager?.settledOverride === "settled",
   });
   const prVisualState = activityVisualState({
-    status: !connected
-      ? "offline"
+    states: !connected
+      ? ["offline"]
       : [
-          watch?.error ? "error" : "",
-          observation?.state ?? "",
-          observation?.checksState ?? "unknown",
-          manager?.hasPendingApprovals ? "approval" : "",
-          manager?.hasPendingUserInput ? "needs input" : "",
-          manager?.runtime?.status ??
-            (watch?.managerStatus === "offline" ? "idle" : (watch?.managerStatus ?? "idle")),
-        ].join(" "),
+          ...watchActivityStates(watch),
+          managerBlocked ? "attention" : null,
+          manager?.runtime
+            ? runActivityState(manager.runtime.status)
+            : watch?.managerStatus === "offline"
+              ? "idle"
+              : watchManagerActivityState(watch?.managerStatus),
+        ],
     checks: observation?.checks ?? [],
   });
 

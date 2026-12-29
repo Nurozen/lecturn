@@ -24,6 +24,7 @@ import {
   readRoomContextWindows,
   rewindRoomCursors,
   roomContextFromWindows,
+  shownToLeadMessageKey,
 } from "./squireRoomContext.ts";
 
 const NOW = "2026-11-01T10:00:00.000Z";
@@ -132,6 +133,7 @@ const post = (
     readonly author?: "user" | "system" | SquireId;
     readonly body?: string;
     readonly routing?: string;
+    readonly key?: string;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -148,7 +150,7 @@ const post = (
     return yield* repository.transaction(
       rooms
         .insertPost({
-          message_key: `key-${++keys}`,
+          message_key: input.key ?? `key-${++keys}`,
           room_id: input.room ?? roomId,
           author_kind: authorKind,
           author_id: author === "user" || author === "system" ? null : author,
@@ -312,7 +314,11 @@ describe("squireRoomContext (P19.2)", () => {
       yield* seed;
       yield* post({ author: researchId, body: "Is anyone on the formatter?" });
       assert.lengthOf(yield* collect(leadId, [], "lead"), 0);
-      yield* post({ author: "system", body: "Routed to Research · Jev 0.72 · shown to Lead" });
+      yield* post({
+        author: "system",
+        body: "An Research weitergeleitet",
+        key: shownToLeadMessageKey("asked"),
+      });
       const [block, ...rest] = yield* collect(leadId, [], "lead");
       assert.lengthOf(rest, 0);
       assert.strictEqual(block!.roomId, roomId);
@@ -380,7 +386,11 @@ describe("squireRoomContext (P19.2)", () => {
       yield* seed;
       const { repository } = yield* stores;
       yield* post({ author: researchId, body: "Is anyone on the formatter?" });
-      yield* post({ author: "system", body: "Routed to Research · Jev 0.72 · shown to Lead" });
+      yield* post({
+        author: "system",
+        body: "An Research weitergeleitet",
+        key: shownToLeadMessageKey("asked"),
+      });
       const [block] = yield* collect(leadId, [], "lead");
       yield* repository.insertEvent({
         squire_id: leadId,

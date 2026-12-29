@@ -68,6 +68,7 @@ const pill = (label: ThreadStatusPill["label"]): ThreadStatusPill => ({
   colorClass: "",
   dotClass: "",
   pulse: false,
+  kind: label.toLowerCase().replace(" ", "-") as ThreadStatusPill["kind"],
 });
 
 function views(overrides: Partial<SidebarSegmentViewsInput<TestThread, TestNode>> = {}) {

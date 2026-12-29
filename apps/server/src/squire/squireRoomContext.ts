@@ -93,12 +93,17 @@ const windowsOf = (dataJson: string): ReadonlyArray<RoomContextWindow> => {
   return stored === undefined ? [] : Option.getOrElse(decodeWindows(stored), () => []);
 };
 
+const SHOWN_TO_LEAD_KEY_PREFIX = "jev-shown:";
+
+/** The key of the system row that shows the Lead a post the Jev router sent elsewhere. */
+export const shownToLeadMessageKey = (postKey: string) => `${SHOWN_TO_LEAD_KEY_PREFIX}${postKey}`;
+
 /**
  * A post the Jev router showed to the Lead without waking it: the
  * routed post itself, or the room's "· shown to Lead" system row.
  */
-const isShownToLead = (post: Pick<Post, "author_kind" | "body" | "routing_json">) => {
-  if (post.author_kind === "system" && post.body.endsWith("shown to Lead")) return true;
+const isShownToLead = (post: Pick<Post, "message_key" | "routing_json">) => {
+  if (post.message_key.startsWith(SHOWN_TO_LEAD_KEY_PREFIX)) return true;
   const via = Option.getOrNull(decodeRouting(post.routing_json))?.via;
   return via !== undefined && !isUnknownUnionMember(via) && via.kind === "jev" && via.shownToLead;
 };

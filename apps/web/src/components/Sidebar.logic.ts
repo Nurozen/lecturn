@@ -714,6 +714,18 @@ export function buildBulkUnpinContextMenuItem(input: {
   return { id: "unpin", label: `Unpin (${input.pinnedCount})` };
 }
 
+/** Lecturn: what a pill means. Logic compares this; `label` is display text, which gets translated. */
+export type ThreadStatusKind =
+  | "working"
+  | "connecting"
+  | "completed"
+  | "failed"
+  | "pending-approval"
+  | "awaiting-input"
+  | "guest-request"
+  | "waiting"
+  | "plan-ready";
+
 export interface ThreadStatusPill {
   label:
     | "Working"
@@ -728,18 +740,19 @@ export interface ThreadStatusPill {
   colorClass: string;
   dotClass: string;
   pulse: boolean;
+  kind: ThreadStatusKind;
 }
 
-const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
-  "Pending Approval": 5,
-  "Awaiting Input": 4,
-  "Guest Request": 3.75,
-  Failed: 3.5,
-  Working: 3,
-  Connecting: 3,
-  Waiting: 2.5,
-  "Plan Ready": 2,
-  Completed: 1,
+const THREAD_STATUS_PRIORITY: Record<ThreadStatusKind, number> = {
+  "pending-approval": 5,
+  "awaiting-input": 4,
+  "guest-request": 3.75,
+  failed: 3.5,
+  working: 3,
+  connecting: 3,
+  waiting: 2.5,
+  "plan-ready": 2,
+  completed: 1,
 };
 
 type ThreadStatusInput = Pick<
@@ -1387,6 +1400,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-amber-600 dark:text-amber-300/90",
       dotClass: "bg-amber-500 dark:bg-amber-300/90",
       pulse: false,
+      kind: "pending-approval",
     };
   }
 
@@ -1396,6 +1410,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-indigo-600 dark:text-indigo-300/90",
       dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
       pulse: false,
+      kind: "awaiting-input",
     };
   }
 
@@ -1405,6 +1420,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-guest-foreground",
       dotClass: "bg-guest",
       pulse: false,
+      kind: "guest-request",
     };
   }
 
@@ -1417,6 +1433,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-sky-600 dark:text-sky-300/80",
       dotClass: "bg-sky-500 dark:bg-sky-300/80",
       pulse: true,
+      kind: "working",
     };
   }
 
@@ -1430,6 +1447,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-sky-600 dark:text-sky-300/80",
       dotClass: "bg-sky-500 dark:bg-sky-300/80",
       pulse: true,
+      kind: "connecting",
     };
   }
 
@@ -1442,6 +1460,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-sidebar-muted-foreground",
       dotClass: "bg-sidebar-muted-foreground",
       pulse: false,
+      kind: "waiting",
     };
   }
 
@@ -1451,6 +1470,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-red-600 dark:text-red-300/90",
       dotClass: "bg-red-500 dark:bg-red-300/90",
       pulse: false,
+      kind: "failed",
     };
   }
 
@@ -1465,6 +1485,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-violet-600 dark:text-violet-300/90",
       dotClass: "bg-violet-500 dark:bg-violet-300/90",
       pulse: false,
+      kind: "plan-ready",
     };
   }
 
@@ -1474,6 +1495,7 @@ export function resolveThreadStatusPill(input: {
       colorClass: "text-emerald-600 dark:text-emerald-300/90",
       dotClass: "bg-emerald-500 dark:bg-emerald-300/90",
       pulse: false,
+      kind: "completed",
     };
   }
 
@@ -1489,7 +1511,7 @@ export function resolveProjectStatusIndicator(
     if (status === null) continue;
     if (
       highestPriorityStatus === null ||
-      THREAD_STATUS_PRIORITY[status.label] > THREAD_STATUS_PRIORITY[highestPriorityStatus.label]
+      THREAD_STATUS_PRIORITY[status.kind] > THREAD_STATUS_PRIORITY[highestPriorityStatus.kind]
     ) {
       highestPriorityStatus = status;
     }

@@ -6,6 +6,13 @@ import {
   reconcilePeekRows,
   isViewedActivityThread,
 } from "./interaction.ts";
+const visualStates: Readonly<Record<string, DesktopActivityRow["visualState"]>> = {
+  Working: "active",
+  Done: "complete",
+  Failed: "failed",
+  "Needs input": "attention",
+  "Needs approval": "attention",
+};
 const row = (
   id: string,
   status: string,
@@ -15,6 +22,7 @@ const row = (
   title: id,
   subtitle: "",
   status,
+  ...(visualStates[status] ? { visualState: visualStates[status] } : {}),
   environmentId: "env",
   projectId: "project",
   actions: [],

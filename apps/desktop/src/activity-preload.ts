@@ -832,7 +832,7 @@ window.addEventListener("DOMContentLoaded", () => {
     for (const [id, text] of sentDrafts) {
       const row = next.rows.find((item) => item.id === id);
       if (!row) sentDrafts.delete(id);
-      else if (row.status === "Action failed") {
+      else if (row.statusKind === "action-failed") {
         if (!drafts.has(id)) drafts.set(id, text);
         sentDrafts.delete(id);
       }

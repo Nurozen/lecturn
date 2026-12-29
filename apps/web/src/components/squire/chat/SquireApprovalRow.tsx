@@ -314,10 +314,13 @@ function SquireWaitingWhy(props: {
   readonly card: SquireCard;
 }) {
   const shell = useThreadShell(props.environmentId, props.card.targetThreadId);
-  const age = squireChildAgeText(useRelativeTimeState(squireWaitingSince(props.card)));
+  const age = useRelativeTimeState(squireWaitingSince(props.card));
   return (
     <p className="text-xs text-muted-foreground">
-      {squireQuestionWhyFallback(shell?.title ?? null, age)}
+      {squireQuestionWhyFallback(
+        shell?.title ?? null,
+        age.status !== "relative" ? null : age.suffix === null ? "now" : { text: age.value },
+      )}
     </p>
   );
 }
@@ -623,7 +626,7 @@ function SquireApprovalActions(props: {
         {controls.deny !== null && canAct ? (
           <Button
             size="xs"
-            variant={controls.deny === "Deny" ? "outline" : "ghost"}
+            variant={controls.allow !== null ? "outline" : "ghost"}
             disabled={busy}
             onClick={() => void press(() => decide("dismiss"))}
           >

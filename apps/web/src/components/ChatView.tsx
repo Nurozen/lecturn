@@ -2069,6 +2069,7 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancing,
     onAutoEnvironmentStable,
     autoEnvironmentLabel,
+    autoEnvironmentShortLabel,
     isEnvironmentChanging,
     readPendingEnvironmentChange,
     onEnvironmentChangeStable,
@@ -4377,6 +4378,7 @@ export default function ChatView(props: ChatViewProps) {
                                         ? { onEnvironmentChange: onEnvironmentChangeStable }
                                         : {})}
                                       autoEnvironmentLabel={autoEnvironmentLabel}
+                                      autoEnvironmentShortLabel={autoEnvironmentShortLabel}
                                       onAutoEnvironment={
                                         draftId &&
                                         !envLocked &&

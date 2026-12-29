@@ -104,6 +104,8 @@ interface BranchToolbarProps {
   startFromOrigin: boolean;
   onStartFromOriginChange: (startFromOrigin: boolean) => void;
   autoEnvironmentLabel?: string | undefined;
+  /** Shown instead of `autoEnvironmentLabel` where the composer strip needs a shorter one. */
+  autoEnvironmentShortLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
   onCheckoutPullRequestRequest?: (reference: string) => void;
@@ -155,6 +157,8 @@ interface RunContextSelectorProps {
   workspaceRoot?: string;
   forceNewWorktree: boolean;
   autoEnvironmentLabel?: string | undefined;
+  /** Shown instead of `autoEnvironmentLabel` where the composer strip needs a shorter one. */
+  autoEnvironmentShortLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
   envModeLocked: boolean;
@@ -181,6 +185,7 @@ const RunContextSelector = memo(function RunContextSelector({
   workspaceRoot,
   forceNewWorktree,
   autoEnvironmentLabel,
+  autoEnvironmentShortLabel,
   onAutoEnvironment,
   envLocked,
   envModeLocked,
@@ -283,11 +288,8 @@ const RunContextSelector = memo(function RunContextSelector({
     <>
       {icon}
       <ComposerContextLabel displayMode={displayMode}>
-        {(!isPanel && autoEnvironmentLabel === "Auto balance unavailable"
-          ? "Unavailable"
-          : !isPanel && autoEnvironmentLabel === "Checking machines…"
-            ? "Checking…"
-            : autoEnvironmentLabel) ??
+        {(isPanel ? undefined : autoEnvironmentShortLabel) ??
+          autoEnvironmentLabel ??
           (showEnvironmentIndicator ? (activeEnvironment?.label ?? "Run on") : workspaceLabel)}
       </ComposerContextLabel>
       {/* New design: trailing in the panel, so every row label starts on the same edge. */}
@@ -654,6 +656,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   startFromOrigin,
   onStartFromOriginChange,
   autoEnvironmentLabel,
+  autoEnvironmentShortLabel,
   onAutoEnvironment,
   envLocked,
   onCheckoutPullRequestRequest,
@@ -807,6 +810,7 @@ export const BranchToolbar = memo(function BranchToolbar({
           <RunContextSelector
             forceNewWorktree={forceNewWorktree}
             autoEnvironmentLabel={autoEnvironmentLabel}
+            autoEnvironmentShortLabel={autoEnvironmentShortLabel}
             onAutoEnvironment={onAutoEnvironment}
             envLocked={envLocked}
             envModeLocked={envModeLocked}

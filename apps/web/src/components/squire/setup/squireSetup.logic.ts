@@ -249,15 +249,20 @@ export function squireDefaultProvider(
   );
 }
 
-export const SQUIRE_NO_SUPPORTED_PROVIDER = "No supported provider";
+/** Support is known for every provider, and none can run a Squire. */
+export function squireHasNoSupportedProvider(
+  options: ReadonlyArray<SquireProviderOption>,
+): boolean {
+  return options.length > 0 && options.every((option) => option.supported === false);
+}
 
 /** "No supported provider" when support is known and none is supported. */
 export function squireSetupSaveState(
   draft: SquireSetupDraft,
   options: ReadonlyArray<SquireProviderOption>,
 ): SquireSetupSaveState {
-  if (options.length > 0 && options.every((option) => option.supported === false)) {
-    return { canSave: false, reason: SQUIRE_NO_SUPPORTED_PROVIDER };
+  if (squireHasNoSupportedProvider(options)) {
+    return { canSave: false, reason: "No supported provider" };
   }
   if (draft.name.trim() === "") return { canSave: false, reason: "Give it a name" };
   if (draft.homeProjectId === null) return { canSave: false, reason: "Choose a home project" };

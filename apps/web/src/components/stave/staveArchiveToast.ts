@@ -42,7 +42,7 @@ export function showStaveArchiveUndoToast(
 }
 
 async function restoreArchive(environmentId: EnvironmentId, undo: StaveArchiveUndo) {
-  const noun = undo.title === "Saga archived" ? "saga" : "space";
+  const noun = undo.kind;
   const progressId = toastManager.add({
     type: "loading",
     title: `Restoring ${noun}…`,

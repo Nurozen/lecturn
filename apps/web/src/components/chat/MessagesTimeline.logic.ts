@@ -221,8 +221,9 @@ export function squireEventBatchLabel(
   if (item.source.kind !== "squire") return null;
   const { eventCount, eventKinds = [] } = item.source;
   const distinct = [...new Set(eventKinds)];
-  // The server's summary is `1 Squire event: message` unless it wrote a handoff line.
-  if (eventCount === 1 && distinct[0] === "message" && item.summary !== "1 Squire event: message") {
+  // Rows stored before `handoff` hold `1 Squire event: message` unless it was a handoff line.
+  const handoff = item.source.handoff ?? item.summary !== "1 Squire event: message";
+  if (eventCount === 1 && distinct[0] === "message" && handoff) {
     return `Squire update · ${item.summary}`;
   }
   const kinds = distinct.map((kind) => kind.replaceAll("-", " "));

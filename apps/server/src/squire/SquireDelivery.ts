@@ -687,6 +687,7 @@ const make = Effect.gen(function* () {
           squireId: squire.id,
           eventCount: rows.length,
           eventKinds: kinds,
+          handoff: handoff !== null,
         },
         outcome: "updated",
         summary:

@@ -470,6 +470,7 @@ describe("SquireDelivery", () => {
           squireId,
           eventCount: 3,
           eventKinds: ["turn-finished", "turn-finished", "turn-finished"],
+          handoff: false,
         });
         const text = message!.text;
         assert.include(text, "1. turn-finished (2 events on this thread, latest shown)");
@@ -1122,6 +1123,7 @@ describe("SquireDelivery", () => {
             squireId,
             eventCount: 2,
             eventKinds: ["message", "message"],
+            handoff: false,
           });
           assert.equal(second!.notification?.summary, "2 Squire events: message");
           assert.include(second!.text, "key mk-2:\nFormatter is clean.");

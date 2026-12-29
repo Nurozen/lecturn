@@ -1325,14 +1325,18 @@ export function squireWaitingSince(row: Pick<SquireCardRow, "createdAt" | "reque
 
 /**
  * Why on a question card, when the Squire left no note and the trigger no quote:
- * how long the thread has been waiting, from the row's own age text.
+ * how long the thread has been waiting. `age` is the row's own age text, "now" for one that
+ * just started, or null when unknown.
  */
-export function squireQuestionWhyFallback(threadTitle: string | null, ageText: string): string {
+export function squireQuestionWhyFallback(
+  threadTitle: string | null,
+  age: "now" | { readonly text: string } | null,
+): string {
   const who =
     threadTitle === null || threadTitle.trim() === "" ? "This thread" : threadTitle.trim();
-  if (ageText === "") return `${who} is waiting on you`;
-  if (ageText === "now") return `${who} is waiting on you since just now`;
-  return `${who} has been waiting on you for ${ageText}`;
+  if (age === null) return `${who} is waiting on you`;
+  if (age === "now") return `${who} is waiting on you since just now`;
+  return `${who} has been waiting on you for ${age.text}`;
 }
 
 /**

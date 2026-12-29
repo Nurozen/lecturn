@@ -384,6 +384,7 @@ describe("Squire reactor and delivery integration", () => {
             squireId,
             eventCount: 1,
             eventKinds: ["turn-finished"],
+            handoff: false,
           });
           assert.include(message!.text, "Fix invoice rounding");
 
@@ -521,6 +522,7 @@ describe("Squire reactor and delivery integration", () => {
               squireId,
               eventCount: 2,
               eventKinds: ["turn-finished", "turn-finished"],
+              handoff: false,
             });
             return messages[0]!;
           }),

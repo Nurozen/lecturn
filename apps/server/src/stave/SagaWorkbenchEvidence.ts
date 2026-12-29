@@ -68,6 +68,8 @@ interface LocalRepo {
   readonly sourceBranch: string | null;
   readonly changes: SagaWorkbenchRequirement["localChanges"];
   readonly noChanges: boolean;
+  /** The manifest row, its checkout or its source remote is unclear, so no pull request can be matched to it. */
+  readonly unidentified: boolean;
   readonly blockers: ReadonlyArray<string>;
 }
 const localKey = (repo: Pick<LocalRepo, "checkoutPath" | "repoName">) =>
@@ -185,16 +187,21 @@ export const make = Effect.gen(function* () {
       editable,
       Effect.fn("SagaWorkbenchEvidence.localRepo")(function* (row): Effect.fn.Return<LocalRepo> {
         const blockers: string[] = [];
+        let unidentified = false;
+        const unidentifiedBy = (blocker: string) => {
+          unidentified = true;
+          blockers.push(blocker);
+        };
         const repoName = scalar(row.repo.name) ?? `Unresolved repository ${row.index + 1}`;
         const mode = scalar(row.repo.mode);
-        if (mode !== "edit") blockers.push("The manifest repository mode is unknown.");
-        if (!row.validPath) blockers.push("The manifest checkout path is invalid or missing.");
+        if (mode !== "edit") unidentifiedBy("The manifest repository mode is unknown.");
+        if (!row.validPath) unidentifiedBy("The manifest checkout path is invalid or missing.");
         const top = row.validPath
           ? yield* git(row.checkoutPath, ["rev-parse", "--show-toplevel"])
           : null;
         const ownCheckout = top !== null && (yield* canonical(top)) === row.checkoutPath;
         if (!ownCheckout)
-          blockers.push("The manifest path does not identify its own Git checkout.");
+          unidentifiedBy("The manifest path does not identify its own Git checkout.");
         const readGit = (args: ReadonlyArray<string>) =>
           ownCheckout ? git(row.checkoutPath, args) : Effect.succeed(null);
         const head = yield* readGit(["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -272,7 +279,7 @@ export const make = Effect.gen(function* () {
           sourceControlDefinitions.recognizeRemote(sourceUrl)?.kind !== provider ||
           pushRefspec !== null
         )
-          blockers.push(
+          unidentifiedBy(
             "The pull request source remote or branch mapping is unknown or ambiguous.",
           );
         if (head === null) blockers.push("The local HEAD revision could not be read.");
@@ -300,6 +307,7 @@ export const make = Effect.gen(function* () {
           sourceBranch,
           changes,
           noChanges: changes === "clean" && head !== null && base !== null && diff === "",
+          unidentified,
           blockers,
         };
       }),
@@ -355,12 +363,7 @@ export const make = Effect.gen(function* () {
             repo.repository === null ||
             repo.sourceHost === null ||
             repo.sourceRepository === null ||
-            repo.blockers.some(
-              (message) =>
-                message.includes("manifest") ||
-                message.includes("own Git") ||
-                message.includes("source remote"),
-            )
+            repo.unidentified
           ) {
             complete = false;
             return [
