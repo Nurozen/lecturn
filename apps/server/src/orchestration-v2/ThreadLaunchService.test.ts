@@ -2366,6 +2366,44 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
 
+it.effect("cancelling a setup keeps the worktree another thread joined meanwhile", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:cancel-shared",
+          thread: "thread:cancel-shared",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      const joined = yield* launches.launch(
+        launchInput({
+          command: "launch:joined",
+          thread: "thread:joined",
+          workspace: { type: "existing_worktree", worktreePath: "/repo-worktrees/feature" },
+        }),
+      );
+      yield* threads.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive:joined"),
+        threadId: joined.threadId,
+      });
+      assert.isTrue(yield* tracker.cancel(launched.threadId));
+      assert.isEmpty(harness.removeWorktree.mock.calls);
+      assert.isEmpty(harness.deleteLocalBranch.mock.calls);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("cancels tracked setup before provider work is released", () =>
   Effect.gen(function* () {
     const entered = yield* Deferred.make<void>();

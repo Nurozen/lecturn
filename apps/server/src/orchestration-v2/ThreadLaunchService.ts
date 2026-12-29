@@ -931,6 +931,16 @@ const make = Effect.gen(function* () {
             if (branchRename !== null) yield* Fiber.interrupt(branchRename);
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
+            // Another thread can join the worktree during a long setup. A failed read keeps it.
+            const shared = yield* threads.getShellSnapshot({ worktreePath: removedPath }).pipe(
+              Effect.map((snapshot) =>
+                [...snapshot.threads, ...snapshot.archivedThreads].some(
+                  (thread) => thread.id !== threadId,
+                ),
+              ),
+              Effect.orElseSucceed(() => true),
+            );
+            if (shared) return;
             // Forget worktrees only after removal succeeds; failed removals must not reuse partially written checkouts.
             yield* git
               .removeWorktree({ cwd: project.workspaceRoot, path: removedPath, force: true })
