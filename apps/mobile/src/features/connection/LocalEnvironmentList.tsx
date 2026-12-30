@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react-native";
 import type { EnvironmentId } from "@lecturn/contracts";
 import type { ComponentProps } from "react";
 import { Pressable, View } from "react-native";
@@ -26,6 +27,8 @@ export function LocalEnvironmentList({
   /** Shows an explicit add button in the empty state instead of pointing at the header. */
   readonly onAdd?: () => void;
 }) {
+  const gt = useGT();
+
   if (environments.length === 0) {
     return (
       <GlassCard collapsable={false} radius={24} className="items-center gap-3 px-6 py-8">
@@ -40,21 +43,26 @@ export function LocalEnvironmentList({
         {onAdd ? (
           <>
             <Text className="text-center text-sm leading-normal text-foreground-muted">
-              No environments connected yet.
+              <T>No environments connected yet.</T>
             </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Add environment"
+              accessibilityLabel={gt("Add environment")}
               className="min-h-11 items-center justify-center rounded-xl bg-subtle px-5 py-3"
               onPress={onAdd}
             >
-              <Text className="font-lecturn-bold text-foreground">Add environment</Text>
+              <Text className="font-lecturn-bold text-foreground">
+                <T>Add environment</T>
+              </Text>
             </Pressable>
           </>
         ) : (
           <Text className="text-center text-sm leading-normal text-foreground-muted">
-            No environments connected yet.{"\n"}Tap{" "}
-            <Text className="font-lecturn-bold text-foreground">+</Text> to add one.
+            <T>No environments connected yet.</T>
+            {"\n"}
+            <T>
+              Tap <Text className="font-lecturn-bold text-foreground">+</Text> to add one.
+            </T>
           </Text>
         )}
       </GlassCard>

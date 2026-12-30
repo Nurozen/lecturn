@@ -1,6 +1,8 @@
 import { contextualBootstrap } from "../lib/contextualDraft";
 import { staveAdmissionErrorMessage } from "@lecturn/client-runtime/errors";
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
+import { changeRequestTermKind } from "../lib/changeRequestTerm";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
 import * as Dialog from "../components/ui/Dialog";
 import {
   type EnvironmentProject,
@@ -13,6 +15,7 @@ import {
 } from "@lecturn/client-runtime/state/runtime";
 import { threadFamilyRead, type ThreadFamilyRead } from "@lecturn/client-runtime/state/threads";
 import { deriveThreadTitleSeed } from "@lecturn/client-runtime/operations";
+import { managedRuntimeModeDenial } from "@lecturn/client-runtime/contract-labels";
 import {
   forkParentThreadId,
   resolveTurnTitleSeed,
@@ -23,7 +26,6 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   MessageId,
-  managedRuntimeModeDenial,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
 } from "@lecturn/contracts";
@@ -36,6 +38,8 @@ import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { msg } from "gt-react-native";
+import { m } from "../i18n/messages";
 
 import { createDebugLogger } from "../lib/debugLog";
 import type { DraftComposerAttachment } from "../lib/composerImages";
@@ -202,10 +206,10 @@ export function turnTitleSeedForQueuedMessage(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   message: Pick<QueuedThreadMessage, "environmentId" | "threadId" | "text" | "attachments">,
 ): string | undefined {
-  const messageTitleSeed = deriveThreadTitleSeed({
-    text: message.text,
-    attachments: message.attachments,
-  });
+  const messageTitleSeed = deriveThreadTitleSeed(
+    { text: message.text, attachments: message.attachments },
+    m,
+  );
   const thread = findThread(threads, message);
   if (thread === undefined) return messageTitleSeed;
   const parentId = forkParentThreadId(thread);
@@ -504,7 +508,12 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (existingAttachmentIds.size + addedAttachmentCount > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
         setThreadComposerError(
           threadKey,
-          `Remove attachments from the draft before restoring this message. Messages can contain at most ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} attachments.`,
+          m(
+            msg(
+              "Remove attachments from the draft before restoring this message. Messages can contain at most {max} attachments.",
+              { max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS },
+            ),
+          ),
           queuedMessage.messageId,
         );
         return "blocked" as const;
@@ -606,9 +615,8 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           );
           setThreadComposerError(
             threadKey,
-            error.cause instanceof Error
-              ? error.cause.message
-              : "The unsent message could not be restored.",
+            errorDisplayMessage(error.cause, m) ??
+              m(msg("The unsent message could not be restored.")),
             queuedMessage.messageId,
           );
           return "retry" as const;
@@ -754,7 +762,8 @@ function reportCommandFailure(
     action,
     message:
       staveAdmissionErrorMessage(error) ??
-      (error instanceof Error ? error.message : "The message could not be sent."),
+      errorDisplayMessage(error, m) ??
+      m(msg("The message could not be sent.")),
   };
 }
 
@@ -891,6 +900,7 @@ export function createThreadOutboxDelivery(): {
     const runtimeModeDenial = managedRuntimeModeDenial(
       serverConfig.managedPolicy,
       settings.runtimeMode,
+      m,
     );
     if (runtimeModeDenial !== undefined) {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
@@ -943,7 +953,7 @@ export function createThreadOutboxDelivery(): {
       if (!shouldRetryThreadOutboxDelivery(error)) {
         return yield* restoreQueuedMessage(
           queuedMessage,
-          error instanceof Error ? error.message : "An attachment could not upload.",
+          errorDisplayMessage(error, m) ?? m(msg("An attachment could not upload.")),
         );
       }
       return yield* retryDelivery;
@@ -1097,6 +1107,7 @@ export function createThreadOutboxDelivery(): {
     const runtimeModeDenial = managedRuntimeModeDenial(
       serverConfig.managedPolicy,
       settings.runtimeMode,
+      m,
     );
     if (runtimeModeDenial !== undefined) {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
@@ -1113,7 +1124,7 @@ export function createThreadOutboxDelivery(): {
       if (!shouldRetryThreadOutboxDelivery(error)) {
         return yield* restoreQueuedMessage(
           queuedMessage,
-          error instanceof Error ? error.message : "An attachment could not upload.",
+          errorDisplayMessage(error, m) ?? m(msg("An attachment could not upload.")),
         );
       }
       return yield* retryDelivery;
@@ -1162,13 +1173,20 @@ export function createThreadOutboxDelivery(): {
         return yield* restoreQueuedMessage(persistedMessage, failure.message);
       if (!AsyncResult.isSuccess(checkout)) return yield* retryDelivery;
       if (!checkout.value.worktreePath || !checkout.value.isOnPullRequestHead) {
-        const { shortLabel } = (
-          sourceControlClients.findByChangeRequestUrl(creation.pullRequestReference) ??
-          sourceControlClients.get(undefined)
-        ).changeRequest;
+        const term = changeRequestTermKind(
+          (
+            sourceControlClients.findByChangeRequestUrl(creation.pullRequestReference) ??
+            sourceControlClients.get(undefined)
+          ).changeRequest,
+        );
         return yield* restoreQueuedMessage(
           persistedMessage,
-          `The ${shortLabel} worktree has local changes and could not update to the ${shortLabel} head. Resolve them before trying again.`,
+          m(
+            msg(
+              "{term, select, mr {The MR worktree has local changes and could not update to the MR head. Resolve them before trying again.} cr {The change request worktree has local changes and could not update to the change request head. Resolve them before trying again.} other {The PR worktree has local changes and could not update to the PR head. Resolve them before trying again.}}",
+              { term },
+            ),
+          ),
         );
       }
       workspace = {
@@ -1606,11 +1624,15 @@ function loadThreadOutbox(isActive: () => boolean): void {
   void threadOutboxManager.load().then((loaded) => {
     if (loaded || !isActive()) return;
     Dialog.alert(
-      "Some queued messages could not be loaded",
-      "Unreadable records and attachment files are still saved. Other messages can still be sent.",
+      m(msg("Some queued messages could not be loaded")),
+      m(
+        msg(
+          "Unreadable records and attachment files are still saved. Other messages can still be sent.",
+        ),
+      ),
       [
-        { text: "Dismiss", style: "cancel" },
-        { text: "Retry", onPress: () => loadThreadOutbox(isActive) },
+        { text: m(msg("Dismiss")), style: "cancel" },
+        { text: m(msg("Retry")), onPress: () => loadThreadOutbox(isActive) },
       ],
     );
   });

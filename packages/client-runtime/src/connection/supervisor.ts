@@ -1,3 +1,5 @@
+import { msg } from "gt-i18n";
+import { translatableDetail } from "../errors/translatable.ts";
 import { withRelayClientTracing } from "@lecturn/shared/relayTracing";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -272,7 +274,9 @@ function failureFromExit<A>(
     failure: {
       error: new ConnectionTransientError({
         reason: "transport",
-        detail: `${target.label} connection failed unexpectedly.`,
+        ...translatableDetail(
+          msg("{host} connection failed unexpectedly.", { host: target.label }),
+        ),
       }),
       attemptSpan: Option.none(),
     },
@@ -330,10 +334,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
     return undefined;
   };
-  const setupTimeoutDetail = () =>
-    `${currentTarget().label} did not respond during connection setup.${
-      usesRelay ? ` ${NETWORK_BLOCKING_HINT}` : ""
-    }`;
+  const setupTimeoutDetail = () => {
+    const setupTimeout = msg("{host} did not respond during connection setup.", {
+      host: currentTarget().label,
+    });
+    return usesRelay
+      ? translatableDetail(setupTimeout, NETWORK_BLOCKING_HINT)
+      : translatableDetail(setupTimeout);
+  };
 
   const connectivity = yield* Connectivity.Connectivity;
   const driver = yield* ConnectionDriver.ConnectionDriver;
@@ -986,7 +994,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           if (longResume) return true;
           return yield* new ConnectionTransientError({
             reason: "timeout",
-            detail: `${currentTarget().label} did not respond to a connection health check.`,
+            ...translatableDetail(
+              msg("{host} did not respond to a connection health check.", {
+                host: currentTarget().label,
+              }),
+            ),
           });
         }
         if (probeEvent._tag === "ProbeCompleted") {
@@ -1098,7 +1110,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         failure: {
           error: new ConnectionTransientError({
             reason: "timeout",
-            detail: setupTimeoutDetail(),
+            ...setupTimeoutDetail(),
           }),
           attemptSpan: Option.none(),
         },

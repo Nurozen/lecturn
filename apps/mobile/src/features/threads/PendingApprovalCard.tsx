@@ -5,9 +5,11 @@ import type {
   RuntimeRequestId,
 } from "@lecturn/contracts";
 import {
+  CONNECTED_APP_TOOL_OPTIONS,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
 } from "@lecturn/client-runtime/state/thread-requests";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -26,16 +28,11 @@ export interface PendingApprovalCardProps {
   ) => Promise<unknown>;
 }
 
-const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
-  { decision: "accept", label: "Allow once" },
-  { decision: "acceptForSession", label: "Allow session" },
-  { decision: "decline", label: "Decline" },
-];
-
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
+  const m = useMessages();
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
-  const { eyebrow, title, detail, detailMaxLines } = pendingApprovalCardText(props.approval);
+  const { eyebrow, title, detail, detailMaxLines } = pendingApprovalCardText(props.approval, m);
   const [explanationOpen, setExplanationOpen] = useState(false);
   return (
     <GlassCard tone="accent" radius={24} className="gap-2.5 p-4" opaque>
@@ -61,19 +58,21 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           onPress={() => setExplanationOpen((open) => !open)}
         >
           <Text className="font-lecturn-bold text-xs text-foreground-secondary underline">
-            {FULL_ACCESS_OVERRIDE_QUESTION}
+            {m(FULL_ACCESS_OVERRIDE_QUESTION)}
           </Text>
           {explanationOpen ? (
             <Text className="mt-1 font-sans text-xs leading-normal text-foreground-muted">
-              {fullAccessOverrideExplanation(props.approval.fullAccessOverride)}
+              {fullAccessOverrideExplanation(props.approval.fullAccessOverride, m)}
             </Text>
           ) : null}
         </Pressable>
       ) : null}
       {!canRespond ? (
         <Text className="font-sans text-sm leading-5 text-foreground-muted">
-          The provider process for this request is no longer available. Interrupt or restart the run
-          to continue.
+          <T>
+            The provider process for this request is no longer available. Interrupt or restart the
+            run to continue.
+          </T>
         </Text>
       ) : null}
       <PendingApprovalOptions
@@ -83,7 +82,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       />
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-muted">
-          This connection cannot respond to approvals.
+          <T>This connection cannot respond to approvals.</T>
         </Text>
       ) : null}
     </GlassCard>
@@ -96,7 +95,18 @@ export function PendingApprovalOptions(props: {
   readonly disabled: boolean;
   readonly onRespond: (decision: ProviderApprovalDecision) => void;
 }) {
-  const options = props.options ?? DEFAULT_APPROVAL_OPTIONS;
+  const gt = useGT();
+  const m = useMessages();
+  // Only our own table holds marked text; a provider's labels show as it sent them.
+  const marked = props.options === CONNECTED_APP_TOOL_OPTIONS;
+  const options: ReadonlyArray<ProviderApprovalOption> = props.options ?? [
+    { decision: "accept", label: gt("Allow once") },
+    { decision: "acceptForSession", label: gt("Allow session") },
+    {
+      decision: "decline",
+      label: gt("Decline", { $context: "verb, rejects the approval request" }),
+    },
+  ];
   const warning = options.find((option) => option.warning)?.warning;
   return (
     <>
@@ -107,7 +117,7 @@ export function PendingApprovalOptions(props: {
         {options.map((option) => (
           <Button
             key={option.decision}
-            label={option.label}
+            label={marked ? m(option.label) : option.label}
             tone={
               option.decision === "accept"
                 ? "primary"

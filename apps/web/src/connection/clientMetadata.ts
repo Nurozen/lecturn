@@ -77,6 +77,7 @@ export function clientPresentationMetadata(input: {
 }): AuthClientPresentationMetadata {
   if (input.desktopBridge !== undefined) {
     return {
+      // oxlint-disable-next-line lecturn/no-untranslated-copy -- client label stored on the server
       label: "Lecturn Desktop",
       deviceType: "desktop",
       os: clientOsFromElectronPlatform(input.desktopBridge.getClientPlatform()),
@@ -86,6 +87,7 @@ export function clientPresentationMetadata(input: {
   }
 
   return {
+    // oxlint-disable-next-line lecturn/no-untranslated-copy -- client label stored on the server
     label: "Lecturn Web",
     deviceType: browserDeviceType(input.identity),
     os: browserClientOs(input.identity),

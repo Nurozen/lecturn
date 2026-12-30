@@ -4,7 +4,7 @@ import {
 } from "@lecturn/client-runtime/state/terminal";
 import { useId, useRef, useState } from "react";
 
-import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { namedClipboardTarget, writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import {
   phoneAuthCodeInput,
   readPhoneAuthPrompt,
@@ -137,7 +137,7 @@ function PhoneAuthDeviceCode({ code }: { readonly code: string }) {
         variant="outline"
         onClick={async () => {
           try {
-            const copied = await writeTextToClipboard(code, "device code");
+            const copied = await writeTextToClipboard(code, namedClipboardTarget("device code"));
             setNotice(
               copied ? "Device code copied." : "Could not copy. Enter the code shown above.",
             );
@@ -177,7 +177,7 @@ function PhoneAuthLink({ url }: { readonly url: string }) {
           variant="outline"
           onClick={async () => {
             try {
-              const copied = await writeTextToClipboard(url, "login link");
+              const copied = await writeTextToClipboard(url, namedClipboardTarget("login link"));
               setNotice(copied ? "Login link copied." : "Could not copy. Use the link above.");
             } catch {
               // Clipboard errors can contain the URL; keep them out of logs and toasts.

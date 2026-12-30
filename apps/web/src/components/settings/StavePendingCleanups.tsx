@@ -14,9 +14,10 @@ import { StaveConfirmDialog } from "../stave/StaveConfirmDialog";
 import { canForceStaveOperation } from "../stave/staveConfirm.logic";
 import { lifecycleOperation } from "../stave/staveLifecycle.logic";
 import { SettingsRow } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 
 export function StavePendingCleanups() {
+  const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
   const settings = usePrimarySettings();
   const { status, available, supported } = useStaveFeatureAvailable(environmentId);

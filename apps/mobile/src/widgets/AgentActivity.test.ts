@@ -39,6 +39,8 @@ import {
   type AgentActivityProps,
   type AgentActivityRowProps,
 } from "./AgentActivity";
+import { agentActivityText } from "./agentActivityWidgetTimeline";
+import { m, type MessageResolver } from "../i18n/messages";
 
 function makeRow(overrides: Partial<AgentActivityRowProps>): AgentActivityRowProps {
   return {
@@ -315,6 +317,19 @@ describe("pull request activity", () => {
     expect(banner).toContain("1 active activity");
     expect(banner).not.toContain("active agent");
     expect(banner).toContain('"destination":"lecturn://pr-watches/env-1/watch-1"');
+  });
+  it("shows the app's text for pull request activity instead of the English fallback", () => {
+    const text = agentActivityText(1, ((message: string) => `[${m(message)}]`) as MessageResolver);
+    const banner = (activity: Partial<AgentActivityRowProps>, activeCount: number) =>
+      JSON.stringify(
+        AgentActivity(
+          { ...props, activeCount, text, activities: [makeRow({ pullRequest: pr, ...activity })] },
+          environment as never,
+        ).banner,
+      );
+    expect(banner({}, 1)).toContain("[1 active activity]");
+    expect(banner({ phase: "completed" }, 0)).toContain("[Activity completed]");
+    expect(banner({ phase: "failed" }, 0)).toContain("[Activity needs attention]");
   });
   it("caps the expanded PR layout at two rows and never links mutation parameters", () => {
     const layout = AgentActivity(

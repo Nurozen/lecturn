@@ -7,6 +7,7 @@ import { DEFAULT_SERVER_SETTINGS, LECTURN_PROJECT_FILE_NAME } from "@lecturn/con
 import { resolveNewThreadEnvMode, resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { parseLecturnProjectFile } from "@lecturn/shared/lecturnProjectFile";
 
+import { m } from "../../i18n/messages";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useProjectHasThreads } from "../../state/project-has-threads";
@@ -31,12 +32,15 @@ export function useNewTaskProjectDefaults(project: EnvironmentProject | null) {
     hasWorkspace ? environmentSession.sessionStateAtom(project.environmentId) : null,
   );
   const fileEnvironment = useEnvironmentPresentation(project?.environmentId ?? null);
-  const fileAccess = resolveFilesystemReadAccess({
-    isCatalogReady: fileEnvironment.isReady,
-    connection: fileEnvironment.presentation?.connection ?? null,
-    session: fileAccessSession.data,
-    sessionError: fileAccessSession.error,
-  });
+  const fileAccess = resolveFilesystemReadAccess(
+    {
+      isCatalogReady: fileEnvironment.isReady,
+      connection: fileEnvironment.presentation?.connection ?? null,
+      session: fileAccessSession.data,
+      sessionError: fileAccessSession.error,
+    },
+    m,
+  );
   const fileAccessPending = hasWorkspace && fileAccess.isPending;
   const lecturnProjectFileQuery = useEnvironmentQuery(
     fileAccess.canReadFiles && hasWorkspace && forcedWorkspaceMode === undefined

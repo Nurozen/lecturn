@@ -3,12 +3,14 @@ import { SquireId } from "@lecturn/contracts";
 import * as AssistantCitations from "@lecturn/shared/assistantCitations";
 import * as ComposerContextReferences from "@lecturn/shared/composerContextReferences";
 import * as PromptLinks from "@lecturn/shared/promptLinks";
+import * as Gt from "gt-react-native";
 import * as React from "react";
 import * as ReactCompilerRuntime from "react/compiler-runtime";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
+import * as Messages from "../../i18n/messages";
 import * as Cn from "../../lib/cn";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import * as WideMarkdownBlocks from "../../lib/wideMarkdownBlocks";
@@ -167,6 +169,8 @@ const stubs: Record<string, unknown> = {
   react: React,
   "react/jsx-runtime": ReactJsxRuntime,
   "react/compiler-runtime": ReactCompilerRuntime,
+  "gt-react-native": Gt,
+  "../../i18n/messages": Messages,
   "react-native": {
     Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -289,6 +293,7 @@ function interactiveLabels(resolved: typeof homeControls): ReadonlyArray<string>
     userBubbleMaxWidth: 320,
     markdownContentWidth: 320,
     reviewCommentBubbleWidth: 320,
+    m: Messages.m,
   };
   renderToStaticMarkup(
     <>

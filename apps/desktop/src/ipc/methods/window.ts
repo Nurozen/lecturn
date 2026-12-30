@@ -47,8 +47,10 @@ import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as Electron from "electron";
+import { msg } from "gt-i18n";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
 import { safariPermissionCheck } from "../../preview/BrowserImport/SafariPermission.ts";
+import { m } from "../../i18n/messages.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
@@ -109,8 +111,12 @@ export const saveTextFile = {
         status: "error",
         message:
           error === "invalid-input"
-            ? "Invalid or oversized export request. Choose a smaller Markdown or JSON export."
-            : "Could not save the export. Choose a writable destination and try again.",
+            ? m(
+                msg(
+                  "Invalid or oversized export request. Choose a smaller Markdown or JSON export.",
+                ),
+              )
+            : m(msg("Could not save the export. Choose a writable destination and try again.")),
       } satisfies DesktopSaveTextFileResult),
     ),
   ),
@@ -360,7 +366,7 @@ export const pickProjectFavicon = DesktopIpc.makeIpcMethod({
       multiple: false,
       filters: [
         {
-          name: "Images",
+          name: m(msg("Images")),
           extensions: PROJECT_FAVICON_EXTENSIONS.map((extension) => extension.slice(1)),
         },
       ],

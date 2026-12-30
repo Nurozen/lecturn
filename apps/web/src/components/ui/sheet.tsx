@@ -1,4 +1,5 @@
 import { Dialog as SheetPrimitive } from "@base-ui/react/dialog";
+import { useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import type { CSSProperties } from "react";
 import { cn } from "~/lib/utils";
@@ -74,6 +75,7 @@ function SheetPopup({
   /** "docked" stays under dialogs; "dialog" stacks with them, so one of them can open it. */
   layer?: "docked" | "dialog";
 }) {
+  const gt = useGT();
   const transitionStyle =
     transitionDurationMs === undefined
       ? undefined
@@ -123,7 +125,7 @@ function SheetPopup({
           {children}
           {showCloseButton && (
             <SheetPrimitive.Close
-              aria-label="Close"
+              aria-label={gt("Close", { $context: "button, closes the panel" })}
               className="absolute end-[calc(var(--sheet-end-inset,0px)+--spacing(2))] top-[calc(var(--sheet-top-inset,0px)+--spacing(2))]"
               render={<Button size="icon" variant="ghost" />}
             >

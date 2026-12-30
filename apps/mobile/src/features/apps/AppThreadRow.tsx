@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell";
+import { useMessages } from "gt-react-native";
 import { memo } from "react";
 import { Pressable, View } from "react-native";
 
@@ -20,12 +21,13 @@ export const AppThreadRow = memo(function AppThreadRow(props: {
   readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
 }) {
   const { thread } = props;
+  const m = useMessages();
   const { accent } = useGlassPalette();
   const busy = isAppThreadBusy(thread);
   const subtitle = appThreadSubtitle(thread);
   // The thread list's badge, so a thread waiting on approval reads apart from a working one.
-  const badge = resolveThreadStatusBadge(thread);
-  const age = relativeTime(thread.latestUserMessageAt ?? thread.updatedAt);
+  const badge = resolveThreadStatusBadge(thread, m);
+  const age = relativeTime(thread.latestUserMessageAt ?? thread.updatedAt, undefined, m);
   return (
     <Pressable
       accessibilityRole="button"

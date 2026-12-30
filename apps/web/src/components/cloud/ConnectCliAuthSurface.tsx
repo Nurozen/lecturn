@@ -1,5 +1,8 @@
 import { useAuth, useClerk } from "@clerk/react";
 import { readConnectAuthorizeRequest } from "@lecturn/shared/connectAuth";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
+import { m as resolveNow } from "../../i18n/messages";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import {
@@ -22,21 +25,24 @@ import {
 import { Button } from "../ui/button";
 
 const invalidLinkMessage = {
-  context: "Authorization request",
-  title: "This connect link is incomplete",
-  description:
+  context: msg("Authorization request"),
+  title: msg("This connect link is incomplete"),
+  description: msg(
     "The link is missing its authorization request. Re-run `lecturn connect` in your terminal and open the freshly printed URL.",
+  ),
 } as const;
 
 export function ConnectCliAuthorizeSurface() {
   const [request] = useState(() => readConnectAuthorizeRequest(new URL(window.location.href)));
+  const gt = useGT();
+  const m = useMessages();
   const clerk = useClerk();
   const { isLoaded, isSignedIn } = useAuth();
   const loadFailed = useClerkLoadFailed();
   const signInOpened = useRef(false);
   const redirecting = useRef(false);
   const known = useKnownAccountsToChooseFrom();
-  const account = useConnectAccountPicker("cli-authorize", { label: "Authorize as" });
+  const account = useConnectAccountPicker("cli-authorize", { label: gt("Authorize as") });
   const [confirmedAccountId, setConfirmedAccountId] = useState<string | null>(null);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const step = decideConnectCliAuthorizeStep({
@@ -91,14 +97,20 @@ export function ConnectCliAuthorizeSurface() {
     }).catch((cause: unknown) => {
       redirecting.current = false;
       setConfirmedAccountId(null);
-      setSwitchError(cause instanceof Error ? cause.message : "Could not switch accounts.");
+      setSwitchError(
+        thrownErrorMessage(cause, resolveNow) ?? resolveNow(msg("Could not switch accounts.")),
+      );
     });
   }, [redirectAccountId, request, stepTag]);
 
   if (!request) {
     return (
       <AuthSurfaceShell>
-        <StandalonePageHeader {...invalidLinkMessage} />
+        <StandalonePageHeader
+          context={m(invalidLinkMessage.context)}
+          title={m(invalidLinkMessage.title)}
+          description={m(invalidLinkMessage.description)}
+        />
       </AuthSurfaceShell>
     );
   }
@@ -106,14 +118,14 @@ export function ConnectCliAuthorizeSurface() {
   return (
     <AuthSurfaceShell>
       <StandalonePageHeader
-        context="Browser authorization"
-        title="Connecting your terminal"
+        context={gt("Browser authorization")}
+        title={gt("Connecting your terminal")}
         description={
           stepTag === "choose"
-            ? "Choose the Lecturn Connect account your terminal connects as."
+            ? gt("Choose the Lecturn Connect account your terminal connects as.")
             : isSignedIn
-              ? "Redirecting to authorize Lecturn Connect for your CLI…"
-              : "Sign in to continue authorizing Lecturn Connect for your CLI."
+              ? gt("Redirecting to authorize Lecturn Connect for your CLI…")
+              : gt("Sign in to continue authorizing Lecturn Connect for your CLI.")
         }
       />
       {stepTag === "choose" ? (
@@ -132,20 +144,20 @@ export function ConnectCliAuthorizeSurface() {
               setConfirmedAccountId(account.accountId ?? null);
             }}
           >
-            {account.email ? `Continue as ${account.email}` : "Continue"}
+            {account.email ? gt("Continue as {email}", { email: account.email }) : gt("Continue")}
           </Button>
         </div>
       ) : null}
       {loadFailed ? (
         <div className="mt-6">
           <Button type="button" onClick={retryClerkLoad}>
-            Retry sign-in
+            <T>Retry sign-in</T>
           </Button>
         </div>
       ) : isLoaded && !isSignedIn ? (
         <div className="mt-6">
           <Button type="button" onClick={openSignIn}>
-            Sign in
+            <T>Sign in</T>
           </Button>
         </div>
       ) : null}

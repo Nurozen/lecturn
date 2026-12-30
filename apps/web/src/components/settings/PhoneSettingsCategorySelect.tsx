@@ -1,9 +1,12 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useGT, useMessages } from "gt-react";
 import { SETTINGS_SECTION_LABELS, type SettingsPath } from "./settingsSearch";
 
 const categories = Object.entries(SETTINGS_SECTION_LABELS) as Array<[SettingsPath, string]>;
 
 export function PhoneSettingsCategorySelect() {
+  const gt = useGT();
+  const m = useMessages();
   const pathname = useLocation({ select: (location) => location.pathname });
   const navigate = useNavigate();
   const selected = categories.find(
@@ -12,7 +15,7 @@ export function PhoneSettingsCategorySelect() {
 
   return (
     <select
-      aria-label="Settings category"
+      aria-label={gt("Settings category")}
       className="min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       value={selected?.[0] ?? ""}
       onChange={(event) => {
@@ -24,12 +27,12 @@ export function PhoneSettingsCategorySelect() {
     >
       {!selected ? (
         <option value="" disabled>
-          Settings
+          {gt("Settings")}
         </option>
       ) : null}
       {categories.map(([path, label]) => (
         <option key={path} value={path}>
-          {label}
+          {m(label)}
         </option>
       ))}
     </select>

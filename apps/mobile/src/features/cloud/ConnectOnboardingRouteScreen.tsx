@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react-native";
 import { AppBar } from "../../components/ui/AppBar";
 import { Button } from "../../components/ui/Button";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -32,6 +33,7 @@ export function ConnectOnboardingRouteScreen(
 }
 
 function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: string }) {
+  const gt = useGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const auth = useAuth({ treatPendingAsSignedOut: false });
@@ -71,10 +73,10 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
     <View collapsable={false} className="flex-1 bg-sheet">
       <ArcaneBackdrop />
       <AppBar
-        title="Set up Lecturn Connect"
+        title={gt("Set up {product}", { product: "Lecturn Connect" })}
         onClose={handleClose}
         refresh={{
-          accessibilityLabel: "Refresh environments",
+          accessibilityLabel: gt("Refresh environments"),
           disabled: isRefreshing,
           onPress: handleRefresh,
         }}
@@ -94,8 +96,10 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
         refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />}
       >
         <Text className="text-sm leading-normal text-foreground-muted">
-          Managed Connect uses your account’s active subscription, trial, or complimentary access.
-          Signing in alone does not activate managed access.
+          <T>
+            Managed Connect uses your account’s active subscription, trial, or complimentary access.
+            Signing in alone does not activate managed access.
+          </T>
         </Text>
         {isSignedIn ? (
           <CloudEnvironmentRows
@@ -108,13 +112,15 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
         ) : (
           <View collapsable={false} className="rounded-[24px] bg-grouped-card p-5">
             <Text className="text-sm leading-normal text-foreground-muted">
-              Sign in to your Lecturn account to set up Lecturn Connect.
+              {gt("Sign in to your Lecturn account to set up {product}.", {
+                product: "Lecturn Connect",
+              })}
             </Text>
           </View>
         )}
 
         {userId ? (
-          <Button label={"Don't show this again"} tone="text" onPress={handleDontShowAgain} />
+          <Button label={gt("Don't show this again")} tone="text" onPress={handleDontShowAgain} />
         ) : null}
         <TeamSelector accountId={userId} />
       </ScrollView>

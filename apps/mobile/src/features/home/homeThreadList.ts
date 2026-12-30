@@ -31,6 +31,8 @@ import type {
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
+import { msg } from "gt-react-native";
+import { m, type MessageResolver } from "../../i18n/messages";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
@@ -58,36 +60,45 @@ function getProjectSortTimestamp(
         Number.NEGATIVE_INFINITY);
 }
 
-export function buildHomeProjectScopes(input: {
-  readonly accountSections?: AccountSectionContext | undefined;
-  readonly projects: ReadonlyArray<EnvironmentProject>;
-  readonly environmentId: EnvironmentId | null;
-  readonly projectGroupingMode: SidebarProjectGroupingMode;
-  readonly physicalStaveGroups?: boolean;
-}): ReadonlyArray<HomeProjectScope> {
+export function buildHomeProjectScopes(
+  input: {
+    readonly accountSections?: AccountSectionContext | undefined;
+    readonly projects: ReadonlyArray<EnvironmentProject>;
+    readonly environmentId: EnvironmentId | null;
+    readonly projectGroupingMode: SidebarProjectGroupingMode;
+    readonly physicalStaveGroups?: boolean;
+  },
+  resolve: MessageResolver = m,
+): ReadonlyArray<HomeProjectScope> {
   if (input.accountSections) {
     const context = input.accountSections;
     return [...context.accounts.map((account) => account.accountId), null].flatMap((accountId) =>
-      buildHomeProjectScopes({
-        ...input,
-        accountSections: undefined,
-        projects: input.projects.filter(
-          (project) => accountForEnvironment(context, project.environmentId) === accountId,
-        ),
-      }).map((scope) => ({ ...scope, key: accountScopedKey(scope.key, accountId) })),
+      buildHomeProjectScopes(
+        {
+          ...input,
+          accountSections: undefined,
+          projects: input.projects.filter(
+            (project) => accountForEnvironment(context, project.environmentId) === accountId,
+          ),
+        },
+        resolve,
+      ).map((scope) => ({ ...scope, key: accountScopedKey(scope.key, accountId) })),
     );
   }
   const projects = input.projects.filter(
     (project) => input.environmentId === null || project.environmentId === input.environmentId,
   );
-  const groups = buildProjectGroups({
-    projects,
-    groupScratchProjects: true,
-    settings: {
-      sidebarProjectGroupingMode: input.projectGroupingMode,
-      sidebarProjectGroupingOverrides: {},
+  const groups = buildProjectGroups(
+    {
+      projects,
+      groupScratchProjects: true,
+      settings: {
+        sidebarProjectGroupingMode: input.projectGroupingMode,
+        sidebarProjectGroupingOverrides: {},
+      },
     },
-  });
+    resolve,
+  );
   return (input.physicalStaveGroups ? buildPhysicalSagaProjectGroups(groups) : groups).map(
     (group) => {
       return {
@@ -291,6 +302,7 @@ export function buildHomeThreadGroups(input: {
   readonly now?: number;
   readonly includeStaveProjects?: boolean;
   readonly sagaIndex?: ReadonlyArray<SagaProjectIndexEntry>;
+  readonly resolve?: MessageResolver;
 }): ReadonlyArray<HomeThreadGroup> {
   if (input.accountSections) {
     const context = input.accountSections;
@@ -317,7 +329,8 @@ export function buildHomeThreadGroups(input: {
 
   // Search, empty-space visibility, and saga ancestry must see the same physical
   // groups as the rendered hierarchy. Filter-menu scopes remain logical.
-  for (const scope of buildHomeProjectScopes({ ...input, physicalStaveGroups: true })) {
+  const scopes = buildHomeProjectScopes({ ...input, physicalStaveGroups: true }, input.resolve);
+  for (const scope of scopes) {
     groupTitleByKey.set(scope.key, scope.title);
     groups.set(scope.key, {
       key: scope.key,
@@ -353,7 +366,7 @@ export function buildHomeThreadGroups(input: {
           {
             environmentId: pendingTask.environmentId,
             id: pendingTask.projectId,
-            title: pendingTask.projectTitle ?? "Unknown project",
+            title: pendingTask.projectTitle ?? (input.resolve ?? m)(msg("Unknown project")),
             workspaceRoot: pendingTask.projectCwd ?? String(pendingTask.projectId),
             repositoryIdentity: null,
             defaultModelSelection: null,

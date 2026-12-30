@@ -15,6 +15,7 @@ import {
   WS_METHODS,
 } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
+import { useMessages } from "gt-react";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
@@ -44,11 +45,13 @@ export function useDeviceState(environmentId: EnvironmentId | null): {
   readonly error: string | null;
   readonly refresh: () => void;
 } {
+  const resolve = useMessages();
   // Devices are host-wide, so an embedded chat is refused their state and shows none.
   const query = useEnvironmentQuery(
     environmentId === null || isEmbedLocation()
       ? null
       : deviceEnvironment.state({ environmentId, input: {} }),
+    resolve,
   );
   return {
     state: query.data ?? EMPTY_DEVICE_STATE,

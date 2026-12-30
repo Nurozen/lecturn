@@ -4,6 +4,7 @@ import {
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
 import { FolderPlusIcon } from "lucide-react";
+import { useGT } from "gt-react";
 import { useState, type DragEvent, type ReactNode } from "react";
 
 import { isEmbedLocation } from "../../embed/embedAuth";
@@ -39,6 +40,7 @@ export function SidebarFolderDrop(props: { children: ReactNode }) {
  * Browsers expose no absolute paths, so only the desktop app can add them.
  */
 function FolderDropZone(props: { children: ReactNode }) {
+  const gt = useGT();
   const [isActive, setIsActive] = useState(false);
   const openLocalWorkspace = useOpenLocalWorkspace();
   const bridge = window.desktopBridge;
@@ -49,8 +51,10 @@ function FolderDropZone(props: { children: ReactNode }) {
       toastManager.add(
         stackedThreadToast({
           type: "info",
-          title: "Dropping folders needs the desktop app",
-          description: "Browsers do not share folder paths. Use Add project to choose a folder.",
+          title: gt("Dropping folders needs the desktop app"),
+          description: gt(
+            "Browsers do not share folder paths. Use Add project to choose a folder.",
+          ),
         }),
       );
       return;
@@ -60,8 +64,8 @@ function FolderDropZone(props: { children: ReactNode }) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "This computer's server is not connected yet",
-          description: "Try again when it connects.",
+          title: gt("This computer's server is not connected yet"),
+          description: gt("Try again when it connects."),
         }),
       );
       return;
@@ -83,8 +87,8 @@ function FolderDropZone(props: { children: ReactNode }) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: `Could not add "${folder.name}"`,
-          description: response?.message ?? "Lecturn could not read the folder's path.",
+          title: gt('Could not add "{name}"', { name: folder.name }),
+          description: response?.message ?? gt("Lecturn could not read the folder's path."),
         }),
       );
     }
@@ -126,8 +130,8 @@ function FolderDropZone(props: { children: ReactNode }) {
           toastManager.add(
             stackedThreadToast({
               type: "info",
-              title: "Folders cannot be dropped on a Stave space",
-              description: "Drop them elsewhere in the sidebar to add them as projects.",
+              title: gt("Folders cannot be dropped on a Stave space"),
+              description: gt("Drop them elsewhere in the sidebar to add them as projects."),
             }),
           );
           return;
@@ -137,8 +141,8 @@ function FolderDropZone(props: { children: ReactNode }) {
           toastManager.add(
             stackedThreadToast({
               type: "info",
-              title: "Only folders can be added as projects",
-              description: "Drop files on a thread to attach them.",
+              title: gt("Only folders can be added as projects"),
+              description: gt("Drop files on a thread to attach them."),
             }),
           );
         }
@@ -152,8 +156,8 @@ function FolderDropZone(props: { children: ReactNode }) {
         >
           <FolderPlusIcon className="size-5 text-sidebar-muted-foreground" />
           {bridge === undefined
-            ? "Dropping folders needs the desktop app"
-            : "Drop folders to add projects"}
+            ? gt("Dropping folders needs the desktop app")
+            : gt("Drop folders to add projects")}
         </div>
       ) : null}
     </div>

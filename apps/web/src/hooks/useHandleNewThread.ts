@@ -57,6 +57,8 @@ import { getLocalStorageItem, useLocalStorage } from "./useLocalStorage";
 import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
+import { msg } from "gt-react";
+import { m } from "../i18n/messages";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
@@ -185,7 +187,7 @@ export function createNewThreadHandler(
     if (staveStartMessage !== null) {
       toastManager.add({
         type: "warning",
-        title: "This Stave space is archived",
+        title: m(msg("This Stave space is archived")),
         description: staveStartMessage,
       });
       return Promise.resolve(null);

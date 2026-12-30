@@ -94,7 +94,10 @@ describe("phone authentication controls", () => {
     expect(contents()).toContain("ABCD-EFGHJ");
     expect(container.querySelectorAll("input")).toHaveLength(0);
     await press("Copy device code");
-    expect(copy).toHaveBeenCalledWith("ABCD-EFGHJ", "device code");
+    expect(copy).toHaveBeenCalledWith(
+      "ABCD-EFGHJ",
+      expect.objectContaining({ target: "device code" }),
+    );
     expect(writeInput).not.toHaveBeenCalled();
     expect(contents()).toContain("Device code copied.");
     await render(<PhoneAuthControls {...codexProps} output={terminalOutput("")} />);
@@ -112,7 +115,7 @@ describe("phone authentication controls", () => {
     });
     expect(link()).toBe(url);
     await press("Copy link");
-    expect(copy).toHaveBeenCalledWith(url, "login link");
+    expect(copy).toHaveBeenCalledWith(url, expect.objectContaining({ target: "login link" }));
     await typeCode("synthetic#state");
     await act(async () => void submit());
     expect(writeInput.mock.calls).toEqual([["synthetic#state\r"]]);
@@ -145,7 +148,7 @@ describe("phone authentication controls", () => {
     await mount();
     expect(link()).toBe(url);
     await press("Copy link");
-    expect(copy).toHaveBeenCalledWith(url, "login link");
+    expect(copy).toHaveBeenCalledWith(url, expect.objectContaining({ target: "login link" }));
     await press("Refresh sign-in status");
     expect(refresh).toHaveBeenCalledOnce();
     expect(writeInput).not.toHaveBeenCalled();

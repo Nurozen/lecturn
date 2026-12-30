@@ -36,8 +36,7 @@ let lastPointerType = "mouse";
 /** "just now", "5m ago": re-renders only when the text changes. */
 export function useActivityAge(at: string | null): string | null {
   const relative = useRelativeTimeState(at);
-  if (relative.status !== "relative") return null;
-  return relative.suffix === null ? relative.value : `${relative.value} ${relative.suffix}`;
+  return relative.status === "relative" ? relative.label : null;
 }
 
 /** Wraps a sidebar portrait; hovering it with a mouse opens the Squire's live bust. */

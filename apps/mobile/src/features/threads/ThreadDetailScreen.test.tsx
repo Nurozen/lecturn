@@ -1,5 +1,6 @@
 import * as ThreadRequests from "@lecturn/client-runtime/state/thread-requests";
 import { AppId, RuntimeRequestId, SquireId } from "@lecturn/contracts";
+import * as Gt from "gt-react-native";
 import * as React from "react";
 import * as ReactCompilerRuntime from "react/compiler-runtime";
 import * as ReactJsxRuntime from "react/jsx-runtime";
@@ -7,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AsyncResult } from "effect/reactivity";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import * as Messages from "../../i18n/messages";
 import * as Layout from "../../lib/layout";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import {
@@ -77,6 +79,8 @@ const modulesWith = (overrides: Record<string, unknown>) =>
       },
       "react/jsx-runtime": ReactJsxRuntime,
       "react/compiler-runtime": ReactCompilerRuntime,
+      "gt-react-native": Gt,
+      "../../i18n/messages": Messages,
       ...overrides,
     } as Record<string, unknown>,
     {

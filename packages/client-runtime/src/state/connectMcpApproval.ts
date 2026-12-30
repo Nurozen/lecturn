@@ -2,6 +2,8 @@
  * The hosted app's side of an agent sign-in on a Lecturn Connect environment: it reads the request
  * and sends the decision with the owner's own Connect session there, so no code is needed.
  */
+import { msg } from "gt-i18n";
+import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import type {
   AuthMcpApprovalDecisionRequest,
   AuthMcpApprovalDetails,
@@ -30,11 +32,19 @@ export class ConnectMcpApprovalUnavailableError extends Schema.TaggedError<Conne
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
+    return markedTextEnglish(this.i18nMessage);
+  }
+
+  get i18nMessage(): MarkedText {
     // The environment holds new devices back until its owner approves them, this browser too.
     if (isConnectionTransientError(this.cause) && this.cause.reason === "approval-pending") {
-      return `This browser is waiting for approval. ${this.cause.detail} Then reload this page.`;
+      return [
+        msg("This browser is waiting for approval."),
+        ...(this.cause.i18nMessage ?? [this.cause.detail]),
+        msg("Then reload this page."),
+      ];
     }
-    return "Could not reach that environment through Lecturn Connect with this account.";
+    return [msg("Could not reach that environment through Lecturn Connect with this account.")];
   }
 }
 

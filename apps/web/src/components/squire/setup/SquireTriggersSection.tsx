@@ -5,7 +5,7 @@ import { ChevronRightIcon, CopyIcon, PlusIcon } from "lucide-react";
 import { useReducer, useState } from "react";
 
 import { requestConfirmDialog } from "../../../confirmDialog";
-import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
+import { namedClipboardTarget, useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../../hooks/useSettings";
 import { randomUUID } from "../../../lib/utils";
 import { useEnvironmentHttpBaseUrl } from "../../../state/environments";
@@ -337,7 +337,9 @@ function SquireWebhookAdvanced(props: {
 }) {
   const { environmentId, trigger } = props;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
-  const { copyToClipboard, isCopied } = useCopyToClipboard({ target: "webhook URL" });
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    target: namedClipboardTarget("webhook URL"),
+  });
   const canRotate = useAtomValue(squireEnvironment.triggerRotate.permissionAtom(environmentId));
   const canRevoke = useAtomValue(squireEnvironment.triggerRevoke.permissionAtom(environmentId));
   const rotate = useAtomCommand(squireEnvironment.triggerRotate);
@@ -452,8 +454,8 @@ function SquireSecretDialog(props: {
 }) {
   const { reveal } = props;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(props.environmentId);
-  const secretCopy = useCopyToClipboard({ target: "webhook secret" });
-  const urlCopy = useCopyToClipboard({ target: "webhook URL" });
+  const secretCopy = useCopyToClipboard({ target: namedClipboardTarget("webhook secret") });
+  const urlCopy = useCopyToClipboard({ target: namedClipboardTarget("webhook URL") });
   const address =
     reveal === null
       ? null

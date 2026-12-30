@@ -1,6 +1,9 @@
 import type { RelayAgentActivityAggregateState } from "@lecturn/contracts/relay";
+import { msg } from "gt-react-native";
 
-import type { AgentActivityProps } from "./AgentActivity";
+import { m, type MessageResolver } from "../i18n/messages";
+
+import type { AgentActivityProps, AgentActivityText } from "./AgentActivity";
 
 // The widget only refreshes while the app is open, so after this long it stops
 // claiming an agent is still working. Matches the Live Activity's stale date.
@@ -66,19 +69,82 @@ function withAccountLinks(
   };
 }
 
-export function agentActivityWidgetTimeline(source: AgentActivityWidgetSource, now: number) {
+function countTable(maxCount: number, format: (count: number) => string) {
+  return Object.fromEntries(
+    Array.from({ length: maxCount }, (_, index) => [String(index + 1), format(index + 1)]),
+  );
+}
+
+/** Translated widget copy, with count tables for counts up to `maxCount`. */
+export function agentActivityText(
+  maxCount: number,
+  resolve: MessageResolver = m,
+): AgentActivityText {
+  return {
+    outOfDate: resolve(msg("Out of date")),
+    failed: resolve(msg("Failed", { $context: "agent work status" })),
+    done: resolve(msg("Done", { $context: "agent work status" })),
+    workFailed: resolve(msg("Agent work failed")),
+    workCompleted: resolve(msg("Agent work completed")),
+    activityNeedsAttention: resolve(msg("Activity needs attention")),
+    activityCompleted: resolve(msg("Activity completed")),
+    statusOutOfDate: resolve(msg("Agent status out of date")),
+    approval: resolve(msg("Approval", { $context: "agent waits for an approval" })),
+    input: resolve(msg("Input", { $context: "agent waits for user input" })),
+    noActiveAgents: resolve(msg("No active agents")),
+    activeAgents: countTable(maxCount, (count) =>
+      resolve(
+        msg("{count, plural, one {{count} active agent} other {{count} active agents}}", {
+          count,
+        }),
+      ),
+    ),
+    activeActivities: countTable(maxCount, (count) =>
+      resolve(
+        msg("{count, plural, one {{count} active activity} other {{count} active activities}}", {
+          count,
+        }),
+      ),
+    ),
+    active: countTable(maxCount, (count) =>
+      resolve(
+        msg("{count, plural, one {{count} active} other {{count} active}}", {
+          count,
+          $context: "number of agents working",
+        }),
+      ),
+    ),
+    needAttention: countTable(maxCount, (count) =>
+      resolve(
+        msg("{count, plural, one {{count} needs attention} other {{count} need attention}}", {
+          count,
+        }),
+      ),
+    ),
+    needYou: countTable(maxCount, (count) =>
+      resolve(msg("{count, plural, one {{count} needs you} other {{count} need you}}", { count })),
+    ),
+  };
+}
+
+export function agentActivityWidgetTimeline(
+  source: AgentActivityWidgetSource,
+  now: number,
+  resolve: MessageResolver = m,
+) {
   const updatedAt = new Date(now).toISOString();
   if (source.kind !== "snapshot" || !source.aggregate) {
     const props: AgentActivityProps = {
+      text: agentActivityText(0, resolve),
       title: "Lecturn",
       subtitle:
         source.kind === "signed-out"
-          ? "Sign in to Lecturn Connect to see agents"
+          ? resolve(msg("Sign in to {product} to see agents", { product: "Lecturn Connect" }))
           : source.kind === "unavailable"
-            ? "Couldn't reach Lecturn Connect"
+            ? resolve(msg("Couldn't reach {product}", { product: "Lecturn Connect" }))
             : source.kind === "loading"
-              ? "Loading agents…"
-              : "No active agents",
+              ? resolve(msg("Loading agents…"))
+              : resolve(msg("No active agents")),
       activeCount: 0,
       updatedAt,
       activities: [],
@@ -88,6 +154,7 @@ export function agentActivityWidgetTimeline(source: AgentActivityWidgetSource, n
 
   const { aggregate } = source;
   const props: AgentActivityProps = {
+    text: agentActivityText(Math.max(aggregate.activeCount, aggregate.activities.length), resolve),
     title: aggregate.title,
     subtitle: aggregate.subtitle,
     activeCount: aggregate.activeCount,
@@ -105,7 +172,7 @@ export function agentActivityWidgetTimeline(source: AgentActivityWidgetSource, n
     activities: props.activities.map((row) =>
       row.phase === "completed" || row.phase === "failed"
         ? row
-        : { ...row, phase: "stale", status: "Out of date" },
+        : { ...row, phase: "stale", status: resolve(msg("Out of date")) },
     ),
   };
   return [

@@ -1,4 +1,5 @@
-import { type EnvironmentId, managedCapabilityDenial } from "@lecturn/contracts";
+import { managedCapabilityDenial } from "@lecturn/client-runtime/contract-labels";
+import type { EnvironmentId } from "@lecturn/contracts";
 import { Atom } from "effect/reactivity";
 
 import { environmentPresentations } from "~/state/presentation";

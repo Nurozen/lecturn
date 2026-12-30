@@ -1,11 +1,15 @@
 import { AuthRelayReadScope, AuthRelayWriteScope, type EnvironmentId } from "@lecturn/contracts";
-import { ManagedRelay } from "@lecturn/client-runtime/relay";
+import { ManagedRelay, selectedTeam } from "@lecturn/client-runtime/relay";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";
 import { threadDecisionEnvironment } from "../state/threadDecisions";
 import { useConnectAccountAuth } from "./useConnectAccountAuth";
 import { useAtomValue } from "@effect/atom-react";
-import { findErrorTraceId } from "@lecturn/client-runtime/errors";
+import {
+  findErrorTraceId,
+  thrownErrorMessage,
+  translatableError,
+} from "@lecturn/client-runtime/errors";
 import {
   executeAtomQuery,
   isAtomCommandInterrupted,
@@ -14,7 +18,7 @@ import {
 } from "@lecturn/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
-import { selectedTeam } from "@lecturn/client-runtime/relay";
+import { msg } from "gt-react";
 import { createAccountBillingClient, createAccountTeamsClient } from "./accountRelayClients";
 import { readToken } from "./accountTokens";
 import { describePublishAccount } from "./cloudLinkAccount";
@@ -23,6 +27,7 @@ import { knownConnectAccountsAtom } from "./knownAccounts";
 import { isConnectSubscriptionRequired } from "./connectSubscriptionGate";
 
 import { toastManager } from "../components/ui/toast";
+import { m } from "../i18n/messages";
 import { stackedThreadToast } from "../components/ui/toastHelpers";
 import { relayFailureReason } from "./relayFailureReason";
 import { relayEnvironmentDiscovery } from "../state/relay";
@@ -121,23 +126,25 @@ export function useCloudLinkController(
       return;
     }
     const message =
-      cause instanceof Error ? cause.message : "Could not update Lecturn Connect access.";
+      thrownErrorMessage(cause, m) ?? m(msg("Could not update Lecturn Connect access."));
     const traceId = findErrorTraceId(cause);
     console.error("[lecturn-connect] Could not update Lecturn Connect", {
       message,
       traceId,
       cause,
     });
-    setOperationError(traceId ? `${message} Trace ID: ${traceId}` : message);
+    setOperationError(
+      traceId ? m(msg("{message} Trace ID: {traceId}", { message, traceId })) : message,
+    );
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: "Could not update Lecturn Connect",
+        title: m(msg("Could not update Lecturn Connect")),
         description: reason ?? relayFailureReason(cause) ?? message,
         ...(traceId
           ? {
               actionProps: {
-                children: "Copy trace ID",
+                children: m(msg("Copy trace ID")),
                 onClick: () => void navigator.clipboard?.writeText(traceId),
               },
               actionVariant: "outline",
@@ -191,7 +198,11 @@ export function useCloudLinkController(
         );
         if (!organization?.hasAccess) {
           setOperationError(
-            "Your company Connect access is not active. Ask your administrator to assign a seat and check company billing.",
+            m(
+              msg(
+                "Your company Connect access is not active. Ask your administrator to assign a seat and check company billing.",
+              ),
+            ),
           );
           return false;
         }
@@ -205,7 +216,7 @@ export function useCloudLinkController(
       if (status.state === "unavailable") {
         // Reported here rather than thrown: the compiler skips a hook with `throw` inside `try`.
         reportUpdateFailure(
-          new Error("Your subscription could not be checked. Refresh to try again."),
+          translatableError(msg("Your subscription could not be checked. Refresh to try again.")),
         );
         return false;
       }
@@ -228,7 +239,7 @@ export function useCloudLinkController(
     setTunnelLimit(null);
     const target = cloudLinkState.target;
     if (!target) {
-      reportUpdateFailure(new Error("Choose an environment first."));
+      reportUpdateFailure(new Error(m(msg("Choose an environment first."))));
       return false;
     }
     const environmentId = target.environmentId;
@@ -239,7 +250,7 @@ export function useCloudLinkController(
       ) {
         reportUpdateFailure(
           new Error(
-            "This connection needs permission to view and manage Lecturn Connect settings.",
+            m(msg("This connection needs permission to view and manage Lecturn Connect settings.")),
           ),
         );
         return false;
@@ -250,7 +261,7 @@ export function useCloudLinkController(
       const state = readCachedCloudLinkState(target);
       if (state === null) {
         reportUpdateFailure(
-          new Error("Wait until the current Lecturn Connect settings can be read."),
+          new Error(m(msg("Wait until the current Lecturn Connect settings can be read."))),
         );
       }
       return state;
@@ -276,8 +287,10 @@ export function useCloudLinkController(
         (funding.value.state === "unavailable" && !desired.unlink)
       ) {
         reportUpdateFailure(
-          new Error(
-            "Could not verify decision funding. Retry before removing this environment’s cloud link.",
+          translatableError(
+            msg(
+              "Could not verify decision funding. Retry before removing this environment’s cloud link.",
+            ),
           ),
         );
         return false;
@@ -326,7 +339,11 @@ export function useCloudLinkController(
           reportUpdateFailure(
             cause,
             relayKeptLink
-              ? "Disconnected here, but Lecturn Connect still lists it. Remove it in Account."
+              ? m(
+                  msg(
+                    "Disconnected here, but Lecturn Connect still lists it. Remove it in Account.",
+                  ),
+                )
               : undefined,
           );
         }
@@ -343,7 +360,7 @@ export function useCloudLinkController(
       }
       const clerkToken = tokenResult.value;
       if (!clerkToken) {
-        reportUpdateFailure(new Error("Sign in to Lecturn Connect before enabling this."));
+        reportUpdateFailure(new Error(m(msg("Sign in to Lecturn Connect before enabling this."))));
         return false;
       }
       if (

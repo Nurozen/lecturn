@@ -122,8 +122,17 @@ describe("row trailing and labels", () => {
 
 describe("squireChildAgeText", () => {
   it("reads ages compactly", () => {
-    expect(squireChildAgeText({ status: "relative", value: "just now", suffix: null })).toBe("now");
-    expect(squireChildAgeText({ status: "relative", value: "5m", suffix: "ago" })).toBe("5m");
+    expect(
+      squireChildAgeText({
+        status: "relative",
+        value: "just now",
+        suffix: null,
+        label: "just now",
+      }),
+    ).toBe("now");
+    expect(
+      squireChildAgeText({ status: "relative", value: "5m", suffix: "ago", label: "5m ago" }),
+    ).toBe("5m");
     expect(squireChildAgeText({ status: "invalid" })).toBe("");
   });
 });

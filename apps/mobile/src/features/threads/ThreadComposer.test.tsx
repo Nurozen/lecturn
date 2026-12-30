@@ -1,10 +1,12 @@
 import * as UsageFormat from "@lecturn/shared/usageFormat";
+import * as Gt from "gt-react-native";
 import * as React from "react";
 import * as ReactCompilerRuntime from "react/compiler-runtime";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, expect, it, vi } from "vite-plus/test";
 
+import * as Messages from "../../i18n/messages";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import * as ThreadRouteControlsModule from "./threadRouteControls";
 
@@ -56,6 +58,8 @@ beforeAll(() => {
     },
     "react/jsx-runtime": ReactJsxRuntime,
     "react/compiler-runtime": ReactCompilerRuntime,
+    "gt-react-native": Gt,
+    "../../i18n/messages": Messages,
     "@lecturn/shared/usageFormat": UsageFormat,
     "./threadRouteControls": ThreadRouteControlsModule,
     "./use-composer-command-menu": stubbed({

@@ -1,5 +1,7 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell";
 import type { UnifiedSettings } from "@lecturn/contracts";
+import { msg, useMessages } from "gt-react";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -87,6 +89,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus,
   } = input;
+  const messages = useMessages();
   const navigate = useEmbedAwareNavigate();
   const setStickyComposerModelSelection = useComposerDraftStore(
     (store) => store.setStickyModelSelection,
@@ -118,8 +121,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     } catch (error) {
       toastManager.add({
         type: "error",
-        title: "Full access not enabled",
-        description: error instanceof Error ? error.message : "Review Android device access.",
+        title: messages(msg("Full access not enabled")),
+        description:
+          thrownErrorMessage(error, messages) ?? messages(msg("Review Android device access.")),
       });
       return;
     }
@@ -154,6 +158,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
           currentProviderInstanceId: runtimeProviderInstanceId,
         }
       : null,
+    messages,
   );
 
   const onProviderModelSelect = (

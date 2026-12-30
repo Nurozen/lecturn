@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { COMPOSER_CONTEXT_CLIPBOARD_MIME } from "@lecturn/shared/composerContextClipboard";
 
-import { ClipboardWriteError, writeTextToClipboard } from "./useCopyToClipboard";
+import {
+  ClipboardWriteError,
+  namedClipboardTarget,
+  writeTextToClipboard,
+} from "./useCopyToClipboard";
 
 describe("writeTextToClipboard", () => {
   it("reserves plain text even when an extra flavor attempts to replace it", async () => {
@@ -16,7 +20,7 @@ describe("writeTextToClipboard", () => {
       },
     );
     await expect(
-      writeTextToClipboard("original", "message", {
+      writeTextToClipboard("original", undefined, {
         "text/plain": "replacement",
         "text/html": "<b>original</b>",
       }),
@@ -42,7 +46,7 @@ describe("writeTextToClipboard", () => {
     const rich = "<p><strong>Message</strong></p>";
 
     await expect(
-      writeTextToClipboard("Message", "message", {
+      writeTextToClipboard("Message", undefined, {
         [COMPOSER_CONTEXT_CLIPBOARD_MIME]: fragment,
         "text/html": rich,
       }),
@@ -86,7 +90,9 @@ describe("writeTextToClipboard", () => {
       body: { appendChild: vi.fn() },
       execCommand: copy,
     });
-    await expect(writeTextToClipboard("Decision **source**", "decision")).resolves.toBe(true);
+    await expect(
+      writeTextToClipboard("Decision **source**", namedClipboardTarget("decision")),
+    ).resolves.toBe(true);
     expect(copy).toHaveBeenCalledExactlyOnceWith("copy");
     expect(input.remove).toHaveBeenCalledOnce();
     expect(active.focus).toHaveBeenCalledWith({ preventScroll: true });
@@ -112,9 +118,9 @@ describe("writeTextToClipboard", () => {
       body: { appendChild: vi.fn() },
       execCommand: () => false,
     });
-    await expect(writeTextToClipboard("Decision", "decision")).rejects.toBeInstanceOf(
-      ClipboardWriteError,
-    );
+    await expect(
+      writeTextToClipboard("Decision", namedClipboardTarget("decision")),
+    ).rejects.toBeInstanceOf(ClipboardWriteError);
     expect(input.remove).toHaveBeenCalledOnce();
   });
 });

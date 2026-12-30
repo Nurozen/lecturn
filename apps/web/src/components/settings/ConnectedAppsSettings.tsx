@@ -30,7 +30,7 @@ import {
   deleteConnectedAppConfirmMessage,
   type ConnectedAppStatusTone,
 } from "./ConnectedAppsSettings.logic";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 
 const STATUS_BADGE_VARIANT = {
@@ -51,6 +51,7 @@ const PAIRING_ROW_DESCRIPTIONS = {
 type ConnectedAppCommands = ReturnType<typeof useConnectedAppCommands>;
 
 export function ConnectedAppsSettings() {
+  const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
   const canRead = useEnvironmentScope(environmentId, AuthAccessReadScope);
   const commands = useConnectedAppCommands(environmentId);

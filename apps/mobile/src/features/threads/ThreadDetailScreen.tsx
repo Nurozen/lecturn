@@ -1,4 +1,5 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -107,6 +108,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { T, useGT, useMessages } from "gt-react-native";
+import { m } from "../../i18n/messages";
 import {
   AppState,
   Pressable,
@@ -358,6 +361,7 @@ function SettledThreadMetadata({
   readonly thread: EnvironmentThreadShell;
   readonly serverConfig: LecturnServerConfig | null;
 }) {
+  const messages = useMessages();
   const model = buildModelOptions(
     serverConfig,
     thread.modelSelection,
@@ -374,9 +378,11 @@ function SettledThreadMetadata({
       selections: thread.modelSelection.options,
     }),
   );
-  const mode =
-    RUNTIME_MODE_CHOICES.find((choice) => choice.mode === thread.runtimeMode)?.label ??
-    thread.runtimeMode;
+  const runtimeChoice = RUNTIME_MODE_CHOICES.find((choice) => choice.mode === thread.runtimeMode);
+  const modeLabels = [
+    runtimeChoice ? messages(runtimeChoice.label) : thread.runtimeMode,
+    ...threadModeLabels(thread),
+  ];
   return (
     <View
       style={{ alignItems: "center", paddingTop: 12, gap: 6 }}
@@ -384,8 +390,7 @@ function SettledThreadMetadata({
       accessibilityLabel={[
         model?.label ?? thread.modelSelection.model,
         ...optionLabels,
-        mode,
-        ...threadModeLabels(thread),
+        ...modeLabels,
       ].join(", ")}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -395,7 +400,7 @@ function SettledThreadMetadata({
         </Text>
       </View>
       <Text className="text-xs text-foreground-muted" style={{ textAlign: "center" }}>
-        {[...optionLabels, mode, ...threadModeLabels(thread)].join(" · ")}
+        {[...optionLabels, ...modeLabels].join(" · ")}
       </Text>
     </View>
   );
@@ -503,6 +508,8 @@ function ThreadDetailBody(
     >;
   },
 ) {
+  const gt = useGT();
+  const messages = useMessages();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const deviceType = useDeviceType();
   const workspace = useWorkspaceTabs();
@@ -619,7 +626,7 @@ function ThreadDetailBody(
     : "showAll";
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
-  const agentsSegment = resolveSubagentPillSegment(turnSubagents);
+  const agentsSegment = resolveSubagentPillSegment(turnSubagents, messages);
   const defaultComposerEditorRef = useRef<ComposerEditorHandle>(null);
   const composerEditorRef = props.draftMode?.editorRef ?? defaultComposerEditorRef;
   const isProviderSubagent = isProviderNativeSubagentThread(props.selectedThread.source);
@@ -692,17 +699,20 @@ function ThreadDetailBody(
     });
     setForceStoppingKey((current) => (current === threadKey ? null : current));
     if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) Dialog.alert("Could not force stop the agent");
+      if (!isAtomCommandInterrupted(result)) Dialog.alert(gt("Could not force stop the agent"));
       return;
     }
     const others = result.value.sharedWithThreadIds.length;
     if (result.value.outcome === "releasing") {
-      Dialog.alert("Turn stopped; the agent is still shutting down");
+      Dialog.alert(gt("Turn stopped; the agent is still shutting down"));
     }
     if (result.value.outcome === "shared") {
       Dialog.alert(
-        "Turn stopped; the agent process kept running",
-        `It is shared with ${others === 0 ? "other" : others} working ${others === 1 ? "thread" : "threads"}. Stop those to free it.`,
+        gt("Turn stopped; the agent process kept running"),
+        gt(
+          "{count, plural, =0 {It is shared with other working threads. Stop those to free it.} one {It is shared with {count} working thread. Stop those to free it.} other {It is shared with {count} working threads. Stop those to free it.}}",
+          { count: others },
+        ),
       );
     }
   };
@@ -813,13 +823,14 @@ function ThreadDetailBody(
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
-        "Could not update thread",
-        error instanceof Error ? error.message : "Try again.",
+        gt("Could not update thread"),
+        errorDisplayMessage(error, m) ?? gt("Try again."),
       );
     }
   };
   const pendingBackgroundWork = presentPendingBackgroundWork(
     props.selectedThread.pendingBackgroundTasks,
+    messages,
   );
   const extensionStatus = props.extensionStatuses?.length
     ? {
@@ -847,8 +858,8 @@ function ThreadDetailBody(
       // Lecturn: null when the controls allowlist denies "stop".
       action: allows("stop")
         ? {
-            label: statusPending ? "Stopping..." : "Stop",
-            accessibilityLabel: "Stop background work",
+            label: statusPending ? gt("Stopping...") : gt("Stop", { $context: "verb, button" }),
+            accessibilityLabel: gt("Stop background work"),
             disabled: !props.canOperateThread || statusPending,
             onPress: () => void runStatusAction("stop"),
           }
@@ -859,21 +870,27 @@ function ThreadDetailBody(
     // Lecturn: waking is an owner action, which a Squire's home thread denies.
     if (contentPresentationKind !== "ready" || !allows("thread-actions")) return null;
     if (!lifecycleSnoozed && !woke) return null;
-    const actionLabel = lifecycleSnoozed ? "Wake now" : "Dismiss";
+    const actionLabel = lifecycleSnoozed ? gt("Wake now") : gt("Dismiss");
     const wake =
-      lifecycleSnoozed && snoozedUntil !== null
-        ? snoozeWakeLabel(snoozedUntil, { now: lifecycleNow })
-        : "now";
+      lifecycleSnoozed &&
+      snoozedUntil !== null &&
+      Date.parse(snoozedUntil) > Date.parse(lifecycleNow)
+        ? snoozeWakeLabel(snoozedUntil, { now: lifecycleNow }, messages)
+        : null;
     return {
       key: "lifecycle",
       icon: "alarm",
       label: lifecycleSnoozed
-        ? wake === "now"
-          ? "Snoozed"
-          : `Snoozed, ${wake} left`
-        : "Woke from snooze",
+        ? wake === null
+          ? gt("Snoozed", { $context: "thread state" })
+          : gt("Snoozed, {time} left", { time: wake })
+        : gt("Woke from snooze"),
       action: {
-        label: statusPending ? (lifecycleSnoozed ? "Waking..." : "Dismissing...") : actionLabel,
+        label: statusPending
+          ? lifecycleSnoozed
+            ? gt("Waking...")
+            : gt("Dismissing...")
+          : actionLabel,
         accessibilityLabel: actionLabel,
         disabled: !props.canOperateThread || statusPending,
         onPress: () => void runStatusAction(lifecycleSnoozed ? "wake" : "dismiss"),
@@ -882,12 +899,15 @@ function ThreadDetailBody(
   })();
   const statusLines = [backgroundLine, lifecycleLine].filter((line) => line !== null);
   const floatingStatus = ((): FloatingWorkingStatus | null => {
-    const connectionStatus = connectionFloatingStatus({
-      connectionError: props.connectionError,
-      connectionState: props.connectionStateLabel,
-      environmentLabel: props.environmentLabel,
-      onReconnect: props.onReconnectEnvironment,
-    });
+    const connectionStatus = connectionFloatingStatus(
+      {
+        connectionError: props.connectionError,
+        connectionState: props.connectionStateLabel,
+        environmentLabel: props.environmentLabel,
+        onReconnect: props.onReconnectEnvironment,
+      },
+      messages,
+    );
     if (connectionStatus !== null && !props.draftMode) {
       return connectionStatus;
     }
@@ -897,19 +917,23 @@ function ThreadDetailBody(
       return {
         kind: "stop",
         unresponsive,
-        label: unresponsive ? "Not responding to Stop" : "Stopping…",
+        label: unresponsive ? gt("Not responding to Stop") : gt("Stopping…"),
         action:
           unresponsive && canForceStop
             ? {
-                label: forceStoppingKey === selectedThreadKey ? "Force stopping..." : "Force stop",
-                accessibilityLabel: "Force stop the agent",
+                label:
+                  forceStoppingKey === selectedThreadKey
+                    ? gt("Force stopping...")
+                    : gt("Force stop"),
+                accessibilityLabel: gt("Force stop the agent"),
                 disabled: forceStoppingKey === selectedThreadKey,
                 onPress: () =>
                   Dialog.confirm({
-                    title: "Force stop the agent?",
-                    message:
+                    title: gt("Force stop the agent?"),
+                    message: gt(
                       "It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.",
-                    confirmText: "Force stop",
+                    ),
+                    confirmText: gt("Force stop"),
                     destructive: true,
                     onConfirm: () => void forceStop(runStop.runId),
                   }),
@@ -923,7 +947,7 @@ function ThreadDetailBody(
     if (props.creationState?.kind === "preparing") {
       // The feed shows worktree setup in place, so only a plain start needs the pill.
       if (props.worktreeSetup || props.creationState.preparingWorktree) return null;
-      return { kind: "preparing", label: "Starting…" };
+      return { kind: "preparing", label: gt("Starting…") };
     }
     if (props.creationState?.kind === "failed") {
       return null;
@@ -932,8 +956,10 @@ function ThreadDetailBody(
     if (childInput && contentPresentationKind === "ready") {
       return {
         kind: "child-input",
-        label: childThreadInputsTitle(childThreadInputs),
-        accessibilityLabel: `Open ${childInput.hasPendingApprovals ? "approval" : "question"} from ${childInput.title}`,
+        label: childThreadInputsTitle(childThreadInputs, messages),
+        accessibilityLabel: childInput.hasPendingApprovals
+          ? gt("Open approval from {title}", { title: childInput.title })
+          : gt("Open question from {title}", { title: childInput.title }),
         onPress: () => {
           Keyboard.dismiss();
           openLinkedThread({ environmentId: childInput.environmentId, threadId: childInput.id });
@@ -941,7 +967,7 @@ function ThreadDetailBody(
       };
     }
     if (props.selectedThread.goal !== null && contentPresentationKind === "ready") {
-      const goal = presentProviderGoal(props.selectedThread.goal, false);
+      const goal = presentProviderGoal(props.selectedThread.goal, false, messages);
       return {
         kind: "goal",
         label: goal.title,
@@ -1031,8 +1057,10 @@ function ThreadDetailBody(
   const composerSlotHidden =
     settled || activeUserInputRequestId !== null || props.creationState?.kind === "failed";
   const pendingMessageEditBlocked =
-    queuedRunEditBlockedReason({ openQuestionCount: activeUserInputRequestId === null ? 0 : 1 }) !==
-    null;
+    queuedRunEditBlockedReason(
+      { openQuestionCount: activeUserInputRequestId === null ? 0 : 1 },
+      messages,
+    ) !== null;
   const [usageLimitsPanel, setUsageLimitsPanel] = useState<{
     readonly key: string;
     readonly threadKey: string;
@@ -1371,8 +1399,8 @@ function ThreadDetailBody(
             if (feedbackTarget?.supportsFeedback) {
               if (hasAttachmentsOrContext) {
                 Dialog.alert(
-                  "Approval feedback",
-                  "Send approval feedback without attachments or added context.",
+                  gt("Approval feedback"),
+                  gt("Send approval feedback without attachments or added context."),
                 );
                 return false;
               }
@@ -1454,8 +1482,8 @@ function ThreadDetailBody(
     if (AsyncResult.isFailure(edited)) {
       const error = squashAtomCommandFailure(edited);
       Dialog.alert(
-        "Could not edit message",
-        error instanceof Error ? error.message : "Please try again.",
+        gt("Could not edit message"),
+        errorDisplayMessage(error, m) ?? gt("Please try again."),
       );
       return;
     }
@@ -1550,7 +1578,7 @@ function ThreadDetailBody(
             renderFallback={(fallback) => (
               <RenderFailureView
                 {...fallback}
-                title="The conversation couldn't be displayed"
+                title={gt("The conversation couldn't be displayed")}
                 bottomInset={estimatedOverlayHeight}
               />
             )}
@@ -1934,8 +1962,8 @@ function ThreadDetailBody(
                   >
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="Unsettle thread"
-                      accessibilityHint="Restores the composer and any saved draft."
+                      accessibilityLabel={gt("Unsettle thread")}
+                      accessibilityHint={gt("Restores the composer and any saved draft.")}
                       disabled={unsettling || props.connectionStateLabel !== "connected"}
                       onPress={() => void handleUnsettle()}
                       style={{
@@ -1975,7 +2003,7 @@ function ThreadDetailBody(
                           tintColor={isDarkMode ? "#ff866f" : "#ad3c2f"}
                         />
                         <Text style={{ color: isDarkMode ? "#a2a6ab" : "#646b73", flexShrink: 1 }}>
-                          Settled
+                          <T>Settled</T>
                         </Text>
                       </View>
                       <Text
@@ -1985,7 +2013,7 @@ function ThreadDetailBody(
                           flexShrink: 1,
                         }}
                       >
-                        {unsettling ? "Unsettling…" : "Unsettle"}
+                        {unsettling ? gt("Unsettling…") : gt("Unsettle")}
                       </Text>
                     </Pressable>
                     <SettledThreadMetadata
@@ -2052,9 +2080,9 @@ function ThreadDetailBody(
                         placeholder={
                           sendDeclinesApprovals
                             ? props.activePendingApproval?.supportsFeedback
-                              ? "Send feedback to decline this request"
-                              : "Send a message to decline and redirect the agent"
-                            : (props.composerPlaceholder ?? "Ask anything")
+                              ? gt("Send feedback to decline this request")
+                              : gt("Send a message to decline and redirect the agent")
+                            : (props.composerPlaceholder ?? gt("Ask anything"))
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}
@@ -2094,7 +2122,7 @@ function ThreadDetailBody(
                             ? props.draftMode.sendBlockedReason
                             : props.creationState?.kind === "preparing" &&
                                 !props.creationState.serverOwned
-                              ? "Starting the task…"
+                              ? gt("Starting the task…")
                               : null
                         }
                         interactionLocked={props.draftMode?.interactionLocked}

@@ -1,4 +1,5 @@
 import { useAtomMount } from "@effect/atom-react";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
 
 import { staveAdmissionErrorMessage } from "@lecturn/client-runtime/errors";
 import { isStaveProject } from "@lecturn/client-runtime/state/projectGit";
@@ -21,6 +22,8 @@ import {
   sanitizeFeatureBranchName,
 } from "@lecturn/shared/git";
 import * as Cause from "effect/Cause";
+import { msg } from "gt-react-native";
+import { m } from "../i18n/messages";
 import { AsyncResult } from "effect/reactivity";
 
 import { useBranches } from "./queries";
@@ -38,14 +41,16 @@ import { showGitActionResult } from "./use-vcs-action-state";
 import { useThreadSelection } from "./use-thread-selection";
 import { useSelectedThreadWorktree } from "./use-selected-thread-worktree";
 
-const STAVE_WORKTREE_UNAVAILABLE_MESSAGE =
-  "Stave spaces always run in the space root. Threads cannot use a separate worktree here.";
+const STAVE_WORKTREE_UNAVAILABLE_MESSAGE = msg(
+  "Stave spaces always run in the space root. Threads cannot use a separate worktree here.",
+);
 
 function refreshFailureMessage(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
   return (
     staveAdmissionErrorMessage(error) ??
-    (error instanceof Error ? error.message : "Failed to refresh git status.")
+    errorDisplayMessage(error, m) ??
+    m(msg("Failed to refresh git status."))
   );
 }
 
@@ -111,7 +116,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
         Cause.fail(
           new EnvironmentAuthorizationError({
             requiredScope: AuthOrchestrationOperateScope,
-            message: "This connection cannot update the thread's branch.",
+            message: m(msg("This connection cannot update the thread's branch.")),
           }),
         ),
       );
@@ -152,7 +157,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
           target,
           {
             operation: "refresh_status",
-            label: "Refreshing source control status",
+            label: m(msg("Refreshing source control status")),
           },
           execute,
         );
@@ -196,9 +201,12 @@ export function useSelectedThreadGitActions(repoKey?: string) {
     if (selectedThreadGitRepository?.mode === "reference") {
       showGitActionResult({
         type: "error",
-        title: "Read-only repository",
-        description:
-          "Stave references are available for inspection. Select an editable repository for Git actions.",
+        title: m(msg("Read-only repository")),
+        description: m(
+          msg(
+            "Stave references are available for inspection. Select an editable repository for Git actions.",
+          ),
+        ),
       });
       return null;
     }
@@ -221,9 +229,14 @@ export function useSelectedThreadGitActions(repoKey?: string) {
       const error = Cause.squash(result.cause);
       const message =
         staveAdmissionErrorMessage(error) ??
-        (error instanceof Error ? error.message : "Git action failed.");
+        errorDisplayMessage(error, m) ??
+        m(msg("Git action failed."));
       setPendingConnectionError(message);
-      showGitActionResult({ type: "error", title: "Git action failed", description: message });
+      showGitActionResult({
+        type: "error",
+        title: m(msg("Git action failed")),
+        description: message,
+      });
       return null;
     }
     return result.value;
@@ -237,9 +250,13 @@ export function useSelectedThreadGitActions(repoKey?: string) {
     });
     if (AsyncResult.isFailure(result)) {
       const error = Cause.squash(result.cause);
-      const message = error instanceof Error ? error.message : "Failed to refresh branches.";
+      const message = errorDisplayMessage(error, m) ?? m(msg("Failed to refresh branches."));
       setPendingConnectionError(message);
-      showGitActionResult({ type: "error", title: "Git action failed", description: message });
+      showGitActionResult({
+        type: "error",
+        title: m(msg("Git action failed")),
+        description: message,
+      });
       return null;
     }
     setPendingConnectionError(null);
@@ -272,7 +289,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
   const onCheckoutSelectedThreadBranch = async (branch: string) => {
     return runSelectedThreadGitMutation(
       "switch_ref",
-      "Switching branch",
+      m(msg("Switching branch")),
       async ({ thread, cwd }) => {
         const result = await switchRef({
           environmentId: thread.environmentId,
@@ -298,7 +315,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
   const onCreateSelectedThreadBranch = async (branch: string) => {
     return runSelectedThreadGitMutation(
       "create_ref",
-      "Creating branch",
+      m(msg("Creating branch")),
       async ({ thread, cwd }) => {
         const result = await createRef({
           environmentId: thread.environmentId,
@@ -330,14 +347,14 @@ export function useSelectedThreadGitActions(repoKey?: string) {
     if (isStaveProject(selectedThreadProject)) {
       showGitActionResult({
         type: "error",
-        title: "Worktrees unavailable",
-        description: STAVE_WORKTREE_UNAVAILABLE_MESSAGE,
+        title: m(msg("Worktrees unavailable")),
+        description: m(STAVE_WORKTREE_UNAVAILABLE_MESSAGE),
       });
       return null;
     }
     return runSelectedThreadGitMutation(
       "create_worktree",
-      "Creating worktree",
+      m(msg("Creating worktree")),
       async ({ thread, project }) => {
         const result = await createWorktree({
           environmentId: thread.environmentId,
@@ -368,7 +385,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
   const onPullSelectedThreadBranch = async () => {
     await runSelectedThreadGitMutation(
       "pull",
-      "Pulling latest changes",
+      m(msg("Pulling latest changes")),
       async ({ thread, cwd }) => {
         const result = await pull({
           environmentId: thread.environmentId,
@@ -382,8 +399,8 @@ export function useSelectedThreadGitActions(repoKey?: string) {
           type: "success",
           title:
             result.value.status === "skipped_up_to_date"
-              ? "Already up to date"
-              : `Pulled latest on ${result.value.refName}`,
+              ? m(msg("Already up to date"))
+              : m(msg("Pulled latest on {branch}", { branch: result.value.refName })),
         });
         return result;
       },
@@ -396,7 +413,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
     const actionId = uuidv4();
     return await runSelectedThreadGitMutation(
       "run_change_request",
-      "Running source control action",
+      m(msg("Running source control action")),
       async ({ thread, cwd }) => {
         const result = await runStackedAction({
           actionId,

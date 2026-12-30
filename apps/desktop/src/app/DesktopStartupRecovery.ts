@@ -8,11 +8,13 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as Electron from "electron";
+import { msg } from "gt-i18n";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import { m } from "../i18n/messages.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -20,8 +22,8 @@ import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
 const RELEASES_URL = "https://github.com/Nurozen/lecturn/releases";
-const FAILURE_TITLE = "Lecturn could not start";
-const DATA_UPDATE_TITLE = "Updating your data";
+const FAILURE_TITLE = msg("Lecturn could not start");
+const DATA_UPDATE_TITLE = msg("Updating your data");
 // Most updates finish sooner; a window that closes at once only distracts.
 const DATA_UPDATE_WINDOW_DELAY = Duration.seconds(3);
 const LAST_STARTED_VERSION_FILE = "desktop-last-started-version";
@@ -86,30 +88,59 @@ const actionLink = (action: StartupRecoveryAction, label: string, primary = fals
 function describeOffer(offer: StartupRecoveryOffer): { text: string; action: string } {
   switch (offer._tag) {
     case "Checking":
-      return { text: "Checking for a newer version…", action: "" };
+      return { text: m(msg("Checking for a newer version…")), action: "" };
     case "Update":
       return {
-        text: `Version ${offer.version} is available. It can contain a fix.`,
-        action: actionLink("update", `Update to ${offer.version}`, true),
+        text: m(msg("Version {version} is available. It can contain a fix."), {
+          version: offer.version,
+        }),
+        action: actionLink(
+          "update",
+          m(msg("Update to {version}"), { version: offer.version }),
+          true,
+        ),
       };
     case "Downloading":
       return {
-        text: `Downloading ${offer.version}${offer.percent === null ? "" : ` (${Math.floor(offer.percent / 10) * 10}%)`}. Lecturn restarts when the download is done.`,
+        text:
+          offer.percent === null
+            ? m(msg("Downloading {version}. Lecturn restarts when the download is done."), {
+                version: offer.version,
+              })
+            : m(
+                msg(
+                  "Downloading {version} ({percent}%). Lecturn restarts when the download is done.",
+                ),
+                { version: offer.version, percent: String(Math.floor(offer.percent / 10) * 10) },
+              ),
         action: "",
       };
     case "Reinstall":
       return {
-        text: `Version ${offer.version} started correctly on this computer. Download it and install it to go back.`,
-        action: actionLink("reinstall", `Download ${offer.version}`, true),
+        text: m(
+          msg(
+            "Version {version} started correctly on this computer. Download it and install it to go back.",
+          ),
+          { version: offer.version },
+        ),
+        action: actionLink(
+          "reinstall",
+          m(msg("Download {version}"), { version: offer.version }),
+          true,
+        ),
       };
     case "Releases":
       return {
-        text: "Get a different version from the releases page.",
-        action: actionLink("releases", "Open releases", true),
+        text: m(msg("Get a different version from the releases page.")),
+        action: actionLink("releases", m(msg("Open releases")), true),
       };
     case "ManagedPolicy":
       return {
-        text: "Your organization's managed policy stopped Lecturn from starting. Send the details below to your IT administrator.",
+        text: m(
+          msg(
+            "Your organization's managed policy stopped Lecturn from starting. Send the details below to your IT administrator.",
+          ),
+        ),
         action: "",
       };
   }
@@ -133,10 +164,10 @@ ${body}
 
 const buildDataUpdateHtml = () =>
   buildStartupWindowHtml(
-    DATA_UPDATE_TITLE,
-    `<p>Lecturn opens when it is done. This can take several minutes.</p>
-<p class="muted">You can quit. The update then starts again the next time you open Lecturn.</p>
-<div class="actions">${actionLink("quit", "Quit")}</div>`,
+    m(DATA_UPDATE_TITLE),
+    `<p>${escapeHtml(m(msg("Lecturn opens when it is done. This can take several minutes.")))}</p>
+<p class="muted">${escapeHtml(m(msg("You can quit. The update then starts again the next time you open Lecturn.")))}</p>
+<div class="actions">${actionLink("quit", m(msg("Quit", { $context: "button, quits the app" })))}</div>`,
   );
 
 function buildStartupRecoveryHtml(input: {
@@ -148,12 +179,12 @@ function buildStartupRecoveryHtml(input: {
   const offer = describeOffer(input.offer);
   const output = input.failure.output.trim();
   return buildStartupWindowHtml(
-    FAILURE_TITLE,
+    m(FAILURE_TITLE),
     `<p>${escapeHtml(input.failure.reason)}</p>
 <p>${escapeHtml(offer.text)}</p>
-<div class="actions">${offer.action}${actionLink("copy", "Copy details")}${actionLink("quit", "Quit")}</div>
-<pre>${escapeHtml(output.length > 0 ? output : "The server wrote no output.")}</pre>
-<p class="muted">Version ${escapeHtml(input.appVersion)}. Lecturn tries again in the background. Logs: ${escapeHtml(input.logDir)}</p>`,
+<div class="actions">${offer.action}${actionLink("copy", m(msg("Copy details")))}${actionLink("quit", m(msg("Quit", { $context: "button, quits the app" })))}</div>
+<pre>${escapeHtml(output.length > 0 ? output : m(msg("The server wrote no output.")))}</pre>
+<p class="muted">${escapeHtml(m(msg("Version {version}. Lecturn tries again in the background. Logs: {logDir}"), { version: input.appVersion, logDir: input.logDir }))}</p>`,
   );
 }
 
@@ -293,7 +324,7 @@ export const listen: Effect.Effect<
           minWidth: 420,
           minHeight: 320,
           show: false,
-          title: failing ? FAILURE_TITLE : DATA_UPDATE_TITLE,
+          title: failing ? m(FAILURE_TITLE) : m(DATA_UPDATE_TITLE),
           autoHideMenuBar: true,
           backgroundColor: shouldUseDarkColors ? "#000000" : "#ffffff",
           webPreferences: {

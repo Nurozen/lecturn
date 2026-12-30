@@ -1,3 +1,5 @@
+import { vcsActionLabelText } from "@lecturn/client-runtime/state/vcs";
+import { useMessages } from "gt-react-native";
 import { useMemo } from "react";
 
 import { dedupeRemoteBranchesWithLocalMatches } from "@lecturn/shared/git";
@@ -10,6 +12,7 @@ import { useThreadSelection } from "./use-thread-selection";
 import { useSelectedThreadWorktree } from "./use-selected-thread-worktree";
 
 export function useSelectedThreadGitState(repoKey?: string) {
+  const messages = useMessages();
   const { selectedThread } = useThreadSelection();
   const { selectedThreadGitCwd } = useSelectedThreadWorktree(repoKey);
 
@@ -43,7 +46,7 @@ export function useSelectedThreadGitState(repoKey?: string) {
   );
 
   return {
-    gitOperationLabel: gitActionState.currentLabel,
+    gitOperationLabel: vcsActionLabelText(gitActionState, messages),
     sourceControlDiscovery,
     selectedThreadBranches,
     selectedThreadBranchesLoading: selectedThreadBranchState.isPending,

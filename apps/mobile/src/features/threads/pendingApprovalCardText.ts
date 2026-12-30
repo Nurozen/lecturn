@@ -1,5 +1,7 @@
 import { appToolApprovalLabel } from "@lecturn/shared/appToolPresentation";
+import { msg } from "gt-react-native";
 
+import { m, type MessageResolver } from "../../i18n/messages";
 import type { PendingApproval } from "../../lib/threadActivity";
 
 export interface PendingApprovalCardText {
@@ -17,18 +19,19 @@ export interface PendingApprovalCardText {
  */
 export function pendingApprovalCardText(
   approval: Pick<PendingApproval, "appName" | "requestKind" | "detail" | "connectedAppTool">,
+  resolve: MessageResolver = m,
 ): PendingApprovalCardText {
   const appTool = approval.connectedAppTool;
   if (appTool === undefined) {
     return {
-      eyebrow: "Approval needed",
+      eyebrow: resolve(msg("Approval needed")),
       title: approval.appName ?? approval.requestKind,
       detail: approval.detail ?? null,
       detailMaxLines: undefined,
     };
   }
   return {
-    eyebrow: `${appTool.appName} · Approval needed`,
+    eyebrow: `${appTool.appName} · ${resolve(msg("Approval needed"))}`,
     title: appToolApprovalLabel(appTool),
     detail: appTool.reason?.trim() || null,
     detailMaxLines: 2,

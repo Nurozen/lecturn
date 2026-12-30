@@ -14,9 +14,11 @@ import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as Option from "effect/Option";
 import type { Atom } from "effect/reactivity";
+import { msg } from "gt-i18n";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
+import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -27,6 +29,9 @@ import { createEnvironmentCommand } from "./runtime.ts";
 const MINT_TIMEOUT_MS = 8_000;
 const PEER_PAIRING_CODE_LABEL = "Lecturn link";
 const MCP_APPROVAL_CODE_LABEL = "App sign-in";
+const OUTDATED_TEXT = msg(
+  "That environment runs an older version of Lecturn. Update it, then link it again.",
+);
 
 /** Minting failed; the user can still paste a code from the other environment. */
 export class PeerPairingCodeError extends Schema.TaggedError<PeerPairingCodeError>()(
@@ -41,10 +46,14 @@ export class PeerPairingCodeError extends Schema.TaggedError<PeerPairingCodeErro
       case "not_allowed":
         return "Your session there cannot create pairing codes. Paste a code from there instead.";
       case "outdated":
-        return "That environment runs an older version of Lecturn. Update it, then link it again.";
+        return markedTextEnglish([OUTDATED_TEXT]);
       case "unavailable":
         return "Could not get a pairing code from there. Paste a code from there instead.";
     }
+  }
+
+  get i18nMessage(): MarkedText | undefined {
+    return this.reason === "outdated" ? [OUTDATED_TEXT] : undefined;
   }
 }
 

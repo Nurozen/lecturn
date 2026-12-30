@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { AppState, Platform } from "react-native";
+import { msg } from "gt-react-native";
 import type { EnvironmentId } from "@lecturn/contracts";
 import {
   type RelayDeviceRegistrationRequest,
@@ -25,6 +26,7 @@ import {
   squashAtomCommandFailure,
 } from "@lecturn/client-runtime/state/runtime";
 
+import { m } from "../../i18n/messages";
 import { runtime } from "../../lib/runtime";
 import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -42,6 +44,7 @@ import type { AgentActivityProps } from "../../widgets/AgentActivity";
 import {
   combineAgentActivityWidgetSources,
   type AgentActivityWidgetSource,
+  agentActivityText,
 } from "../../widgets/agentActivityWidgetTimeline";
 import { publishAgentActivityWidget } from "../../widgets/publishAgentActivityWidget";
 import {
@@ -488,7 +491,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           cause:
             tokenResult.type === "failure"
               ? tokenResult.error
-              : new Error("The device did not return a push notification token."),
+              : new Error(m(msg("The device did not return a push notification token."))),
         });
       }
       if (expectedGeneration === deviceRegistrationGeneration) latestObservedPushToken = pushToken;
@@ -736,8 +739,9 @@ function makeAccountRegistration(scopeAccountId: string | null) {
       }
       const nowIso = new Date(Date.now()).toISOString();
       const activity = startAccountActivity({
+        text: agentActivityText(1, m),
         title: "Lecturn",
-        subtitle: "Agent work in progress",
+        subtitle: m(msg("Agent work in progress")),
         activeCount: 1,
         updatedAt: nowIso,
         activities: [
@@ -748,7 +752,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
             threadTitle: input.threadTitle,
             modelTitle: "",
             phase: "starting",
-            status: "Connecting",
+            status: m(msg("Connecting", { $context: "agent status" })),
             updatedAt: nowIso,
             deepLink: "/",
           },
@@ -955,6 +959,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
         deviceId,
         label:
           Constants.deviceName?.trim() ||
+          // oxlint-disable-next-line lecturn/no-untranslated-copy -- device label stored on the relay and shown to every client
           (Platform.OS === "android" ? "Android device" : "iOS device"),
         ...(Platform.OS === "android"
           ? {
@@ -1351,6 +1356,10 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           const primed = yield* Effect.try({
             try: () =>
               startAccountActivity({
+                text: agentActivityText(
+                  Math.max(aggregate.activeCount, aggregate.activities.length),
+                  m,
+                ),
                 title: aggregate.title,
                 subtitle: aggregate.subtitle,
                 activeCount: aggregate.activeCount,

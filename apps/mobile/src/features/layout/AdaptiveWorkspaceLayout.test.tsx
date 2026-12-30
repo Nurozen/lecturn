@@ -1,9 +1,11 @@
+import * as Gt from "gt-react-native";
 import * as React from "react";
 import * as ReactCompilerRuntime from "react/compiler-runtime";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import * as Messages from "../../i18n/messages";
 import * as Layout from "../../lib/layout";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import * as RootStackReset from "../../lib/root-stack-reset";
@@ -77,6 +79,8 @@ const stubModules: Record<string, unknown> = {
   react: React,
   "react/jsx-runtime": ReactJsxRuntime,
   "react/compiler-runtime": ReactCompilerRuntime,
+  "gt-react-native": Gt,
+  "../../i18n/messages": Messages,
   "../../lib/layout": Layout,
   "./adaptive-workspace-context": AdaptiveWorkspaceContextModule,
   "./deferred-navigation": DeferredNavigation,

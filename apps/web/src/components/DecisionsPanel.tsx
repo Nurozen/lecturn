@@ -3,7 +3,7 @@ import { ContextualDecisionGroupCard } from "./contextual/ContextualDecisionGrou
 import { DecisionAttributionChip } from "./DecisionAttributionChip";
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { namedClipboardTarget, writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { downloadTextFile } from "../lib/downloadTextFile";
 import type {
   DecisionEvidence,
@@ -671,7 +671,7 @@ function AvailableDecisionsPanel({
                 onClick={() =>
                   void writeTextToClipboard(
                     decisionToMarkdown(note, environmentId),
-                    "decision",
+                    namedClipboardTarget("decision"),
                   ).then(
                     () => setNotice("Decision copied."),
                     () => setError("Could not copy the decision."),

@@ -31,6 +31,7 @@ import { getReviewSectionIdForCheckpoint } from "../features/review/reviewModel"
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m, type MessageResolver } from "../i18n/messages";
 import {
   buildThreadImportLabel,
   deriveTerminalAssistantMessageIds,
@@ -2073,6 +2074,31 @@ describe("imported thread history (Lecturn)", () => {
     ];
     return buildThreadFeed(items.map((item, position) => projected(item, position)));
   }
+
+  it("relabels the import divider when the app language changes", () => {
+    const feed = importedRows();
+    const dividerIn = (locale: string, resolve: MessageResolver) =>
+      deriveThreadFeedPresentation(
+        feed,
+        latestRun,
+        new Set(),
+        new Set(),
+        null,
+        false,
+        claudeImport,
+        undefined,
+        undefined,
+        resolve,
+        locale,
+      ).find((entry) => entry.type === "import-divider");
+    const english = dividerIn("en", m);
+    expect(dividerIn("en", m)).toBe(english);
+    expect(
+      dividerIn("de", ((message: string) => `[${m(message)}]`) as MessageResolver),
+    ).toMatchObject({
+      label: expect.stringContaining("[Imported from Claude Code] · "),
+    });
+  });
 
   it("folds an imported exchange like a run and divides it from new work", () => {
     const feed = importedRows();

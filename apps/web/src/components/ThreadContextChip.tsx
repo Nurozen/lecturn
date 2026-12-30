@@ -2,6 +2,7 @@ import { scopeProjectRef } from "@lecturn/client-runtime/environment";
 import type { ThreadContextRecord, ProjectId } from "@lecturn/contracts";
 import { Link } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
+import { useGT } from "gt-react";
 
 import { useAppPagesLinkable, useThreadLocation } from "~/embed/appLinks";
 import { useProject, useThreadShell } from "~/state/entities";
@@ -17,6 +18,7 @@ export function ThreadContextChip(props: {
   copyMarkdown?: string;
   unreadable?: boolean;
 }) {
+  const gt = useGT();
   const { environmentId, threadId } = props.record;
   const shell = useThreadShell({ environmentId, threadId });
   // Embeds and guests may read no thread beyond the shells they have.
@@ -39,7 +41,7 @@ export function ThreadContextChip(props: {
       kind="thread"
       {...(props.unreadable ? { state: "invalid" as const } : {})}
       {...(location === null ? {} : { render: <Link {...location} draggable={false} /> })}
-      aria-label={`Thread, ${title}`}
+      aria-label={gt("Thread, {title}", { title })}
       data-markdown-copy={props.copyMarkdown}
       className="no-underline"
     >
@@ -60,8 +62,10 @@ export function ThreadContextChip(props: {
       <TooltipTrigger render={chip} />
       <TooltipPopup side="top">
         {props.unreadable
-          ? "On another machine, so this machine's agent can't read it. Remove it or switch back to send."
-          : "Open thread"}
+          ? gt(
+              "On another machine, so this machine's agent can't read it. Remove it or switch back to send.",
+            )
+          : gt("Open thread")}
       </TooltipPopup>
     </Tooltip>
   );

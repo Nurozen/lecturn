@@ -3,6 +3,8 @@ import {
   type ProviderApprovalOption,
   type RuntimeRequestId,
 } from "@lecturn/contracts";
+import { CONNECTED_APP_TOOL_OPTIONS } from "@lecturn/client-runtime/state/thread-requests";
+import { msg, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
 import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
@@ -28,10 +30,19 @@ interface ComposerPendingApprovalActionsProps {
 }
 
 const DEFAULT_APPROVAL_OPTIONS = [
-  { decision: "cancel", label: "Cancel" },
-  { decision: "decline", label: "Decline" },
-  { decision: "acceptForSession", label: "Always allow this session" },
-  { decision: "accept", label: "Approve" },
+  {
+    decision: "cancel",
+    label: msg("Cancel", { $context: "verb, response to an approval request" }),
+  },
+  {
+    decision: "decline",
+    label: msg("Decline", { $context: "verb, response to an approval request" }),
+  },
+  { decision: "acceptForSession", label: msg("Always allow this session") },
+  {
+    decision: "accept",
+    label: msg("Approve", { $context: "verb, response to an approval request" }),
+  },
 ] satisfies ReadonlyArray<ProviderApprovalOption>;
 
 export const ComposerPendingApprovalActions = memo(function ComposerPendingApprovalActions({
@@ -45,6 +56,12 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   onStopTurn,
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
+  const gt = useGT();
+  const m = useMessages();
+  // Provider options carry server-authored labels; only the built-in lists are translated.
+  const builtInOptions =
+    options === DEFAULT_APPROVAL_OPTIONS || options === CONNECTED_APP_TOOL_OPTIONS;
+  const optionLabel = (label: string) => (builtInOptions ? m(label) : label);
   const embedded = useEmbedPresentation() !== null;
   const stopTurn = embedded ? onStopTurn : undefined;
   // A host theme's --input can sit within a few levels of its warning-tinted card, so an outline
@@ -73,7 +90,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
           <>
             {option.warning ? <TriangleAlertIcon className="size-3 shrink-0" /> : null}
             <span className={presentation === "inline" ? "whitespace-normal" : "max-w-40 truncate"}>
-              {option.label}
+              {optionLabel(option.label)}
             </span>
           </>
         );
@@ -115,20 +132,24 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
               presentation === "inline" ? (
                 <InlineButton
                   tone="muted"
-                  aria-label="More approval options"
+                  aria-label={gt("More approval options")}
                   data-testid={moreTestId}
                 />
               ) : (
                 <Button
                   size={embedded ? "icon-micro" : "icon-xs"}
                   variant={outlineVariant}
-                  aria-label="More approval options"
+                  aria-label={gt("More approval options")}
                   data-testid={moreTestId}
                 />
               )
             }
           >
-            {presentation === "inline" ? "More" : <EllipsisIcon />}
+            {presentation === "inline" ? (
+              gt("More", { $context: "button that opens more approval options" })
+            ) : (
+              <EllipsisIcon />
+            )}
           </MenuTrigger>
           <MenuPopup {...composerFloatingLayerProps} side="top" align="end" width="content">
             {moreOptions.map((option) => {
@@ -143,7 +164,9 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                   }}
                 >
                   {option.warning ? <TriangleAlertIcon className="size-3 text-warning" /> : null}
-                  <span className="min-w-0 whitespace-normal wrap-break-word">{option.label}</span>
+                  <span className="min-w-0 whitespace-normal wrap-break-word">
+                    {optionLabel(option.label)}
+                  </span>
                 </MenuItem>
               );
               return option.warning ? (
@@ -164,7 +187,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                 variant="ghost"
                 className="mb-1 last:mb-0"
               >
-                Stop turn
+                {gt("Stop turn")}
               </MenuItem>
             ) : null}
           </MenuPopup>

@@ -8,6 +8,8 @@ import {
 import { AuthAccessWriteScope, type EnvironmentId } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
 import { useEffect, useRef, useState } from "react";
+import { msg } from "gt-react";
+import { m } from "../i18n/messages";
 
 import { accountByEnvironmentIdAtom } from "../cloud/connectAccounts";
 import { useAccountEmailWhenSeveral } from "../cloud/useAccountEmailWhenSeveral";
@@ -19,6 +21,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { describeConnectDeviceClient } from "./settings/ConnectionsSettings.logic";
 import { toastManager } from "./ui/toast";
 import { stackedThreadToast } from "./ui/toastHelpers";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 
 /** Asks whoever can approve to look at Lecturn Connect devices waiting on an environment. */
 export function ConnectDeviceApprovalCoordinator() {
@@ -56,7 +59,7 @@ async function reportFailure(
       stackedThreadToast({
         type: "error",
         title,
-        description: error instanceof Error ? error.message : "An error occurred.",
+        description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
       }),
     );
   }
@@ -121,16 +124,29 @@ function ConnectDeviceRequestToasts({
       };
       const options = stackedThreadToast({
         type: "info",
-        title: `A device wants to connect to ${environmentLabel}`,
-        description: `${device}${accountEmail ? `, signed in as ${accountEmail}` : ""}. Approve only if it shows code ${request.verificationCode}.`,
+        title: m(msg("A device wants to connect to {environmentLabel}", { environmentLabel })),
+        description: accountEmail
+          ? m(
+              msg("{device}, signed in as {accountEmail}. Approve only if it shows code {code}.", {
+                device,
+                accountEmail,
+                code: request.verificationCode,
+              }),
+            )
+          : m(
+              msg("{device}. Approve only if it shows code {code}.", {
+                device,
+                code: request.verificationCode,
+              }),
+            ),
         timeout: remainingMs,
         actionProps: {
-          children: "Approve",
+          children: m(msg("Approve")),
           onClick: () => {
             close();
             void settle(
               id,
-              reportFailure("Could not approve the device", () =>
+              reportFailure(m(msg("Could not approve the device")), () =>
                 approve({ environmentId, input: { pairingLinkId: id } }),
               ),
             );
@@ -139,12 +155,12 @@ function ConnectDeviceRequestToasts({
         data: {
           hideCopyButton: true,
           secondaryActionProps: {
-            children: "Deny",
+            children: m(msg("Deny")),
             onClick: () => {
               close();
               void settle(
                 id,
-                reportFailure("Could not deny the device", () =>
+                reportFailure(m(msg("Could not deny the device")), () =>
                   deny({ environmentId, input: { id } }),
                 ),
               );
@@ -154,7 +170,7 @@ function ConnectDeviceRequestToasts({
             {
               id: "review",
               props: {
-                children: "Review",
+                children: m(msg("Review", { $context: "verb, opens the device in settings" })),
                 onClick: () =>
                   void navigate({ to: "/settings/access", search: { machine: environmentId } }),
               },

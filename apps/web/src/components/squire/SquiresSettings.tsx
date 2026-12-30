@@ -28,7 +28,7 @@ import { squireCapableAtom, squireEnvironment, useSquireEnvironments } from "../
 import { useAtomCommand } from "../../state/use-atom-command";
 import { LazyExtensionsFunding } from "../DecisionsFunding";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../settings/settingsLayout";
-import { searchableSetting } from "../settings/settingsSearch";
+import { useSearchableSetting } from "../settings/settingsSearch";
 import { Button } from "../ui/button";
 import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -137,6 +137,7 @@ export function SquiresSettings(props: {
  * ones on their next start.
  */
 function SquireEnabledRow(props: { readonly environmentId: EnvironmentId }) {
+  const searchableSetting = useSearchableSetting();
   const { environmentId } = props;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const running = useAtomValue(squireCapableAtom(environmentId));
@@ -376,6 +377,7 @@ function SquireSettingsRow(props: {
 
 /** Environment-wide Squire settings, the `squire` block of the server settings. */
 function SquireEnvironmentSettingsSection(props: { readonly environmentId: EnvironmentId }) {
+  const searchableSetting = useSearchableSetting();
   const { environmentId } = props;
   const settings = useEnvironmentSettings(environmentId, selectSquireSettings);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);

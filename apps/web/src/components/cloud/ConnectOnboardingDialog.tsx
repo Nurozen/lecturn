@@ -1,13 +1,14 @@
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
+import { managedCapabilityDenial } from "@lecturn/client-runtime/contract-labels";
 import {
   AuthAccessWriteScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
   type AuthSessionState,
-  managedCapabilityDenial,
 } from "@lecturn/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -62,6 +63,8 @@ const EMPTY_SESSION_STATE_ATOM = Atom.make(AsyncResult.initial<AuthSessionState>
 function ConfiguredConnectOnboardingDialog() {
   // Pending Clerk sessions must not look signed out or activation would look like a new sign-in.
   const { isLoaded, isSignedIn, userId } = useAuth({ treatPendingAsSignedOut: false });
+  const gt = useGT();
+  const m = useMessages();
   const [optOutState, setOptOutState] = useLocalStorage(
     CONNECT_ONBOARDING_OPT_OUT_STORAGE_KEY,
     EMPTY_CONNECT_ONBOARDING_OPT_OUT_STATE,
@@ -99,7 +102,7 @@ function ConfiguredConnectOnboardingDialog() {
   // The wizard opens for a new account, which stays the default over the open thread's owner.
   // The dialog stays mounted, so a choice made in it ends when it closes or opens for another.
   const account = useConnectAccountPicker("publish", {
-    label: "Publish as",
+    label: gt("Publish as"),
     preferredAccountId: openForAccount,
     open: openForAccount !== null,
   });
@@ -261,14 +264,19 @@ function ConfiguredConnectOnboardingDialog() {
     if (!ok) return;
     toastManager.add({
       type: "success",
-      title: "Lecturn Connect enabled",
+      title: gt("Lecturn Connect enabled"),
       description: namedAccount
         ? exposeEnvironment
-          ? `This environment is available to ${namedAccount}'s other devices through Lecturn Connect.`
-          : `This environment publishes agent activity to ${namedAccount}'s mobile clients.`
+          ? gt(
+              "This environment is available to {account}'s other devices through Lecturn Connect.",
+              { account: namedAccount },
+            )
+          : gt("This environment publishes agent activity to {account}'s mobile clients.", {
+              account: namedAccount,
+            })
         : exposeEnvironment
-          ? "This environment is available to your other devices through Lecturn Connect."
-          : "This environment publishes agent activity to your mobile clients.",
+          ? gt("This environment is available to your other devices through Lecturn Connect.")
+          : gt("This environment publishes agent activity to your mobile clients."),
     });
     setStep("devices");
   };
@@ -291,22 +299,23 @@ function ConfiguredConnectOnboardingDialog() {
     >
       <WizardPopup>
         <WizardHeader
-          title="Set up Lecturn Connect"
+          title={gt("Set up Lecturn Connect")}
           description={
-            <>
-              {namedAccount
-                ? `Publish this environment under ${namedAccount} and connect that account's other devices.`
-                : "Publish this environment and connect your other devices."}{" "}
-              Managed Connect requires an active subscription, trial, or complimentary access. Local
-              and direct connections remain free.
-            </>
+            namedAccount
+              ? gt(
+                  "Publish this environment under {account} and connect that account's other devices. Managed Connect requires an active subscription, trial, or complimentary access. Local and direct connections remain free.",
+                  { account: namedAccount },
+                )
+              : gt(
+                  "Publish this environment and connect your other devices. Managed Connect requires an active subscription, trial, or complimentary access. Local and direct connections remain free.",
+                )
           }
         >
           {step === "publish" ? account.picker : null}
           <TeamSelector accountId={account.accountId} />
           {steps.length > 1 ? (
             <WizardSteps
-              steps={steps.map((id) => STEP_LABELS[id])}
+              steps={steps.map((id) => m(STEP_LABELS[id]))}
               currentStep={steps.indexOf(step)}
               isStepDisabled={() => isApplying}
               onStepChange={(index) => {
@@ -378,29 +387,29 @@ function ConfiguredConnectOnboardingDialog() {
                 checked={dontShowAgain}
                 onCheckedChange={(checked) => setDontShowAgain(checked === true)}
               />
-              Don&apos;t show this again
+              <T>Don&apos;t show this again</T>
             </label>
           }
         >
           {step === "publish" ? (
             <>
               <Button variant="ghost" disabled={isApplying} onClick={() => setStep("devices")}>
-                Not now
+                <T>Not now</T>
               </Button>
               <Button
                 disabled={isApplying || !canManageRelay || linkStateData === null}
                 onClick={() => void applyPublishSelection()}
               >
                 {isApplying
-                  ? "Checking and enabling…"
+                  ? gt("Checking and enabling…")
                   : controller.subscriptionRequired
-                    ? "Refresh and continue"
-                    : "Continue"}
+                    ? gt("Refresh and continue")
+                    : gt("Continue")}
               </Button>
             </>
           ) : (
             <Button disabled={isApplying} onClick={complete}>
-              Done
+              <T>Done</T>
             </Button>
           )}
         </WizardFooter>
@@ -412,8 +421,8 @@ function ConfiguredConnectOnboardingDialog() {
 }
 
 const STEP_LABELS: Record<OnboardingStep, string> = {
-  publish: "Publish",
-  devices: "Connect devices",
+  publish: msg("Publish"),
+  devices: msg("Connect devices"),
 };
 
 function PublishStep({
@@ -444,27 +453,33 @@ function PublishStep({
   readonly onExposeEnvironmentChange: (enabled: boolean) => void;
   readonly onPublishAgentActivityChange: (enabled: boolean) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   return (
     <div className="space-y-3">
       <div className="rounded-lg border">
         <OnboardingToggleRow
-          title="Publish this environment"
-          description="Make this environment available to your other devices through Lecturn Connect."
+          title={gt("Publish this environment")}
+          description={gt(
+            "Make this environment available to your other devices through Lecturn Connect.",
+          )}
           checked={exposeEnvironment}
           disabled={disabled}
           onCheckedChange={onExposeEnvironmentChange}
         />
         <OnboardingToggleRow
-          title="Publish agent activity"
-          description="Send activity from this environment to your mobile clients for push notifications and Live Activities."
+          title={gt("Publish agent activity")}
+          description={gt(
+            "Send activity from this environment to your mobile clients for push notifications and Live Activities.",
+          )}
           checked={publishAgentActivity}
           disabled={disabled}
           onCheckedChange={onPublishAgentActivityChange}
         />
         {requireDeviceApproval !== null ? (
           <OnboardingToggleRow
-            title="Require approval for new devices"
-            description={connectDeviceApprovalDescription(accountEmail)}
+            title={gt("Require approval for new devices")}
+            description={connectDeviceApprovalDescription(accountEmail, m)}
             checked={requireDeviceApproval}
             disabled={disabled || requireDeviceApprovalLocked}
             onCheckedChange={onRequireDeviceApprovalChange}
@@ -531,8 +546,10 @@ function DevicesStep() {
         showSavedEnvironments
         empty={
           <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-            No other environments are published to your account yet. Publish one from another device
-            and it will show up here.
+            <T>
+              No other environments are published to your account yet. Publish one from another
+              device and it will show up here.
+            </T>
           </p>
         }
       />

@@ -27,7 +27,7 @@ import { DraftInput } from "../ui/draft-input";
 import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { summarizeStaveStatus } from "./StaveSettings.logic";
 
 /**
@@ -59,6 +59,7 @@ export function StaveSettingsSection() {
 }
 
 function StaveEnabledSetting() {
+  const searchableSetting = useSearchableSetting();
   const settings = usePrimarySettings();
   const updateSettings = useUpdatePrimarySettings();
 
@@ -70,7 +71,7 @@ function StaveEnabledSetting() {
       resetAction={
         settings.stave.enabled !== DEFAULT_UNIFIED_SETTINGS.stave.enabled ? (
           <SettingResetButton
-            label="Stave"
+            ariaLabel="Reset Stave to default"
             onClick={() =>
               updateSettings({ stave: { enabled: DEFAULT_UNIFIED_SETTINGS.stave.enabled } })
             }
@@ -90,6 +91,7 @@ function StaveEnabledSetting() {
 }
 
 function StaveStatusRow() {
+  const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
   const status = useStaveStatus(environmentId);
   const summary = summarizeStaveStatus({
@@ -191,6 +193,7 @@ function StaveStatusRow() {
 }
 
 function StaveBinaryPathSetting() {
+  const searchableSetting = useSearchableSetting();
   const settings = usePrimarySettings();
   const updateSettings = useUpdatePrimarySettings();
 
@@ -202,7 +205,7 @@ function StaveBinaryPathSetting() {
       resetAction={
         settings.stave.binaryPath !== DEFAULT_UNIFIED_SETTINGS.stave.binaryPath ? (
           <SettingResetButton
-            label="Stave binary path"
+            ariaLabel="Reset Stave binary path to default"
             onClick={() =>
               updateSettings({ stave: { binaryPath: DEFAULT_UNIFIED_SETTINGS.stave.binaryPath } })
             }
@@ -225,6 +228,7 @@ function StaveBinaryPathSetting() {
 }
 
 function StaveConfigPathSetting() {
+  const searchableSetting = useSearchableSetting();
   const settings = usePrimarySettings();
   const updateSettings = useUpdatePrimarySettings();
 
@@ -236,7 +240,7 @@ function StaveConfigPathSetting() {
       resetAction={
         settings.stave.configPath !== DEFAULT_UNIFIED_SETTINGS.stave.configPath ? (
           <SettingResetButton
-            label="Stave config path"
+            ariaLabel="Reset Stave config path to default"
             onClick={() =>
               updateSettings({ stave: { configPath: DEFAULT_UNIFIED_SETTINGS.stave.configPath } })
             }
@@ -259,6 +263,7 @@ function StaveConfigPathSetting() {
 }
 
 function StaveSagaNestingSetting() {
+  const searchableSetting = useSearchableSetting();
   const enabled = useClientSettings((settings) => settings.sidebarNestSagas);
   return (
     <SettingsRow

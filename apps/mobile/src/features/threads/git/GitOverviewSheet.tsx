@@ -12,6 +12,7 @@ import {
 } from "@lecturn/client-runtime/state/vcs";
 import { isStaveProject, type ProjectGitTarget } from "@lecturn/client-runtime/state/projectGit";
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
+import { changeRequestTermKind } from "../../../lib/changeRequestTerm";
 import { EnvironmentId, ThreadId, type ProjectId, WS_METHODS } from "@lecturn/contracts";
 import {
   CommonActions,
@@ -19,6 +20,7 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { createEnvironmentRpcQueryAtomFamily } from "@lecturn/client-runtime/state/runtime";
 import { connectionAtomRuntime } from "../../../connection/runtime";
 import { WatchPullRequestButton } from "../../pull-request-watch/WatchPullRequestButton";
@@ -62,6 +64,7 @@ function ProjectPullRequests(props: {
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
 }) {
+  const gt = useGT();
   const projects = useProjects();
   const sagaIndex = useMobileSagaIndex(projects, true);
   const projectIds = [
@@ -88,11 +91,13 @@ function ProjectPullRequests(props: {
     groups.set(key, group);
   }
   return (
-    <ListSection title="Pull requests">
+    <ListSection title={gt("Pull requests")}>
       {query.error ? <PullRequestsNotice text={query.error} /> : null}
-      {query.isPending && !query.data ? <PullRequestsNotice text="Loading pull requests…" /> : null}
+      {query.isPending && !query.data ? (
+        <PullRequestsNotice text={gt("Loading pull requests…")} />
+      ) : null}
       {query.data?.entries.length === 0 && query.data.errors.length === 0 ? (
-        <PullRequestsNotice text="No open pull requests." />
+        <PullRequestsNotice text={gt("No open pull requests.")} />
       ) : null}
       {[...groups].map(([repository, prs]) => (
         <View key={repository}>
@@ -102,7 +107,10 @@ function ProjectPullRequests(props: {
               <ListRow
                 icon={PullRequestGlyph.pullRequest}
                 label={`#${pr.number} ${pr.title}`}
-                description={`${pr.headBranch} → ${pr.baseBranch}${pr.isDraft ? " · Draft" : ""}`}
+                description={[
+                  `${pr.headBranch} → ${pr.baseBranch}`,
+                  ...(pr.isDraft ? [gt("Draft")] : []),
+                ].join(" · ")}
                 onPress={() => {
                   void tryOpenExternalUrl(pr.url, "pull-request");
                 }}
@@ -125,9 +133,9 @@ function ProjectPullRequests(props: {
         <PullRequestsNotice key={`${error.projectId}:${error.message}`} text={error.message} />
       ))}
       {query.data?.truncated ? (
-        <PullRequestsNotice text="Showing the first 50 open pull requests per repository." />
+        <PullRequestsNotice text={gt("Showing the first 50 open pull requests per repository.")} />
       ) : null}
-      <ListRow icon="arrow.clockwise" label="Refresh pull requests" onPress={query.refresh} />
+      <ListRow icon="arrow.clockwise" label={gt("Refresh pull requests")} onPress={query.refresh} />
     </ListSection>
   );
 }
@@ -147,15 +155,32 @@ function SpaceRepositoryRow(props: {
   readonly disabled: boolean;
   readonly onSelect: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const query = useEnvironmentQuery(
     vcsEnvironment.status({ environmentId: props.environmentId, input: { cwd: props.target.cwd } }),
   );
   const conflicts = query.data?.workingTree.files.filter((file) => file.conflicted).length ?? 0;
+  const status = [
+    query.data?.refName ?? props.target.branch ?? gt("Detached HEAD"),
+    query.error ?? statusSummary(query.data, m),
+    ...(conflicts > 0
+      ? [
+          gt("{count, plural, one {{count} conflict} other {{count} conflicts}}", {
+            count: conflicts,
+          }),
+        ]
+      : []),
+  ].join(" · ");
   return (
     <ListRow
       icon={props.selected ? "checkmark.circle" : "folder"}
-      label={`${props.target.repoName}${props.target.mode === "reference" ? " · Read-only reference" : ""}`}
-      description={`${query.data?.refName ?? props.target.branch ?? "Detached HEAD"} · ${query.error ?? statusSummary(query.data)}${conflicts ? ` · ${conflicts} conflicts` : ""}\n${props.target.cwd}`}
+      label={
+        props.target.mode === "reference"
+          ? gt("{repository} · Read-only reference", { repository: props.target.repoName })
+          : props.target.repoName
+      }
+      description={`${status}\n${props.target.cwd}`}
       disabled={props.disabled}
       onPress={props.onSelect}
     />
@@ -182,6 +207,8 @@ export function GitOverviewSheet(props: GitOverviewSheetProps) {
 }
 
 function GitOverviewSheetContent(props: GitOverviewSheetProps) {
+  const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const presentation = props.presentation ?? "sheet";
@@ -233,8 +260,8 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
     gitStatus.data?.refName ??
     selectedThreadGitRepository?.branch ??
     selectedThread?.branch ??
-    "Detached HEAD";
-  const currentStatusSummary = statusSummary(gitStatus.data);
+    gt("Detached HEAD");
+  const currentStatusSummary = statusSummary(gitStatus.data, m);
   const currentWorktreePath = selectedThreadWorktreePath;
   const gitOperationLabel = gitState.gitOperationLabel;
   const busy = gitOperationLabel !== null;
@@ -243,7 +270,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
   const isDefaultRef = gitStatus.data?.isDefaultRef ?? false;
 
   const menuItems = isRepo
-    ? buildMenuItems(gitStatus.data, busy, hasPrimaryRemote).filter(
+    ? buildMenuItems(gitStatus.data, busy, hasPrimaryRemote, m).filter(
         (item) => !readOnly || item.kind === "open_pr",
       )
     : [];
@@ -255,27 +282,47 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
     },
     disabledReason:
       !canWriteSourceControl && item.kind !== "open_pr"
-        ? "This connection cannot change source control."
-        : getGitActionDisabledReason({
-            item,
-            gitStatus: gitStatus.data,
-            isBusy: busy,
-            hasOriginRemote: hasPrimaryRemote,
-          }),
+        ? gt("This connection cannot change source control.")
+        : getGitActionDisabledReason(
+            {
+              item,
+              gitStatus: gitStatus.data,
+              isBusy: busy,
+              hasOriginRemote: hasPrimaryRemote,
+            },
+            m,
+          ),
   }));
 
-  const { shortLabel, singular } = sourceControlClients.get(
-    gitStatus.data?.sourceControlProvider?.kind,
-  ).changeRequest;
+  const term = changeRequestTermKind(
+    sourceControlClients.get(gitStatus.data?.sourceControlProvider?.kind).changeRequest,
+  );
 
   const openExistingPr = async () => {
     const prUrl = gitStatus.data?.pr?.state === "open" ? gitStatus.data.pr.url : null;
     if (!prUrl) {
-      Dialog.alert(`No open ${shortLabel}`, `This branch does not have an open ${singular}.`);
+      Dialog.alert(
+        gt("{term, select, mr {No open MR} cr {No open change request} other {No open PR}}", {
+          term,
+        }),
+        gt(
+          "{term, select, mr {This branch does not have an open merge request.} cr {This branch does not have an open change request.} other {This branch does not have an open pull request.}}",
+          { term },
+        ),
+      );
       return;
     }
     if (!(await openPullRequest(prUrl))) {
-      Dialog.alert(`Unable to open ${shortLabel}`, `The ${singular} could not be opened.`);
+      Dialog.alert(
+        gt(
+          "{term, select, mr {Unable to open MR} cr {Unable to open change request} other {Unable to open PR}}",
+          { term },
+        ),
+        gt(
+          "{term, select, mr {The merge request could not be opened.} cr {The change request could not be opened.} other {The pull request could not be opened.}}",
+          { term },
+        ),
+      );
     }
   };
 
@@ -349,14 +396,25 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
     }
     if (item.dialogAction === "commit" && status.hasWorkingTreeChanges) {
       const fileCount = status.workingTree?.files.length ?? 0;
-      return `${fileCount} file${fileCount === 1 ? "" : "s"} changed`;
+      return gt("{count, plural, one {{count} file changed} other {{count} files changed}}", {
+        count: fileCount,
+      });
     }
     if (item.dialogAction === "push" && (status.aheadCount ?? 0) > 0) {
       const ahead = status.aheadCount ?? 0;
-      return `${ahead} commit${ahead === 1 ? "" : "s"} ahead`;
+      return gt("{count, plural, one {{count} commit ahead} other {{count} commits ahead}}", {
+        count: ahead,
+      });
     }
     if (item.kind === "open_pr" && status.pr?.number != null) {
-      return `${shortLabel} #${status.pr.number} ${status.pr.state ?? "open"}`;
+      return gt(
+        "{term, select, mr {MR #{number} {state, select, open {open} closed {closed} merged {merged} other {{state}}}} cr {change request #{number} {state, select, open {open} closed {closed} merged {merged} other {{state}}}} other {PR #{number} {state, select, open {open} closed {closed} merged {merged} other {{state}}}}}",
+        {
+          term,
+          number: status.pr.number,
+          state: status.pr.state ?? "open",
+        },
+      );
     }
     return undefined;
   };
@@ -389,12 +447,14 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
     >
       {!worktreesSupported ? (
         <ListSection
-          title="Space repositories"
-          footer="Select a repository for Git actions. Threads keep working across the whole space."
+          title={gt("Space repositories")}
+          footer={gt(
+            "Select a repository for Git actions. Threads keep working across the whole space.",
+          )}
         >
           {selectedThreadGitTargets.length === 0 ? (
             <Text textRole="footnote" className="p-4 text-foreground-muted">
-              This space has no repositories.
+              <T>This space has no repositories.</T>
             </Text>
           ) : null}
           {selectedThreadGitTargets.map((target) => (
@@ -410,7 +470,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         </ListSection>
       ) : null}
       {!worktreesSupported && selectedThreadGitRepository ? (
-        <ListSection title={readOnly ? "Inspecting reference" : "Selected repository"}>
+        <ListSection title={readOnly ? gt("Inspecting reference") : gt("Selected repository")}>
           <Text selectable textRole="footnote" className="p-4 text-foreground-muted">
             {selectedThreadGitRepository.cwd}
           </Text>
@@ -430,11 +490,14 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         {behindCount > 0 && !readOnly ? (
           <ListRow
             icon="arrow.down.circle"
-            label="Pull latest"
+            label={gt("Pull latest")}
             description={
               canWriteSourceControl
-                ? `${behindCount} commit${behindCount === 1 ? "" : "s"} behind upstream`
-                : "This connection cannot change source control."
+                ? gt(
+                    "{count, plural, one {{count} commit behind upstream} other {{count} commits behind upstream}}",
+                    { count: behindCount },
+                  )
+                : gt("This connection cannot change source control.")
             }
             disabled={!canWriteSourceControl || busy || !isRepo}
             onPress={() => void gitActions.onPullSelectedThreadBranch()}
@@ -442,11 +505,11 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         ) : null}
         <ListRow
           icon="text.bubble"
-          label="Review changes"
+          label={gt("Review changes")}
           description={
             worktreesSupported
-              ? "Inspect changes, uncommitted edits, and turn diffs"
-              : "Inspect changes and uncommitted edits"
+              ? gt("Inspect changes, uncommitted edits, and turn diffs")
+              : gt("Inspect changes and uncommitted edits")
           }
           disabled={busy || !isRepo}
           onPress={() => {
@@ -462,15 +525,15 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         />
         <ListRow
           icon="point.topleft.down.curvedto.point.bottomright.up"
-          label={worktreesSupported ? "Branches & worktrees" : "Branches"}
+          label={worktreesSupported ? gt("Branches & worktrees") : gt("Branches")}
           description={
             !canChangeThreadBranch
               ? worktreesSupported
-                ? "View branches and worktrees"
-                : "View branches"
+                ? gt("View branches and worktrees")
+                : gt("View branches")
               : worktreesSupported
-                ? "Switch branch, create branch, or move to a worktree"
-                : "Switch branch or create branch"
+                ? gt("Switch branch, create branch, or move to a worktree")
+                : gt("Switch branch or create branch")
           }
           disabled={busy || !isRepo || readOnly}
           onPress={() =>
@@ -486,15 +549,25 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         {linkedPrActions.canLink ? (
           <ListRow
             icon="link"
-            label={`Link ${linkedPrActions.terminology.singular}`}
-            description={`Attach a ${linkedPrActions.terminology.singular} by URL or number`}
+            label={gt(
+              "{term, select, mr {Link merge request} cr {Link change request} other {Link pull request}}",
+              {
+                term: changeRequestTermKind(linkedPrActions.terminology),
+              },
+            )}
+            description={gt(
+              "{term, select, mr {Attach a merge request by URL or number} cr {Attach a change request by URL or number} other {Attach a pull request by URL or number}}",
+              {
+                term: changeRequestTermKind(linkedPrActions.terminology),
+              },
+            )}
             onPress={linkedPrActions.promptLink}
           />
         ) : null}
       </ListSection>
 
       {linkedPrLines.length > 0 ? (
-        <ListSection title={`Linked ${linkedPrActions.terminology.plural}`}>
+        <ListSection title={gt("Linked {terms}", { terms: linkedPrActions.terminology.plural })}>
           {linkedPrLines.map((line, index) => (
             <LinkedPullRequestRow
               key={linkedPullRequestKey(line)}
@@ -516,7 +589,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         />
       ) : null}
       {currentWorktreePath ? (
-        <ListSection title="Worktree">
+        <ListSection title={gt("Worktree")}>
           <Text selectable textRole="footnote" className="p-4 text-foreground-muted">
             {currentWorktreePath}
           </Text>
@@ -526,7 +599,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
   );
 
   const refresh = {
-    accessibilityLabel: "Refresh repository status",
+    accessibilityLabel: gt("Refresh repository status"),
     disabled: busy || isRefreshing,
     onPress: () => void handleRefresh(),
   };

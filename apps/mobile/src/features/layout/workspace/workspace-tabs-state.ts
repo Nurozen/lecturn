@@ -1,3 +1,6 @@
+import { msg } from "gt-react-native";
+
+import { m, type MessageResolver } from "../../../i18n/messages";
 import {
   NAVIGATION_TAB_ORDER,
   navigationCustomizationAvailable,
@@ -61,16 +64,21 @@ export function isWorkspaceTab(value: string): value is WorkspaceTab {
   return (WORKSPACE_TABS as ReadonlyArray<string>).includes(value);
 }
 
-export function workspaceTabSearchLabel(tab: WorkspaceSearchTab): string {
-  return tab === "apps"
-    ? "Search apps"
-    : tab === "pullRequests"
-      ? "Search pull requests"
-      : tab === "issues"
-        ? "Search issues"
-        : tab === "settings"
-          ? "Search settings"
-          : "Search threads";
+export function workspaceTabSearchLabel(
+  tab: WorkspaceSearchTab,
+  resolve: MessageResolver = m,
+): string {
+  return resolve(
+    tab === "apps"
+      ? msg("Search apps")
+      : tab === "pullRequests"
+        ? msg("Search pull requests")
+        : tab === "issues"
+          ? msg("Search issues")
+          : tab === "settings"
+            ? msg("Search settings")
+            : msg("Search threads"),
+  );
 }
 
 function emptyTab(): WorkspaceTabState {

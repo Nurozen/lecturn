@@ -4,9 +4,10 @@ import { DraftInput } from "../ui/draft-input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 
 export function StaveLifecycleSettings() {
+  const searchableSetting = useSearchableSetting();
   const settings = usePrimarySettings();
   const update = useUpdatePrimarySettings();
   const policy = settings.stave.lifecycle;
@@ -21,7 +22,7 @@ export function StaveLifecycleSettings() {
         resetAction={
           policy.onProjectDelete !== defaults.onProjectDelete ? (
             <SettingResetButton
-              label="On project deletion"
+              ariaLabel="Reset On project deletion to default"
               onClick={() =>
                 update({ stave: { lifecycle: { onProjectDelete: defaults.onProjectDelete } } })
               }
@@ -60,7 +61,7 @@ export function StaveLifecycleSettings() {
         resetAction={
           policy.onAllThreadsSettled !== defaults.onAllThreadsSettled ? (
             <SettingResetButton
-              label="On all threads settled"
+              ariaLabel="Reset On all threads settled to default"
               onClick={() =>
                 update({
                   stave: { lifecycle: { onAllThreadsSettled: defaults.onAllThreadsSettled } },
@@ -110,7 +111,7 @@ export function StaveLifecycleSettings() {
           resetAction={
             policy.archiveGraceDays !== defaults.archiveGraceDays ? (
               <SettingResetButton
-                label="Archive grace days"
+                ariaLabel="Reset Archive grace days to default"
                 onClick={() =>
                   update({ stave: { lifecycle: { archiveGraceDays: defaults.archiveGraceDays } } })
                 }
@@ -143,7 +144,7 @@ export function StaveLifecycleSettings() {
           resetAction={
             policy.memoryFateOnDestroy !== defaults.memoryFateOnDestroy ? (
               <SettingResetButton
-                label="Memory on destroy"
+                ariaLabel="Reset Memory on destroy to default"
                 onClick={() =>
                   update({
                     stave: { lifecycle: { memoryFateOnDestroy: defaults.memoryFateOnDestroy } },
@@ -185,7 +186,7 @@ export function StaveLifecycleSettings() {
         resetAction={
           policy.settleOnSagaMerge !== defaults.settleOnSagaMerge ? (
             <SettingResetButton
-              label="Settle on saga merge"
+              ariaLabel="Reset Settle on saga merge to default"
               onClick={() =>
                 update({ stave: { lifecycle: { settleOnSagaMerge: defaults.settleOnSagaMerge } } })
               }

@@ -1,6 +1,9 @@
 import { ActiveNewTaskContext } from "../../state/active-new-task";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
+import { msg, useMessages } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@lecturn/shared/usageLimits";
 import { useNowMinuteMs } from "../../lib/clock";
+import { m, type MessageResolver } from "../../i18n/messages";
 import * as Dialog from "../../components/ui/Dialog";
 import React, { useRef, useState } from "react";
 
@@ -120,12 +123,15 @@ import { useConnectionsReady, useWorkspaceEnvironments } from "../../state/works
 
 type WorkspaceMode = "local" | "worktree";
 
-export function branchBadgeLabel(input: {
-  readonly branch: VcsRef;
-  readonly project: EnvironmentProject | null;
-}): string | null {
+export function branchBadgeLabel(
+  input: {
+    readonly branch: VcsRef;
+    readonly project: EnvironmentProject | null;
+  },
+  resolve: MessageResolver = m,
+): string | null {
   if (input.branch.current) {
-    return "current";
+    return resolve(msg("current", { $context: "branch badge, the checked-out branch" }));
   }
   // Compare against the git cwd, not the workspace root: a Stave space's
   // branches are listed from its primary repo, whose own checkout is not a
@@ -134,13 +140,13 @@ export function branchBadgeLabel(input: {
     input.branch.worktreePath &&
     input.branch.worktreePath !== resolveProjectGitCwd({ project: input.project })
   ) {
-    return "worktree";
+    return resolve(msg("worktree", { $context: "branch badge, checked out in another worktree" }));
   }
   if (input.branch.isRemote) {
-    return "remote";
+    return resolve(msg("remote", { $context: "branch badge, a remote-tracking branch" }));
   }
   if (input.branch.isDefault) {
-    return "default";
+    return resolve(msg("default", { $context: "branch badge, the repository default branch" }));
   }
   return null;
 }
@@ -242,6 +248,7 @@ export function NewTaskFlowProvider(
     routeDraftId?: string;
   }>,
 ) {
+  const messages = useMessages();
   const projects = useListedProjects();
   // A caller may name an app workspace, which the picker's `projects` leave out.
   const targetProjects = useNewThreadTargetProjects();
@@ -250,11 +257,14 @@ export function NewTaskFlowProvider(
   const groupingSettings = useMobileProjectGroupingSettings();
 
   const projectScopes = sortHomeProjectScopes({
-    scopes: buildHomeProjectScopes({
-      projects,
-      environmentId: null,
-      projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
-    }),
+    scopes: buildHomeProjectScopes(
+      {
+        projects,
+        environmentId: null,
+        projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
+      },
+      messages,
+    ),
     threads,
     pendingTasks: [],
     projectSortOrder: "updated_at",
@@ -672,12 +682,11 @@ export function NewTaskFlowProvider(
     if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
-        "Could not switch machine",
-        error instanceof Error
-          ? error.message
-          : triage?._tag === "Failure"
-            ? "The server could not prepare triage."
-            : "The folder for threads without a project could not be created.",
+        m(msg("Could not switch machine")),
+        errorDisplayMessage(error, m) ??
+          (triage?._tag === "Failure"
+            ? m(msg("The server could not prepare triage."))
+            : m(msg("The folder for threads without a project could not be created."))),
       );
     }
     return false;

@@ -161,6 +161,7 @@ import {
   finalizePromotedDraftThreadByRef,
   useComposerDraftStore,
 } from "../../composerDraftStore";
+import { I18nProvider } from "../../i18n/I18nProvider";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
@@ -470,10 +471,13 @@ async function mount(controls?: ChatViewControls, draftId?: DraftId) {
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
+  // As in AppRoot: without the provider useMessages() changes each render and ChatView loops.
   return render(
-    <AppAtomRegistryProvider>
-      <RouterProvider router={router} />
-    </AppAtomRegistryProvider>,
+    <I18nProvider>
+      <AppAtomRegistryProvider>
+        <RouterProvider router={router} />
+      </AppAtomRegistryProvider>
+    </I18nProvider>,
     { container: host, router: false },
   );
 }
