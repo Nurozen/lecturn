@@ -41,6 +41,7 @@ import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { planProjectCommand } from "../orchestration-v2/ProjectCommands.ts";
+import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -130,6 +131,19 @@ const effectsSettled = Effect.fn("test.effectsSettled")(function* (threadId: Thr
     if (open === undefined) return;
     yield* outbox.awaitSettled(open.effect_id);
   }
+});
+
+/** Everything a purge would take from the thread's tables, and its title. */
+const threadText = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows: Record<string, ReadonlyArray<unknown>> = {};
+  for (const table of ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES) {
+    rows[table] = yield* sql`SELECT * FROM ${sql(table)} WHERE thread_id = ${threadId}`;
+  }
+  const [thread] = yield* sql<{ readonly title: string }>`
+    SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+  `;
+  return { rows, title: thread?.title };
 });
 
 // Worst case for generic cleanup: the managed worktree folder is the Lecturn
@@ -346,7 +360,7 @@ describe("SquireWorkspace", () => {
 
         // Restart: a fresh server with startup recovery over the same home.
         const scratchRefs = refs(scratch);
-        yield* Effect.gen(function* () {
+        const deleted = yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           assert.equal(yield* workspaces.ensure(squireId), scratch);
           assert.equal(refs(scratch), scratchRefs);
@@ -369,6 +383,8 @@ describe("SquireWorkspace", () => {
           sweeps.push(keptBy(yield* sweepStorage(config.baseDir)));
           assert.isTrue(yield* fs.exists(scratch));
           assert.equal(refs(scratch), scratchRefs);
+          const text = yield* threadText;
+          assert.isNotEmpty(text.rows.orchestration_v2_projection_messages);
           yield* orchestrator.dispatch({
             type: "thread.delete",
             commandId: CommandId.make("thread:delete"),
@@ -393,8 +409,10 @@ describe("SquireWorkspace", () => {
             .pipe(Effect.flip);
           assert.equal(removal._tag, "GitCommandError");
           assert.isTrue(yield* fs.exists(NodePath.join(scratch, "notes.md")));
-          // Cleanup erases a deleted thread's checkpoints, and only those.
-          assert.equal(refs(scratch), "");
+          // As shipped, a deleted thread keeps its checkpoints and its text.
+          assert.equal(refs(scratch), scratchRefs);
+          assert.deepEqual(yield* threadText, text);
+          return text;
         }).pipe(
           Effect.provide(
             Layer.mergeAll(
@@ -407,6 +425,31 @@ describe("SquireWorkspace", () => {
           ),
         );
         assert.deepEqual(outsideRefs(), before);
+
+        // So do another restart, the hourly storage sweep and the six-hour maintenance pass.
+        yield* Effect.gen(function* () {
+          const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+          yield* effectsSettled(threadId);
+          yield* sweepStorage(config.baseDir);
+          assert.equal((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
+          assert.equal(refs(scratch), scratchRefs);
+          assert.deepEqual(yield* threadText, deleted);
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(ProjectionMaintenance.layer).pipe(
+              Layer.provideMerge(
+                Layer.mergeAll(
+                  serverLayer(config.dbPath, { restart: true }),
+                  GitVcsDriver.layer.pipe(
+                    Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+                    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+                  ),
+                ),
+              ),
+              Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+            ),
+          ),
+        );
 
         yield* workspaces.remove(squireId);
         assert.isFalse(yield* fs.exists(scratch));

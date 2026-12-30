@@ -1,7 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
  * The purge of deleted threads against the real schema: every table is either purged or signed for
- * with a reason, and a word written into every text place of a thread is gone after it.
+ * with a reason. Lecturn's own kinds of content stay until `ErasedForkContent` names them, so the
+ * tests run twice: as shipped, and with every kind switched on.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -40,7 +41,12 @@ import * as EventStore from "../EventStore.ts";
 import * as ProjectionMaintenance from "../ProjectionMaintenance.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ResourceCleanupService from "../ResourceCleanupService.ts";
-import { forkContent } from "./DeletedThreadForkContent.ts";
+import {
+  ErasedForkContent,
+  FORK_CONTENT_KINDS,
+  forkContent,
+  type ForkContentKind,
+} from "./DeletedThreadForkContent.ts";
 
 const IDS = "ids, hashes, states and times only";
 const GLOBAL = "not about one thread";
@@ -48,10 +54,12 @@ const UPSTREAM = "upstream keeps it: storage cleanup and usage history read it";
 const UNUSED = "made empty by migration 55, no code writes it";
 const DECISION = "the user guide promises that decisions and their evidence stay";
 const TASK = "belongs to a scheduled task, which outlives the threads it starts";
+const UNCONFIRMED = "kept until the user confirms the erase of this kind";
 const WORKFLOW = "belongs to a workflow run, which outlives the threads of its steps";
 
 /** Signed list: tables a purge leaves alone, and why. A new table fails the test until it is here. */
 const KEPT: Readonly<Record<string, string>> = {
+  agent_feedback: UNCONFIRMED,
   app_pairing_requests: GLOBAL,
   app_registrations: GLOBAL,
   auth_connect_devices: GLOBAL,
@@ -59,23 +67,32 @@ const KEPT: Readonly<Record<string, string>> = {
   auth_sessions: GLOBAL,
   contextual_actions: "receipts of the user's own actions on groups and sources, ids only",
   contextual_candidate_observations: IDS,
+  contextual_conflicts: UNCONFIRMED,
   contextual_context_boundaries: IDS,
   contextual_decision_groups: GLOBAL,
+  contextual_display_summaries: UNCONFIRMED,
+  contextual_evaluations: UNCONFIRMED,
   contextual_exclusions: IDS,
   contextual_group_members: GLOBAL,
   contextual_host_state: GLOBAL,
   contextual_inherited_disclosures: IDS,
   contextual_lineage: IDS,
   contextual_outbox: IDS,
+  contextual_packets: UNCONFIRMED,
+  contextual_preparations: UNCONFIRMED,
   contextual_project_settings: GLOBAL,
   contextual_purge_jobs: GLOBAL,
+  contextual_receipts: UNCONFIRMED,
   contextual_supply: IDS,
   contextual_suppression: IDS,
   contextual_thread_settings: IDS,
+  contextual_turn_queue: UNCONFIRMED,
   contextual_turn_watermarks: IDS,
   decision_coverage: IDS,
+  decision_evaluations: UNCONFIRMED,
   decision_evidence: DECISION,
   decision_ingestion_cursor: GLOBAL,
+  decision_jobs: UNCONFIRMED,
   decision_outbox: GLOBAL,
   decision_project_settings: GLOBAL,
   decision_relation_queue: DECISION,
@@ -124,12 +141,17 @@ const KEPT: Readonly<Record<string, string>> = {
   scheduled_tasks: TASK,
   sqlite_sequence: GLOBAL,
   squire: GLOBAL,
+  squire_action_log: UNCONFIRMED,
   squire_budget_usage: IDS,
+  squire_card: UNCONFIRMED,
+  squire_event: UNCONFIRMED,
   squire_grant: IDS,
   squire_reactor_cursor: GLOBAL,
   squire_room: "a room of its own with the topic its creator gave it",
   squire_room_member: IDS,
+  squire_room_post: UNCONFIRMED,
   squire_rule: IDS,
+  squire_summary: UNCONFIRMED,
   squire_trigger: GLOBAL,
   stave_lifecycle_cursor: GLOBAL,
   stave_lifecycle_policy: GLOBAL,
@@ -188,6 +210,10 @@ const providerInstanceId = ProviderInstanceId.make("codex");
 const testLayer = (options: {
   readonly pruneCoveredEvents: boolean;
   readonly eraseOld?: boolean;
+  /** Ships off; on here unless a test is about the settings. */
+  readonly eraseNew?: boolean;
+  /** Lecturn's own kinds this purge erases; as shipped without it. */
+  readonly erases?: ReadonlyArray<ForkContentKind>;
   /** The last event an active Squire has read; without it none reads, as the storage sweep sees. */
   readonly squireReadThrough?: () => number;
 }) => {
@@ -206,6 +232,11 @@ const testLayer = (options: {
         Layer.succeed(ProjectionMaintenance.PruneCoveredEvents, options.pruneCoveredEvents),
       ),
       Layer.provide(
+        options.erases === undefined
+          ? Layer.empty
+          : Layer.succeed(ErasedForkContent, options.erases),
+      ),
+      Layer.provide(
         Layer.succeed(
           ProjectionMaintenance.CompactionFloor,
           ProjectionMaintenance.CompactionFloor.of({
@@ -219,7 +250,10 @@ const testLayer = (options: {
     Layer.provideMerge(
       ConfigProvider.layer(
         ConfigProvider.fromEnv({
-          env: options.eraseOld === true ? { LECTURN_ERASE_OLD_DELETED_THREADS: "1" } : {},
+          env: {
+            ...(options.eraseOld === true && { LECTURN_ERASE_OLD_DELETED_THREADS: "1" }),
+            ...(options.eraseNew !== false && { LECTURN_ERASE_NEW_DELETED_THREADS: "1" }),
+          },
         }),
       ),
     ),
@@ -547,9 +581,13 @@ const placesOf = Effect.fn("placesOf")(function* (word: string) {
 const tablesOf = (places: ReadonlyArray<string>) =>
   [...new Set(places.map((place) => place.split(".")[0]!))].sort();
 
-const contentTables = Effect.map(SqlClient.SqlClient, (sql) => [
+const forkTables = Effect.map(SqlClient.SqlClient, (sql) =>
+  forkContent(sql, null).map(({ kind, table }) => ({ kind, table })),
+);
+/** Every table with text of a thread, whether its kind is switched on or not. */
+const contentTables = Effect.map(forkTables, (tables) => [
   ...ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES,
-  ...forkContent(sql, null).map((content) => content.table),
+  ...tables.map(({ table }) => table),
 ]);
 
 const purge = (id: ThreadId) =>
@@ -560,8 +598,33 @@ const sweep = Effect.flatMap(ProjectionMaintenance.ProjectionMaintenanceV2, (mai
   maintenance.pruneEventStore(),
 ).pipe(Effect.map((result) => result.purgedRowCount));
 
+const isWrite = (statement: Statement.Statement<unknown>) =>
+  /^\s*(DELETE|UPDATE)/.test(statement.compile()[0]);
+
 /** Where the user guide promises that text outlives its thread. */
 const PROMISED = ["decision_evidence", "thread_decisions", "thread_notes"];
+const WAITING = Object.keys(KEPT).filter((table) => KEPT[table] === UNCONFIRMED);
+/** The tables a purge leaves the word in; as shipped, tags and app data stay in the thread's row. */
+const leftBy = (erases: ReadonlyArray<ForkContentKind> | undefined) =>
+  erases === undefined
+    ? [
+        ...PROMISED,
+        ...WAITING,
+        "orchestration_events",
+        "orchestration_v2_projection_threads",
+      ].sort()
+    : PROMISED;
+/** The owner's two settings; the first row is how Lecturn ships. */
+const SETTINGS = [
+  { eraseOld: false, eraseNew: false, name: "neither setting" },
+  { eraseOld: true, eraseNew: false, name: "only the old deletions" },
+  { eraseOld: false, eraseNew: true, name: "only the new deletions" },
+  { eraseOld: true, eraseNew: true, name: "both settings" },
+];
+const MODES = [
+  { erases: undefined, mode: "as shipped" },
+  { erases: FORK_CONTENT_KINDS, mode: "with every kind switched on" },
+];
 
 it.effect("every table of the schema is purged or signed for", () =>
   Effect.gen(function* () {
@@ -569,12 +632,26 @@ it.effect("every table of the schema is purged or signed for", () =>
     const tables = yield* sql<{ readonly name: string }>`
       SELECT name FROM sqlite_master WHERE type = 'table'
     `;
-    const purged = [...(yield* contentTables), ...TOMBSTONED];
+    const erased = yield* ErasedForkContent;
+    const forkPurged = (yield* forkTables).filter(({ kind }) => erased.includes(kind));
+    const purged = [
+      ...ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES,
+      ...forkPurged.map(({ table }) => table),
+      ...TOMBSTONED,
+    ];
     assert.deepEqual(
       purged.filter((table) => table in KEPT),
       [],
     );
     assert.deepEqual([...purged, ...Object.keys(KEPT)].sort(), tables.map((t) => t.name).sort());
+    // Everything that waits for the user can be switched on, and nothing else has a switch.
+    assert.deepEqual(
+      (yield* forkTables)
+        .filter(({ kind }) => !erased.includes(kind))
+        .map(({ table }) => table)
+        .sort(),
+      [...WAITING].sort(),
+    );
     // One that a migration makes belongs in `KEPT`.
     assert.deepEqual(
       tables.filter((table) => KEPT_BY_ENGINE.includes(table.name)),
@@ -583,10 +660,21 @@ it.effect("every table of the schema is purged or signed for", () =>
   }).pipe(Effect.provide(testLayer({ pruneCoveredEvents: false }))),
 );
 
-describe.each([false, true])("with covered-event pruning %s", (pruneCoveredEvents) => {
-  const layer = testLayer({ pruneCoveredEvents });
+it("as shipped, no kind of Lecturn's own content is erased", () => {
+  assert.deepEqual(ErasedForkContent.defaultValue(), []);
+});
 
-  it.effect("a purged thread's word is left in its decisions and notes only", () =>
+describe.each(
+  [false, true].flatMap((pruneCoveredEvents) =>
+    MODES.map((mode) => ({ pruneCoveredEvents, ...mode })),
+  ),
+)("covered-event pruning $pruneCoveredEvents, $mode", ({ pruneCoveredEvents, erases }) => {
+  const layer = testLayer({ pruneCoveredEvents, ...(erases && { erases }) });
+  const left = leftBy(erases);
+  const waiting = (places: ReadonlyArray<string>) =>
+    places.filter((place) => WAITING.includes(place.split(".")[0]!));
+
+  it.effect("a purged thread's word is left only where it is kept, and the purge is done", () =>
     Effect.gen(function* () {
       yield* updatedAt("2026-10-01 00:00:00");
       const deleted = yield* writeEverywhere("thread:deleted", "zebrafish");
@@ -602,10 +690,24 @@ describe.each([false, true])("with covered-event pruning %s", (pruneCoveredEvent
       yield* deleteThread(deleted, T3);
       assert.isAbove(yield* purge(deleted.id), 0);
 
-      assert.deepEqual(tablesOf(yield* placesOf("zebrafish")), PROMISED);
+      const after = yield* placesOf("zebrafish");
+      assert.deepEqual(tablesOf(after), left);
+      assert.deepEqual(waiting(after), erases === undefined ? waiting(before) : []);
       assert.deepEqual(yield* placesOf("marmalade"), live);
       assert.equal(yield* purge(deleted.id), 0);
-      assert.equal(yield* sweep, 0);
+      // What stays never brings the thread back: a later sweep writes nothing at all.
+      for (let pass = 1; pass <= 3; pass++) {
+        let writes = 0;
+        const count: Statement.Transformer = (statement) => {
+          if (isWrite(statement)) writes++;
+          return Effect.succeed(statement);
+        };
+        const purged = yield* sweep.pipe(
+          Effect.provideService(Statement.CurrentTransformer, count),
+        );
+        assert.deepEqual({ purged, writes }, { purged: 0, writes: 0 }, `sweep ${pass}`);
+      }
+      assert.deepEqual(yield* placesOf("zebrafish"), after);
       assert.deepEqual(yield* placesOf("marmalade"), live);
     }).pipe(Effect.provide(layer)),
   );
@@ -618,20 +720,20 @@ describe.each([false, true])("with covered-event pruning %s", (pruneCoveredEvent
         yield* deleteThread(counted, T3);
         let writes = 0;
         const count: Statement.Transformer = (statement) => {
-          if (/^\s*(DELETE|UPDATE)/.test(statement.compile()[0])) writes++;
+          if (isWrite(statement)) writes++;
           return Effect.succeed(statement);
         };
         yield* purge(counted.id).pipe(Effect.provideService(Statement.CurrentTransformer, count));
         return writes;
       });
-      assert.isAbove(statements, 30);
+      assert.isAbove(statements, erases === undefined ? 15 : 30);
       for (let stopAt = 1; stopAt <= statements; stopAt++) {
         const word = `stopped${stopAt}x`;
         const stopped = yield* writeEverywhere(`thread:stopped:${stopAt}`, word);
         yield* deleteThread(stopped, T3);
         let writes = 0;
         const stop: Statement.Transformer = (statement) =>
-          /^\s*(DELETE|UPDATE)/.test(statement.compile()[0]) && ++writes === stopAt
+          isWrite(statement) && ++writes === stopAt
             ? Effect.die("stopped")
             : Effect.succeed(statement);
         const exit = yield* purge(stopped.id).pipe(
@@ -640,7 +742,7 @@ describe.each([false, true])("with covered-event pruning %s", (pruneCoveredEvent
         );
         assert.equal(exit._tag, "Failure");
         yield* sweep;
-        assert.deepEqual(tablesOf(yield* placesOf(word)), PROMISED, `stopped at ${stopAt}`);
+        assert.deepEqual(tablesOf(yield* placesOf(word)), left, `stopped at ${stopAt}`);
       }
     }).pipe(Effect.provide(layer)),
   );
@@ -663,7 +765,7 @@ describe.each([false, true])("with covered-event pruning %s", (pruneCoveredEvent
         after.filter((place) => !place.startsWith("orchestration_events.")),
         before.filter((place) => !place.startsWith("orchestration_events.")),
       );
-      assert.deepEqual(tablesOf(yield* placesOf("marmalade")), PROMISED);
+      assert.deepEqual(tablesOf(yield* placesOf("marmalade")), left);
     }).pipe(Effect.provide(layer)),
   );
 
@@ -673,28 +775,45 @@ describe.each([false, true])("with covered-event pruning %s", (pruneCoveredEvent
       const old = yield* writeEverywhere("thread:old", "zebrafish");
       yield* deleteThread(old, T1);
       assert.isAbove(yield* sweep, 0);
-      assert.deepEqual(tablesOf(yield* placesOf("zebrafish")), PROMISED);
-    }).pipe(Effect.provide(testLayer({ pruneCoveredEvents, eraseOld: true }))),
+      assert.deepEqual(tablesOf(yield* placesOf("zebrafish")), left);
+      assert.equal(yield* sweep, 0);
+    }).pipe(
+      Effect.provide(testLayer({ pruneCoveredEvents, eraseOld: true, ...(erases && { erases }) })),
+    ),
   );
 
-  it.effect("without a record of the update nothing is erased", () =>
+  it.effect.each(SETTINGS)("without a record of the update, $name", ({ eraseOld, eraseNew }) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 111`;
       const deleted = yield* writeEverywhere("thread:deleted", "zebrafish");
       yield* deleteThread(deleted, T3);
-      assert.equal(yield* purge(deleted.id), 0);
+      const purged = yield* purge(deleted.id);
+      if (eraseOld && eraseNew) {
+        assert.isAbove(purged, 0);
+        assert.deepEqual(tablesOf(yield* placesOf("zebrafish")), left);
+        return;
+      }
+      // Old and new cannot be told apart, so one setting alone erases nothing.
+      assert.equal(purged, 0);
       assert.equal(yield* sweep, 0);
       assert.includeMembers(tablesOf(yield* placesOf("zebrafish")), yield* contentTables);
-    }).pipe(Effect.provide(layer)),
+    }).pipe(
+      Effect.provide(
+        testLayer({ pruneCoveredEvents, eraseOld, eraseNew, ...(erases && { erases }) }),
+      ),
+    ),
   );
 });
 
-/** What the owner can ask about, by the tables that hold it, and what a purge does with it. */
+/**
+ * What the owner can ask about, by the tables or `table.column` that hold it, and what a purge does
+ * with it. "waiting": kept as shipped, erased once the kind is switched on.
+ */
 const KINDS: ReadonlyArray<{
   readonly kind: string;
   readonly tables: ReadonlyArray<string>;
-  readonly purge: "erased" | "kept";
+  readonly purge: "erased" | "kept" | "waiting";
 }> = [
   {
     kind: "messages and the agent's work",
@@ -705,11 +824,11 @@ const KINDS: ReadonlyArray<{
     purge: "erased",
   },
   {
-    kind: "titles, tags and app data",
-    tables: ["orchestration_events", "orchestration_v2_projection_threads"],
+    kind: "titles",
+    tables: ["orchestration_v2_projection_threads.title"],
     purge: "erased",
   },
-  { kind: "answers to feedback requests", tables: ["agent_feedback"], purge: "erased" },
+  { kind: "answers to feedback requests", tables: ["agent_feedback"], purge: "waiting" },
   {
     kind: "Contextual text",
     tables: [
@@ -720,18 +839,18 @@ const KINDS: ReadonlyArray<{
       "contextual_receipts",
       "contextual_turn_queue",
     ],
-    purge: "erased",
+    purge: "waiting",
   },
   {
     kind: "Squire text",
     tables: ["squire_action_log", "squire_event", "squire_room_post", "squire_summary"],
-    purge: "erased",
+    purge: "waiting",
   },
-  { kind: "Squire cards", tables: ["squire_card"], purge: "erased" },
+  { kind: "Squire cards", tables: ["squire_card"], purge: "waiting" },
   {
     kind: "evaluations",
     tables: ["contextual_evaluations", "decision_evaluations", "decision_jobs"],
-    purge: "erased",
+    purge: "waiting",
   },
   {
     kind: "checkpoint records",
@@ -744,99 +863,234 @@ const KINDS: ReadonlyArray<{
 
 it.effect("the kinds of data below cover every purged table", () =>
   Effect.gen(function* () {
-    const listed = KINDS.filter(({ purge }) => purge === "erased").flatMap(({ tables }) => tables);
+    const listed = KINDS.filter(({ purge }) => purge !== "kept").flatMap(({ tables }) => tables);
     assert.deepEqual(
       (yield* contentTables).filter((table) => !listed.includes(table)),
       [],
     );
+    assert.deepEqual(
+      KINDS.filter(({ purge }) => purge === "waiting")
+        .flatMap(({ tables }) => tables)
+        .sort(),
+      [...WAITING].sort(),
+    );
   }).pipe(Effect.provide(testLayer({ pruneCoveredEvents: false }))),
 );
 
-describe.each([
-  { eraseOld: false, name: "without the owner's switch" },
-  { eraseOld: true, name: "with the owner's switch" },
-])("deleted before and after the update, $name", ({ eraseOld }) => {
-  it.effect.each(KINDS)("$kind: $purge", ({ tables, purge: outcome }) =>
-    Effect.gen(function* () {
-      yield* updatedAt("2026-11-01 02:00:00");
-      const old = yield* writeEverywhere("thread:old", "zebrafish");
-      const later = yield* writeEverywhere("thread:later", "marmalade");
-      for (const [{ id }, word] of [
-        [old, "zebrafish"],
-        [later, "marmalade"],
-      ] as const) {
-        yield* insertRow("orchestration_v2_projection_checkpoints", word, { thread_id: id });
-      }
-      yield* deleteThread(old, T1);
-      yield* deleteThread(later, T3);
-      const held = (word: string) =>
-        Effect.map(placesOf(word), (places) =>
-          places.filter((place) => tables.includes(place.split(".")[0]!)),
+describe.each(SETTINGS.flatMap((owner) => MODES.map((mode) => ({ ...owner, ...mode }))))(
+  "deleted before and after the update, $name, $mode",
+  ({ eraseOld, eraseNew, erases }) => {
+    const layer = testLayer({
+      pruneCoveredEvents: false,
+      eraseOld,
+      eraseNew,
+      ...(erases && { erases }),
+    });
+    it.effect.each(KINDS)("$kind: $purge", ({ tables, purge: outcome }) =>
+      Effect.gen(function* () {
+        yield* updatedAt("2026-11-01 02:00:00");
+        const old = yield* writeEverywhere("thread:old", "zebrafish");
+        const later = yield* writeEverywhere("thread:later", "marmalade");
+        for (const [{ id }, word] of [
+          [old, "zebrafish"],
+          [later, "marmalade"],
+        ] as const) {
+          yield* insertRow("orchestration_v2_projection_checkpoints", word, { thread_id: id });
+        }
+        yield* deleteThread(old, T1);
+        yield* deleteThread(later, T3);
+        const held = (word: string) =>
+          Effect.map(placesOf(word), (places) =>
+            places.filter((place) => tables.some((t) => place === t || place.startsWith(`${t}.`))),
+          );
+        const erased = outcome === "erased" || (outcome === "waiting" && erases !== undefined);
+        const before = { old: yield* held("zebrafish"), later: yield* held("marmalade") };
+        const holders = [...new Set(tables.map((table) => table.split(".")[0]!))].sort();
+        assert.deepEqual(tablesOf(before.old), holders);
+        assert.deepEqual(tablesOf(before.later), holders);
+
+        // The deletion's purge and the sweep for interrupted ones, each on both threads.
+        yield* purge(later.id);
+        yield* purge(old.id);
+        yield* sweep;
+        yield* sweep;
+
+        assert.deepEqual(yield* held("marmalade"), erased && eraseNew ? [] : before.later);
+        assert.deepEqual(yield* held("zebrafish"), erased && eraseOld ? [] : before.old);
+      }).pipe(Effect.provide(layer)),
+    );
+
+    it.effect("the thread's row and its two kept events: the title goes, the fields wait", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* updatedAt("2026-11-01 02:00:00");
+        const later = yield* writeEverywhere("thread:later", "marmalade");
+        yield* deleteThread(later, T3);
+        const readPayloads = sql<{ readonly payload: string }>`
+        SELECT payload_json AS payload FROM orchestration_v2_projection_threads
+        UNION ALL
+        SELECT payload_json FROM orchestration_events
+        WHERE event_type IN ('thread.created', 'thread.deleted')
+      `;
+        const before = yield* readPayloads;
+        yield* purge(later.id);
+        yield* sweep;
+        const payloads = yield* readPayloads;
+        assert.lengthOf(payloads, 3);
+        if (!eraseNew) {
+          assert.deepEqual(payloads, before);
+          return;
+        }
+        for (const { payload } of payloads) {
+          const { title, tags, appData, appSubtitle, importedFrom } = JSON.parse(payload);
+          assert.deepEqual(
+            { title, tags, appData, appSubtitle, imported: importedFrom.title },
+            erases === undefined
+              ? {
+                  title: "Deleted thread",
+                  tags: ["marmalade"],
+                  appData: "marmalade",
+                  appSubtitle: "marmalade",
+                  imported: "imported marmalade",
+                }
+              : {
+                  title: "Deleted thread",
+                  tags: undefined,
+                  appData: undefined,
+                  appSubtitle: undefined,
+                  imported: "",
+                },
+          );
+        }
+      }).pipe(Effect.provide(layer)),
+    );
+
+    it.effect("attachments: gone with the deletion itself, never by a purge", () =>
+      Effect.gen(function* () {
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const cleanup = yield* ResourceCleanupService.ResourceCleanupService;
+        yield* updatedAt("2026-11-01 02:00:00");
+        const file = (id: string) => NodePath.join(attachmentsDir, `${id}.png`);
+        const threads = [
+          { value: yield* writeEverywhere("thread:old", "zebrafish"), at: T1, id: "old-file" },
+          { value: yield* writeEverywhere("thread:later", "marmalade"), at: T3, id: "later-file" },
+        ];
+        for (const { value, at, id } of threads) {
+          NodeFS.writeFileSync(file(id), "png");
+          yield* deleteThread(value, at);
+          yield* purge(value.id);
+        }
+        yield* sweep;
+        assert.deepEqual(
+          threads.map(({ id }) => NodeFS.existsSync(file(id))),
+          [true, true],
         );
-      const before = { old: yield* held("zebrafish"), later: yield* held("marmalade") };
-      assert.deepEqual(tablesOf(before.old), [...tables].sort());
-      assert.deepEqual(tablesOf(before.later), [...tables].sort());
-
-      // The deletion's purge and the sweep for interrupted ones, each on both threads.
-      yield* purge(later.id);
-      yield* purge(old.id);
-      yield* sweep;
-      yield* sweep;
-
-      assert.deepEqual(yield* held("marmalade"), outcome === "erased" ? [] : before.later);
-      assert.deepEqual(
-        yield* held("zebrafish"),
-        outcome === "erased" && eraseOld ? [] : before.old,
-      );
-    }).pipe(Effect.provide(testLayer({ pruneCoveredEvents: false, eraseOld }))),
-  );
-
-  it.effect("attachments: gone with the deletion itself, never by a purge", () =>
-    Effect.gen(function* () {
-      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
-      const cleanup = yield* ResourceCleanupService.ResourceCleanupService;
-      yield* updatedAt("2026-11-01 02:00:00");
-      const file = (id: string) => NodePath.join(attachmentsDir, `${id}.png`);
-      const threads = [
-        { value: yield* writeEverywhere("thread:old", "zebrafish"), at: T1, id: "old-file" },
-        { value: yield* writeEverywhere("thread:later", "marmalade"), at: T3, id: "later-file" },
-      ];
-      for (const { value, at, id } of threads) {
-        NodeFS.writeFileSync(file(id), "png");
-        yield* deleteThread(value, at);
-        yield* purge(value.id);
-      }
-      yield* sweep;
-      assert.deepEqual(
-        threads.map(({ id }) => NodeFS.existsSync(file(id))),
-        [true, true],
-      );
-      for (const { value, id } of threads) yield* cleanup.cleanupAttachments([id], value.id);
-      assert.deepEqual(
-        threads.map(({ id }) => NodeFS.existsSync(file(id))),
-        [false, false],
-      );
-    }).pipe(
-      Effect.provide(
-        ResourceCleanupService.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              Layer.mock(TerminalManager.TerminalManager)({}),
-              Layer.mock(PreviewManager.PreviewManager)({}),
-              Layer.mock(DeviceService.DeviceService)({}),
-              Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        for (const { value, id } of threads) yield* cleanup.cleanupAttachments([id], value.id);
+        assert.deepEqual(
+          threads.map(({ id }) => NodeFS.existsSync(file(id))),
+          [false, false],
+        );
+      }).pipe(
+        Effect.provide(
+          ResourceCleanupService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.mock(TerminalManager.TerminalManager)({}),
+                Layer.mock(PreviewManager.PreviewManager)({}),
+                Layer.mock(DeviceService.DeviceService)({}),
+                Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+              ),
             ),
+            Layer.provideMerge(layer),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-purge-attachments-" }),
+            ),
+            Layer.provideMerge(NodeServices.layer),
           ),
-          Layer.provideMerge(testLayer({ pruneCoveredEvents: false, eraseOld })),
-          Layer.provideMerge(
-            ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-purge-attachments-" }),
-          ),
-          Layer.provideMerge(NodeServices.layer),
         ),
       ),
-    ),
-  );
-});
+    );
+  },
+);
+
+it.effect("the setting switched on later also erases what was deleted while it was off", () =>
+  Effect.gen(function* () {
+    yield* updatedAt("2026-11-01 02:00:00");
+    const old = yield* writeEverywhere("thread:old", "zebrafish");
+    const later = yield* writeEverywhere("thread:later", "marmalade");
+    yield* deleteThread(old, T1);
+    yield* deleteThread(later, T3);
+    const before = yield* placesOf("zebrafish");
+    const meanwhile = yield* placesOf("marmalade");
+    assert.equal(yield* purge(later.id), 0);
+    assert.equal(yield* sweep, 0);
+    assert.deepEqual(yield* placesOf("marmalade"), meanwhile);
+
+    const switchedOn = ConfigProvider.fromUnknown({ LECTURN_ERASE_NEW_DELETED_THREADS: "true" });
+    assert.isAbove(
+      yield* sweep.pipe(Effect.provideService(ConfigProvider.ConfigProvider, switchedOn)),
+      0,
+    );
+    assert.deepEqual(tablesOf(yield* placesOf("marmalade")), leftBy(undefined));
+    assert.deepEqual(yield* placesOf("zebrafish"), before);
+  }).pipe(Effect.provide(testLayer({ pruneCoveredEvents: false, eraseNew: false }))),
+);
+
+it.effect("a kind switched on later is taken from threads that were purged before", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* updatedAt("2026-10-01 00:00:00");
+    const deleted = yield* writeEverywhere("thread:deleted", "zebrafish");
+    yield* writeEverywhere("thread:live", "marmalade");
+    yield* deleteThread(deleted, T3);
+    yield* purge(deleted.id);
+    assert.equal(yield* sweep, 0);
+    const live = yield* placesOf("marmalade");
+    const forkOf = (kinds: ReadonlyArray<ForkContentKind>) =>
+      Effect.map(forkTables, (tables) =>
+        tables.filter(({ kind }) => !kinds.includes(kind)).map(({ table }) => table),
+      );
+
+    for (let on = 1; on <= FORK_CONTENT_KINDS.length; on++) {
+      const erases = FORK_CONTENT_KINDS.slice(0, on);
+      const laterSweep = sweep.pipe(
+        Effect.provide(
+          Layer.fresh(ProjectionMaintenance.layer).pipe(
+            Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+            Layer.provide(Layer.succeed(ErasedForkContent, erases)),
+            Layer.provide(
+              Layer.succeed(
+                ProjectionMaintenance.CompactionFloor,
+                ProjectionMaintenance.CompactionFloor.of({
+                  pullRequestLinkFloor: Effect.succeedNone,
+                  eventFloor: Effect.succeedNone,
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      yield* laterSweep;
+      const places = tablesOf(yield* placesOf("zebrafish"));
+      assert.deepEqual(
+        places,
+        [
+          ...PROMISED,
+          ...(yield* forkOf(erases)),
+          ...(erases.includes("thread-fields")
+            ? []
+            : ["orchestration_events", "orchestration_v2_projection_threads"]),
+        ].sort(),
+        erases.join(),
+      );
+      assert.equal(yield* laterSweep, 0);
+    }
+    assert.deepEqual(yield* placesOf("marmalade"), live);
+  }).pipe(Effect.provide(testLayer({ pruneCoveredEvents: false }))),
+);
+
+// The rest covers kinds that are not switched on yet.
+const everyKind = { pruneCoveredEvents: false, erases: FORK_CONTENT_KINDS };
 
 it.effect("the deletion's own purge leaves open Squire work, which the sweep then takes", () => {
   const places = Effect.map(placesOf("zebrafish"), tablesOf);
@@ -850,6 +1104,7 @@ it.effect("the deletion's own purge leaves open Squire work, which the sweep the
       Effect.provide(
         Layer.fresh(ProjectionMaintenance.layer).pipe(
           Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+          Layer.provide(Layer.succeed(ErasedForkContent, FORK_CONTENT_KINDS)),
         ),
       ),
     );
@@ -857,7 +1112,7 @@ it.effect("the deletion's own purge leaves open Squire work, which the sweep the
     assert.deepEqual(yield* sql`SELECT id FROM squire_card`, [{ id: "card:open:thread:deleted" }]);
     assert.isAbove(yield* sweep, 0);
     assert.deepEqual(yield* places, PROMISED);
-  }).pipe(Effect.provide(testLayer({ pruneCoveredEvents: false })));
+  }).pipe(Effect.provide(testLayer(everyKind)));
 });
 
 it.effect("an open Squire item waits for the reactor, then the sweep takes it", () => {
@@ -881,9 +1136,7 @@ it.effect("an open Squire item waits for the reactor, then the sweep takes it", 
     yield* sweep;
     assert.deepEqual(yield* cards, []);
     assert.deepEqual(tablesOf(yield* placesOf("zebrafish")), PROMISED);
-  }).pipe(
-    Effect.provide(testLayer({ pruneCoveredEvents: false, squireReadThrough: () => readThrough })),
-  );
+  }).pipe(Effect.provide(testLayer({ ...everyKind, squireReadThrough: () => readThrough })));
 });
 
 it.effect("work that is not settled stays: running jobs, routing posts, other threads' items", () =>
@@ -933,10 +1186,10 @@ it.effect("work that is not settled stays: running jobs, routing posts, other th
     yield* sql`UPDATE squire_card SET status = 'resolved'`;
     yield* sweep;
     assert.deepEqual(tablesOf(yield* placesOf("zebrafish")), PROMISED);
-  }).pipe(Effect.provide(testLayer({ pruneCoveredEvents: false }))),
+  }).pipe(Effect.provide(testLayer(everyKind))),
 );
 
-it.effect("decision ingestion that is behind a purge still cancels the thread's jobs", () =>
+it.effect.each(MODES)("ingestion behind a purge still cancels the thread's jobs, $mode", (mode) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* updatedAt("2026-10-01 00:00:00");
@@ -950,15 +1203,18 @@ it.effect("decision ingestion that is behind a purge still cancels the thread's 
     yield* Effect.flatMap(DecisionIngestion.DecisionIngestion, (ingestion) => ingestion.catchUp);
     assert.deepEqual(yield* jobs, [{ state: "canceled", reason: "source-changed", cleared: 0 }]);
     yield* sweep;
-    assert.deepEqual(yield* jobs, [{ state: "canceled", reason: "source-changed", cleared: 1 }]);
-    assert.deepEqual(tablesOf(yield* placesOf("zebrafish")), PROMISED);
+    const cleared = mode.erases === undefined ? 0 : 1;
+    assert.deepEqual(yield* jobs, [{ state: "canceled", reason: "source-changed", cleared }]);
+    assert.deepEqual(tablesOf(yield* placesOf("zebrafish")), leftBy(mode.erases));
   }).pipe(
     Effect.provide(
       DecisionIngestion.layer.pipe(
         Layer.provide(DecisionJobRepository.layer),
         Layer.provide(DecisionSettingsRepository.layer),
         Layer.provide(OrchestrationEventStore.layer),
-        Layer.provideMerge(testLayer({ pruneCoveredEvents: true })),
+        Layer.provideMerge(
+          testLayer({ pruneCoveredEvents: true, ...(mode.erases && { erases: mode.erases }) }),
+        ),
       ),
     ),
   ),

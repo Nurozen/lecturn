@@ -21,6 +21,7 @@ import {
   SquireCreateInput,
   isUnknownUnionMember,
 } from "@lecturn/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -38,6 +39,7 @@ import * as ServerConfig from "../config.ts";
 import { ASK_USER_QUESTION_ID } from "../orchestration-v2/Adapters/ScriptedAdapterV2.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as DeletedThreadForkContent from "../orchestration-v2/fork/DeletedThreadForkContent.ts";
 import * as LecturnOrchestrationHooks from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
@@ -314,6 +316,8 @@ const requestEvents = (
   input: {
     readonly kind: "user_input" | "command";
     readonly status?: "pending" | "resolved";
+    /** An approval's explanation, which Codex gives beside the operation. */
+    readonly reason?: string;
     readonly now: DateTime.Utc;
   },
 ): ReadonlyArray<OrchestrationV2DomainEvent> => {
@@ -341,6 +345,7 @@ const requestEvents = (
           requestId,
           requestKind: "command",
           prompt: "Run rm -rf build?",
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
         };
   return [
     itemEvent(threadId, input.now, {
@@ -1065,7 +1070,10 @@ describe("SquireReactor deferrals", () => {
     ),
   );
 
-  it.effect("a reactor that is behind a purge still settles the deleted thread's items", () =>
+  it.effect.each([
+    { erases: [], left: Option.some("outdated"), done: Option.some("executed"), name: "keeps" },
+    { erases: ["squire"], left: Option.none(), done: Option.none(), name: "then erases" },
+  ] as const)("behind a purge the reactor settles the thread's items and $name them", (expected) =>
     runIn(() =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -1074,6 +1082,14 @@ describe("SquireReactor deferrals", () => {
         yield* setup([squireRow(release), squireRow(lead, { role: "lead" })]);
         yield* repository.insertCard(openCard("card:open"));
         yield* repository.insertCard(openCard("card:done", { status: "executed", kind: "fyi" }));
+        yield* repository.insertCard(
+          openCard("card:question", {
+            status: "resolved",
+            kind: "question",
+            title: "Which branch?",
+            trigger_json: JSON.stringify({ requestId: "request:purged", runId: "run:purged" }),
+          }),
+        );
         yield* finishRun(RunId.make("run:purged"), "completed", yield* DateTime.now);
         yield* dispatchThread("thread.delete", worker);
         // No effect worker runs here, and a purge waits for the deletion's other effects.
@@ -1082,9 +1098,21 @@ describe("SquireReactor deferrals", () => {
         // As the runtime's own purge: it is not told how far the reactor has read.
         const purge = Effect.flatMap(ProjectionMaintenance.ProjectionMaintenanceV2, (maintenance) =>
           maintenance.purgeDeletedThread(worker),
-        ).pipe(Effect.provide(ProjectionMaintenance.layer));
+        ).pipe(
+          Effect.provide(
+            Layer.fresh(ProjectionMaintenance.layer).pipe(
+              Layer.provide(
+                Layer.succeed(DeletedThreadForkContent.ErasedForkContent, expected.erases),
+              ),
+            ),
+          ),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({ LECTURN_ERASE_NEW_DELETED_THREADS: "1" }),
+          ),
+        );
         assert.isAbove(yield* purge, 0);
-        assert.deepStrictEqual(yield* cardStatus("card:done"), Option.none());
+        assert.deepStrictEqual(yield* cardStatus("card:done"), expected.done);
         assert.deepStrictEqual(yield* cardStatus("card:open"), Option.some("open"));
 
         const { drain } = yield* startReactor;
@@ -1095,7 +1123,17 @@ describe("SquireReactor deferrals", () => {
           ["item-resolved"],
         );
         yield* purge;
-        assert.deepStrictEqual(yield* cardStatus("card:open"), Option.none());
+        assert.deepStrictEqual(yield* cardStatus("card:open"), expected.left);
+        // A kept card still opens: its request and messages are gone, so it shows what it stored.
+        const items = yield* SquireItems.SquireItems;
+        const question = Option.map(
+          yield* items.get(SquireCardId.make("card:question")),
+          ({ payload }) => "question" in payload && payload.question,
+        );
+        assert.deepStrictEqual(
+          question,
+          Option.map(expected.done, () => "Which branch?"),
+        );
       }),
     ),
   );
@@ -1963,6 +2001,43 @@ describe("SquireReactor question resolution", () => {
       assert.lengthOf(cards, 1);
       return cards[0]!;
     });
+
+  it.effect("an approval's card carries the operation and why the agent asks", () =>
+    runIn(() =>
+      Effect.gen(function* () {
+        const items = yield* SquireItems.SquireItems;
+        yield* setup();
+        const { reactor, drain } = yield* startReactor;
+        const now = yield* DateTime.now;
+        const runId = RunId.make("run:ask-why");
+        const request = {
+          kind: "command",
+          reason: " The old build blocks this one. ",
+          now,
+        } as const;
+        const card = yield* raise(reactor, drain, [
+          runEvent(worker, runId, "running", now, "run.created"),
+          ...requestEvents(worker, runId, "req-why", request),
+        ]);
+        const shown = Effect.map(items.get(card.id), (item) => {
+          const { title, payload } = Option.getOrThrow(item);
+          if (isUnknownUnionMember(payload) || payload.type !== "question") return null;
+          return { title, question: payload.question, reason: payload.reason };
+        });
+        const expected = {
+          title: "Run rm -rf build?",
+          question: "Run rm -rf build?",
+          reason: "The old build blocks this one.",
+        };
+        assert.deepStrictEqual(yield* shown, expected);
+
+        // An answered card keeps both, as it keeps its question.
+        yield* write(requestEvents(worker, runId, "req-why", { ...request, status: "resolved" }));
+        yield* drain;
+        assert.deepStrictEqual(yield* shown, expected);
+      }),
+    ),
+  );
 
   it.effect("a request answered in the thread resolves its card; the card then refuses", () =>
     runIn(() =>

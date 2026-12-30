@@ -805,6 +805,12 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
 });
 
 describe("checkpoint ref cleanup", () => {
+  // Both ship off; a test about something else switches the new deletions on.
+  const eraseOld = { LECTURN_ERASE_OLD_DELETED_THREADS: "1" };
+  const eraseNew = { LECTURN_ERASE_NEW_DELETED_THREADS: "1" };
+  const databaseWith = (settings: Record<string, string>) =>
+    Layer.merge(Sqlite.layerMemory, ConfigProvider.layer(ConfigProvider.fromUnknown(settings)));
+
   it.live("prunes refs owned by deleted threads after their worktree is removed", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -833,7 +839,7 @@ describe("checkpoint ref cleanup", () => {
         // A deleted thread's capture index goes with its refs; a live thread keeps its own.
         expect(yield* fs.exists(captureIndexOf(deleted.at(-1)!))).toBe(false);
         expect(yield* fs.exists(captureIndexOf(active.at(-1)!))).toBe(true);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -841,48 +847,45 @@ describe("checkpoint ref cleanup", () => {
   const justBeforeUpdate = "2026-03-04T05:06:06.999Z";
   const withUpdate = "2026-03-04T05:06:07.000Z";
 
-  it.live("keeps checkpoints of threads deleted before the update that cleans them", () =>
+  it.live.each([
+    { settings: {}, kept: ["old", "old-imported", "new"], name: "neither setting" },
+    { settings: eraseOld, kept: ["new"], name: "only the old deletions" },
+    { settings: eraseNew, kept: ["old", "old-imported"], name: "only the new deletions" },
+    { settings: { ...eraseOld, ...eraseNew }, kept: [], name: "both settings" },
+    {
+      settings: {
+        LECTURN_ERASE_OLD_DELETED_THREADS: "0",
+        LECTURN_ERASE_NEW_DELETED_THREADS: "false",
+      },
+      kept: ["old", "old-imported", "new"],
+      name: "both settings off by value",
+    },
+  ])("cleans checkpoints of deleted threads as the owner's settings say: $name", (row) =>
     runCleanupTest(
       Effect.gen(function* () {
         const { service, sql, addThread, listRefs } = yield* checkpointCleanupFixture();
         yield* sql`UPDATE effect_sql_migrations SET created_at = '2026-03-04 05:06:07'
           WHERE migration_id = ${DELETED_THREAD_ERASURE_MIGRATION_ID}`;
-        const kept = [
-          ...(yield* addThread("old", { deleted: beforeUpdate })),
-          ...(yield* addThread("old-imported", { deleted: justBeforeUpdate, legacyOnly: true })),
-        ];
-        yield* addThread("new", { deleted: withUpdate });
+        const refs: Record<string, ReadonlyArray<string>> = {
+          old: yield* addThread("old", { deleted: beforeUpdate }),
+          "old-imported": yield* addThread("old-imported", {
+            deleted: justBeforeUpdate,
+            legacyOnly: true,
+          }),
+          new: yield* addThread("new", { deleted: withUpdate }),
+        };
+        const kept = [...(yield* addThread("active")), ...row.kept.flatMap((id) => refs[id]!)];
         yield* service.runNow;
         expect(yield* listRefs()).toEqual(kept.sort());
-        // With no record of the update there is no way to tell old from new.
+        // With no record of the update, old and new cannot be told apart: only both settings erase.
         const unknown = yield* addThread("unknown", { deleted: true });
         yield* sql`DELETE FROM effect_sql_migrations
           WHERE migration_id = ${DELETED_THREAD_ERASURE_MIGRATION_ID}`;
         yield* service.runNow;
-        expect(yield* listRefs()).toEqual([...kept, ...unknown].sort());
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
-    ),
-  );
-
-  it.live("cleans checkpoints of old and new deletions when the owner asks for it", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, addThread, listRefs } = yield* checkpointCleanupFixture();
-        yield* addThread("old", { deleted: beforeUpdate });
-        yield* addThread("new", { deleted: true });
-        const active = yield* addThread("active");
-        yield* service.runNow;
-        expect(yield* listRefs()).toEqual(active.sort());
-      }).pipe(
-        Effect.provide(
-          Layer.merge(
-            Sqlite.layerMemory,
-            ConfigProvider.layer(
-              ConfigProvider.fromUnknown({ LECTURN_ERASE_OLD_DELETED_THREADS: "1" }),
-            ),
-          ),
-        ),
-      ),
+        expect(yield* listRefs()).toEqual(
+          [...kept, ...(row.name === "both settings" ? [] : unknown)].sort(),
+        );
+      }).pipe(Effect.provide(databaseWith(row.settings))),
     ),
   );
 
@@ -898,7 +901,7 @@ describe("checkpoint ref cleanup", () => {
         const active = yield* addThread("active");
         yield* service.runNow;
         expect(yield* listRefs()).toEqual(active.sort());
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -914,7 +917,7 @@ describe("checkpoint ref cleanup", () => {
         yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = 'deleted' WHERE thread_id = 'child'`;
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -939,7 +942,7 @@ describe("checkpoint ref cleanup", () => {
         yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'`;
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -958,7 +961,7 @@ describe("checkpoint ref cleanup", () => {
         yield* service.runNow;
         expect(yield* listRefs()).toEqual(retained.sort());
         yield* command(repo, ["show-ref", "--verify", "refs/heads/main"]);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -992,7 +995,7 @@ describe("checkpoint ref cleanup", () => {
           ]);
           expect(stdout.trim().split("\n").sort()).toEqual(kept);
         }
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -1013,7 +1016,7 @@ describe("checkpoint ref cleanup", () => {
         });
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 });

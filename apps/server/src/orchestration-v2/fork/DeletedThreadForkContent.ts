@@ -1,18 +1,38 @@
 /**
  * What a deleted thread leaves in Lecturn's own tables: Contextual, evaluations and Squire text.
- * Saved notes, decisions and their evidence stay; the user guide promises that.
+ * None of it is erased until `ErasedForkContent` names its kind. Saved notes, decisions and their
+ * evidence are not listed here: they always stay, as the user guide promises.
  */
+import * as Context from "effect/Context";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
 import { PENDING_ROUTING_JSON } from "../../squire/SquireRoomStore.ts";
 
+/** The kinds of Lecturn's own content, each switched on by itself. */
+export const FORK_CONTENT_KINDS = [
+  "contextual",
+  "squire",
+  "evaluations",
+  "feedback",
+  "thread-fields",
+] as const;
+export type ForkContentKind = (typeof FORK_CONTENT_KINDS)[number];
+
 /**
- * Thread fields a deleted thread's row and its kept events lose. The Squire marker, `copiedFrom`,
- * branch, worktree and pull request links stay: cleanup and later readers still use them.
+ * The kinds a purge erases. None yet: only the erase of messages and checkpoints is decided. To
+ * switch a kind on, add it to the default; the next sweep also takes it from earlier deletions.
+ */
+export const ErasedForkContent = Context.Reference<ReadonlyArray<ForkContentKind>>(
+  "lecturn/orchestration-v2/fork/DeletedThreadForkContent/ErasedForkContent",
+  { defaultValue: () => [] },
+);
+
+/**
+ * `thread-fields`: what a deleted thread's row and its kept events lose. The Squire marker,
+ * `copiedFrom`, branch, worktree and pull request links stay for cleanup and later readers.
  */
 export const DELETED_THREAD_PAYLOAD_PATHS = [
-  "$.guestShare",
   "$.opens",
   "$.tags",
   "$.appData",
@@ -21,11 +41,12 @@ export const DELETED_THREAD_PAYLOAD_PATHS = [
   "$.lastTitleRegeneration",
 ] as const;
 
-/** The imported session's title is the thread's own; the rest of its origin stays. */
+/** `thread-fields` too: the imported session's title. The rest of its origin stays. */
 export const DELETED_THREAD_IMPORT_TITLE_PATH = "$.importedFrom.title";
 
 /** One kind of leftover: `rows` selects `row_id` and `thread_id` of every row that still has text. */
 export interface ForkContent {
+  readonly kind: ForkContentKind;
   readonly table: string;
   readonly rows: Statement.Fragment;
   /** Blanks the text and keeps the row; without it the row is deleted. */
@@ -37,7 +58,7 @@ const SETTLED_CARD = "('resolved', 'executed', 'dismissed', 'outdated')";
 const SETTLED_EVENT = "('delivered', 'dropped')";
 
 /**
- * In purge order: a row goes after the rows that find their thread through it.
+ * Every kind, switched on or not, in purge order: a row goes after rows that find their thread by it.
  * `squireReadThrough` is the last event an active Squire has read: null when none reads, undefined
  * when the caller cannot tell, as the runtime's own purge. The storage sweep can, and ends the work.
  */
@@ -45,7 +66,8 @@ export const forkContent = (
   sql: SqlClient.SqlClient,
   squireReadThrough: number | null | undefined,
 ): ReadonlyArray<ForkContent> => {
-  const byThread = (table: string): ForkContent => ({
+  const byThread = (kind: ForkContentKind, table: string): ForkContent => ({
+    kind,
     table,
     rows: sql`SELECT rowid AS row_id, thread_id FROM ${sql(table)}`,
   });
@@ -76,8 +98,9 @@ export const forkContent = (
     WHERE card.status IN ${sql.literal(SETTLED_CARD)} AND named.type = 'text'
   `;
   return [
-    byThread("agent_feedback"),
+    byThread("feedback", "agent_feedback"),
     {
+      kind: "contextual",
       table: "contextual_display_summaries",
       rows: sql`
         SELECT summary.rowid AS row_id, packet.thread_id
@@ -88,6 +111,7 @@ export const forkContent = (
     {
       // Candidates name their preparation. The rest is a cache keyed by hashes, so the ones written
       // while a preparation of the thread ran go; at worst one is worked out again.
+      kind: "contextual",
       table: "contextual_evaluations",
       rows: sql`
         SELECT evaluation.rowid AS row_id, preparation.thread_id
@@ -99,12 +123,13 @@ export const forkContent = (
         END
       `,
     },
-    byThread("contextual_packets"),
-    byThread("contextual_receipts"),
-    byThread("contextual_conflicts"),
-    byThread("contextual_turn_queue"),
-    byThread("contextual_preparations"),
+    byThread("contextual", "contextual_packets"),
+    byThread("contextual", "contextual_receipts"),
+    byThread("contextual", "contextual_conflicts"),
+    byThread("contextual", "contextual_turn_queue"),
+    byThread("contextual", "contextual_preparations"),
     {
+      kind: "evaluations",
       table: "decision_evaluations",
       rows: sql`
         SELECT evaluation.rowid AS row_id, job.thread_id
@@ -117,6 +142,7 @@ export const forkContent = (
     },
     {
       // The job stays, because it is what stops the same source from being read again.
+      kind: "evaluations",
       table: "decision_jobs",
       rows: sql`
         SELECT rowid AS row_id, thread_id FROM decision_jobs
@@ -125,6 +151,7 @@ export const forkContent = (
       clear: sql`stage_json = '{}'`,
     },
     {
+      kind: "squire",
       table: "squire_event",
       rows: sql`
         SELECT rowid AS row_id, thread_id FROM squire_event WHERE thread_id IS NOT NULL
@@ -138,9 +165,10 @@ export const forkContent = (
         )
       `,
     },
-    byThread("squire_summary"),
+    byThread("squire", "squire_summary"),
     {
       // The row stays: undo, budgets and repeated tool calls look it up by key.
+      kind: "squire",
       table: "squire_action_log",
       rows: sql`
         SELECT rowid AS row_id, thread_id FROM squire_action_log
@@ -155,6 +183,7 @@ export const forkContent = (
     },
     {
       // A post still waiting for its route is read once more.
+      kind: "squire",
       table: "squire_room_post",
       rows: sql`
         SELECT post.rowid AS row_id, named.atom AS thread_id
@@ -162,6 +191,6 @@ export const forkContent = (
         WHERE named.type = 'text' AND post.routing_json <> ${PENDING_ROUTING_JSON}
       `,
     },
-    { table: "squire_card", rows: sql`SELECT row_id, thread_id FROM (${cards})` },
+    { kind: "squire", table: "squire_card", rows: sql`SELECT row_id, thread_id FROM (${cards})` },
   ];
 };
