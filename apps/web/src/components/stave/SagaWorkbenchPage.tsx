@@ -1,4 +1,5 @@
 import { AccountSurface } from "../AccountSurface";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { scopeProjectRef } from "@lecturn/client-runtime/environment";
@@ -12,6 +13,7 @@ import {
   SAGA_WORKBENCH_STAGES,
 } from "@lecturn/client-runtime/state/sagaWorkbench";
 import {
+  AuthOrchestrationOperateScope,
   ThreadId,
   type EnvironmentId,
   type ProjectId,
@@ -21,6 +23,7 @@ import {
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
 import { environmentShell } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import * as workbench from "../../state/sagaWorkbench";
@@ -36,11 +39,19 @@ import {
   sagaStageDropInput,
   captureSagaStageDrag,
   sagaThreadActivity,
+  sagaDisconnectedNotice,
+  sagaInactiveMemberNotice,
+  sagaStageCountLabel,
   sagaWorkflowLabel,
+  SAGA_LOCAL_CHANGES_LABELS,
+  SAGA_REQUIRED_CHECKS_LABELS,
+  SAGA_REQUIREMENT_KIND_LABELS,
+  SAGA_VIEW_LABELS,
   SAGA_VIEWS,
   type parseSagaWorkbenchSearch,
 } from "./sagaWorkbench.logic";
 
+import { staveSagaBadgeLabel } from "./staveSaga.logic";
 import { SagaWorkbenchBoard, SagaWorkbenchCard, SagaPhaseColumn } from "./SagaWorkbenchBoard";
 
 export function SagaWorkbenchPage({
@@ -52,6 +63,8 @@ export function SagaWorkbenchPage({
   projectId: ProjectId;
   search: ReturnType<typeof parseSagaWorkbenchSearch>;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const projects = useProjects();
   const threads = useVisibleThreadShells();
@@ -132,6 +145,9 @@ export function SagaWorkbenchPage({
   const summarize = useAtomCommand(workbench.sagaWorkbenchSummarize, { reportFailure: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const boardLocked = busy || disconnected || !canOperate || !!query.error;
+  const actionsLocked = boardLocked || lifecycleReadonly;
   const run = async (operation: ReturnType<typeof setStage>) => {
     setBusy(true);
     setError(null);
@@ -142,7 +158,7 @@ export function SagaWorkbenchPage({
         setError(
           failure instanceof Error
             ? failure.message
-            : "The operation failed. Refresh and try again.",
+            : gt("The operation failed. Refresh and try again."),
         );
       } else {
         setPrevious((old) =>
@@ -201,6 +217,10 @@ export function SagaWorkbenchPage({
       params: { environmentId, projectId },
       search: { view: search.view, ...(member ? { member } : {}) },
     });
+  const agentActivity = (label: string) =>
+    disconnected
+      ? gt("Agent activity (last known): {activity}", { activity: label })
+      : gt("Agent activity: {activity}", { activity: label });
   const card = (member: NonNullable<typeof snapshot>["members"][number], onBoard = false) => (
     <SagaWorkbenchCard
       key={member.id}
@@ -212,18 +232,13 @@ export function SagaWorkbenchPage({
           [member],
           captureSagaStageDrag(member),
           member.workflow?.stage === "spec" ? "plan" : "spec",
-          !busy && !disconnected && !query.error,
+          !boardLocked,
           "check",
         )
       }
       pinned={member.workflow?.stagePinned === true}
       canPin={
-        !busy &&
-        !disconnected &&
-        !query.error &&
-        member.state === "live" &&
-        !!member.workflow &&
-        !member.workflow.completedAt
+        !boardLocked && member.state === "live" && !!member.workflow && !member.workflow.completedAt
       }
       onPin={() => {
         if (member.workflow)
@@ -256,32 +271,40 @@ export function SagaWorkbenchPage({
       >
         <span className="block truncate pr-14 font-medium">{member.id}</span>
         <span className="mt-1 block text-xs text-muted-foreground">
-          {sagaWorkflowLabel(member.workflow)} · {member.state}
+          {sagaWorkflowLabel(member.workflow, m)} · {staveSagaBadgeLabel(member.state, m)}
         </span>
         <span
           className={`mt-2 block text-xs ${member.identity && activities.get(member.identity.projectId)?.kind !== "idle" && activities.has(member.identity.projectId) ? "text-primary" : "text-muted-foreground"}`}
         >
-          Agent activity{disconnected ? " (last known)" : ""}:{" "}
-          {member.state !== "live"
-            ? "Unavailable · inactive space"
-            : !threadFactsAvailable
-              ? "Unavailable · conversations syncing"
-              : member.identity
-                ? (activities.get(member.identity.projectId)?.label ??
-                  "Idle · no active conversations")
-                : "Unavailable"}
+          {agentActivity(
+            member.state !== "live"
+              ? gt("Unavailable · inactive space")
+              : !threadFactsAvailable
+                ? gt("Unavailable · conversations syncing")
+                : member.identity
+                  ? m(
+                      activities.get(member.identity.projectId)?.label ??
+                        msg("Idle · no active conversations"),
+                    )
+                  : gt("Unavailable"),
+          )}
         </span>
         <span className="mt-2 block text-xs text-muted-foreground">
-          {member.workflow?.summary?.text ?? sagaWorkbenchSummaryFallback(member.workflow)}
+          {member.workflow?.summary?.text ?? sagaWorkbenchSummaryFallback(member.workflow, m)}
         </span>
         {member.workflow?.summary ? (
           <span className="mt-1 block text-3xs text-muted-foreground">
-            Summary snapshot · {new Date(member.workflow.summary.generatedAt).toLocaleString()}
+            {gt("Summary snapshot · {date}", {
+              date: new Date(member.workflow.summary.generatedAt).toLocaleString(),
+            })}
           </span>
         ) : null}
         {member.after.length ? (
           <span className="mt-2 block text-xs text-muted-foreground">
-            After {member.after.join(", ")}
+            {gt("After {spaces}", {
+              spaces: member.after.join(", "),
+              $context: "spaces that must land before this one",
+            })}
           </span>
         ) : null}
       </button>
@@ -303,12 +326,12 @@ export function SagaWorkbenchPage({
     >
       <header className="border-b border-border px-6 py-5">
         <Link to="/" className="text-xs text-muted-foreground hover:text-primary">
-          Projects
+          <T>Projects</T>
         </Link>
         <div className="mt-2 flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold">{project?.title ?? "Saga workbench"}</h1>
+          <h1 className="text-2xl font-semibold">{project?.title ?? gt("Saga workbench")}</h1>
           <span className="rounded border border-primary/30 px-2 py-0.5 text-xs text-primary">
-            Saga
+            {gt("Saga", { $context: "a Stave saga, a group of spaces" })}
           </span>
           <Button
             size="sm"
@@ -321,7 +344,7 @@ export function SagaWorkbenchPage({
               refreshActivity();
             }}
           >
-            Refresh facts
+            <T>Refresh facts</T>
           </Button>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -330,13 +353,20 @@ export function SagaWorkbenchPage({
         </p>
         {counts ? (
           <p className="mt-3 text-xs text-muted-foreground">
-            {SAGA_WORKBENCH_STAGES.map(
-              (stage) => `${counts[stage]} ${sagaWorkbenchStageLabel(stage)}`,
-            ).join(" · ")}{" "}
-            · {counts.completed} completed · {counts.unavailable} unavailable
+            {[
+              ...SAGA_WORKBENCH_STAGES.map((stage) => sagaStageCountLabel(stage, counts[stage], m)),
+              gt("{count, plural, one {{count} completed} other {{count} completed}}", {
+                count: counts.completed,
+                $context: "count of saga spaces",
+              }),
+              gt("{count, plural, one {{count} unavailable} other {{count} unavailable}}", {
+                count: counts.unavailable,
+                $context: "count of saga spaces",
+              }),
+            ].join(" · ")}
           </p>
         ) : null}
-        <nav aria-label="Saga views" className="mt-4 flex flex-wrap gap-1">
+        <nav aria-label={gt("Saga views")} className="mt-4 flex flex-wrap gap-1">
           {SAGA_VIEWS.map((view) => (
             <Link
               key={view}
@@ -345,38 +375,37 @@ export function SagaWorkbenchPage({
               params={{ environmentId, projectId }}
               search={{ ...search, view }}
               aria-current={search.view === view ? "page" : undefined}
-              className={`rounded-md px-3 py-2 text-sm capitalize ${search.view === view ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent"}`}
+              className={`rounded-md px-3 py-2 text-sm ${search.view === view ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent"}`}
             >
-              {view}
+              {m(SAGA_VIEW_LABELS[view])}
             </Link>
           ))}
         </nav>
       </header>
       {disconnected ? (
         <p role="status" className="mx-6 mt-4 rounded border border-border p-3 text-sm">
-          Environment {environment?.connection.phase ?? "unavailable"}. Displayed facts may be
-          stale; workflow actions are unavailable until connected.
+          {sagaDisconnectedNotice(environment?.connection.phase, m)}
         </p>
       ) : null}
       {query.error ? (
         <p role="alert" className="mx-6 mt-4 rounded border border-destructive/40 p-3 text-sm">
-          Facts may be stale. {query.error}
+          {gt("Facts may be stale. {error}", { error: query.error })}
         </p>
       ) : null}
       {!snapshot ? (
         <p role="status" className="p-6 text-muted-foreground">
-          {query.isPending ? "Loading saga…" : "Saga unavailable in this environment."}
+          {query.isPending ? gt("Loading saga…") : gt("Saga unavailable in this environment.")}
         </p>
       ) : (
         <div className="grid flex-1 gap-6 p-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
-          <section aria-label="Saga members" className="min-w-0 space-y-4">
+          <section aria-label={gt("Saga members")} className="min-w-0 space-y-4">
             <button
               data-lecturn-hover
               className="text-sm text-primary"
               aria-pressed={!search.member}
               onClick={() => select()}
             >
-              Saga overview & conversations
+              <T>Saga overview & conversations</T>
             </button>
             {search.view === "board" ? (
               <SagaWorkbenchBoard
@@ -388,7 +417,7 @@ export function SagaWorkbenchPage({
                     snapshot.members,
                     gesture,
                     stage,
-                    !busy && !disconnected && !query.error,
+                    !boardLocked,
                     randomUUID(),
                   );
                   if (drop) void run(setStage({ environmentId, input: drop }));
@@ -409,15 +438,22 @@ export function SagaWorkbenchPage({
             {search.view === "dependencies" ? (
               <>
                 <p className="text-sm text-muted-foreground">
-                  Dependencies describe prerequisites between spaces. Workflow stages and agent
-                  activity are independent.
+                  <T>
+                    Dependencies describe prerequisites between spaces. Workflow stages and agent
+                    activity are independent.
+                  </T>
                 </p>
                 {dependencies.waves.map((wave, index) => (
                   <section
                     key={wave.map((member) => member.id).join(":")}
                     className="rounded-lg border border-border p-3"
                   >
-                    <h2 className="mb-3 text-sm font-medium">Wave {index + 1}</h2>
+                    <h2 className="mb-3 text-sm font-medium">
+                      {gt("Wave {number}", {
+                        number: index + 1,
+                        $context: "group of spaces that can land together",
+                      })}
+                    </h2>
                     <div className="grid gap-2 md:grid-cols-2">
                       {wave.map((member) => card(member))}
                     </div>
@@ -425,14 +461,20 @@ export function SagaWorkbenchPage({
                 ))}
                 {dependencies.unresolved.length ? (
                   <section className="space-y-2">
-                    <h2 className="text-sm font-medium">Unresolved dependencies</h2>
+                    <h2 className="text-sm font-medium">
+                      <T>Unresolved dependencies</T>
+                    </h2>
                     {dependencies.unresolved.map((member) => (
                       <div key={member.id}>
                         {card(member)}
                         <p className="mt-1 text-xs text-muted-foreground">
                           {dependencies.missing.has(member.id)
-                            ? `Missing: ${dependencies.missing.get(member.id)!.join(", ")}`
-                            : "Cycle or unresolved prerequisite. No dependency wave can be verified."}
+                            ? gt("Missing: {spaces}", {
+                                spaces: dependencies.missing.get(member.id)!.join(", "),
+                              })
+                            : gt(
+                                "Cycle or unresolved prerequisite. No dependency wave can be verified.",
+                              )}
                         </p>
                       </div>
                     ))}
@@ -442,12 +484,22 @@ export function SagaWorkbenchPage({
             ) : null}
             {search.view === "activity" ? (
               <section>
-                <h2 className="mb-3 font-medium">{selected?.id ?? "Saga"} workflow activity</h2>
+                <h2 className="mb-3 font-medium">
+                  {selected
+                    ? gt("{space} workflow activity", { space: selected.id })
+                    : gt("Saga workflow activity")}
+                </h2>
                 <p className="mb-3 text-xs text-muted-foreground">
-                  Select a member to inspect its history. Session activity is shown separately in
-                  its conversations.
+                  <T>
+                    Select a member to inspect its history. Session activity is shown separately in
+                    its conversations.
+                  </T>
                 </p>
-                {activity.error ? <p role="alert">Activity unavailable: {activity.error}</p> : null}
+                {activity.error ? (
+                  <p role="alert">
+                    {gt("Activity unavailable: {error}", { error: activity.error })}
+                  </p>
+                ) : null}
                 {activity.data?.length ? (
                   <ol className="space-y-3">
                     {activity.data.map((entry) => (
@@ -462,7 +514,9 @@ export function SagaWorkbenchPage({
                     ))}
                   </ol>
                 ) : (
-                  <p className="text-sm text-muted-foreground">No workflow events available.</p>
+                  <p className="text-sm text-muted-foreground">
+                    <T>No workflow events available.</T>
+                  </p>
                 )}
                 <div className="mt-4 space-y-2">
                   {snapshot.members.map((member) => card(member))}
@@ -471,24 +525,30 @@ export function SagaWorkbenchPage({
             ) : null}
             {search.view === "settings" ? (
               <section className="space-y-3">
-                <h2 className="font-medium">Project settings</h2>
+                <h2 className="font-medium">
+                  <T>Project settings</T>
+                </h2>
                 <p className="text-sm text-muted-foreground">
-                  Saga and member projects retain their existing settings scope. Select a project to
-                  open its settings.
+                  <T>
+                    Saga and member projects retain their existing settings scope. Select a project
+                    to open its settings.
+                  </T>
                 </p>
                 <div className="space-y-2">{snapshot.members.map((member) => card(member))}</div>
               </section>
             ) : null}
             {search.view === "board" && active.some((member) => !member.workflow) ? (
               <section className="space-y-2">
-                <h2 className="text-sm font-medium">Unavailable members</h2>
+                <h2 className="text-sm font-medium">
+                  <T>Unavailable members</T>
+                </h2>
                 {active.filter((member) => !member.workflow).map((member) => card(member))}
               </section>
             ) : null}
             {(search.view === "board" || search.view === "list") && completed.length > 0 ? (
               <details open className="rounded-lg border border-border p-3">
                 <summary className="cursor-pointer text-sm font-medium">
-                  Completed ({completed.length})
+                  {gt("Completed ({count})", { count: completed.length })}
                 </summary>
                 <div className="mt-3 grid gap-2 md:grid-cols-2">
                   {completed.map((member) => card(member))}
@@ -497,23 +557,32 @@ export function SagaWorkbenchPage({
             ) : null}
             {snapshot.members.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                No member spaces. Add members through saga Project Settings.
+                <T>No member spaces. Add members through saga Project Settings.</T>
               </p>
             ) : null}
           </section>
           <aside
-            aria-label="Selected project details"
+            aria-label={gt("Selected project details")}
             className="min-w-0 space-y-5 rounded-xl border border-border bg-card p-4 self-start"
           >
             <div>
               <h2 className="font-semibold">
-                {selected?.id ?? (search.member ? search.member : (project?.title ?? "Saga"))}
+                {selected?.id ??
+                  (search.member
+                    ? search.member
+                    : (project?.title ??
+                      gt("Saga", { $context: "a Stave saga, a group of spaces" })))}
               </h2>
-              <p className="mt-1 text-xs text-muted-foreground">{sagaWorkflowLabel(workflow)}</p>
+              <p className="mt-1 text-xs text-muted-foreground">{sagaWorkflowLabel(workflow, m)}</p>
               {workflow?.completedAt ? (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Completion recorded {new Date(workflow.completedAt).toLocaleString()}
-                  {workflow.evidenceState === "stale" ? " · stale" : " · historical verification"}
+                  {workflow.evidenceState === "stale"
+                    ? gt("Completion recorded {date} · stale", {
+                        date: new Date(workflow.completedAt).toLocaleString(),
+                      })
+                    : gt("Completion recorded {date} · historical verification", {
+                        date: new Date(workflow.completedAt).toLocaleString(),
+                      })}
                 </p>
               ) : null}
               {identity ? (
@@ -522,8 +591,10 @@ export function SagaWorkbenchPage({
                 </p>
               ) : (
                 <p className="mt-2 text-sm text-muted-foreground">
-                  This member is unavailable. Open its physical workspace before changing its
-                  workflow.
+                  <T>
+                    This member is unavailable. Open its physical workspace before changing its
+                    workflow.
+                  </T>
                 </p>
               )}
             </div>
@@ -534,25 +605,24 @@ export function SagaWorkbenchPage({
                 params={{ projectKey: settingsGroup.projectKey }}
                 className="inline-block text-sm text-primary"
               >
-                Open Project Settings
+                <T>Open Project Settings</T>
               </Link>
             ) : null}
             {workflow ? (
               <>
-                {lifecycleReadonly ? (
+                {lifecycleReadonly && selected ? (
                   <p className="text-sm text-muted-foreground">
-                    This space is {selected?.state}. Showing saved workflow history. Restore it
-                    through Project Settings before refreshing evidence or changing its workflow.
+                    {sagaInactiveMemberNotice(selected.state, m)}
                   </p>
                 ) : null}
                 <Summary workflow={workflow} environmentId={environmentId} />
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busy || lifecycleReadonly || !!query.error || disconnected}
+                  disabled={actionsLocked}
                   onClick={() => input && void run(summarize({ environmentId, input }))}
                 >
-                  Update summary & inferred stage
+                  <T>Update summary & inferred stage</T>
                 </Button>
                 {selected ? (
                   <section className="space-y-3">
@@ -560,13 +630,7 @@ export function SagaWorkbenchPage({
                       <input
                         type="checkbox"
                         checked={workflow.automaticStage !== false}
-                        disabled={
-                          busy ||
-                          lifecycleReadonly ||
-                          !!workflow.completedAt ||
-                          !!query.error ||
-                          disconnected
-                        }
+                        disabled={actionsLocked || !!workflow.completedAt}
                         onChange={(event) =>
                           input &&
                           void run(
@@ -577,19 +641,13 @@ export function SagaWorkbenchPage({
                           )
                         }
                       />
-                      Automatically infer stage
+                      <T>Automatically infer stage</T>
                     </label>
                     <label className="flex items-center gap-2 text-sm">
                       <input
                         type="checkbox"
                         checked={workflow.stagePinned === true}
-                        disabled={
-                          busy ||
-                          lifecycleReadonly ||
-                          !!workflow.completedAt ||
-                          !!query.error ||
-                          disconnected
-                        }
+                        disabled={actionsLocked || !!workflow.completedAt}
                         onChange={(event) =>
                           input &&
                           void run(
@@ -600,48 +658,53 @@ export function SagaWorkbenchPage({
                           )
                         }
                       />
-                      Pin this stage
+                      <T>Pin this stage</T>
                     </label>
                     <p className="text-xs text-muted-foreground">
                       {workflow.stagePinned
-                        ? "Stage pinned: automatic updates and dragging cannot move this space."
+                        ? gt("Stage pinned: automatic updates and dragging cannot move this space.")
                         : workflow.automaticStage !== false
-                          ? "The model updates the phase from the previous three completed conversation turns when a prompt is submitted."
-                          : "Drag the card by its handle to another phase on the Board. Keyboard: Space, arrow keys, Space."}{" "}
-                      Summaries update automatically even with stage inference disabled or the stage
-                      pinned. Phase changes never approve, merge, or complete work.
+                          ? gt(
+                              "The model updates the phase from the previous three completed conversation turns when a prompt is submitted.",
+                            )
+                          : gt(
+                              "Drag the card by its handle to another phase on the Board. Keyboard: Space, arrow keys, Space.",
+                            )}{" "}
+                      <T>
+                        Summaries update automatically even with stage inference disabled or the
+                        stage pinned. Phase changes never approve, merge, or complete work.
+                      </T>
                     </p>
                     {workflow.evidenceState ? (
                       <p className="text-xs text-muted-foreground">
                         {workflow.evidenceState === "stale"
-                          ? "Evidence changed. Acceptance or completion must be verified again."
-                          : "Saved acceptance has not been freshly verified."}
+                          ? gt("Evidence changed. Acceptance or completion must be verified again.")
+                          : gt("Saved acceptance has not been freshly verified.")}
                       </p>
                     ) : null}
                     {workflow.accepted ? (
                       <p className="text-xs text-muted-foreground">
-                        Accepted by {workflow.accepted.subject} ·{" "}
-                        {new Date(workflow.accepted.at).toLocaleString()}
+                        {gt("Accepted by {subject} · {date}", {
+                          subject: workflow.accepted.subject,
+                          date: new Date(workflow.accepted.at).toLocaleString(),
+                        })}
                       </p>
                     ) : null}
                     {workflow.completedAt ? (
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={busy || lifecycleReadonly || !!query.error || disconnected}
+                        disabled={actionsLocked}
                         onClick={() => input && void run(reopen({ environmentId, input }))}
                       >
-                        Reopen work
+                        <T>Reopen work</T>
                       </Button>
                     ) : workflow.stage === "accept" ? (
                       <div className="flex flex-wrap gap-2">
                         <Button
                           size="sm"
                           disabled={
-                            busy ||
-                            lifecycleReadonly ||
-                            !!query.error ||
-                            disconnected ||
+                            actionsLocked ||
                             !evidence.data ||
                             !!evidence.error ||
                             evidence.isPending
@@ -661,22 +724,16 @@ export function SagaWorkbenchPage({
                           }
                         >
                           {workflow.accepted
-                            ? "Accept current revisions again"
-                            : "Accept current revisions"}
+                            ? gt("Accept current revisions again")
+                            : gt("Accept current revisions")}
                         </Button>
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={
-                            busy ||
-                            lifecycleReadonly ||
-                            !!query.error ||
-                            disconnected ||
-                            !workflow.accepted
-                          }
+                          disabled={actionsLocked || !workflow.accepted}
                           onClick={() => input && void run(complete({ environmentId, input }))}
                         >
-                          Verify CI & merge; complete
+                          <T>Verify CI & merge; complete</T>
                         </Button>
                       </div>
                     ) : null}
@@ -688,7 +745,9 @@ export function SagaWorkbenchPage({
                   </p>
                 ) : null}
                 <section className="space-y-2">
-                  <h3 className="text-sm font-medium">Conversations ({targetThreads.length})</h3>
+                  <h3 className="text-sm font-medium">
+                    {gt("Conversations ({count})", { count: targetThreads.length })}
+                  </h3>
                   {targetThreads.map((thread) => (
                     <Link
                       key={thread.id}
@@ -701,17 +760,18 @@ export function SagaWorkbenchPage({
                       <span
                         className={`block text-xs ${sagaThreadActivity(thread).kind === "idle" ? "text-muted-foreground" : "text-primary"}`}
                       >
-                        Agent activity{disconnected ? " (last known)" : ""}:{" "}
-                        {sagaThreadActivity(thread).label}
+                        {agentActivity(m(sagaThreadActivity(thread).label))}
                       </span>
                       <span className="block text-xs text-muted-foreground">
                         {thread.archivedAt
-                          ? "Archived"
+                          ? gt("Archived", { $context: "thread status" })
                           : thread.settledAt
-                            ? "Settled"
+                            ? gt("Settled", { $context: "thread status" })
                             : thread.snoozedUntil
-                              ? "Snoozed"
-                              : "Open conversation"}
+                              ? gt("Snoozed", { $context: "thread status" })
+                              : gt("Open conversation", {
+                                  $context: "thread status, neither archived nor settled",
+                                })}
                       </span>
                     </Link>
                   ))}
@@ -725,29 +785,38 @@ export function SagaWorkbenchPage({
                         void createThread(scopeProjectRef(environmentId, targetProject.id))
                       }
                     >
-                      New conversation
+                      <T>New conversation</T>
                     </Button>
                   ) : null}
                 </section>
                 <section className="space-y-2">
-                  <h3 className="text-sm font-medium">Repository evidence</h3>
+                  <h3 className="text-sm font-medium">
+                    <T>Repository evidence</T>
+                  </h3>
                   {evidence.error ? (
                     <p role="alert" className="text-xs text-destructive">
-                      Evidence unavailable or stale: {evidence.error}
+                      {gt("Evidence unavailable or stale: {error}", { error: evidence.error })}
                     </p>
                   ) : null}
                   {evidence.isPending ? (
-                    <p className="text-xs text-muted-foreground">Refreshing evidence…</p>
+                    <p className="text-xs text-muted-foreground">
+                      <T>Refreshing evidence…</T>
+                    </p>
                   ) : null}
                   {evidence.data ? (
                     <>
                       <p className="text-xs text-muted-foreground">
-                        Observed {new Date(evidence.data.observedAt).toLocaleString()} ·{" "}
-                        {evidence.data.complete ? "Evidence available" : "Evidence incomplete"}
+                        {evidence.data.complete
+                          ? gt("Observed {date} · Evidence available", {
+                              date: new Date(evidence.data.observedAt).toLocaleString(),
+                            })
+                          : gt("Observed {date} · Evidence incomplete", {
+                              date: new Date(evidence.data.observedAt).toLocaleString(),
+                            })}
                       </p>
                       {evidence.data.requirements.length === 0 ? (
                         <p className="text-xs text-muted-foreground">
-                          No code-delivery requirements.
+                          <T>No code-delivery requirements.</T>
                         </p>
                       ) : null}
                       {evidence.data.requirements.map((requirement) => (
@@ -756,11 +825,12 @@ export function SagaWorkbenchPage({
                           className="space-y-1 rounded border border-border p-2 text-xs"
                         >
                           <p className="font-medium">
-                            {requirement.repoName} · {requirement.kind}
+                            {requirement.repoName} ·{" "}
+                            {m(SAGA_REQUIREMENT_KIND_LABELS[requirement.kind])}
                           </p>
                           <p className="break-all text-muted-foreground">
-                            {requirement.host ?? "Unknown host"} /{" "}
-                            {requirement.repository ?? "Unknown repository"}
+                            {requirement.host ?? gt("Unknown host")} /{" "}
+                            {requirement.repository ?? gt("Unknown repository")}
                           </p>
                           {requirement.url ? (
                             <a
@@ -769,29 +839,36 @@ export function SagaWorkbenchPage({
                               rel="noreferrer"
                               className="text-primary"
                             >
-                              Open PR {requirement.number}
+                              {gt("Open PR {number}", { number: requirement.number ?? "" })}
                             </a>
                           ) : null}
                           <p>
-                            Local: {requirement.localChanges} · Required CI:{" "}
-                            {requirement.requiredChecks}
+                            {m(SAGA_LOCAL_CHANGES_LABELS[requirement.localChanges])} ·{" "}
+                            {m(SAGA_REQUIRED_CHECKS_LABELS[requirement.requiredChecks])}
                           </p>
                           <p>
-                            Merge:{" "}
                             {requirement.merged === null
-                              ? "unknown"
+                              ? gt("Merge: unknown")
                               : requirement.merged
-                                ? "merged"
-                                : "not merged"}
+                                ? gt("Merge: merged")
+                                : gt("Merge: not merged")}
                           </p>
                           <p className="break-all text-muted-foreground">
-                            Source {requirement.headRevision ?? "unknown"}
+                            {requirement.headRevision
+                              ? gt("Source {revision}", { revision: requirement.headRevision })
+                              : gt("Source unknown", { $context: "git revision is not known" })}
                             <br />
-                            Checks {requirement.checksRevision ?? "unknown"}
+                            {requirement.checksRevision
+                              ? gt("Checks {revision}", { revision: requirement.checksRevision })
+                              : gt("Checks unknown", { $context: "git revision is not known" })}
                             <br />
-                            Local {requirement.localHeadRevision ?? "unknown"}
+                            {requirement.localHeadRevision
+                              ? gt("Local {revision}", { revision: requirement.localHeadRevision })
+                              : gt("Local unknown", { $context: "git revision is not known" })}
                             <br />
-                            Base {requirement.baseRevision ?? "unknown"}
+                            {requirement.baseRevision
+                              ? gt("Base {revision}", { revision: requirement.baseRevision })
+                              : gt("Base unknown", { $context: "git revision is not known" })}
                           </p>
                           {requirement.blockers.map((blocker) => (
                             <p key={blocker} className="text-destructive">
@@ -809,8 +886,10 @@ export function SagaWorkbenchPage({
                   ) : (
                     <p className="text-xs text-muted-foreground">
                       {lifecycleReadonly
-                        ? "Fresh evidence is unavailable while the space is inactive. Restore it through Project Settings first."
-                        : "No verified repository facts available."}
+                        ? gt(
+                            "Fresh evidence is unavailable while the space is inactive. Restore it through Project Settings first.",
+                          )
+                        : gt("No verified repository facts available.")}
                     </p>
                   )}
                 </section>
@@ -829,27 +908,38 @@ function Summary({
   workflow: SagaWorkbenchWorkflow;
   environmentId: EnvironmentId;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const summary = workflow.summary;
   return (
     <section className="space-y-2">
-      <h3 className="text-sm font-medium">Summary {summary ? "snapshot" : ""}</h3>
+      <h3 className="text-sm font-medium">{summary ? gt("Summary snapshot") : gt("Summary")}</h3>
       <p className="text-sm text-muted-foreground">
-        {summary?.text ?? sagaWorkbenchSummaryFallback(workflow)}
+        {summary?.text ?? sagaWorkbenchSummaryFallback(workflow, m)}
       </p>
       {summary?.inferredStage ? (
         <p className="text-xs text-muted-foreground">
-          Model inference: {sagaWorkbenchStageLabel(summary.inferredStage)}
-          {summary.confidence !== undefined
-            ? ` · ${Math.round(summary.confidence * 100)}% confidence`
-            : ""}
-          . This is a classification, not acceptance or completion evidence.
+          {summary.confidence === undefined
+            ? gt(
+                "Model inference: {stage}. This is a classification, not acceptance or completion evidence.",
+                { stage: sagaWorkbenchStageLabel(summary.inferredStage, m) },
+              )
+            : gt(
+                "Model inference: {stage} · {percent}% confidence. This is a classification, not acceptance or completion evidence.",
+                {
+                  stage: sagaWorkbenchStageLabel(summary.inferredStage, m),
+                  percent: Math.round(summary.confidence * 100),
+                },
+              )}
         </p>
       ) : null}
       {summary ? (
         <>
           <p className="text-xs text-muted-foreground">
-            Generated {new Date(summary.generatedAt).toLocaleString()}. Saved narrative may be
-            stale; refresh to include recent changes.
+            <T>
+              Generated <Var>{new Date(summary.generatedAt).toLocaleString()}</Var>. Saved narrative
+              may be stale; refresh to include recent changes.
+            </T>
           </p>
           <ul className="space-y-1 text-xs">
             {summary.sources.map((source) => {

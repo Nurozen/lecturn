@@ -16,10 +16,11 @@ import {
   EVENT_LOG_PRUNE_MARK,
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
-import { erasableDeletedSince } from "../persistence/oldDeletedThreads.ts";
+import { type ErasableDeletions, erasableDeletions } from "../persistence/oldDeletedThreads.ts";
 import {
   DELETED_THREAD_IMPORT_TITLE_PATH,
   DELETED_THREAD_PAYLOAD_PATHS,
+  ErasedForkContent,
   forkContent,
   type ForkContent,
 } from "./fork/DeletedThreadForkContent.ts";
@@ -138,6 +139,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     // Lecturn: optional so upstream and test callers prune as before.
     const compactionFloor = yield* Effect.serviceOption(CompactionFloor);
     const pruneCoveredEvents = yield* PruneCoveredEvents;
+    const erasedForkContent = yield* ErasedForkContent;
 
     // Lecturn: the history events `apps/threadHistoryRevision.ts` reads a revision from.
     const historyEventWhere = (alias: "event" | "newer") => {
@@ -612,21 +614,32 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return { deletedEventCount, deletedReceiptCount, reclaimableBytes };
     });
 
-    // Lecturn: the title and the fork's own text fields go, from the thread row and its kept events.
+    // The title and the guest link go, from the thread row and its kept events. Lecturn: the fork's
+    // own text fields only once their kind is switched on.
+    const erasesThreadFields = erasedForkContent.includes("thread-fields");
+    const erasedPayloadPaths = [
+      "$.guestShare",
+      ...(erasesThreadFields ? DELETED_THREAD_PAYLOAD_PATHS : []),
+    ];
+    const titledPayload = sql`json_set(payload_json, '$.title', ${DELETED_THREAD_TITLE})`;
     const tombstonePayload = sql`json_remove(
-      json_replace(
-        json_set(payload_json, '$.title', ${DELETED_THREAD_TITLE}),
-        ${DELETED_THREAD_IMPORT_TITLE_PATH}, ''
-      ),
-      ${sql.csv(DELETED_THREAD_PAYLOAD_PATHS.map((path) => sql`${path}`))}
+      ${
+        erasesThreadFields
+          ? sql`json_replace(${titledPayload}, ${DELETED_THREAD_IMPORT_TITLE_PATH}, '')`
+          : titledPayload
+      },
+      ${sql.csv(erasedPayloadPaths.map((path) => sql`${path}`))}
     )`;
 
     // Null for a database that lacks a table, as `lecturn doctor` can meet before a migration.
     const readForkContent = Effect.gen(function* () {
-      const squireReadThrough = Option.isSome(compactionFloor)
-        ? Option.getOrNull(yield* compactionFloor.value.pullRequestLinkFloor)
-        : undefined;
-      const content = forkContent(sql, squireReadThrough);
+      const squireReadThrough =
+        erasedForkContent.includes("squire") && Option.isSome(compactionFloor)
+          ? Option.getOrNull(yield* compactionFloor.value.pullRequestLinkFloor)
+          : undefined;
+      const content = forkContent(sql, squireReadThrough).filter(({ kind }) =>
+        erasedForkContent.includes(kind),
+      );
       const tables = new Set([
         ...DELETED_THREAD_CONTENT_TABLES,
         ...content.map((entry) => entry.table),
@@ -643,7 +656,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     // every live thread that shows it is deleted too.
     const purgeableThreads = (
       deletedThreadId: ThreadId | undefined,
-      deletedSince: string,
+      erasable: ErasableDeletions,
       lecturnContent: ReadonlyArray<ForkContent>,
     ) =>
       sql<{
@@ -682,8 +695,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       FROM candidate
       JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = candidate.thread_id
       WHERE thread.deleted_at IS NOT NULL
-        -- Lecturn: a thread deleted before the update that brought the purge keeps its text.
-        AND thread.deleted_at >= ${deletedSince}
+        -- Lecturn: a deleted thread keeps its text unless the owner's settings erase it.
+        AND thread.deleted_at >= ${erasable.since}
+        AND (${erasable.before} IS NULL OR thread.deleted_at < ${erasable.before})
         AND thread.thread_id NOT IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
         -- Earlier effects still read the thread; a later purge or sweep takes it.
         AND NOT EXISTS (
@@ -717,10 +731,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               AND event_type IN ('thread.created', 'thread.deleted')
               AND json_extract(payload_json, '$.title') IS NOT ${DELETED_THREAD_TITLE}
           )`,
-                ...DELETED_THREAD_PAYLOAD_PATHS.map(
+                ...erasedPayloadPaths.map(
                   (path) => sql`json_type(thread.payload_json, ${path}) IS NOT NULL`,
                 ),
-                sql`json_extract(thread.payload_json, ${DELETED_THREAD_IMPORT_TITLE_PATH}) <> ''`,
+                ...(erasesThreadFields
+                  ? [
+                      sql`json_extract(thread.payload_json, ${DELETED_THREAD_IMPORT_TITLE_PATH}) <> ''`,
+                    ]
+                  : []),
                 // An interrupted pass leaves events the purge does not keep.
                 sql`EXISTS (
                   SELECT 1 FROM orchestration_events
@@ -761,13 +779,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       deletedThreadId: ThreadId | undefined,
       betweenPages: Effect.Effect<void>,
     ) {
-      const deletedSince = yield* erasableDeletedSince().pipe(
+      const erasable = yield* erasableDeletions().pipe(
         Effect.provideService(SqlClient.SqlClient, sql),
       );
-      if (deletedSince === null) return 0;
+      if (erasable === null) return 0;
       const lecturnContent = yield* readForkContent;
       if (lecturnContent === null) return 0;
-      const threads = yield* purgeableThreads(deletedThreadId, deletedSince, lecturnContent);
+      const threads = yield* purgeableThreads(deletedThreadId, erasable, lecturnContent);
       const now = DateTime.formatIso(yield* DateTime.now);
       let purged = 0;
       // Each statement commits on its own, so a huge thread never holds the writer for long.

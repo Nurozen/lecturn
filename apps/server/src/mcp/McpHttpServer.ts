@@ -341,7 +341,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const forgeOfThread = yield* Cache.make({
     capacity: 1_000,
     timeToLive: Duration.minutes(1),
-    lookup: (threadId: ThreadId): Effect.Effect<boolean | undefined> =>
+    lookup: (threadId: ThreadId): Effect.Effect<McpInvocationContext.McpForgeAccess | undefined> =>
       Option.isNone(pullRequests) || Option.isNone(projections)
         ? Effect.undefined
         : projections.value.getThreadShell(threadId).pipe(

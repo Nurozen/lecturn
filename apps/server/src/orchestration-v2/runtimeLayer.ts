@@ -173,6 +173,7 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
       // Lecturn: next-prompt suggestions skip Lecturn App projects.
       ProjectStore.layer,
       ProviderInstallationGate.layer,
+      ThreadCommandExecutor.layer,
     ),
   ),
 );

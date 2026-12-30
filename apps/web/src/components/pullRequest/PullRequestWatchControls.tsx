@@ -1,3 +1,4 @@
+import { msg, T, useGT, useMessages } from "gt-react";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import {
   SendIcon,
@@ -23,6 +24,12 @@ import {
   threadActivityExcerpt,
 } from "@lecturn/client-runtime/state/activityContext";
 import { ActivityWatchFrame, ActivityWatchState, ActivityCheckBar } from "./ActivityWatchVisual";
+import {
+  CHECK_STATUS_LABELS,
+  PULL_REQUEST_STATE_LABELS,
+  REQUIRED_CHECKS_LABELS,
+  WATCH_MANAGER_LABELS,
+} from "./pullRequestWatchLabels";
 import { useEnvironment, useEnvironmentProviders } from "../../state/environments";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { PullRequestGlyph } from "./pullRequestIcons";
@@ -34,21 +41,49 @@ import { DesktopActivityToggle } from "./DesktopActivityToggle";
 import { randomUUID } from "../../lib/utils";
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type {
-  EnvironmentId,
-  ProjectId,
-  PullRequestRef,
-  PullRequestWatch,
-  PullRequestWatchCommandInput,
-  ThreadId,
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ProjectId,
+  type PullRequestCheckStatus,
+  type PullRequestRef,
+  type PullRequestWatch,
+  type PullRequestWatchAuthorization,
+  type PullRequestWatchCommandInput,
+  type PullRequestWatchObservation,
+  type ThreadId,
 } from "@lecturn/contracts";
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { isRepositoryWatchManagerEligible } from "@lecturn/client-runtime/state/repositoryScope";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { useProjects, useThreadProjection, useVisibleThreadShells } from "../../state/entities";
 import { pullRequestWatchEnvironment, usePullRequestWatches } from "../../state/pullRequestWatch";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { useQuickSteer } from "./useQuickSteer";
+
+const REQUIRED_LABELS: Readonly<Record<PullRequestWatchObservation["requiredChecks"], string>> = {
+  passing: msg("Required: passing", { $context: "required CI checks" }),
+  failing: msg("Required: failing", { $context: "required CI checks" }),
+  pending: msg("Required: pending", { $context: "required CI checks" }),
+  none: msg("Required: none", { $context: "required CI checks" }),
+  unknown: msg("Required: unknown", { $context: "required CI checks" }),
+};
+const CI_LABELS: Readonly<Record<PullRequestWatchObservation["checksState"], string>> = {
+  passing: msg("CI: passing"),
+  failing: msg("CI: failing"),
+  pending: msg("CI: pending"),
+  none: msg("CI: none", { $context: "no CI checks exist" }),
+  unknown: msg("CI: unknown"),
+};
+const AUTOMATIC_MERGE_LABELS: Readonly<Record<PullRequestWatchAuthorization["status"], string>> = {
+  waiting: msg("Automatic merge: waiting"),
+  armed: msg("Automatic merge: armed"),
+  merged: msg("Automatic merge: merged"),
+  "needs-authorization": msg("Automatic merge: needs authorization"),
+  blocked: msg("Automatic merge: blocked"),
+};
 
 function WatchIconAction({
   label,
@@ -79,10 +114,11 @@ function WatchIconAction({
   );
 }
 
-function CheckStatusGlyph({ status }: { status: string }) {
+function CheckStatusGlyph({ status }: { status: PullRequestCheckStatus }) {
+  const label = useMessages()(CHECK_STATUS_LABELS[status]);
   return (
     <Tooltip>
-      <TooltipTrigger render={<span className="inline-flex shrink-0" aria-label={status} />}>
+      <TooltipTrigger render={<span className="inline-flex shrink-0" aria-label={label} />}>
         {status === "success" ? (
           <CheckCircle2Icon className="size-3.5 text-success" />
         ) : status === "failure" ? (
@@ -95,7 +131,7 @@ function CheckStatusGlyph({ status }: { status: string }) {
           <MinusCircleIcon className="size-3.5 text-muted-foreground" />
         )}
       </TooltipTrigger>
-      <TooltipPopup>{status}</TooltipPopup>
+      <TooltipPopup>{label}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -109,6 +145,7 @@ export function PullRequestWatchButton({
   reference: PullRequestRef;
   threadId?: ThreadId;
 }) {
+  const gt = useGT();
   const { values } = usePullRequestWatches([environmentId]);
   const watch = values[0]?.[1].watches.find(
     (item) =>
@@ -118,12 +155,14 @@ export function PullRequestWatchButton({
         (reference.host ?? "github.com").toLowerCase() &&
       item.reference.number === reference.number,
   );
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const track = useAtomCommand(pullRequestWatchEnvironment.track);
   const command = useAtomCommand(pullRequestWatchEnvironment.command);
   const [pending, setPending] = useState(false);
+  if (!canOperate) return null;
   return (
     <WatchIconAction
-      label={watch?.watching ? "Stop watching" : "Watch pull request"}
+      label={watch?.watching ? gt("Stop watching") : gt("Watch pull request")}
       disabled={pending}
       onClick={async () => {
         setPending(true);
@@ -164,14 +203,23 @@ function WatchCard({
   environmentId: EnvironmentId;
   watch: PullRequestWatch;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const projects = useProjects();
   const environment = useEnvironment(environmentId);
   const environmentProviders = useEnvironmentProviders().get(environmentId);
   const sagaIndex = useSagaRepositoryIndex(projects);
   const allThreads = useVisibleThreadShells();
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const hiddenProjectIds = new Set(
+    projects
+      .filter((item) => item.environmentId === environmentId && isHiddenInProjectsMode(item))
+      .map((item) => item.id),
+  );
   const threads = allThreads.filter(
     (thread) =>
       !thread.archivedAt &&
+      (thread.id === watch.managerThreadId || !hiddenProjectIds.has(thread.projectId)) &&
       isRepositoryWatchManagerEligible({ projects, sagaIndex, environmentId, thread, watch }),
   );
   const command = useAtomCommand(pullRequestWatchEnvironment.command, { reportFailure: false });
@@ -240,7 +288,13 @@ function WatchCard({
           ],
     ...(watch.watching ? { checks: observation?.checks ?? [] } : {}),
   });
-  const stateDetail = `${watch.watching ? "Watching" : "Paused"} · ${watch.managerStatus} · ${observation?.state ?? "Unobserved"}`;
+  const stateDetail = [
+    watch.watching
+      ? gt("Watching", { $context: "pull request watch" })
+      : gt("Paused", { $context: "pull request watch" }),
+    resolveMessage(WATCH_MANAGER_LABELS[watch.managerStatus]),
+    observation ? resolveMessage(PULL_REQUEST_STATE_LABELS[observation.state]) : gt("Unobserved"),
+  ].join(" · ");
   return (
     <ActivityWatchFrame state={state}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -248,7 +302,9 @@ function WatchCard({
           <div className="text-xs text-muted-foreground">
             {watch.reference.repository} #{watch.reference.number}
           </div>
-          <strong className="mt-0.5 block">{observation?.title ?? "Awaiting observation"}</strong>
+          <strong className="mt-0.5 block">
+            {observation?.title ?? gt("Awaiting observation")}
+          </strong>
         </div>
         <ActivityWatchState state={state} detail={stateDetail} />
       </div>
@@ -321,7 +377,7 @@ function WatchCard({
                 <span className="truncate">{manager.title}</span>
               </button>
               <p className="line-clamp-2 text-xs text-muted-foreground">
-                {threadActivityExcerpt(manager, managerMessages)}
+                {threadActivityExcerpt(manager, resolveMessage, managerMessages)}
               </p>
             </>
           ) : null}
@@ -333,7 +389,11 @@ function WatchCard({
             <div tabIndex={0} className="flex items-center gap-2 text-xs text-muted-foreground" />
           }
         >
-          <span>{observation?.state ?? "Unknown"}</span>
+          <span>
+            {observation
+              ? resolveMessage(PULL_REQUEST_STATE_LABELS[observation.state])
+              : gt("Unknown")}
+          </span>
           <span aria-label={stateDetail} className="inline-flex items-center gap-1">
             {watch.watching ? (
               <EyeIcon aria-hidden className="size-3.5" />
@@ -341,20 +401,26 @@ function WatchCard({
               <EyeOffIcon aria-hidden className="size-3.5" />
             )}
           </span>
-          <span className="ml-auto">Required: {observation?.requiredChecks ?? "unknown"}</span>
+          <span className="ml-auto">
+            {resolveMessage(REQUIRED_LABELS[observation?.requiredChecks ?? "unknown"])}
+          </span>
         </TooltipTrigger>
         <TooltipPopup>
           {stateDetail}.{" "}
           {observation
-            ? `CI: ${observation.checksState}. Required checks: ${observation.requiredChecks}. Observed ${new Date(observation.observedAt).toLocaleString()}`
-            : "Not yet observed"}
+            ? [
+                resolveMessage(CI_LABELS[observation.checksState]),
+                resolveMessage(REQUIRED_CHECKS_LABELS[observation.requiredChecks]),
+                gt("Observed {time}", { time: new Date(observation.observedAt).toLocaleString() }),
+              ].join(". ")
+            : gt("Not yet observed")}
         </TooltipPopup>
       </Tooltip>
       {observation?.checks.length ? <ActivityCheckBar checks={observation.checks} /> : null}
       {observation?.checks.length ? (
         <details>
           <summary className="cursor-pointer text-xs text-muted-foreground">
-            CI jobs ({observation.checks.length})
+            {gt("CI jobs ({count})", { count: observation.checks.length })}
           </summary>
           <ul className="mt-2 space-y-2">
             {observation.checks.map((check) => (
@@ -378,59 +444,177 @@ function WatchCard({
       ) : null}
       {watch.authorization ? (
         <p>
-          Automatic merge: {watch.authorization.status}
-          {legacyAuthorization ? " · Revoke before handing off" : ""}
-          {watch.authorization.message ? ` · ${watch.authorization.message}` : ""}
+          {[
+            resolveMessage(AUTOMATIC_MERGE_LABELS[watch.authorization.status]),
+            legacyAuthorization ? gt("Revoke before handing off") : null,
+            watch.authorization.message,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <WatchIconAction
-          label={watch.watching ? "Stop watching" : "Resume watch"}
-          disabled={busy}
-          onClick={() => void act(watch.watching ? "pause" : "resume")}
-        >
-          {watch.watching ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
-        </WatchIconAction>
-        <WatchIconAction
-          label="Refresh pull request"
-          disabled={busy}
-          onClick={() => void act("refresh")}
-        >
-          <RefreshCwIcon className="size-3.5" />
-        </WatchIconAction>
-        <Tooltip>
-          <TooltipTrigger render={<span className="inline-flex" />}>
+      {canOperate ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <WatchIconAction
+            label={watch.watching ? gt("Stop watching") : gt("Resume watch")}
+            disabled={busy}
+            onClick={() => void act(watch.watching ? "pause" : "resume")}
+          >
+            {watch.watching ? (
+              <EyeOffIcon className="size-3.5" />
+            ) : (
+              <EyeIcon className="size-3.5" />
+            )}
+          </WatchIconAction>
+          <WatchIconAction
+            label={gt("Refresh pull request")}
+            disabled={busy}
+            onClick={() => void act("refresh")}
+          >
+            <RefreshCwIcon className="size-3.5" />
+          </WatchIconAction>
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <Button
+                size="xs"
+                disabled={
+                  busy || observation?.state !== "open" || !recipient || !!legacyAuthorization
+                }
+                onClick={async () => {
+                  if (!recipient || busy) return;
+                  setBusy(true);
+                  setError(null);
+                  const attempt = async () => {
+                    if (!watch.managerThreadId) {
+                      const assigned = await command({
+                        environmentId,
+                        input: {
+                          requestId: randomUUID(),
+                          watchId: watch.id,
+                          action: "set-manager",
+                          expectedBinding: watch.binding,
+                          managerThreadId: recipient.id,
+                        },
+                      });
+                      if (assigned._tag === "Failure")
+                        throw new Error(formatEnvironmentQueryError(assigned.cause));
+                    }
+                    await steer(environmentId, recipient.id, mergeHandoffMessage(watch));
+                    setSentTo(recipient.title);
+                  };
+                  return await attempt()
+                    .catch((cause: unknown) => {
+                      setError(
+                        cause instanceof Error
+                          ? cause.message
+                          : gt("Could not send merge instructions."),
+                      );
+                    })
+                    .finally(() => {
+                      setBusy(false);
+                    });
+                }}
+              >
+                <PullRequestGlyph.merged className="size-3.5" /> <T>Merge when ready</T>
+              </Button>
+            </TooltipTrigger>
+            <TooltipPopup>
+              {legacyAuthorization
+                ? gt("Revoke the existing automatic merge authorization first")
+                : recipient
+                  ? gt("Send merge instructions to {title}", { title: recipient.title })
+                  : gt("Choose a managing thread below")}
+            </TooltipPopup>
+          </Tooltip>
+          <span className="text-xs text-muted-foreground" role="status">
+            {sentTo
+              ? gt("Sent to {thread}", { thread: sentTo })
+              : recipient
+                ? `→ ${recipient.title}`
+                : gt("Choose a managing thread")}
+          </span>
+          {watch.authorization ? (
             <Button
               size="xs"
-              disabled={
-                busy || observation?.state !== "open" || !recipient || !!legacyAuthorization
-              }
-              onClick={async () => {
-                if (!recipient || busy) return;
+              variant="outline"
+              disabled={busy}
+              onClick={() => void act("revoke-merge")}
+            >
+              <T>Revoke merge</T>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {canOperate || manager ? (
+        <details className="space-y-3">
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            <MessageSquareIcon className="mr-1 inline size-3.5" />{" "}
+            {recipient ? gt("Agent") : gt("Choose agent")}
+          </summary>
+          <div className="flex flex-wrap items-center gap-2">
+            {canOperate ? (
+              <label>
+                <T>Managing thread</T>{" "}
+                <select
+                  className="max-w-64 rounded border bg-background p-1"
+                  value={watch.managerThreadId ?? ""}
+                  disabled={busy}
+                  onChange={(event) =>
+                    void act("set-manager", {
+                      managerThreadId: (event.target.value || null) as ThreadId | null,
+                    })
+                  }
+                >
+                  <option value="">
+                    <T>Unassigned</T>
+                  </option>
+                  {threads.map((thread) => (
+                    <option key={thread.id} value={thread.id}>
+                      {thread.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {manager ? (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() =>
+                  void navigate({
+                    to: "/$environmentId/$threadId",
+                    params: { environmentId, threadId: manager.id },
+                  })
+                }
+              >
+                <T>Open thread</T>
+              </Button>
+            ) : null}
+          </div>
+          {manager ? (
+            <p className="whitespace-pre-line text-xs text-muted-foreground">
+              {describeThreadActivity(manager, resolveMessage, managerMessages)}
+            </p>
+          ) : null}
+          {manager && canOperate ? (
+            <form
+              className="flex gap-2"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (!text.trim() || busy) return;
                 setBusy(true);
                 setError(null);
+                const submitted = text;
                 const attempt = async () => {
-                  if (!watch.managerThreadId) {
-                    const assigned = await command({
-                      environmentId,
-                      input: {
-                        requestId: randomUUID(),
-                        watchId: watch.id,
-                        action: "set-manager",
-                        expectedBinding: watch.binding,
-                        managerThreadId: recipient.id,
-                      },
-                    });
-                    if (assigned._tag === "Failure")
-                      throw new Error(formatEnvironmentQueryError(assigned.cause));
-                  }
-                  await steer(environmentId, recipient.id, mergeHandoffMessage(watch));
-                  setSentTo(recipient.title);
+                  await steer(environmentId, manager.id, submitted);
+                  setText((current) => (current === submitted ? "" : current));
                 };
                 return await attempt()
                   .catch((cause: unknown) => {
                     setError(
-                      cause instanceof Error ? cause.message : "Could not send merge instructions.",
+                      cause instanceof Error
+                        ? cause.message
+                        : gt("Could not send steering message."),
                     );
                   })
                   .finally(() => {
@@ -438,119 +622,21 @@ function WatchCard({
                   });
               }}
             >
-              <PullRequestGlyph.merged className="size-3.5" /> Merge when ready
-            </Button>
-          </TooltipTrigger>
-          <TooltipPopup>
-            {legacyAuthorization
-              ? "Revoke the existing automatic merge authorization first"
-              : recipient
-                ? `Send merge instructions to ${recipient.title}`
-                : "Choose a managing thread below"}
-          </TooltipPopup>
-        </Tooltip>
-        <span className="text-xs text-muted-foreground" role="status">
-          {sentTo
-            ? `Sent to ${sentTo}`
-            : recipient
-              ? `→ ${recipient.title}`
-              : "Choose a managing thread"}
-        </span>
-        {watch.authorization ? (
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void act("revoke-merge")}
-          >
-            Revoke merge
-          </Button>
-        ) : null}
-      </div>
-      <details className="space-y-3">
-        <summary className="cursor-pointer text-xs text-muted-foreground">
-          <MessageSquareIcon className="mr-1 inline size-3.5" />{" "}
-          {recipient ? "Agent" : "Choose agent"}
-        </summary>
-        <div className="flex flex-wrap items-center gap-2">
-          <label>
-            Managing thread{" "}
-            <select
-              className="max-w-64 rounded border bg-background p-1"
-              value={watch.managerThreadId ?? ""}
-              disabled={busy}
-              onChange={(event) =>
-                void act("set-manager", {
-                  managerThreadId: (event.target.value || null) as ThreadId | null,
-                })
-              }
-            >
-              <option value="">Unassigned</option>
-              {threads.map((thread) => (
-                <option key={thread.id} value={thread.id}>
-                  {thread.title}
-                </option>
-              ))}
-            </select>
-          </label>
-          {manager ? (
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() =>
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: { environmentId, threadId: manager.id },
-                })
-              }
-            >
-              Open thread
-            </Button>
+              <input
+                aria-label={gt("Steer managing thread")}
+                placeholder={gt("Steer managing thread…")}
+                className="min-w-0 flex-1 rounded border bg-background px-2 py-1"
+                maxLength={8000}
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+              />
+              <Button size="xs" disabled={busy || !text.trim()}>
+                <SendIcon className="size-3.5" /> <T>Send</T>
+              </Button>
+            </form>
           ) : null}
-        </div>
-        {manager ? (
-          <p className="whitespace-pre-line text-xs text-muted-foreground">
-            {describeThreadActivity(manager, managerMessages)}
-          </p>
-        ) : null}
-        {manager ? (
-          <form
-            className="flex gap-2"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              if (!text.trim() || busy) return;
-              setBusy(true);
-              setError(null);
-              const submitted = text;
-              const attempt = async () => {
-                await steer(environmentId, manager.id, submitted);
-                setText((current) => (current === submitted ? "" : current));
-              };
-              return await attempt()
-                .catch((cause: unknown) => {
-                  setError(
-                    cause instanceof Error ? cause.message : "Could not send steering message.",
-                  );
-                })
-                .finally(() => {
-                  setBusy(false);
-                });
-            }}
-          >
-            <input
-              aria-label="Steer managing thread"
-              placeholder="Steer managing thread…"
-              className="min-w-0 flex-1 rounded border bg-background px-2 py-1"
-              maxLength={8000}
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-            />
-            <Button size="xs" disabled={busy || !text.trim()}>
-              <SendIcon className="size-3.5" /> Send
-            </Button>
-          </form>
-        ) : null}
-      </details>
+        </details>
+      ) : null}
       {error ? (
         <p role="alert" className="text-destructive">
           {error}
@@ -570,6 +656,7 @@ export function PullRequestWatchSection({
     projectIds?: readonly ProjectId[];
   }[];
 }) {
+  const gt = useGT();
   const query = usePullRequestWatches(environmentIds);
   const errors = query.errors;
   const values = query.values.map(([environmentId, snapshot]) => {
@@ -595,13 +682,13 @@ export function PullRequestWatchSection({
   return (
     <details className="rounded-lg border p-3" open>
       <summary className="cursor-pointer text-sm font-medium">
-        Watched pull requests (
-        {values.reduce(
-          (total, [, snapshot]) =>
-            total + snapshot.watches.filter((watch) => watch.watching).length,
-          0,
-        )}
-        )
+        {gt("Watched pull requests ({count})", {
+          count: values.reduce(
+            (total, [, snapshot]) =>
+              total + snapshot.watches.filter((watch) => watch.watching).length,
+            0,
+          ),
+        })}
       </summary>
       <div className="mt-3 space-y-3">
         <DesktopActivityToggle />
@@ -631,7 +718,9 @@ export function PullRequestWatchSection({
                 }}
               >
                 <summary className="cursor-pointer text-xs text-muted-foreground">
-                  Watch history ({snapshot.watches.filter((watch) => !watch.watching).length})
+                  {gt("Watch history ({count})", {
+                    count: snapshot.watches.filter((watch) => !watch.watching).length,
+                  })}
                 </summary>
                 <div className="mt-2 space-y-3">
                   {(openHistory.has(environmentId) ? snapshot.watches : [])
@@ -646,7 +735,7 @@ export function PullRequestWatchSection({
         ))}
         {values.every(([, snapshot]) => snapshot.watches.every((watch) => !watch.watching)) ? (
           <p className="text-xs text-muted-foreground">
-            Watch a pull request to follow checks and send instructions to its agent.
+            <T>Watch a pull request to follow checks and send instructions to its agent.</T>
           </p>
         ) : null}
       </div>

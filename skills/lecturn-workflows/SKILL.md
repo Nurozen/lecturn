@@ -1,9 +1,11 @@
 ---
 name: lecturn-workflows
-description: Author, edit, run, and debug durable Lecturn workflows (`~/.lecturn/workflows/*.ts`). Use when asked to build or change a multi-step Lecturn automation tying together agent threads, code steps, schedules, webhooks, issue/PR trackers, or human approvals, or to inspect, resume, signal, or cancel workflow runs.
+description: Not available in this version of Lecturn (say so and offer a scheduled task instead). Author, edit, run, and debug durable Lecturn workflows (`~/.lecturn/workflows/*.ts`). Use when asked to build or change a multi-step Lecturn automation tying together agent threads, code steps, schedules, webhooks, issue/PR trackers, or human approvals, or to inspect, resume, signal, or cancel workflow runs.
 ---
 
 # Lecturn workflows
+
+**Not available in this version.** Lecturn does not switch workflows on yet: there is no switch for them in Settings → Labs, `workflowsEnabled` has no effect, and `lecturn workflow` answers that they are not available. Tell the user so before you write or change a workflow, and do not look for a way to turn them on.
 
 A workflow is a TypeScript function the Lecturn server runs durably on Effect v4 (`effect/workflow`). Every step's result is stored, so restarts replay to where the run left off and a failing step pauses the run instead of losing it. Runs can sleep for days, wait on signals or pull requests, ask a person a question, and launch agents in ordinary threads.
 

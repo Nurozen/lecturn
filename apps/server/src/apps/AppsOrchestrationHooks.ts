@@ -19,6 +19,7 @@ import {
   type LecturnTurnStartInput,
   type LecturnWorkflowUseInput,
 } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
+import { isSlashCommandMessage } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -28,6 +29,7 @@ import {
   AppRegistrationRepository,
   layer as AppRegistrationRepositoryLayer,
 } from "../persistence/AppRegistrations.ts";
+import { isPathUnder } from "../stave/StaveSpaceLock.ts";
 import { formatAppContext, hostContextForTurn } from "./AppHostContextStore.ts";
 import { RUNNING_STATUSES } from "./AppProjectService.ts";
 import { type AppCredentialTools, AppRuntimeState } from "./AppRuntimeState.ts";
@@ -110,8 +112,24 @@ const make = Effect.gen(function* () {
           refusal("Could not read the project to check its app binding.", cause),
         ),
       );
-    if (Option.isSome(project) && project.value.appBinding !== undefined) {
+    if (Option.isNone(project)) return yield* refusal("The project was not found.");
+    if (project.value.appBinding !== undefined) {
       return yield* refusal("Workflows are unavailable for a connected app's project.");
+    }
+    if (input.folder === undefined || (yield* isPathUnder(input.workspaceRoot, input.folder))) {
+      return;
+    }
+    const all = yield* projects
+      .list()
+      .pipe(
+        Effect.mapError((cause) =>
+          refusal("Could not check the folder for a connected app.", cause),
+        ),
+      );
+    for (const { appBinding, workspaceRoot } of all) {
+      if (appBinding !== undefined && (yield* isPathUnder(workspaceRoot, input.folder))) {
+        return yield* refusal("Workflows are unavailable in a connected app's folder.");
+      }
     }
   });
 
@@ -182,6 +200,8 @@ const make = Effect.gen(function* () {
     input: LecturnTurnStartInput,
   ) {
     if (input.compaction || input.nativeResume === true) return;
+    // Sent verbatim (no prefix); the context stays set for the next turn.
+    if (isSlashCommandMessage(input.message)) return;
     const text = hostContextForTurn(
       yield* Ref.get(hostContext),
       input.thread.id,

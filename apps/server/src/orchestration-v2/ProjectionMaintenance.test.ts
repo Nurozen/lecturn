@@ -14,6 +14,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@lecturn/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -51,6 +52,8 @@ const layerTest = Layer.mergeAll(
       Layer.merge(stores, Layer.succeed(ProjectionMaintenance.PruneCoveredEvents, true)),
     ),
   ),
+  // Lecturn: so does the purge of deleted threads.
+  ConfigProvider.layer(ConfigProvider.fromUnknown({ LECTURN_ERASE_NEW_DELETED_THREADS: "1" })),
 );
 
 const providerInstanceId = ProviderInstanceId.make("codex");

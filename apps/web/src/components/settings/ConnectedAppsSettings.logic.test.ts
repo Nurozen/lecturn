@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { AppId, AppsError, type AppStatus, type AppsDeleteInput } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -16,8 +17,8 @@ const LEASE = { expiresAt: "2026-10-25T10:00:30.000Z" };
 
 describe("connectedAppStatus", () => {
   it("gives each status its badge tone", () => {
-    const tone = (app: Pick<AppStatus, "state" | "live">) => connectedAppStatus(app).tone;
-    expect(connectedAppStatus({ state: "granted", live: LEASE })).toEqual({
+    const tone = (app: Pick<AppStatus, "state" | "live">) => connectedAppStatus(app, m).tone;
+    expect(connectedAppStatus({ state: "granted", live: LEASE }, m)).toEqual({
       label: "Running",
       tone: "success",
     });
@@ -36,7 +37,7 @@ describe("connectedAppAccess", () => {
     embedOrigins: [],
   } satisfies Omit<Parameters<typeof connectedAppAccess>[0], "gatedTools">;
   const gated = (gatedTools: ReadonlyArray<string>) =>
-    connectedAppAccess({ ...app, gatedTools }).find((line) => line.title === "Gated tools");
+    connectedAppAccess({ ...app, gatedTools }, m).find((line) => line.title === "Gated tools");
 
   it("names gated tools as agents call them, with the verb agreeing", () => {
     expect(gated(["window_flash"])?.detail).toBe(

@@ -300,6 +300,7 @@ const ComposerMentionExtension = Node.create({
 function ComposerMentionNodeView({ node }: NodeViewProps) {
   const gt = useGT();
   const actions = use(ComposerContextActionsContext);
+  const { openMention } = actions;
   const path = (node.attrs.path as string) ?? "";
   const nativeDrag = useNativeFileDrag(actions.environmentId, () =>
     resolvePathLinkTarget(path, actions.cwd ?? ""),
@@ -309,9 +310,13 @@ function ComposerMentionNodeView({ node }: NodeViewProps) {
       {...nativeDrag}
       kind={documentChipKindForFileName(path) ?? "mention"}
       dir="ltr"
-      render={<button type="button" />}
-      onClick={() => actions.openMention(path)}
-      aria-label={gt("Preview {path}", { path })}
+      {...(openMention
+        ? {
+            render: <button type="button" />,
+            onClick: () => openMention(path),
+            "aria-label": gt("Preview {path}", { path }),
+          }
+        : {})}
       contentEditable={false}
       spellCheck={false}
       data-composer-mention-chip="true"
@@ -422,6 +427,7 @@ function composerSkillMeta(
 
 function ComposerSkillNodeView({ node }: NodeViewProps) {
   const actions = use(ComposerContextActionsContext);
+  const { openMention } = actions;
   const skills = use(RichComposerSkillsContext);
   const skillName = (node.attrs.skillName as string) ?? "";
   const skillDescription = (node.attrs.skillDescription as string | null) ?? null;
@@ -438,7 +444,9 @@ function ComposerSkillNodeView({ node }: NodeViewProps) {
         label={skillLabel}
         description={skill ? skillPopoverDescription(skill) : skillDescription}
         onViewInstructions={
-          skill?.path && actions.environmentId ? () => actions.openMention(skill.path) : undefined
+          skill?.path && actions.environmentId && openMention
+            ? () => openMention(skill.path)
+            : undefined
         }
       />
     </NodeViewWrapper>

@@ -31,12 +31,13 @@ import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
   isProjectPath,
   launchOnContinue,
+  WORKFLOW_REQUEST_PREFIX,
   WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
 import { noteReference } from "./runReferences.ts";
 import { type IssueAddress, linkedPullRequestReferences, WorkflowForge } from "./WorkflowForge.ts";
-import { make as makeProjectGate } from "./workflowProjectGate.ts";
+import { gatedForge, make as makeProjectGate } from "./workflowProjectGate.ts";
 
 // A turn can run for hours. Each look is bounded so a wait that lost its event is asked again.
 const WAIT_SLICE = Duration.minutes(10);
@@ -54,9 +55,9 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
   const linked = yield* WorkflowAgentLinks.make;
-  const forge = yield* WorkflowForge;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
   const admit = yield* makeProjectGate;
+  const forge = gatedForge(yield* WorkflowForge, admit);
   // A tracker that is down must not cost the step its agent.
   const showIssue = (issue: IssueAddress | undefined, threadId: string) =>
     issue === undefined
@@ -110,7 +111,7 @@ const make = Effect.gen(function* () {
     const hash = yield* digest
       .digest(Digest.sha256, new TextEncoder().encode(key))
       .pipe(Effect.mapError(failed("Could not derive the turn's id")));
-    return `workflow:${Hex.encode(hash)}`;
+    return `${WORKFLOW_REQUEST_PREFIX}${Hex.encode(hash)}`;
   });
 
   const projectDefaults = Effect.fn("WorkflowAgentThreads.projectDefaults")(function* (
@@ -162,7 +163,7 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
-        yield* admit(shell.projectId, threadId).pipe(
+        yield* admit(shell.projectId, shell).pipe(
           Effect.mapError(failed("Could not continue the thread")),
         );
         const sent = yield* threads

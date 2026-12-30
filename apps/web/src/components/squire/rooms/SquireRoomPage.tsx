@@ -16,6 +16,7 @@ import type {
   SquireRoomRow,
   SquireRoomUpdateInput,
 } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react";
 import { BellOffIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -54,6 +55,7 @@ export function SquireRoomPage(props: {
   readonly environmentId: EnvironmentId;
   readonly roomId: SquireRoomId;
 }) {
+  const gt = useGT();
   const { environmentId, roomId } = props;
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const state = useSquireEnvironmentState(environmentId);
@@ -63,13 +65,18 @@ export function SquireRoomPage(props: {
   return (
     <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh">
       <WorkspacePageHeader electron={isElectron}>
-        <WorkspaceBreadcrumb ariaLabel="Squire room" className="min-w-0 flex-1">
+        <WorkspaceBreadcrumb ariaLabel={gt("Squire room")} className="min-w-0 flex-1">
           <WorkspaceBreadcrumbItem>
-            <WorkspaceBreadcrumbText>Squires</WorkspaceBreadcrumbText>
+            <WorkspaceBreadcrumbText>
+              <T>Squires</T>
+            </WorkspaceBreadcrumbText>
           </WorkspaceBreadcrumbItem>
           <WorkspaceBreadcrumbSeparator />
           <WorkspaceBreadcrumbItem current>
-            <WorkspaceBreadcrumbText>{row?.topic ?? "Room"}</WorkspaceBreadcrumbText>
+            <WorkspaceBreadcrumbText>
+              {row?.topic ??
+                gt("Room", { $context: "screen title, a chat room of several agents" })}
+            </WorkspaceBreadcrumbText>
           </WorkspaceBreadcrumbItem>
         </WorkspaceBreadcrumb>
       </WorkspacePageHeader>
@@ -83,9 +90,11 @@ export function SquireRoomPage(props: {
       ) : unavailable || state !== null ? (
         <Empty>
           <EmptyHeader>
-            <EmptyTitle>Room not available</EmptyTitle>
+            <EmptyTitle>
+              <T>Room not available</T>
+            </EmptyTitle>
             <EmptyDescription>
-              This room was removed, or its environment does not run Squires.
+              <T>This room was removed, or its environment does not run Squires.</T>
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -100,6 +109,7 @@ function SquireRoomView(props: {
   readonly squires: ReadonlyArray<SquireSnapshotEntry>;
   readonly leadId: SquireId | null;
 }) {
+  const m = useMessages();
   const { environmentId, row, squires, leadId } = props;
   const newest = useEnvironmentQuery(
     squireEnvironment.roomPosts({ environmentId, input: squireRoomPostsInput(row.id, null) }),
@@ -135,7 +145,7 @@ function SquireRoomView(props: {
     element.scrollTop = element.scrollHeight;
   }, [newestPostId]);
 
-  const nameOf = squireRoomNameOf(squires);
+  const nameOf = squireRoomNameOf(squires, m);
   const lead = squires.find((entry) => entry.squire.id === leadId) ?? null;
   const members = row.members.map((squireId) => ({ squireId, name: nameOf(squireId) }));
 
@@ -163,7 +173,7 @@ function SquireRoomView(props: {
         {room === null || newest.data === null ? (
           newest.error === null ? null : (
             <p className="px-6 py-8 text-center text-sm text-muted-foreground">
-              The room could not be loaded.
+              <T>The room could not be loaded.</T>
             </p>
           )
         ) : (
@@ -211,6 +221,8 @@ function SquireRoomHeader(props: {
   readonly squires: ReadonlyArray<SquireSnapshotEntry>;
   readonly memberNames: ReadonlyArray<string>;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, row, room } = props;
   const canUpdate = useAtomValue(squireEnvironment.roomUpdate.permissionAtom(environmentId));
   const canClose = useAtomValue(squireEnvironment.roomClose.permissionAtom(environmentId));
@@ -228,7 +240,7 @@ function SquireRoomHeader(props: {
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
-        title: commandFailureMessage(result, "The room could not be updated. Try again."),
+        title: commandFailureMessage(result, gt("The room could not be updated. Try again."), m),
       });
     }
   };
@@ -275,7 +287,13 @@ function SquireRoomHeader(props: {
           <h1 className="truncate text-lg font-semibold">{row.topic}</h1>
           <p className="truncate text-xs text-muted-foreground">
             {props.memberNames.join(", ")}
-            {closed ? ` · Closed${room?.closedReason ? `: ${room.closedReason}` : ""}` : ""}
+            {closed
+              ? ` · ${
+                  room?.closedReason
+                    ? gt("Closed: {reason}", { reason: room.closedReason })
+                    : gt("Closed", { $context: "a room is closed" })
+                }`
+              : ""}
           </p>
         </div>
       </div>
@@ -287,7 +305,7 @@ function SquireRoomHeader(props: {
             disabled={!editable || closed}
             onCheckedChange={(botMessaging) => void patch({ botMessaging })}
           />
-          Bot messaging
+          <T>Bot messaging</T>
         </label>
         <Toggle
           size="xs-label"
@@ -297,10 +315,12 @@ function SquireRoomHeader(props: {
           onPressedChange={(muted) => void patch({ muted })}
         >
           <BellOffIcon />
-          {row.muted ? "Muted" : "Mute"}
+          {row.muted ? gt("Muted", { $context: "notifications of this room are off" }) : gt("Mute")}
         </Toggle>
         <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">Close after idle</span>
+          <span className="text-muted-foreground">
+            <T>Close after idle</T>
+          </span>
           <Select
             value={ttl === null ? null : String(ttl)}
             disabled={!editable || closed}
@@ -309,17 +329,17 @@ function SquireRoomHeader(props: {
                 void patch({ idleTtlHours: Number(value) });
             }}
           >
-            <SelectTrigger size="xs" aria-label="Close after idle" className="w-24">
+            <SelectTrigger size="xs" aria-label={gt("Close after idle")} className="w-24">
               <SelectValue>
                 {(value: string | null) =>
-                  value === null ? "…" : squireRoomTtlLabel(Number(value))
+                  value === null ? "…" : squireRoomTtlLabel(Number(value), m)
                 }
               </SelectValue>
             </SelectTrigger>
             <SelectPopup>
               {squireRoomTtlOptions(ttl).map((hours) => (
                 <SelectItem key={hours} value={String(hours)}>
-                  {squireRoomTtlLabel(hours)}
+                  {squireRoomTtlLabel(hours, m)}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -332,7 +352,7 @@ function SquireRoomHeader(props: {
           disabled={pending || !(closed ? canReopen : canClose)}
           onClick={() => void toggleOpen()}
         >
-          {closed ? "Reopen" : "Close room"}
+          {closed ? gt("Reopen") : gt("Close room")}
         </Button>
       </div>
     </div>

@@ -307,7 +307,7 @@ export default function DiffPanel({
     ? staveGitSelection.selected?.cwd
     : (resolveThreadGitTarget({ project: activeProject, thread: activeThread }).cwd ?? undefined);
   const fileViewerRoot = activeProject?.stave ? activeProject.workspaceRoot : activeCwd;
-  const checkpointsUnavailableReason = resolveCheckpointsUnavailableReason(activeProject);
+  const checkpointsUnavailableReason = resolveCheckpointsUnavailableReason(activeProject, messages);
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(activeEnvironmentId ?? null));
   const onFileContextMenu = useFileContextMenuHandler(activeEnvironmentId ?? null);
   const openInPreferredEditor = useOpenInPreferredEditor(

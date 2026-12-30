@@ -997,6 +997,7 @@ export function useThreadComposerState(input: {
     if (
       !selectedThreadShell ||
       selectedThreadCreation !== null ||
+      !allowsThreadRouteControl(routeControls, "goal") ||
       (selectedEnvironmentRuntime?.connectionState === "connected" &&
         !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope))
     ) {

@@ -403,6 +403,16 @@ describe("newTaskDestination", () => {
     });
   });
 
+  it("opens the picker from a thread of an archived Stave space", () => {
+    const archived = {
+      ...makeProject("archived"),
+      stave: { spaceId: "space", isSaga: false, repos: [], state: "archived" },
+    } as unknown as EnvironmentProject;
+    expect(destination({ useLastProject: true, projects: [archived], current: archived })).toEqual(
+      picker,
+    );
+  });
+
   it("still finds a current project that only the Apps tab lists", () => {
     const appWorkspace = {
       ...makeProject("app"),

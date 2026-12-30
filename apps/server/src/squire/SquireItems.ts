@@ -22,6 +22,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -45,6 +46,8 @@ export type SquireItemsError =
 export interface SquireQuestion {
   readonly requestKind: "runtime" | "secret";
   readonly question: string;
+  /** Why the agent asks for an approval, beside the operation in `question`. */
+  readonly reason?: string;
   readonly options: ReadonlyArray<SquireAnswerOption>;
   readonly pending: boolean;
   /** The pending runtime request in the thread's own shape. */
@@ -56,7 +59,7 @@ const TITLE_MAX_CHARS = 120;
 /** The card title: the question's first line, bounded. */
 export const squireQuestionTitle = (question: string) => {
   const line = question.trim().split("\n")[0]?.trim() ?? "";
-  return line.length > TITLE_MAX_CHARS ? `${line.slice(0, TITLE_MAX_CHARS - 1)}…` : line;
+  return line.length > TITLE_MAX_CHARS ? `${cutText(line, TITLE_MAX_CHARS - 1)}…` : line;
 };
 
 const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<SquireAnswerOption> = [
@@ -128,12 +131,14 @@ export const readSquireQuestion = Effect.fn("SquireItems.readSquireQuestion")(fu
     });
   }
   const prompt = item?.type === "approval_request" ? item.prompt?.trim() : undefined;
+  const reason = item?.type === "approval_request" ? item.reason?.trim() : undefined;
   const itemOptions = item?.type === "approval_request" ? item.options : undefined;
   const options =
     request.connectedAppTool === undefined ? itemOptions : connectedAppToolOptions(itemOptions);
   return Option.some({
     requestKind: "runtime",
     question: prompt || item?.title?.trim() || `Approve ${request.kind}`,
+    ...(reason ? { reason } : {}),
     options:
       options?.map((option) => ({
         label: option.label,
@@ -374,7 +379,10 @@ const make = Effect.gen(function* () {
         options: Option.match(question, { onNone: () => [], onSome: (q) => q.options }),
         ...Option.match(question, {
           onNone: () => ({}),
-          onSome: (q) => (q.request === undefined ? {} : { request: q.request }),
+          onSome: (q) => ({
+            ...(q.reason === undefined ? {} : { reason: q.reason }),
+            ...(q.request === undefined ? {} : { request: q.request }),
+          }),
         }),
       };
     }

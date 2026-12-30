@@ -92,6 +92,7 @@ const ALLOWED_FROM_ANY_CALLER: ReadonlySet<string> = new Set([
   "runtime-request.delivery.fail",
   // Records that a user's Stop went unconfirmed by the provider.
   "thread.interrupt.unresponsive",
+  "thread.steer.unconfirmed",
 ]);
 
 const CONTRACT_COMMAND_TYPES: ReadonlyArray<string> = [
@@ -495,12 +496,13 @@ describe("SquireCommandHook allowlist", () => {
       Effect.gen(function* () {
         const hooks = yield* LecturnOrchestrationHooks.LecturnOrchestrationHooks;
         const { stateDir } = yield* ServerConfig.ServerConfig;
-        const use = (workspaceRoot: string, threadId?: ThreadId) =>
+        const use = (workspaceRoot: string, threadId?: ThreadId, folder?: string) =>
           hooks
             .beforeWorkflowUse({
               projectId: ProjectId.make("project"),
               workspaceRoot,
               ...(threadId === undefined ? {} : { threadId }),
+              ...(folder === undefined ? {} : { folder }),
             })
             .pipe(
               Effect.as("passed"),
@@ -512,6 +514,9 @@ describe("SquireCommandHook allowlist", () => {
         assert.equal(yield* use("/work/app", homeThread), refused);
         assert.equal(yield* use("/work/app", probeThread), refused);
         assert.equal(yield* use(`${stateDir}/squires/release/workspace`), refused);
+        const inSquire = `${stateDir}/squires/release/workspace`;
+        assert.equal(yield* use("/work/app", undefined, inSquire), refused);
+        assert.equal(yield* use("/work/app", userThread, "/work/app-worktree"), "passed");
         assert.equal(yield* use("/work/app", userThread), "passed");
         assert.equal(yield* use("/work/app"), "passed");
       }),

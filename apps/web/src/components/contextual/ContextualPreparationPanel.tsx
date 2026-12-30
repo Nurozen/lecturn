@@ -1,4 +1,5 @@
 import { randomUUID } from "../../lib/utils";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import type {
   ContextualConflict,
@@ -18,14 +19,28 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { DecisionAttributionChip } from "../DecisionAttributionChip";
+import { EVIDENCE_AVAILABILITY_LABELS } from "./contextualLabels";
+
+const RESOLUTION_ACTIONS = [
+  ["use-left", msg("Use first claim")],
+  ["use-right", msg("Use second claim")],
+  ["different-scopes", msg("Apply to different scopes")],
+  ["continue-unresolved", msg("Continue with both")],
+  ["skip-context", msg("Skip disputed additions")],
+  ["cancel-turn", msg("Cancel this turn")],
+] as const;
 
 function Claim({ claim }: { claim: ContextualClaim }) {
+  const gt = useGT();
+  const m = useMessages();
   return (
     <div className="min-w-0 space-y-2 rounded-lg border border-border/70 bg-background/60 p-3">
       {claim.attribution ? <DecisionAttributionChip attribution={claim.attribution} /> : null}
       <p className="text-xs text-muted-foreground">
-        Scope: {claim.scope || "Not specified"} · Applies:{" "}
-        {claim.temporalApplicability || "Not specified"}
+        {claim.scope ? gt("Scope: {scope}", { scope: claim.scope }) : gt("Scope: Not specified")} ·{" "}
+        {claim.temporalApplicability
+          ? gt("Applies: {period}", { period: claim.temporalApplicability })
+          : gt("Applies: Not specified")}
       </p>
       {claim.evidence.map((e) => (
         <div key={e.id}>
@@ -34,8 +49,10 @@ function Claim({ claim }: { claim: ContextualClaim }) {
           </blockquote>
           <p className="mt-1 text-2xs text-muted-foreground">
             {e.sourceKind === "thread-message"
-              ? `${e.messageRole} · current conversation`
-              : `${e.author} · ${new Date(e.occurredAt).toLocaleString()} · ${e.availability}`}
+              ? e.messageRole === "user"
+                ? gt("user · current conversation", { $context: "author of a quoted message" })
+                : gt("assistant · current conversation", { $context: "author of a quoted message" })
+              : `${e.author} · ${new Date(e.occurredAt).toLocaleString()} · ${m(EVIDENCE_AVAILABILITY_LABELS[e.availability])}`}
           </p>
           {e.sourceKind !== "thread-message" &&
           e.sourceUrl &&
@@ -46,7 +63,7 @@ function Claim({ claim }: { claim: ContextualClaim }) {
               rel="noreferrer"
               className="text-xs underline underline-offset-4"
             >
-              Open source
+              <T>Open source</T>
             </a>
           ) : null}
         </div>
@@ -61,6 +78,8 @@ export function ContextualConflictCard({
   environmentId: EnvironmentId;
   conflict: ContextualConflict;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const access = useContextualAccess(environmentId);
   const resolve = useAtomCommand(contextualEnvironment.resolveConflict, { reportFailure: false });
   const [clarification, setClarification] = useState("");
@@ -96,15 +115,21 @@ export function ContextualConflictCard({
   return (
     <article
       className="space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-3"
-      aria-label="Context conflict"
+      aria-label={gt("Context conflict")}
     >
       <div>
         <h3 className="text-sm font-medium">
-          {pending ? "Which guidance applies to this task?" : `Conflict ${conflict.state}`}
+          {pending
+            ? gt("Which guidance applies to this task?")
+            : conflict.state === "resolved"
+              ? gt("Conflict resolved")
+              : gt("Conflict invalidated")}
         </h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          These claims may conflict. Your choice applies to this task and does not rewrite the
-          source decisions.
+          <T>
+            These claims may conflict. Your choice applies to this task and does not rewrite the
+            source decisions.
+          </T>
         </p>
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
@@ -114,7 +139,7 @@ export function ContextualConflictCard({
       {pending && access.operate ? (
         <>
           <label className="block text-xs text-muted-foreground">
-            Clarification or scope distinction
+            <T>Clarification or scope distinction</T>
             <textarea
               maxLength={2000}
               value={clarification}
@@ -123,16 +148,7 @@ export function ContextualConflictCard({
             />
           </label>
           <div className="flex flex-wrap gap-2">
-            {(
-              [
-                ["use-left", "Use first claim"],
-                ["use-right", "Use second claim"],
-                ["different-scopes", "Apply to different scopes"],
-                ["continue-unresolved", "Continue with both"],
-                ["skip-context", "Skip disputed additions"],
-                ["cancel-turn", "Cancel this turn"],
-              ] as const
-            ).map(([action, label]) => (
+            {RESOLUTION_ACTIONS.map(([action, label]) => (
               <Button
                 key={action}
                 type="button"
@@ -141,14 +157,14 @@ export function ContextualConflictCard({
                 disabled={busy || (action === "different-scopes" && !clarification.trim())}
                 onClick={() => void choose(action)}
               >
-                {label}
+                {m(label)}
               </Button>
             ))}
           </div>
         </>
       ) : null}
       <p className="text-xs text-muted-foreground">
-        Skipping additions cannot remove context already sent to the agent.
+        <T>Skipping additions cannot remove context already sent to the agent.</T>
       </p>
       {error ? (
         <p role="alert" className="text-sm text-destructive">
@@ -165,6 +181,7 @@ export function ContextualPreparationPanel({
   environmentId: EnvironmentId;
   threadId: ThreadId;
 }) {
+  const gt = useGT();
   const available = useContextualAvailable(environmentId);
   const access = useContextualAccess(environmentId);
   const status = useEnvironmentQuery(
@@ -222,11 +239,11 @@ export function ContextualPreparationPanel({
   return (
     <section
       className="mb-2 space-y-2 rounded-xl border border-border bg-card p-3"
-      aria-label="Context preparation"
+      aria-label={gt("Context preparation")}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium" role="status">
-          {held ? "Needs your review · message waiting" : "Finding context…"}
+          {held ? gt("Needs your review · message waiting") : gt("Finding context…")}
         </p>
         {access.operate ? (
           <div className="flex gap-2">
@@ -237,7 +254,7 @@ export function ContextualPreparationPanel({
               disabled={busy}
               onClick={() => void act("send-without-context")}
             >
-              Send without context
+              <T>Send without context</T>
             </Button>
             <Button
               type="button"
@@ -246,15 +263,17 @@ export function ContextualPreparationPanel({
               disabled={busy}
               onClick={() => void act("cancel")}
             >
-              Cancel turn
+              <T>Cancel turn</T>
             </Button>
           </div>
         ) : null}
       </div>
       {held ? (
         <p className="text-xs text-muted-foreground">
-          This message stays on hold until you resolve the conflict, skip the new context, or
-          cancel.
+          <T>
+            This message stays on hold until you resolve the conflict, skip the new context, or
+            cancel.
+          </T>
         </p>
       ) : null}
       {conflicts.data?.items
@@ -264,7 +283,7 @@ export function ContextualPreparationPanel({
         ))}
       {held && conflicts.error ? (
         <p role="alert" className="text-xs text-destructive">
-          Could not load the conflicting evidence. {conflicts.error}
+          {gt("Could not load the conflicting evidence. {error}", { error: conflicts.error })}
         </p>
       ) : null}
       {error ? (

@@ -368,6 +368,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         ).toBe(true);
         expect(yield* authenticates(embed.token, "/api/projects/mutate")).toBe(false);
         expect(yield* authenticates(embed.token, "/api/connect/link-state")).toBe(false);
+        // A session that names no readable app is not the owner's either.
+        for (const subject of ["app:NoDots", "embed:dev.rocketwright.app"]) {
+          const malformed = yield* sessions.issue({ subject });
+          expect(yield* authenticates(malformed.token, "/api/orchestration/shell")).toBe(false);
+          expect(yield* authenticates(malformed.token, "/api/auth/websocket-ticket")).toBe(false);
+        }
 
         const legacyTicket = yield* serverAuth.issueWebSocketTicket({ sessionId: app.sessionId });
         const rpcTicket = yield* serverAuth.issueWebSocketTicket(
@@ -1206,6 +1212,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
               .consumeMcpApprovalCode(unspentApproval.credential, "read-only")
               .pipe(Effect.exit))._tag,
           ).toBe("Failure");
+          // A request that was checked before the revocation must not leave a new link behind.
+          const lateLink = yield* serverAuth
+            .issuePairingCredential({ label: "late" }, clientSession.sessionId)
+            .pipe(Effect.flip);
+          expect(lateLink._tag).toBe("ServerAuthInvalidCredentialError");
+          expect((yield* serverAuth.listPairingLinks()).map(({ label }) => label)).not.toContain(
+            "late",
+          );
+          yield* serverAuth.issuePairingCredential({}, administrativeSession.sessionId);
 
           expect(listedPairingLinks.map((entry) => entry.id)).toContain(pairingCredential.id);
           expect(listedPairingLinks.find((entry) => entry.id === pairingCredential.id)?.label).toBe(

@@ -53,7 +53,7 @@ const STAVE_WORKTREE_UNAVAILABLE_MESSAGE = msg(
 function refreshFailureMessage(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
   return (
-    staveAdmissionErrorMessage(error) ??
+    staveAdmissionErrorMessage(error, m) ??
     errorDisplayMessage(error, m) ??
     m(msg("Failed to refresh git status."))
   );
@@ -257,7 +257,7 @@ export function useSelectedThreadGitActions(selection?: ThreadGitSelection) {
     if (AsyncResult.isFailure(result)) {
       const error = Cause.squash(result.cause);
       const message =
-        staveAdmissionErrorMessage(error) ??
+        staveAdmissionErrorMessage(error, m) ??
         errorDisplayMessage(error, m) ??
         m(msg("Git action failed."));
       setPendingConnectionError(message);

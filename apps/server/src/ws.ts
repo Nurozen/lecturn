@@ -242,6 +242,7 @@ import * as PortScanner from "./preview/PortScanner.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
+import type { ProjectCommands } from "./workspace/ProjectCommands.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
@@ -1817,7 +1818,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         };
   // A project's layout command is its owner's code: only a session that may already run
   // commands on the host has it run from a worktree request.
-  const projectCommands: TaskFolders.ProjectCommands =
+  const projectCommands: ProjectCommands =
     currentSession.scopes.includes(AuthOrchestrationOperateScope) ||
     currentSession.scopes.includes(AuthTerminalOperateScope)
       ? "permitted"
@@ -2220,23 +2221,29 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       const thread = yield* threadManagement.getThreadShell(threadId);
       const project =
         thread === null ? Option.none() : yield* projectService.getShell(thread.projectId);
-      if (Option.isNone(project)) return;
+      if (Option.isNone(project)) {
+        return yield* new TaskFolderError({
+          operation: "add-repository",
+          detail: "The thread's project was not found.",
+        });
+      }
       yield* admitStaveWorktreeRpc(
         "ws.workspaceAddTaskFolderRepository",
         "vcs.createWorktree",
         project.value.workspaceRoot,
       );
     },
-    Effect.mapError(
-      (cause) =>
-        new TaskFolderError({
-          operation: "add-repository",
-          detail:
-            cause._tag === "GitCommandError"
-              ? cause.detail
-              : "Failed to read the thread's project.",
-          cause,
-        }),
+    Effect.mapError((cause) =>
+      cause._tag === "TaskFolderError"
+        ? cause
+        : new TaskFolderError({
+            operation: "add-repository",
+            detail:
+              cause._tag === "GitCommandError"
+                ? cause.detail
+                : "Failed to read the thread's project.",
+            cause,
+          }),
     ),
   );
 
@@ -3808,9 +3815,12 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       // Lecturn: never remove a Squire's scratch workspace, or a worktree
       // another thread still works in.
       refuseSquireWorkspacePath(config.stateDir, input.path).pipe(
-        Effect.andThen(
+        Effect.andThen(taskFolders.find(input.path)),
+        Effect.flatMap((taskFolder) =>
           guardWorktreeRemoval(
-            input.path,
+            // A thread at a task folder's root works in every checkout below it, and removing the
+            // project folder removes them all, so the whole folder is looked at.
+            taskFolder?.root ?? input.path,
             // A thread's worktree may be a task folder: its repositories' worktrees go with it.
             taskFolders
               .removeIfTaskFolder({

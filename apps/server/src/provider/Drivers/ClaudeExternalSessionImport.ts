@@ -9,6 +9,7 @@ import {
   isToolLifecycleItemType,
   type ProviderInstanceId,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -91,7 +92,7 @@ function toolActivities(content: unknown, createdAt: IsoDateTime): Array<Importe
         itemType: isToolLifecycleItemType(classified) ? classified : "dynamic_tool_call",
         detail:
           detail.length > TOOL_DETAIL_MAX_LENGTH
-            ? `${detail.slice(0, TOOL_DETAIL_MAX_LENGTH - 1)}…`
+            ? `${cutText(detail, TOOL_DETAIL_MAX_LENGTH - 1)}…`
             : detail,
         createdAt,
       },
@@ -222,7 +223,7 @@ export function makeClaudeExternalSessionImporter(options: {
       title:
         (info?.customTitle || info?.summary)?.trim() ||
         (firstPrompt && firstPrompt.length > FALLBACK_TITLE_MAX_LENGTH
-          ? `${firstPrompt.slice(0, FALLBACK_TITLE_MAX_LENGTH - 1)}…`
+          ? `${cutText(firstPrompt, FALLBACK_TITLE_MAX_LENGTH - 1)}…`
           : firstPrompt) ||
         "",
       cwd: info?.cwd?.trim() || input.cwd,

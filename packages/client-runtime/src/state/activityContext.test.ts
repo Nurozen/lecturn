@@ -1,5 +1,6 @@
 import { ProviderInstanceId } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 import {
   activityVisualState,
@@ -27,7 +28,7 @@ const message = (role: "user" | "assistant", text: string, createdAt: string) =>
 });
 describe("activity task context", () => {
   it("includes only the current turn's most recent assistant text", () => {
-    const result = describeThreadActivity(thread, [
+    const result = describeThreadActivity(thread, mFallback, [
       message("assistant", "Earlier task is finished", "2026-09-13T11:59:00Z"),
       message("assistant", "Inspecting the failing assertion", "2026-09-13T12:00:01Z"),
       message("user", "private next prompt", "2026-09-13T12:00:02Z"),
@@ -37,11 +38,14 @@ describe("activity task context", () => {
     expect(result).not.toContain("private next prompt");
   });
   it("retains the task and precise blocker alongside progress", () => {
-    const result = describeThreadActivity({
-      ...thread,
-      hasPendingApprovals: true,
-      planProgress: { step: "Run targeted tests", completedSteps: 2, totalSteps: 3 },
-    });
+    const result = describeThreadActivity(
+      {
+        ...thread,
+        hasPendingApprovals: true,
+        planProgress: { step: "Run targeted tests", completedSteps: 2, totalSteps: 3 },
+      },
+      mFallback,
+    );
     expect(result).toContain("Waiting for your approval");
     expect(result).toContain("Run targeted tests (2/3 complete)");
   });
@@ -63,14 +67,14 @@ describe("activity task context", () => {
       createdAt: DateTime.makeUnsafe("2026-09-13T12:00:03Z"),
       updatedAt: DateTime.makeUnsafe("2026-09-13T12:00:04Z"),
     };
-    const result = describeThreadActivity(failed, [v2Message]);
+    const result = describeThreadActivity(failed, mFallback, [v2Message]);
     expect(result).toContain("Agent error: provider process exited");
     expect(result).toContain("Latest response: Rebuilding the index");
-    expect(threadActivityExcerpt(failed, [v2Message])).toBe("provider process exited");
-    expect(threadActivityExcerpt(thread, [v2Message])).toBe("Rebuilding the index");
+    expect(threadActivityExcerpt(failed, mFallback, [v2Message])).toBe("provider process exited");
+    expect(threadActivityExcerpt(thread, mFallback, [v2Message])).toBe("Rebuilding the index");
   });
   it("does not mislabel a silent agent as stuck or reuse prior-turn progress", () => {
-    const result = describeThreadActivity(thread, [
+    const result = describeThreadActivity(thread, mFallback, [
       message("assistant", "Done", "2026-09-13T11:59:00Z"),
     ]);
     expect(result).toContain(thread.title);
@@ -116,14 +120,14 @@ describe("compact activity cues", () => {
       message("assistant", "Inspecting\n  tests " + "x".repeat(250), "2026-09-13T12:00:01Z"),
       message("user", "ignore this prompt", "2026-09-13T12:00:02Z"),
     ];
-    const excerpt = threadActivityExcerpt(thread, messages);
+    const excerpt = threadActivityExcerpt(thread, mFallback, messages);
     expect(excerpt).toHaveLength(180);
     expect(excerpt).toMatch(/^Inspecting tests /);
     expect(excerpt).not.toContain("ignore this");
-    expect(threadActivityExcerpt({ ...thread, hasPendingUserInput: true }, messages)).toBe(
-      "Waiting for your answer",
-    );
-    expect(threadActivityExcerpt(thread, [messages[0]!])).toBe("No task update yet");
+    expect(
+      threadActivityExcerpt({ ...thread, hasPendingUserInput: true }, mFallback, messages),
+    ).toBe("Waiting for your answer");
+    expect(threadActivityExcerpt(thread, mFallback, [messages[0]!])).toBe("No task update yet");
   });
 });
 

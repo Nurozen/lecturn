@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentSessionAtoms,
+  sessionCanConfigureRelay,
   sessionDeniesScope,
 } from "@lecturn/client-runtime/state/session";
 import {
   type AuthEnvironmentScope,
   type AuthSessionState,
-  AuthRelayConfigureScope,
   type EnvironmentId,
   sessionGrantsScope,
 } from "@lecturn/contracts";
@@ -38,18 +38,24 @@ export function useEnvironmentScope(
   );
 }
 
+const canConfigureRelayAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    sessionCanConfigureRelay(
+      get(environmentSession.sessionStateAtom(environmentId)),
+      get(environmentSession.initialConfigValueAtom(environmentId)),
+    ),
+  ).pipe(Atom.withLabel(`web-environment-can-configure-relay:${environmentId}`)),
+);
+const NO_ENVIRONMENT_ATOM = Atom.make(false);
+
 export function useEnvironmentCanConfigureRelay(environmentId: EnvironmentId | null): boolean {
   return useAtomValue(
-    environmentId === null
-      ? EMPTY_SESSION_STATE_ATOM
-      : environmentSession.sessionStateAtom(environmentId),
-    (result) => sessionHasScope(result, AuthRelayConfigureScope),
+    environmentId === null ? NO_ENVIRONMENT_ATOM : canConfigureRelayAtom(environmentId),
   );
 }
 
 export function readEnvironmentCanConfigureRelay(environmentId: EnvironmentId): boolean {
-  const result = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
-  return sessionHasScope(result, AuthRelayConfigureScope);
+  return appAtomRegistry.get(canConfigureRelayAtom(environmentId));
 }
 
 /** This client's own session on the environment, or null until the host has said. */

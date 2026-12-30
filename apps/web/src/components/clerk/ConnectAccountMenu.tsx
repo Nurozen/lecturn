@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import { useProfileStableAccountId } from "../../cloud/useProfileStableAccountId";
 import { refreshAccountAppearance } from "../../cloud/accountAppearance";
 import { AccountAppearanceDialog } from "./AccountAppearanceDialog";
@@ -66,6 +67,7 @@ function AccountAvatar({
  * for its `UserProfilePage` children.
  */
 function useConnectProfilePages() {
+  const resolveMessage = useMessages();
   const [mounted, setMounted] = useState<ReadonlyMap<string, HTMLDivElement>>(new Map());
   const slot = (key: string) => ({
     mount: (element: HTMLDivElement) => setMounted((current) => new Map(current).set(key, element)),
@@ -80,7 +82,7 @@ function useConnectProfilePages() {
     const page = slot(`page:${url}`);
     const icon = slot(`icon:${url}`);
     return {
-      label,
+      label: resolveMessage(label),
       url,
       mount: page.mount,
       unmount: page.unmount,
@@ -105,6 +107,8 @@ function useConnectProfilePages() {
  * `UserButton` popover.
  */
 export function ConnectAccountMenu() {
+  const resolveMessage = useMessages();
+  const gt = useGT();
   const clerk = useClerk();
   const { isLoaded, userId: clerkUserId } = useAuth();
   const userId = useProfileStableAccountId(clerkUserId);
@@ -133,20 +137,23 @@ export function ConnectAccountMenu() {
   }, [targeted]);
 
   const { gate, authPrompt, addAccount, signInAgainAs } = useConnectSignIn();
-  const model = buildConnectAccountMenu({
-    knownAccountIds: known.accountIds,
-    needsSignIn: known.needsSignIn,
-    activeAccountId: userId ?? null,
-    profiles,
-    gate,
-  });
+  const model = buildConnectAccountMenu(
+    {
+      knownAccountIds: known.accountIds,
+      needsSignIn: known.needsSignIn,
+      activeAccountId: userId ?? null,
+      profiles,
+      gate,
+    },
+    resolveMessage,
+  );
 
   // Clerk's profile belongs to the active account, so the account is made active to open it.
   const asActive = (accountId: string, run: () => void) =>
     void withActiveAccount(accountId, run).catch((cause: unknown) =>
       toastManager.add({
         type: "error",
-        title: "Could not switch accounts",
+        title: gt("Could not switch accounts"),
         description: cause instanceof Error ? cause.message : undefined,
       }),
     );
@@ -174,7 +181,9 @@ export function ConnectAccountMenu() {
           ref={triggerRef}
           id={CONNECT_ACCOUNT_MENU_TARGET_ID}
           aria-label={
-            attention ? "Lecturn Connect accounts, one needs sign-in" : "Lecturn Connect accounts"
+            attention
+              ? gt("Lecturn Connect accounts, one needs sign-in")
+              : gt("Lecturn Connect accounts")
           }
           render={
             <button
@@ -193,7 +202,9 @@ export function ConnectAccountMenu() {
         </MenuTrigger>
         <MenuPopup align="end" side="top" className="w-72">
           <MenuGroup>
-            <MenuGroupLabel>Lecturn Connect accounts</MenuGroupLabel>
+            <MenuGroupLabel>
+              <T>Lecturn Connect accounts</T>
+            </MenuGroupLabel>
             {model.rows.map((row) => (
               <MenuSub key={row.accountId}>
                 <MenuSubTrigger className="min-h-10 sm:min-h-10">
@@ -206,11 +217,13 @@ export function ConnectAccountMenu() {
                       </span>
                     ) : null}
                     {row.needsSignIn ? (
-                      <span className="block text-warning text-xs">Needs sign-in</span>
+                      <span className="block text-warning text-xs">
+                        <T>Needs sign-in</T>
+                      </span>
                     ) : null}
                   </span>
                   {row.active ? (
-                    <CheckIcon role="img" aria-label="Active account" className="size-4" />
+                    <CheckIcon role="img" aria-label={gt("Active account")} className="size-4" />
                   ) : null}
                 </MenuSubTrigger>
                 <MenuSubPopup className="w-64">
@@ -221,7 +234,7 @@ export function ConnectAccountMenu() {
                       }
                     >
                       <UserCogIcon />
-                      Manage account
+                      <T>Manage account</T>
                     </MenuItem>
                   ) : null}
                   {row.canManage ? (
@@ -232,24 +245,26 @@ export function ConnectAccountMenu() {
                       }}
                     >
                       <PaletteIcon />
-                      Label and color
+                      <T>Label and color</T>
                     </MenuItem>
                   ) : null}
                   {row.canActivate ? (
                     <MenuItem onClick={() => asActive(row.accountId, () => undefined)}>
                       <CheckIcon />
-                      Make active
+                      <T>Make active</T>
                     </MenuItem>
                   ) : null}
                   {row.needsSignIn ? (
                     <MenuItem onClick={() => signInAgainAs(row.accountId)}>
                       <LogInIcon />
-                      Sign in again
+                      <T>Sign in again</T>
                     </MenuItem>
                   ) : null}
                   <MenuItem onClick={() => requestSignOutAccount(row.accountId)}>
                     <LogOutIcon />
-                    <span className="min-w-0 truncate">Sign out of {row.name}</span>
+                    <span className="min-w-0 truncate">
+                      {gt("Sign out of {name}", { name: row.name })}
+                    </span>
                   </MenuItem>
                 </MenuSubPopup>
               </MenuSub>
@@ -259,7 +274,7 @@ export function ConnectAccountMenu() {
           {model.addAccount === null ? null : model.addAccount.enabled ? (
             <MenuItem onClick={addAccount}>
               <PlusIcon />
-              Add account
+              <T>Add account</T>
             </MenuItem>
           ) : (
             <Tooltip>
@@ -271,7 +286,9 @@ export function ConnectAccountMenu() {
               >
                 <PlusIcon />
                 <span className="min-w-0 flex-1">
-                  <span className="block">Add account</span>
+                  <span className="block">
+                    <T>Add account</T>
+                  </span>
                   <span className="sr-only">{model.addAccount.reason}</span>
                 </span>
               </TooltipTrigger>
@@ -283,7 +300,7 @@ export function ConnectAccountMenu() {
           {model.canSignOutAll ? (
             <MenuItem onClick={requestSignOutAll}>
               <LogOutIcon />
-              Sign out of all accounts
+              <T>Sign out of all accounts</T>
             </MenuItem>
           ) : null}
         </MenuPopup>

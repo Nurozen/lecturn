@@ -4,7 +4,9 @@ import {
   type StaveArchiveUndo,
 } from "@lecturn/client-runtime/state/stave-archive";
 import type { EnvironmentId, StaveOperationResult } from "@lecturn/contracts";
+import { msg } from "gt-react";
 
+import { m } from "../../i18n/messages";
 import { webStaveArchiveClient } from "../../lib/staveArchiveClient";
 import { notifyStaveMutation } from "../../staveMutation";
 import { toastManager } from "../ui/toast";
@@ -20,7 +22,7 @@ export function showStaveArchiveUndoToast(
   environmentId: EnvironmentId,
   result: StaveOperationResult | undefined,
 ): void {
-  const undo = result === undefined ? null : staveArchiveUndo(result);
+  const undo = result === undefined ? null : staveArchiveUndo(result, m);
   if (undo === null) return;
   // The button stays clickable while the toast animates out.
   let undone = false;
@@ -30,7 +32,7 @@ export function showStaveArchiveUndoToast(
     description: undo.description,
     timeout: UNDO_TOAST_TIMEOUT_MS,
     actionProps: {
-      children: "Undo",
+      children: m(msg("Undo")),
       onClick: () => {
         if (undone) return;
         undone = true;
@@ -45,23 +47,23 @@ async function restoreArchive(environmentId: EnvironmentId, undo: StaveArchiveUn
   const isSaga = undo.kind === "saga";
   const progressId = toastManager.add({
     type: "loading",
-    title: isSaga ? "Restoring saga…" : "Restoring space…",
+    title: isSaga ? m(msg("Restoring saga…")) : m(msg("Restoring space…")),
     timeout: 0,
   });
-  const final = await undoStaveArchive(webStaveArchiveClient(environmentId), undo);
+  const final = await undoStaveArchive(webStaveArchiveClient(environmentId), undo, m);
   // A failed restore may still have moved some entries back.
   notifyStaveMutation(environmentId);
   toastManager.close(progressId);
   if (final.status === "failed") {
     toastManager.add({
       type: "error",
-      title: isSaga ? "Could not restore saga" : "Could not restore space",
+      title: isSaga ? m(msg("Could not restore saga")) : m(msg("Could not restore space")),
       description: final.message,
     });
   } else {
     toastManager.add({
       type: "success",
-      title: isSaga ? "Saga restored" : "Space restored",
+      title: isSaga ? m(msg("Saga restored")) : m(msg("Space restored")),
     });
   }
 }

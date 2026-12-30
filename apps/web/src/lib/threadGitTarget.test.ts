@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { describe, expect, it } from "vite-plus/test";
 import type { RepositoryIdentity, StaveProjectInfo } from "@lecturn/contracts";
 import {
@@ -186,10 +187,10 @@ describe("resolveThreadGitRepositoryRoot", () => {
 
 describe("resolveCheckpointsUnavailableReason", () => {
   it("hides checkpoints only for Stave projects", () => {
-    expect(resolveCheckpointsUnavailableReason(staveProject)).toBe(
+    expect(resolveCheckpointsUnavailableReason(staveProject, m)).toBe(
       STAVE_CHECKPOINTS_UNAVAILABLE_REASON,
     );
-    expect(resolveCheckpointsUnavailableReason(ordinaryProject)).toBeNull();
-    expect(resolveCheckpointsUnavailableReason(null)).toBeNull();
+    expect(resolveCheckpointsUnavailableReason(ordinaryProject, m)).toBeNull();
+    expect(resolveCheckpointsUnavailableReason(null, m)).toBeNull();
   });
 });

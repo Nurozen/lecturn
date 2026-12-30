@@ -115,6 +115,7 @@ import {
   getThreadNoteHighlightRegistry,
   type ThreadNoteHighlightSelector,
 } from "~/lib/threadNoteHighlights";
+import { useRightPanelAllowed } from "~/lib/rightPanelAllowed";
 import { useRightPanelStore } from "~/rightPanelStore";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
@@ -563,6 +564,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   historyControls,
 }: MessagesTimelineProps) {
   const gt = useGT();
+  const m = useMessages();
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
@@ -625,6 +627,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
+  const panelAllowed = useRightPanelAllowed();
   const threadNotes = useThreadNotes(notesAllowed ? citationThreadRef : null);
   const showNoteHighlights = useThreadNoteUI((state) => state.highlights);
   const activeNote = useThreadNoteUI((state) => state.active);
@@ -750,7 +753,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     };
   }, [citationThreadRef]);
   const saveNoteSelection = (comment: string) => {
-    if (!noteSelection || !threadNotes.available) return;
+    if (!noteSelection || !threadNotes.canWrite) return;
     const { citation, sourceAnchor, role } = noteSelection;
     const id = threadNotes.newId();
     const release = showNoteHighlights
@@ -1841,7 +1844,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
 
   const approvalJump =
-    squireApprovals === undefined ? null : squireOpenApprovalJump(squireApprovals.entries);
+    squireApprovals === undefined ? null : squireOpenApprovalJump(squireApprovals.entries, m);
   const jumpToApproval = () => {
     if (approvalJump === null) return;
     const index = rows.findIndex((row) => row.id === squireApprovalRowId(approvalJump.cardId));
@@ -1879,6 +1882,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               data-assistant-citation-viewport="true"
               onClick={(event) => {
                 if (
+                  !panelAllowed ||
                   !threadNotes.available ||
                   !showNoteHighlights ||
                   !citationThreadRef ||
@@ -1891,15 +1895,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 useRightPanelStore.getState().open(citationThreadRef, "notes");
               }}
             >
-              {(onCiteAssistantText || threadNotes.available) && citationThreadRef ? (
+              {(onCiteAssistantText || threadNotes.canWrite) && citationThreadRef ? (
                 <AssistantSelectionToolbar
                   viewport={timelineViewportElement}
                   threadRef={citationThreadRef}
                   onCite={onCiteAssistantText}
-                  onSaveNote={threadNotes.available ? beginNoteSelection : undefined}
+                  onSaveNote={threadNotes.canWrite ? beginNoteSelection : undefined}
                 />
               ) : null}
-              {noteSelection && threadNotes.available ? (
+              {noteSelection && threadNotes.canWrite ? (
                 <ThreadNoteSelectionEditor
                   selection={noteSelection}
                   onSave={saveNoteSelection}

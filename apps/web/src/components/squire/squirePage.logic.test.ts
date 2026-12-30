@@ -10,6 +10,7 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import {
   SQUIRE_ACTIVITY_KINDS,
   squireActivityLabel,
@@ -137,20 +138,23 @@ describe("Activity", () => {
   });
 
   it("names executed actions by what they did and room kinds by their area", () => {
-    expect(squireActivityLabel({ kind: "action.executed", data: { action: "steer" } })).toBe(
+    expect(squireActivityLabel({ kind: "action.executed", data: { action: "steer" } }, m)).toBe(
       "Sent a steer",
     );
     expect(
-      squireActivityLabel({
-        kind: "action.cancelled",
-        data: { reason: "user_turn", to: "outdated" },
-      }),
+      squireActivityLabel(
+        {
+          kind: "action.cancelled",
+          data: { reason: "user_turn", to: "outdated" },
+        },
+        m,
+      ),
     ).toBe("Held action outdated");
     expect(
-      squireActivityLabel({ kind: "notification.delivery", data: { outcome: "no_transport" } }),
+      squireActivityLabel({ kind: "notification.delivery", data: { outcome: "no_transport" } }, m),
     ).toBe("Notification: no transport");
-    expect(squireActivityLabel({ kind: "room.routing-fallback", data: {} })).toBe(
-      "Room routing fallback",
+    expect(squireActivityLabel({ kind: "room.routing-fallback", data: {} }, m)).toBe(
+      "Room post went to the Lead by default",
     );
   });
 });
@@ -160,59 +164,67 @@ describe("Recent list labels", () => {
 
   it("says what the Squire did, naming the thread or card when known", () => {
     const steer = { kind: "action.executed", data: { action: "steer" } } as const;
-    expect(squireRecentLabel(steer, { threadTitle: "Fix invoice rounding", cardTitle: null })).toBe(
-      "Sent a steer to Fix invoice rounding",
-    );
-    expect(squireRecentLabel(steer, noNames)).toBe("Sent a steer");
+    expect(
+      squireRecentLabel(steer, { threadTitle: "Fix invoice rounding", cardTitle: null }, m),
+    ).toBe("Sent a steer to Fix invoice rounding");
+    expect(squireRecentLabel(steer, noNames, m)).toBe("Sent a steer");
     const raised = { kind: "card.created", data: { kind: "question" } } as const;
-    expect(squireRecentLabel(raised, { threadTitle: null, cardTitle: "Ship offline-only?" })).toBe(
-      "Raised: Ship offline-only?",
-    );
-    expect(squireRecentLabel(raised, noNames)).toBe("Raised a question");
-    expect(squireRecentLabel({ kind: "card.created", data: { kind: "proposal" } }, noNames)).toBe(
-      "Proposed a thread",
-    );
+    expect(
+      squireRecentLabel(raised, { threadTitle: null, cardTitle: "Ship offline-only?" }, m),
+    ).toBe("Raised: Ship offline-only?");
+    expect(squireRecentLabel(raised, noNames, m)).toBe("Raised a question");
+    expect(
+      squireRecentLabel({ kind: "card.created", data: { kind: "proposal" } }, noNames, m),
+    ).toBe("Proposed a thread");
     const squireProposal = {
       kind: "card.created",
       data: { kind: "proposal", proposal: "squire" },
     } as const;
     expect(
-      squireRecentLabel(squireProposal, { threadTitle: null, cardTitle: "New Squire: Release" }),
+      squireRecentLabel(squireProposal, { threadTitle: null, cardTitle: "New Squire: Release" }, m),
     ).toBe("Proposed a Squire: Release");
-    expect(squireRecentLabel(squireProposal, noNames)).toBe("Proposed a Squire");
+    expect(squireRecentLabel(squireProposal, noNames, m)).toBe("Proposed a Squire");
     expect(
       squireRecentLabel(
         { kind: "card.created", data: { kind: "proposal", proposal: "squire", name: "Research" } },
         noNames,
+        m,
       ),
     ).toBe("Proposed a Squire: Research");
     expect(
       squireRecentLabel(
         { kind: "card.created", data: { kind: "proposal", room: "open" } },
         { threadTitle: null, cardTitle: "Open a room" },
+        m,
       ),
     ).toBe("Proposed a room");
     expect(
-      squireRecentLabel({ kind: "card.created", data: { kind: "fyi", source: "notify" } }, noNames),
+      squireRecentLabel(
+        { kind: "card.created", data: { kind: "fyi", source: "notify" } },
+        noNames,
+        m,
+      ),
     ).toBe("Notified you");
-    expect(squireRecentLabel({ kind: "event.received", data: { batchId: "b" } }, noNames)).toBe(
+    expect(squireRecentLabel({ kind: "event.received", data: { batchId: "b" } }, noNames, m)).toBe(
       "Event batch received",
     );
-    expect(squireRecentLabel({ kind: "quiet.recorded", data: {} }, noNames)).toBe("Stayed quiet");
-    const read = { kind: "tool.called", data: { tool: "squire_get_summary" } } as const;
-    expect(squireRecentLabel(read, { threadTitle: "Fix invoice rounding", cardTitle: null })).toBe(
-      "Looked at Fix invoice rounding",
+    expect(squireRecentLabel({ kind: "quiet.recorded", data: {} }, noNames, m)).toBe(
+      "Stayed quiet",
     );
-    expect(squireRecentLabel(read, noNames)).toBe("Looked at a thread");
+    const read = { kind: "tool.called", data: { tool: "squire_get_summary" } } as const;
+    expect(
+      squireRecentLabel(read, { threadTitle: "Fix invoice rounding", cardTitle: null }, m),
+    ).toBe("Looked at Fix invoice rounding");
+    expect(squireRecentLabel(read, noNames, m)).toBe("Looked at a thread");
   });
 
   it("hides rows that only accompany another row", () => {
     for (const kind of ["decision.recorded", "notification.pushed", "unknown"] as const) {
-      expect(squireRecentLabel({ kind, data: {} }, noNames)).toBeNull();
+      expect(squireRecentLabel({ kind, data: {} }, noNames, m)).toBeNull();
     }
     // The steer's own card or execution row says what the call did; list lookups name nothing.
     for (const tool of ["squire_send_steer", "squire_list_items", "squire_list_tracked"]) {
-      expect(squireRecentLabel({ kind: "tool.called", data: { tool } }, noNames)).toBeNull();
+      expect(squireRecentLabel({ kind: "tool.called", data: { tool } }, noNames, m)).toBeNull();
     }
   });
 });
@@ -294,7 +306,10 @@ describe("Recent list rows", () => {
       { sequence: 4, kind: "card.created", at },
     ]);
     expect(
-      rows.map((row) => [row.key, squireRecentLabel(row, { threadTitle: null, cardTitle: null })]),
+      rows.map((row) => [
+        row.key,
+        squireRecentLabel(row, { threadTitle: null, cardTitle: null }, m),
+      ]),
     ).toEqual([
       ["4", "Raised a card"],
       ["1", "Event batch received"],
@@ -324,8 +339,8 @@ describe("hold countdown", () => {
   });
 
   it("says what the hold will do and when", () => {
-    expect(squireHoldText("steer", "Fix CI", 8)).toBe("Sending a steer to Fix CI in 8s");
-    expect(squireHoldText("proposal", "ignored", 0)).toBe("Creating a thread now");
+    expect(squireHoldText("steer", "Fix CI", 8, m)).toBe("Sending a steer to Fix CI in 8s");
+    expect(squireHoldText("proposal", "ignored", 0, m)).toBe("Creating a thread now");
   });
 });
 
@@ -334,7 +349,7 @@ describe("squireBudgetBanner", () => {
   const until = "2026-11-01T15:40:00.000Z";
 
   it("is absent while every budget has room", () => {
-    expect(squireBudgetBanner(entry("release"), formatTime)).toBeNull();
+    expect(squireBudgetBanner(entry("release"), formatTime, m)).toBeNull();
   });
 
   it("names the time recommending ends and the budget that ran out", () => {
@@ -342,6 +357,7 @@ describe("squireBudgetBanner", () => {
       squireBudgetBanner(
         entry("release", { budget: { steersLeft: 0, threadsLeft: 2, recommendingUntil: until } }),
         formatTime,
+        m,
       ),
     ).toEqual({
       text: `Budget reached, recommending only until T(${until})`,
@@ -354,6 +370,7 @@ describe("squireBudgetBanner", () => {
       squireBudgetBanner(
         entry("release", { budget: { steersLeft: 3, threadsLeft: 0 } }),
         formatTime,
+        m,
       ),
     ).toEqual({ text: "Budget reached, recommending only", detail: "0 of 3 threads left today" });
   });
@@ -361,7 +378,7 @@ describe("squireBudgetBanner", () => {
 
 describe("squireConversationPane", () => {
   it("mounts the home thread when there is one", () => {
-    expect(squireConversationPane(entry("release").squire)).toEqual({
+    expect(squireConversationPane(entry("release").squire, m)).toEqual({
       kind: "thread",
       threadId: "thread-release",
     });
@@ -369,18 +386,18 @@ describe("squireConversationPane", () => {
 
   it("shows the Lead's provider prompt in needs_provider", () => {
     const lead = entry("lead", { role: "lead", lifecycle: "needs_provider", homeThreadId: null });
-    expect(squireConversationPane(lead.squire)).toMatchObject({
+    expect(squireConversationPane(lead.squire, m)).toMatchObject({
       kind: "needs_provider",
       title: "Choose a provider for the Lead",
     });
-    expect(squireConversationPane(lead.squire, false)).toMatchObject({
+    expect(squireConversationPane(lead.squire, m, false)).toMatchObject({
       title: "No supported provider",
     });
   });
 
   it("waits quietly while a home thread is still being created", () => {
     expect(
-      squireConversationPane(entry("x", { lifecycle: "creating", homeThreadId: null }).squire),
+      squireConversationPane(entry("x", { lifecycle: "creating", homeThreadId: null }).squire, m),
     ).toEqual({ kind: "pending" });
   });
 });
@@ -410,33 +427,33 @@ describe("squireHoldRuleLabel", () => {
     >[0];
 
   it("names the rule that started a hold, as the notch does", () => {
-    expect(squireHoldRuleLabel(card("rule-1"), [rule], names)).toMatch(/^Auto by rule: Release/);
+    expect(squireHoldRuleLabel(card("rule-1"), [rule], names, m)).toMatch(/^Auto by rule: Release/);
   });
 
   it("finds the rule's label by its place, whatever the label says", () => {
     const origins = vi
       .spyOn(SquireState, "squireCardOrigins")
       .mockReturnValue(["Erwähnt", "Automatisch: Release"]);
-    expect(squireHoldRuleLabel(card("rule-1"), [rule], names)).toBe("Automatisch: Release");
+    expect(squireHoldRuleLabel(card("rule-1"), [rule], names, m)).toBe("Automatisch: Release");
     origins.mockRestore();
   });
 
   it("says nothing for a hold no rule started, or while the card or rules load", () => {
-    expect(squireHoldRuleLabel(card(null), [rule], names)).toBeNull();
-    expect(squireHoldRuleLabel(null, [rule], names)).toBeNull();
-    expect(squireHoldRuleLabel(card("rule-1"), [], names)).toBeNull();
+    expect(squireHoldRuleLabel(card(null), [rule], names, m)).toBeNull();
+    expect(squireHoldRuleLabel(null, [rule], names, m)).toBeNull();
+    expect(squireHoldRuleLabel(card("rule-1"), [], names, m)).toBeNull();
   });
 });
 
 describe("squireSwitchDescription", () => {
   it("says when the saved switch has not reached a server that reads it at start", () => {
     const live = false;
-    expect(squireSwitchDescription({ saved: true, running: true, live })).toMatch(/^On\./);
-    expect(squireSwitchDescription({ saved: false, running: false, live })).toMatch(/^Off\./);
-    expect(squireSwitchDescription({ saved: true, running: false, live })).toMatch(
+    expect(squireSwitchDescription({ saved: true, running: true, live }, m)).toMatch(/^On\./);
+    expect(squireSwitchDescription({ saved: false, running: false, live }, m)).toMatch(/^Off\./);
+    expect(squireSwitchDescription({ saved: true, running: false, live }, m)).toMatch(
       /^Saved as on\. Squires start when .* restarts/,
     );
-    expect(squireSwitchDescription({ saved: false, running: true, live })).toMatch(
+    expect(squireSwitchDescription({ saved: false, running: true, live }, m)).toMatch(
       /^Saved as off\. Squires keep running until .* restarts/,
     );
   });
@@ -445,10 +462,10 @@ describe("squireSwitchDescription", () => {
     const live = true;
     for (const saved of [true, false]) {
       for (const running of [true, false]) {
-        expect(squireSwitchDescription({ saved, running, live })).not.toMatch(/restart/);
+        expect(squireSwitchDescription({ saved, running, live }, m)).not.toMatch(/restart/);
       }
     }
-    expect(squireSwitchDescription({ saved: true, running: false, live })).toBe("Turning on…");
-    expect(squireSwitchDescription({ saved: false, running: true, live })).toBe("Turning off…");
+    expect(squireSwitchDescription({ saved: true, running: false, live }, m)).toBe("Turning on…");
+    expect(squireSwitchDescription({ saved: false, running: true, live }, m)).toBe("Turning off…");
   });
 });

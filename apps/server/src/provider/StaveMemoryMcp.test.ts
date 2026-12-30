@@ -13,7 +13,11 @@ import {
   staveMemoryOpenCodeMcpConfig,
   type StaveMemoryResolution,
 } from "@lecturn/provider-core/server/staveMemory";
-import { codexStaveMemoryMcpServers, makeCodexStaveMemoryMcpResolver } from "./StaveMemoryMcp.ts";
+import {
+  codexStaveMemoryKey,
+  codexStaveMemoryMcpServers,
+  makeCodexStaveMemoryMcpResolver,
+} from "./StaveMemoryMcp.ts";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -99,6 +103,24 @@ describe("Stave memory MCP servers", () => {
       { enabled: false },
     );
   });
+
+  it.effect("names a folder's memory by its whole entry", () =>
+    Effect.gen(function* () {
+      const keyOf = (resolution: StaveMemoryResolution) =>
+        codexStaveMemoryKey(() => Effect.succeed(resolution))("/space/root");
+      const entry = { command: "/opt/context-marmot", args: ["serve"], env: { DEN: "one" } };
+      const key = yield* keyOf({ state: "configured", config: entry });
+      assert.strictEqual(yield* keyOf({ state: "configured", config: { ...entry } }), key);
+      for (const config of [
+        { ...entry, args: ["serve", "--all"] },
+        { ...entry, env: { DEN: "two" } },
+      ]) {
+        assert.notStrictEqual(yield* keyOf({ state: "configured", config }), key);
+      }
+      assert.isUndefined(yield* keyOf({ state: "absent" }));
+      assert.isUndefined(yield* keyOf({ state: "unavailable", code: "missing_config" }));
+    }),
+  );
 
   it.effect("asks Codex about its canonical entry with the session's launch settings", () =>
     Effect.gen(function* () {

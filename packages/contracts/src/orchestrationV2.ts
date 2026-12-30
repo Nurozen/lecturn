@@ -4216,6 +4216,15 @@ export const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     requestId: RuntimeRequestId,
   }),
+  /** The provider did not confirm a steer: it never got it, or may have got it. */
+  Schema.Struct({
+    type: Schema.Literal("thread.steer.unconfirmed"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    messageId: MessageId,
+    mayHaveArrived: Schema.Boolean,
+  }),
   /** The provider did not confirm a Stop of this turn in time. */
   Schema.Struct({
     type: Schema.Literal("thread.interrupt.unresponsive"),

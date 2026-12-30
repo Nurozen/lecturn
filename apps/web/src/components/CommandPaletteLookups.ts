@@ -3,7 +3,7 @@ import {
   type EnvironmentId,
   resolveEnvironmentMachineKind,
 } from "@lecturn/contracts";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useClientSettings } from "../hooks/useSettings";
@@ -62,6 +62,7 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
 });
 
 export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>) {
+  const resolveMessage = useMessages();
   // Pickers leave out archived Stave spaces; they come back through New project → Stave.
   const { projects } = useListedProjects();
   const sidebarSegmentation = useSidebarSegmentation();
@@ -85,6 +86,7 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
   const unsortedProjectGroups = namedSnapshotsPerAccount(
     sidebarSegmentation,
     buildSidebarProjectSnapshots,
+    resolveMessage,
   )({
     projects: clientSettings.sidebarProjectSortOrder === "manual" ? orderedProjects : projects,
     settings: projectGroupingSettings,

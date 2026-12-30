@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { hasPhoneConnectAccount } from "../lib/androidHostAccess";
 import { phoneConnectAccount } from "./phoneConnectAccount";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
@@ -18,7 +20,7 @@ export interface AccountTokenClerk {
 
 const PERMIT_TIMEOUT_MS = 30_000;
 const STUCK_READ_ABANDON_MS = 5 * 60_000;
-const PERMIT_TIMEOUT_MESSAGE = "A Lecturn Connect token read is taking too long.";
+const PERMIT_TIMEOUT_MESSAGE = msg("A Lecturn Connect token read is taking too long.");
 
 let clerk: AccountTokenClerk | null = null;
 let permit: Promise<void> = Promise.resolve();
@@ -63,7 +65,7 @@ function expire<A>(pending: Promise<A>): Promise<A> {
     };
     const fail = () => {
       done();
-      reject(new Error(PERMIT_TIMEOUT_MESSAGE));
+      reject(new Error(m(PERMIT_TIMEOUT_MESSAGE)));
     };
     const timer = setTimeout(giveUp, PERMIT_TIMEOUT_MS);
     waiting.add(fail);
@@ -77,7 +79,7 @@ function expire<A>(pending: Promise<A>): Promise<A> {
 // until it settles: its caller and the readers behind it time out instead.
 function withTokenPermit<A>(read: () => Promise<A>): Promise<A> {
   if (stuck) {
-    return Promise.reject(new Error(PERMIT_TIMEOUT_MESSAGE));
+    return Promise.reject(new Error(m(PERMIT_TIMEOUT_MESSAGE)));
   }
   const turn = permit;
   const result = expire(turn).then(read);

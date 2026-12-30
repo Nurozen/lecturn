@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
 } from "@lecturn/contracts";
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -40,17 +41,17 @@ function session(input: {
 
 describe("entry labels", () => {
   it("names the import-capable tools", () => {
-    expect(continueSessionLinkLabel([CODEX, CLAUDE])).toBe(
+    expect(continueSessionLinkLabel([CODEX, CLAUDE], mFallback)).toBe(
       "Continue a Claude Code or Codex session",
     );
-    expect(continueSessionLinkLabel([CODEX])).toBe("Continue a Codex session");
-    expect(importFolderSourceLabel([CLAUDE, CURSOR])).toBe("From Claude Code");
-    expect(importFolderSourceLabel([CLAUDE, CODEX])).toBe("From Claude Code or Codex");
+    expect(continueSessionLinkLabel([CODEX], mFallback)).toBe("Continue a Codex session");
+    expect(importFolderSourceLabel([CLAUDE, CURSOR], mFallback)).toBe("From Claude Code");
+    expect(importFolderSourceLabel([CLAUDE, CODEX], mFallback)).toBe("From Claude Code or Codex");
   });
 
   it("falls back to a generic name for tools it does not know", () => {
-    expect(continueSessionLinkLabel([CURSOR])).toBe("Continue an agent session");
-    expect(importFolderSourceLabel([])).toBe("From agent sessions");
+    expect(continueSessionLinkLabel([CURSOR], mFallback)).toBe("Continue an agent session");
+    expect(importFolderSourceLabel([], mFallback)).toBe("From agent sessions");
   });
 });
 
@@ -146,20 +147,23 @@ describe("importSessionsSequentially", () => {
     const order: string[] = [];
     const progress: string[] = [];
     let inFlight = 0;
-    const result = await importSessionsSequentially({
-      sessions: ["a", "b", "c", "d"],
-      importSession: async (id) => {
-        inFlight += 1;
-        expect(inFlight).toBe(1);
-        order.push(id);
-        await Promise.resolve();
-        inFlight -= 1;
-        if (id === "b") return { ok: false, message: "unreadable" };
-        if (id === "c") throw new Error("socket closed");
-        return { ok: true, value: `thread-${id}` };
+    const result = await importSessionsSequentially(
+      {
+        sessions: ["a", "b", "c", "d"],
+        importSession: async (id) => {
+          inFlight += 1;
+          expect(inFlight).toBe(1);
+          order.push(id);
+          await Promise.resolve();
+          inFlight -= 1;
+          if (id === "b") return { ok: false, message: "unreadable" };
+          if (id === "c") throw new Error("socket closed");
+          return { ok: true, value: `thread-${id}` };
+        },
+        onProgress: ({ position, total }) => progress.push(`${position}/${total}`),
       },
-      onProgress: ({ position, total }) => progress.push(`${position}/${total}`),
-    });
+      mFallback,
+    );
 
     expect(order).toEqual(["a", "b", "c", "d"]);
     expect(progress).toEqual(["1/4", "2/4", "3/4", "4/4"]);
@@ -176,15 +180,15 @@ describe("importSessionsSequentially", () => {
 
 describe("bulkImportSummary", () => {
   it("reads the outcome", () => {
-    expect(bulkImportSummary({ imported: [1, 2], failed: [] })).toEqual({
+    expect(bulkImportSummary({ imported: [1, 2], failed: [] }, mFallback)).toEqual({
       title: "Imported 2 sessions",
       description: null,
     });
-    expect(bulkImportSummary({ imported: [1], failed: [2, 3] })).toEqual({
+    expect(bulkImportSummary({ imported: [1], failed: [2, 3] }, mFallback)).toEqual({
       title: "Imported 1 of 3 sessions",
       description: "2 sessions could not be imported.",
     });
-    expect(bulkImportSummary({ imported: [], failed: [1] })).toEqual({
+    expect(bulkImportSummary({ imported: [], failed: [1] }, mFallback)).toEqual({
       title: "Could not import sessions",
       description: "1 session could not be imported.",
     });

@@ -22,6 +22,7 @@ import { isWithheldFromOutside } from "../apps/outsideClientThreads.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -68,8 +69,10 @@ const admitLink = Effect.gen(function* () {
   if (shell._tag === "None") return refusal(500, "thread_read_failed");
   // Lecturn: a thread of Squire's or a connected app's answers as one that does not exist.
   const projects = yield* ProjectStore.ProjectStoreV2;
+  // A fork outlives its original: the shell read leaves deleted threads out, this one does not.
+  const { findThread } = yield* ProjectionStore.ProjectionStoreV2;
   const withheld = (thread: OrchestrationV2ThreadShell) =>
-    isWithheldFromOutside(thread, threads.getThreadShell).pipe(
+    isWithheldFromOutside(thread, findThread).pipe(
       Effect.provideService(ProjectStore.ProjectStoreV2, projects),
     );
   if (shell.value === null || shell.value.deletedAt !== null || (yield* withheld(shell.value))) {
@@ -77,7 +80,7 @@ const admitLink = Effect.gen(function* () {
   }
   const { id } = shell.value;
   const becameWithheld = threads.getThreadShell(id).pipe(
-    Effect.flatMap((current) => (current === null ? Effect.succeed(false) : withheld(current))),
+    Effect.flatMap((current) => (current === null ? Effect.succeed(true) : withheld(current))),
     Effect.orElseSucceed(() => true),
   );
   return {

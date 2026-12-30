@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { NavigationState } from "@react-navigation/native";
@@ -34,6 +35,15 @@ describe("shouldHandleAppLink", () => {
       expect(shouldHandleAppLink(url, true)).toBe(false);
     },
   );
+});
+
+describe("Workflows links", () => {
+  // The server keeps Workflows off in this release, so its screens have no entry point.
+  it("open no Workflows screen", () => {
+    const stack = NodeFS.readFileSync(new URL("../Stack.tsx", import.meta.url), "utf8");
+    expect(stack).toContain("threads/:environmentId/:threadId");
+    expect(stack).not.toMatch(/["'`]workflows\b/);
+  });
 });
 
 describe("cloud-only deep links", () => {

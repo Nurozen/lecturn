@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import { Atom } from "effect/reactivity";
 import type { ReactNode } from "react";
 
@@ -28,16 +30,19 @@ export const connectAccountCommandsAtom = Atom.make<ConnectAccountCommands | nul
  * served.
  * `commands` is null until the Connect host that runs them has mounted.
  */
-export function buildConnectAccountActionItems(input: {
-  readonly accounts: ReadonlyArray<{ readonly accountId: string; readonly name: string }>;
-  readonly commands: ConnectAccountCommands | null;
-  readonly goToAccount: (accountId: string) => void;
-  readonly icons: {
-    readonly add: ReactNode;
-    readonly goTo: ReactNode;
-    readonly signOut: ReactNode;
-  };
-}): CommandPaletteActionItem[] {
+export function buildConnectAccountActionItems(
+  input: {
+    readonly accounts: ReadonlyArray<{ readonly accountId: string; readonly name: string }>;
+    readonly commands: ConnectAccountCommands | null;
+    readonly goToAccount: (accountId: string) => void;
+    readonly icons: {
+      readonly add: ReactNode;
+      readonly goTo: ReactNode;
+      readonly signOut: ReactNode;
+    };
+  },
+  resolve: MessageResolver,
+): CommandPaletteActionItem[] {
   const { commands } = input;
   if (commands === null) {
     return [];
@@ -50,7 +55,7 @@ export function buildConnectAccountActionItems(input: {
       kind: "action",
       value: "action:connect-account:add",
       searchTerms: ["Add Lecturn Connect account", ...shared, "sign in", "login"],
-      title: "Add Lecturn Connect account",
+      title: resolve(msg("Add Lecturn Connect account")),
       ...(blocked === null ? {} : { description: blocked, disabled: true }),
       icon: input.icons.add,
       run: async () => commands.addAccount(),
@@ -59,7 +64,7 @@ export function buildConnectAccountActionItems(input: {
       kind: "action",
       value: `action:connect-account:go-to:${account.accountId}`,
       searchTerms: [`Go to account ${account.name}`, ...shared, "segment", "sidebar"],
-      title: `Go to account ${account.name}`,
+      title: resolve(msg("Go to account {name}", { name: account.name })),
       icon: input.icons.goTo,
       run: async () => input.goToAccount(account.accountId),
     })),
@@ -67,7 +72,7 @@ export function buildConnectAccountActionItems(input: {
       kind: "action",
       value: `action:connect-account:sign-out:${account.accountId}`,
       searchTerms: [`Sign out of ${account.name}`, ...shared, "log out", "logout"],
-      title: `Sign out of ${account.name}`,
+      title: resolve(msg("Sign out of {name}", { name: account.name })),
       icon: input.icons.signOut,
       run: async () => commands.signOut(account.accountId),
     })),
@@ -77,7 +82,7 @@ export function buildConnectAccountActionItems(input: {
             kind: "action" as const,
             value: "action:connect-account:sign-out-all",
             searchTerms: ["Sign out of all accounts", ...shared, "log out", "logout", "every"],
-            title: "Sign out of all accounts",
+            title: resolve(msg("Sign out of all accounts")),
             icon: input.icons.signOut,
             run: async () => commands.signOutAll(),
           },

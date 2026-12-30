@@ -31,6 +31,7 @@ import {
 } from "./RestartContinuation.ts";
 import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import { type SteerItemEvent, unconfirmedSteerEvents } from "./UnconfirmedSteer.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -252,6 +253,81 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /**
+   * A steer shows as sent once it is saved, and recovery cancels its delivery. One never tried
+   * becomes unread, so the orchestrator queues it. One tried may have arrived, and a steer that
+   * replaces its turn is that run's prompt: neither can be queued, so a notice returns the text.
+   */
+  const lostSteerEvents = Effect.fn("ProviderRuntimeRecoveryService.lostSteerEvents")(function* (
+    projection: ProjectionStore.ProjectionRuntimeRecoveryState,
+    trigger: "startup" | "shutdown",
+    now: DateTime.Utc,
+  ) {
+    const threadId = projection.thread.id;
+    const lost = yield* outbox.unsettledSteers(threadId);
+    if (lost.length === 0) return [];
+    const records = yield* projections.getThreadRecords(
+      threadId,
+      ["runs", "messages", "turnItems", "providerTurns"],
+      {
+        messageRoles: ["user"],
+        turnItemTypes: ["user_message"],
+        turnItemStatuses: ["completed"],
+      },
+    );
+    return lost.flatMap(({ request, status, attemptCount }): ReadonlyArray<SteerItemEvent> => {
+      const restarted =
+        request.type === "provider-turn.restart"
+          ? records.runs.find((run) => run.id === request.runId)
+          : undefined;
+      // Its new turn started, so the prompt arrived.
+      if (
+        restarted !== undefined &&
+        records.providerTurns.some((turn) => turn.runAttemptId === restarted.activeAttemptId)
+      )
+        return [];
+      const messageId =
+        request.type === "provider-turn.steer" ? request.messageId : restarted?.userMessageId;
+      const message = records.messages.find((candidate) => candidate.id === messageId);
+      const run = records.runs.find((candidate) => candidate.id === message?.runId);
+      const item = records.turnItems.find(
+        (candidate) =>
+          candidate.type === "user_message" &&
+          candidate.messageId === messageId &&
+          candidate.runId === run?.id,
+      );
+      // Notices and task results have no message item; they are delivered again on their own.
+      if (message === undefined || run === undefined || item === undefined) return [];
+      if (restarted === undefined && status === "pending" && attemptCount === 0) {
+        return [
+          {
+            type: "turn-item.updated",
+            threadId,
+            runId: run.id,
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              ...item,
+              status: "pending",
+              providerTurnId: null,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+        ];
+      }
+      return unconfirmedSteerEvents({
+        idAllocator: ids,
+        run,
+        item,
+        message,
+        end: trigger === "startup" ? "the server restarted" : "the server shut down",
+        now,
+      });
+    });
+  });
+
   const reconcileProjection = Effect.fn("ProviderRuntimeRecoveryService.reconcileProjection")(
     function* (
       stored: ProjectionStore.ProjectionRuntimeRecoveryState,
@@ -341,6 +417,17 @@ export const make = Effect.gen(function* () {
           ),
         );
       const events: Array<OrchestrationV2DomainEvent> = [];
+      const lostSteers = yield* lostSteerEvents(projection, trigger, now).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderRuntimeRecoveryError({
+              operation: "read-projections",
+              threadId: projection.thread.id,
+              cause,
+            }),
+        ),
+      );
+      for (const event of lostSteers) events.push({ id: yield* allocateEventId(), ...event });
       const cancelledBackgroundWork = new Map<
         ProviderThreadId,
         Array<OrchestrationV2RestartCancelledBackgroundWork>

@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import { useAuth, useClerk } from "@clerk/react";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -11,6 +12,7 @@ export function useLecturnConnectAccountPage(): {
   readonly open: (() => void) | null;
   readonly portals: ReactNode;
 } {
+  const resolveMessage = useMessages();
   const clerk = useClerk();
   const { isSignedIn } = useAuth();
   const [targets, setTargets] = useState<PortalTargets>({});
@@ -21,7 +23,7 @@ export function useLecturnConnectAccountPage(): {
     clerk.openUserProfile({
       __experimental_startPath: "/lecturn-connect",
       customPages: CONNECT_PROFILE_PAGES.map((page) => ({
-        label: page.label,
+        label: resolveMessage(page.label),
         url: page.url,
         mount: (element: HTMLDivElement) => setTarget(`content:${page.url}`, element),
         unmount: () => setTarget(`content:${page.url}`, undefined),

@@ -7,6 +7,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  GUEST_SHARE_TTL_MS,
   GuestShareId,
   type GuestStreamEvent,
   MessageId,
@@ -30,6 +31,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -165,14 +167,47 @@ const layerTest = GuestShareService.layer.pipe(
 
 const threadId = ThreadId.make("thread:guest-share-service");
 
+const sharedProjectId = ProjectId.make("project:guest-share-service");
+
+const createProject = Effect.fn(function* (
+  projectId: ProjectId,
+  appBinding?: { readonly appId: AppId; readonly workspaceRoot: string },
+) {
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  if (Option.isSome(yield* projects.get(projectId))) return;
+  yield* projects.apply({
+    sequence: 1,
+    eventId: EventId.make(`event:${projectId}`),
+    aggregateKind: "project",
+    aggregateId: projectId,
+    occurredAt: "2026-11-01T00:00:00.000Z",
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    type: "project.created",
+    payload: {
+      projectId,
+      title: "Project",
+      workspaceRoot: `/projects/${projectId}`,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: "2026-11-01T00:00:00.000Z",
+      ...(appBinding === undefined ? {} : { appBinding }),
+    },
+  });
+});
+
 const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
   yield* Ref.set(hostname, "env.lecturn.test");
+  yield* createProject(sharedProjectId);
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* orchestrator.dispatch({
     type: "thread.create",
     commandId: CommandId.make(`create:${threadId}`),
     threadId,
-    projectId: ProjectId.make("project:guest-share-service"),
+    projectId: sharedProjectId,
     title: "Review me",
     modelSelection: { instanceId, model: "gpt-5.1-codex" },
     runtimeMode: "full-access",
@@ -296,36 +331,15 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("refuses a guest link for a Squire thread or a Lecturn App thread", () =>
+it.effect("refuses a guest link for a Squire, app or project-less thread", () =>
   Effect.gen(function* () {
     yield* Ref.set(hostname, "env.lecturn.test");
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const guestShares = yield* GuestShareService.GuestShareService;
     const appProjectId = ProjectId.make("project:guest-share-app");
-    yield* (yield* ProjectStore.ProjectStoreV2).apply({
-      sequence: 1,
-      eventId: EventId.make("event:guest-share-app-project"),
-      aggregateKind: "project",
-      aggregateId: appProjectId,
-      occurredAt: "2026-11-01T00:00:00.000Z",
-      commandId: null,
-      causationEventId: null,
-      correlationId: null,
-      metadata: {},
-      type: "project.created",
-      payload: {
-        projectId: appProjectId,
-        title: "RocketWright",
-        workspaceRoot: "/apps/rocketwright",
-        defaultModelSelection: null,
-        scripts: [],
-        createdAt: "2026-11-01T00:00:00.000Z",
-        updatedAt: "2026-11-01T00:00:00.000Z",
-        appBinding: {
-          appId: AppId.make("dev.rocketwright.app"),
-          workspaceRoot: "/apps/rocketwright",
-        },
-      },
+    yield* createProject(appProjectId, {
+      appId: AppId.make("dev.rocketwright.app"),
+      workspaceRoot: "/apps/rocketwright",
     });
     const create = (id: ThreadId, projectId: ProjectId, squire?: { readonly squireId: SquireId }) =>
       orchestrator.dispatch({
@@ -346,10 +360,13 @@ it.effect("refuses a guest link for a Squire thread or a Lecturn App thread", ()
     const appThread = ThreadId.make("thread:guest-share-app");
     const squireThread = ThreadId.make("thread:guest-share-squire");
     yield* create(appThread, appProjectId);
-    yield* create(squireThread, ProjectId.make("project:guest-share-service"), {
+    yield* create(squireThread, sharedProjectId, {
       squireId: SquireId.make("squire-1"),
     });
-    for (const refused of [appThread, squireThread]) {
+    yield* createProject(sharedProjectId);
+    const lostThread = ThreadId.make("thread:guest-share-lost-project");
+    yield* create(lostThread, ProjectId.make("project:guest-share-lost"));
+    for (const refused of [appThread, squireThread, lostThread]) {
       const error = yield* Effect.flip(guestShares.create({ threadId: refused }));
       assert.equal(error.reason, "not_shareable");
       const { thread } = yield* orchestrator.getThreadRecords(refused, []);
@@ -1141,27 +1158,70 @@ it.effect("withholds link requests and linked-machine targets from earlier turns
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.effect("ends a running command's output once the owner stops sharing", () =>
+it.effect.each(["thread.guest-share.close", "thread.archive", "thread.delete"] as const)(
+  "ends a running command's output on %s",
+  (type) =>
+    Effect.gen(function* () {
+      const { orchestrator, guestShares, credential } = yield* shareThread;
+      const commandOutputs = yield* CommandOutputHub.CommandOutputHub;
+      const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+      const command = yield* writeItem("item:running", {
+        type: "command_execution",
+        status: "running",
+        input: "ls /work/src",
+        output: "before-close\n",
+      });
+      const opened = yield* Deferred.make<void>();
+      const collecting = yield* (yield* guestShares.commandOutput(session, command)).pipe(
+        Stream.tap(() => Deferred.succeed(opened, undefined)),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(opened);
+      // Let the periodic revocation fiber finish its initial open-share check and enter its 30s wait.
+      yield* TestClock.adjust("1 second");
+      yield* orchestrator.dispatch({
+        type,
+        commandId: CommandId.make(`${type}-during-command`),
+        threadId,
+      });
+      yield* commandOutputs.append({ threadId, itemId: command, chunk: "SECRET_AFTER_CLOSE\n" });
+      yield* TestClock.adjust("1 second");
+      const endedBeforeRecheck = collecting.pollUnsafe() !== undefined;
+      // Advance past the fallback poll so an unpatched server finishes cleanly and fails on the leak assertion.
+      yield* TestClock.adjust("30 seconds");
+      const frames = Array.from(yield* Fiber.join(collecting));
+      assert.isFalse(frames.some((frame) => frame.text.includes("SECRET_AFTER_CLOSE")));
+      assert.isTrue(endedBeforeRecheck);
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(guestShares.commandOutput(session, command))),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("ends a running command's output when the link expires, before the next recheck", () =>
   Effect.gen(function* () {
-    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { guestShares, credential } = yield* shareThread;
     const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
     const command = yield* writeItem("item:running", {
       type: "command_execution",
       status: "running",
       input: "ls /work/src",
+      output: "before-expiry\n",
     });
-    const collecting = yield* Stream.runCollect(
-      yield* guestShares.commandOutput(session, command),
-    ).pipe(Effect.forkChild);
-    yield* orchestrator.dispatch({
-      type: "thread.guest-share.close",
-      commandId: CommandId.make("close-during-command"),
-      threadId,
-    });
-    yield* TestClock.adjust("30 seconds");
-    const frames = Array.from(yield* Fiber.join(collecting));
-    assert.isTrue(frames.every((frame) => frame.running));
-    assert.isTrue(Exit.isFailure(yield* Effect.exit(guestShares.commandOutput(session, command))));
+    // Opening 10s after the share puts the 30s rechecks at 10s past each half minute, off the expiry.
+    yield* TestClock.adjust("10 seconds");
+    const opened = yield* Deferred.make<void>();
+    const collecting = yield* (yield* guestShares.commandOutput(session, command)).pipe(
+      Stream.tap(() => Deferred.succeed(opened, undefined)),
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    yield* Deferred.await(opened);
+    yield* TestClock.adjust(GUEST_SHARE_TTL_MS - 10_000 - 1);
+    assert.isUndefined(collecting.pollUnsafe());
+    yield* TestClock.adjust(2);
+    assert.isDefined(collecting.pollUnsafe());
   }).pipe(Effect.provide(layerTest)),
 );
 

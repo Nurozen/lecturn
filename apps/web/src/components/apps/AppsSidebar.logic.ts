@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import { scopedThreadKey, scopeThreadRef } from "@lecturn/client-runtime/environment";
 import { appGroups } from "@lecturn/client-runtime/state/app-projects";
 import {
@@ -48,14 +50,17 @@ const CHIP_VARIANT = {
  * `label` is the chip's short form, sized so the app name keeps the row's room; `description`
  * is the full status for the chip's tooltip and for surfaces with space to spare.
  */
-export function appStatusChip(app: Pick<AppStatus, "state" | "live">): {
+export function appStatusChip(
+  app: Pick<AppStatus, "state" | "live">,
+  resolve: MessageResolver,
+): {
   readonly label: string;
   readonly description: string;
   readonly variant: AppStatusChipVariant;
 } {
-  const status = connectedAppStatus(app);
+  const status = connectedAppStatus(app, resolve);
   return {
-    label: app.state === "pairing-requested" ? "Pairing" : status.label,
+    label: app.state === "pairing-requested" ? resolve(msg("Pairing")) : status.label,
     description: status.label,
     variant: CHIP_VARIANT[status.tone],
   };

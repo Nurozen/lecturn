@@ -173,6 +173,9 @@ export const withRuntimeModeCeiling = (
   };
 };
 
+/** "list": a Stave space on a forge, whose several checkouts no tool input tells apart. */
+export type McpForgeAccess = boolean | "list";
+
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
   readonly environmentId: EnvironmentId;
@@ -201,8 +204,8 @@ export interface McpInvocationScope {
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
    */
   readonly origin?: string | undefined;
-  /** False when the calling thread's project is on no forge Lecturn reads; `/mcp` reads it per request. */
-  readonly forge?: boolean;
+  /** What the calling thread's project can do on its forge; `/mcp` reads it per request. */
+  readonly forge?: McpForgeAccess;
 }
 
 /**
@@ -288,11 +291,17 @@ export const hiddenWhileFeedbackOff = (): boolean => {
   return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
 };
 
-/** `McpSchema.EnabledWhen` for workflow event types: outside clients only, while Workflows is on. */
+/** `McpSchema.EnabledWhen` for the workflow tool and event types: outside clients only, while Workflows is on. */
 export const hiddenUnlessWorkflowEvents = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope !== undefined && scope.thread === undefined && scope.workflows === true;
+  return (
+    scope !== undefined &&
+    scope.thread === undefined &&
+    scope.workflows === true &&
+    // Lecturn: a linked environment is not told, as runs carry the owner's questions and reasons.
+    scope.client?.linked !== true
+  );
 };
 
 /** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */
@@ -300,6 +309,13 @@ export const hiddenWithoutForge = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.forge !== false;
+};
+
+/** `hiddenWithoutForge`, for tools that also need the thread's one checkout, which a Stave space lacks. */
+export const hiddenWithoutCheckout = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.forge !== false && scope?.forge !== "list";
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

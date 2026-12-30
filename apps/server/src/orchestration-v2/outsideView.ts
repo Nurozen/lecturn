@@ -131,6 +131,32 @@ export function withPlainAddresses(value: unknown): unknown {
   return shown ?? value;
 }
 
+/**
+ * An absolute path in a sentence: one in quotes or brackets, which may hold spaces, or a bare one.
+ * A command such as `/compact` and an address's own path are not places on the host.
+ */
+const HOST_PLACE = new RegExp(
+  [
+    /(?<=['"`(])(?:~?\/(?=[^'"`()\n]*\/)|~\/|[a-z]:[\\/]|\\\\)[^'"`()\n]+(?=['"`)])/,
+    /file:\/\/[^\s'"`(),;]+/,
+    /(?<![\w./:~\\-])(?:~\/|\/(?=[^\s/'"`(),;]+\/)|[a-z]:[\\/]|\\\\)[^\s'"`(),;]+/,
+  ]
+    .map((pattern) => pattern.source)
+    .join("|"),
+  "gi",
+);
+
+/** A text this server wrote into a thread, such as why a run failed, without the host's folders. */
+export const withoutHostPlaces = (text: string): string => text.replace(HOST_PLACE, WITHHELD);
+
+/** The record with the text at `field`, if it has one, without the host's folders. */
+const withPlainText = <Value extends object>(record: Value, field: string): Value => {
+  const text = (record as Readonly<Record<string, unknown>>)[field];
+  if (typeof text !== "string") return record;
+  const plain = withoutHostPlaces(text);
+  return plain === text ? record : { ...record, [field]: plain };
+};
+
 /** Where a message's text places a chip; clients build the chip's id from what it mentions. */
 const MENTION_LINK = /(t3-context:\/\/v1\/(?:thread|environment|response)\/)([a-z0-9_-]+)/gi;
 
@@ -297,6 +323,7 @@ type ThreadRecord = {
   readonly linkedPullRequest?: unknown;
   readonly pullRequests?: unknown;
   readonly lastTitleRegeneration?: object | null | undefined;
+  readonly rollbackFailure?: object | null | undefined;
 };
 const PULL_REQUEST_FIELDS = ["branchPullRequest", "linkedPullRequest", "pullRequests"] as const;
 
@@ -304,11 +331,13 @@ const PULL_REQUEST_FIELDS = ["branchPullRequest", "linkedPullRequest", "pullRequ
  * Drops where a delegated thread came from: both fields name another of the owner's machines. An
  * import keeps its provider and time, not the session it was made from, and a share its guest,
  * not the address it is served at. Why a new title failed is the provider's text, which can quote
- * the host.
+ * the host; why a run or a rollback failed is kept, without the host's folders.
  */
 export function outsideThread<Thread extends object>(thread: Thread & ThreadRecord): Thread {
-  const { importedFrom, guestShare, lastTitleRegeneration } = thread;
-  const shown = decidedFields<Thread>(thread, THREAD_FIELDS);
+  const { importedFrom, guestShare, lastTitleRegeneration, rollbackFailure } = thread;
+  const failure = rollbackFailure && withPlainText(rollbackFailure, "message");
+  const decided = withPlainText(decidedFields<Thread>(thread, THREAD_FIELDS), "lastError");
+  const shown = failure === rollbackFailure ? decided : { ...decided, rollbackFailure: failure };
   const links = PULL_REQUEST_FIELDS.filter((field) => Object.hasOwn(thread, field));
   if (!importedFrom && !guestShare && !lastTitleRegeneration && links.length === 0) return shown;
   return {
@@ -385,12 +414,78 @@ export function outsideProviderThread<
   return nativeMetadata === thread.nativeMetadata ? thread : { ...thread, nativeMetadata };
 }
 
-/** The page where a provider has the owner verify the account. */
-const withoutVerificationUrl = <Value extends object>(record: Value): Value => {
-  const failure = "failure" in record ? record.failure : undefined;
-  if (!Predicate.isObject(failure) || !Object.hasOwn(failure, "verificationUrl")) return record;
-  return { ...record, failure: withoutFields(failure, ["verificationUrl"]) };
+/** Without the page where a provider has the owner verify the account, and the host's folders. */
+const withPlainFailure = <Value extends object>(record: Value): Value => {
+  const whole = "failure" in record ? record.failure : undefined;
+  if (!Predicate.isObject(whole)) return record;
+  const failure = withPlainText(withoutFields(whole, ["verificationUrl"]), "message");
+  return failure === whole ? record : { ...record, failure };
 };
+
+/** Places Codex names in words, or that every host has. */
+const COMMON_PLACES = new Set([
+  "/",
+  "/*",
+  "/**",
+  "/ (entire filesystem)",
+  "/tmp",
+  "/tmp/*",
+  "/tmp/**",
+]);
+const ABSOLUTE = /^(?:~|\/|[a-z]:[\\/]|\\\\)/i;
+/** An entry that is one whole folder, such as OpenCode's `/home/me/docs/*`. */
+const FOLDER_ENTRY = /^(?:~?\/|[a-z]:[\\/]|\\\\)(?:.*[\\/])?\*{0,2}$/i;
+
+const withoutFolderEntry = (entry: string): string =>
+  FOLDER_ENTRY.test(entry) && !COMMON_PLACES.has(entry) ? WITHHELD : entry;
+
+const withoutAskedFolder = (line: string): string => {
+  const [, access, place = ""] = /^(read|write|deny) (.+)$/.exec(line) ?? [];
+  if (access === undefined) return withoutFolderEntry(line);
+  return ABSOLUTE.test(place) && !COMMON_PLACES.has(place) ? `${access} ${WITHHELD}` : line;
+};
+
+/** OpenCode names what a grant for the session covers. */
+const withoutGrantedFolders = (label: string): string =>
+  label.replace(
+    /^(Allow )(.+)( this session)$/,
+    (_label, start: string, entries: string, end: string) =>
+      `${start}${entries.split(", ").map(withoutFolderEntry).join(", ")}${end}`,
+  );
+
+type ApprovalRecord = {
+  readonly requestKind?: unknown;
+  readonly prompt?: unknown;
+  readonly options?: unknown;
+};
+
+/**
+ * An approval lists the folder a command runs in, or the ones it asks to read or write, a line
+ * each. Those are folders of the host. What is asked stays, for the reader who may answer it: the
+ * command, the files, the kind of access and the reason.
+ */
+function withoutApprovalFolders<Item extends object>(item: Item & ApprovalRecord): Item {
+  let shown: Item = item;
+  if (typeof item.prompt === "string") {
+    const lines = item.prompt.split("\n");
+    // The folder follows the command, before the network line; an earlier "cwd " is the command's own.
+    const folderAt = lines.length - (lines.at(-1)?.startsWith("network ") ? 2 : 1);
+    const prompt = (
+      item.requestKind === "command"
+        ? lines.filter((line, index) => index !== folderAt || !line.startsWith("cwd "))
+        : lines.map(withoutAskedFolder)
+    ).join("\n");
+    if (prompt === "") shown = withoutFields(shown, ["prompt"]);
+    else if (prompt !== item.prompt) shown = { ...shown, prompt };
+  }
+  if (!Array.isArray(item.options)) return shown;
+  const whole: ReadonlyArray<{ readonly label: string }> = item.options;
+  const options = whole.map((option) => {
+    const label = withoutGrantedFolders(option.label);
+    return label === option.label ? option : { ...option, label };
+  });
+  return options.some((option, index) => option !== whole[index]) ? { ...shown, options } : shown;
+}
 
 /** Null for an item type that `TURN_ITEM_TYPES` withholds or does not name. */
 export function outsideTurnItem<
@@ -409,8 +504,12 @@ export function outsideTurnItem<
       return String(item.id).startsWith(LINK_ANSWER_ITEM_ID)
         ? { ...withoutFields(item, ["detail"]), summary: linkAnswerText(item.outcome) }
         : withPlainSource(item);
+    case "approval_request":
+      return withoutApprovalFolders(item);
     case "error":
-      return withoutVerificationUrl(item);
+      return withPlainFailure(item);
+    case "system_notice":
+      return withPlainText(withPlainText(item, "message"), "title");
     default:
       return item;
   }

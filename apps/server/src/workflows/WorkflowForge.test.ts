@@ -5,6 +5,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as IssueService from "../issue/IssueService.ts";
+import {
+  layer as layerHooks,
+  LecturnHookRejectedError,
+  LecturnOrchestrationHooks,
+} from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { StepReferences } from "./runReferences.ts";
@@ -12,10 +17,41 @@ import * as WorkflowForge from "./WorkflowForge.ts";
 import type { ReferenceInput } from "./WorkflowStore.ts";
 
 const projectId = ProjectId.make("project-1");
+const spaceProject = ProjectId.make("project-space");
+const reason = "Workflows are unavailable for Stave spaces.";
+let comments = 0;
+const layerRefusingSpaces = Layer.effectDiscard(
+  Effect.flatMap(LecturnOrchestrationHooks, (registry) =>
+    registry.register({
+      name: "test-stave",
+      beforeWorkflowUse: (input) =>
+        input.projectId === spaceProject
+          ? Effect.fail(
+              new LecturnHookRejectedError({
+                hook: "beforeWorkflowUse",
+                contribution: "test-stave",
+                reason,
+              }),
+            )
+          : Effect.void,
+    }),
+  ),
+).pipe(Layer.provideMerge(layerHooks));
 const forge = WorkflowForge.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      Layer.mock(IssueService.IssueService)({ comment: () => Effect.void }),
+      Layer.mock(IssueService.IssueService)({
+        comment: () => Effect.sync(() => void comments++),
+        resolveUrl: (url) =>
+          Effect.succeed({
+            projectId: url.includes("/space/") ? spaceProject : projectId,
+            tracker: IssueTrackerKind.make("github"),
+            host: "github.com",
+            scope: "me/app",
+            key: "3",
+            writable: true,
+          }),
+      }),
       Layer.mock(PullRequestService.PullRequestService)({
         runAction: () => Effect.void as never,
         detail: () =>
@@ -30,7 +66,9 @@ const forge = WorkflowForge.layer.pipe(
       }),
       Layer.mock(ProjectService.ProjectService)({
         getByWorkspaceRoot: () => Effect.succeedSome({ id: projectId } as never),
+        getById: (id) => Effect.succeedSome({ id, workspaceRoot: "/spaces/one" } as never),
       }),
+      layerRefusingSpaces,
     ),
   ),
 );
@@ -132,3 +170,16 @@ it("a step's pull requests are the ones its thread was linked to while it ran", 
     [['["github.com","me/app",2]', "https://github.com/me/app/pull/2"]],
   );
 });
+
+it.effect("an issue's address does not lead a step into a project it may not work in", () =>
+  Effect.gen(function* () {
+    const { issues } = yield* WorkflowForge.WorkflowForge;
+    comments = 0;
+    const comment = (url: string) => issues.comment({ project: "/home/me/app", url }, "Hello");
+    const refused = yield* comment("https://github.com/me/space/issues/3").pipe(Effect.flip);
+    assert.equal(refused.reason, reason);
+    assert.equal(comments, 0);
+    yield* comment("https://github.com/me/app/issues/3");
+    assert.equal(comments, 1);
+  }).pipe(Effect.provide(forge)),
+);

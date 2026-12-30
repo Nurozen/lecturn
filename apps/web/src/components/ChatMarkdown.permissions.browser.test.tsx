@@ -129,6 +129,7 @@ vi.mock(import("@lecturn/client-runtime/change-request-links"), async (original)
   findProjectForChangeRequest: ((projects: readonly { id: ProjectId }[]) => projects[0]) as never,
 }));
 
+import { RightPanelAllowedContext } from "../lib/rightPanelAllowed";
 import ChatMarkdown from "./ChatMarkdown";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 
@@ -347,6 +348,41 @@ it("keeps a Mac app's link plain in an embed, which may not open it or read its 
   expect(state.openFile).toHaveBeenCalledOnce();
   expect(state.openEditor).not.toHaveBeenCalled();
   expect(state.assetUrl).not.toHaveBeenCalled();
+});
+
+it("offers an embed no editor, file manager or pull request link action", async () => {
+  using _setup = setup();
+  state.embedded = true;
+  {
+    await using screen = await renderMarkdown("[Readme](docs/readme.md)");
+    await screen.openContextMenu();
+    expect(offeredActions()).toEqual(["copy-relative", "copy-full"]);
+  }
+  await using screen = await renderMarkdown(`[Fix](${linkedPullRequest.url})`);
+  await screen.openContextMenu();
+  expect(offeredActions()).not.toContain("link-to-thread");
+  state.embedded = false;
+  await using own = await renderMarkdown(`[Fix](${linkedPullRequest.url})`);
+  await own.openContextMenu();
+  expect(offeredActions()).toContain("link-to-thread");
+});
+
+it("opens no file panel where none is drawn, and offers the file's menu instead", async () => {
+  using _setup = setup();
+  state.allowed = false;
+  const markdown = (
+    <ChatMarkdown cwd="/work" threadRef={threadRef} text="[Readme](docs/readme.md)" />
+  );
+  await using screen = await render(
+    <RightPanelAllowedContext value={false}>{markdown}</RightPanelAllowedContext>,
+  );
+  await act(async () =>
+    screen.container
+      .querySelector("button, a")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
+  );
+  expect(state.openFile).not.toHaveBeenCalled();
+  expect(offeredActions()).toEqual(["copy-relative", "copy-full"]);
 });
 
 it("preserves keyboard activation of a file-options button", async () => {

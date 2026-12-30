@@ -5,6 +5,7 @@ import {
   type SquireSnapshotEntry,
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react";
 import { SettingsIcon } from "lucide-react";
 import { memo } from "react";
 
@@ -39,13 +40,17 @@ export function useSquireIndicator(environmentId: EnvironmentId, entry: SquireSn
 }
 
 export function useSquireViewStateLine(environmentId: EnvironmentId, entry: SquireSnapshotEntry) {
+  const m = useMessages();
   const indicator = useSquireIndicator(environmentId, entry);
-  const line = squireStateLine({
-    squire: entry.squire,
-    indicator,
-    openDecisionCount: entry.openDecisionCount,
-    heldCount: entry.held.length,
-  });
+  const line = squireStateLine(
+    {
+      squire: entry.squire,
+      indicator,
+      openDecisionCount: entry.openDecisionCount,
+      heldCount: entry.held.length,
+    },
+    m,
+  );
   return { indicator, line };
 }
 
@@ -78,6 +83,7 @@ export const SquireTopbar = memo(function SquireTopbar(props: {
   readonly isLead: boolean;
   readonly onOpenSettings: () => void;
 }) {
+  const gt = useGT();
   const { environmentId, entry, isLead } = props;
   const { squire } = entry;
   // The onboarding panel offers its own "Ask for more proposals" under its cards.
@@ -87,9 +93,11 @@ export const SquireTopbar = memo(function SquireTopbar(props: {
   ).size;
   return (
     <WorkspacePageHeader electron={isElectron}>
-      <WorkspaceBreadcrumb ariaLabel="Squire" className="min-w-0 flex-1">
+      <WorkspaceBreadcrumb ariaLabel={gt("Squire")} className="min-w-0 flex-1">
         <WorkspaceBreadcrumbItem>
-          <WorkspaceBreadcrumbText>Squires</WorkspaceBreadcrumbText>
+          <WorkspaceBreadcrumbText>
+            <T>Squires</T>
+          </WorkspaceBreadcrumbText>
         </WorkspaceBreadcrumbItem>
         <WorkspaceBreadcrumbSeparator />
         <WorkspaceBreadcrumbItem current>
@@ -116,7 +124,7 @@ export const SquireTopbar = memo(function SquireTopbar(props: {
         <Button
           size="icon-xs"
           variant="ghost"
-          aria-label={`${squire.name} settings`}
+          aria-label={gt("{name} settings", { name: squire.name })}
           onClick={props.onOpenSettings}
         >
           <SettingsIcon />

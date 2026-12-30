@@ -69,6 +69,238 @@ it.effect("rejects a stale form save after deletion while preserving explicit-id
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+const WEBHOOK = {
+  type: "webhook",
+  signature: { header: "x-signature", encoding: "hex", prefix: "sha256=" },
+  maxDeliveryAgeMinutes: 10,
+  dedupe: { replayKey: "{{headers.x-id}}" },
+  filters: [{ path: "body.action", op: "equals", value: "opened" }],
+} as const;
+const SIGNED = { ...WEBHOOK, signature: { ...WEBHOOK.signature, secret: "first" } };
+
+/** The whole form, as web and mobile send it at a save. */
+const PERSONS_TASK = {
+  id: "scheduled-task:shared",
+  title: "Review",
+  prompt: "Review the open pull requests.",
+  enabled: true,
+  schedule: { type: "interval", everyMs: 60_000 },
+  projectId: "project-shared",
+  threadId: null,
+  threadMode: "new_thread",
+  workspaceStrategy: { type: "root" },
+  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+};
+
+/** `beforeWrite` runs once, inside the next save of a task that uses a worktree. */
+const withTaskService = <A, E>(
+  body: (
+    service: ScheduledTaskService.ScheduledTaskService["Service"],
+    beforeWrite: Ref.Ref<Effect.Effect<void>>,
+  ) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const beforeWrite = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+    const layerDependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      Scheduler.layer,
+      ManagedPolicy.layerTest(),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        isNonGitProject: () => Effect.succeed(false),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () =>
+          Ref.getAndSet(beforeWrite, Effect.void).pipe(Effect.flatten, Effect.as(false)),
+      }),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () =>
+          Effect.succeed({
+            projectId: PERSONS_TASK.projectId,
+            archivedAt: null,
+            deletedAt: null,
+          } as never),
+      }),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+    );
+    return yield* Effect.flatMap(ScheduledTaskService.ScheduledTaskService, (service) =>
+      body(service, beforeWrite),
+    ).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+it.effect.each([
+  { change: "prompt", edit: { prompt: "Something else." }, createdBy: "agent" },
+  {
+    change: "time",
+    edit: { schedule: { type: "interval", everyMs: 120_000 } },
+    createdBy: "agent",
+  },
+  {
+    change: "worktree",
+    edit: { workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true } },
+    createdBy: "agent",
+  },
+  { change: "thread mode", edit: { threadMode: "fresh_session" }, createdBy: "agent" },
+  { change: "mode", edit: { interactionMode: "plan" }, createdBy: "agent" },
+  { change: "switch on", from: { enabled: false }, edit: { enabled: true }, createdBy: "agent" },
+  { change: "switch off", edit: { enabled: false }, createdBy: "user" },
+  { change: "title", edit: { title: "Renamed" }, createdBy: "user" },
+  ...[
+    { change: "signature", schedule: { ...WEBHOOK, signature: null }, createdBy: "agent" },
+    {
+      change: "secret",
+      schedule: { ...WEBHOOK, signature: { ...WEBHOOK.signature, secret: "second" } },
+      createdBy: "agent",
+    },
+    { change: "filters", schedule: { ...WEBHOOK, filters: [] }, createdBy: "agent" },
+    { change: "dedupe", schedule: { ...WEBHOOK, dedupe: {} }, createdBy: "agent" },
+    {
+      change: "maximum age",
+      schedule: { ...WEBHOOK, maxDeliveryAgeMinutes: null },
+      createdBy: "agent",
+    },
+    { change: "title, same webhook", schedule: WEBHOOK, createdBy: "user" },
+  ].map(({ schedule, ...row }) => ({
+    ...row,
+    from: { schedule: SIGNED },
+    edit: { title: "Renamed", schedule },
+  })),
+])("runs count as $createdBy's after an agent changed a person's task: $change", (testCase) =>
+  withTaskService((service) =>
+    Effect.gen(function* () {
+      const person = { ...PERSONS_TASK, ...testCase.from };
+      const created = yield* service.upsert(yield* decodeUpsertInput(person));
+      expect(created.task.createdBy).toBe("user");
+      yield* service.upsert(
+        yield* decodeUpsertInput({ ...person, ...testCase.edit, createdBy: "agent" }),
+      );
+      expect((yield* service.list()).tasks[0]?.createdBy).toBe(testCase.createdBy);
+    }),
+  ),
+);
+
+const TAKEN_BACK = { filters: WEBHOOK.filters, dedupe: WEBHOOK.dedupe };
+
+it.effect.each([
+  { save: "the whole form", createdBy: "user" },
+  { save: "a form without the thread mode", form: { threadMode: undefined }, createdBy: "agent" },
+  {
+    save: "a form that names the thread",
+    from: { threadMode: "continue", threadId: "thread:bound" },
+    form: { threadMode: "continue", threadId: "thread:bound" },
+    createdBy: "user",
+  },
+  {
+    save: "a form from before the task had its thread",
+    from: { threadMode: "continue", threadId: "thread:bound" },
+    form: { threadMode: "continue", threadId: null },
+    createdBy: "agent",
+  },
+  {
+    save: "a form that clears the thread",
+    from: { threadMode: "continue", threadId: "thread:bound" },
+    form: { threadMode: "continue", threadId: null, unbindThread: true },
+    createdBy: "user",
+  },
+  {
+    save: "a webhook with its secret",
+    from: { schedule: SIGNED },
+    form: { schedule: SIGNED },
+    createdBy: "user",
+  },
+  {
+    save: "a webhook with the stored secret",
+    from: { schedule: SIGNED },
+    form: { schedule: WEBHOOK },
+    createdBy: "agent",
+  },
+  {
+    save: "a webhook without a signature",
+    from: { schedule: SIGNED },
+    form: { schedule: { ...TAKEN_BACK, type: "webhook", signature: null } },
+    createdBy: "user",
+  },
+  {
+    save: "a webhook with the stored filters",
+    from: { schedule: SIGNED },
+    form: { schedule: { ...SIGNED, filters: undefined } },
+    createdBy: "agent",
+  },
+])("a person's save of $save leaves an agent's task the $createdBy's", (testCase) =>
+  withTaskService((service) =>
+    Effect.gen(function* () {
+      const from = { ...PERSONS_TASK, ...testCase.from };
+      const { task } = yield* service.upsert(
+        yield* decodeUpsertInput({ ...from, createdBy: "agent" }),
+      );
+      const id = task.id;
+      yield* service.setEnabled({ id, enabled: false });
+      yield* service.setEnabled({ id, enabled: true });
+      if (task.schedule.type === "webhook") yield* service.rotateWebhookToken({ id });
+      expect((yield* service.list()).tasks[0]?.createdBy).toBe("agent");
+
+      yield* service.upsert(yield* decodeUpsertInput({ ...from, ...testCase.form }));
+      expect((yield* service.list()).tasks[0]?.createdBy).toBe(testCase.createdBy);
+    }),
+  ),
+);
+
+it.effect.each([
+  { form: "every setting", schedule: SIGNED, createdBy: "user" },
+  { form: "the stored secret", schedule: WEBHOOK, createdBy: "agent" },
+])("an agent's change during a person's save of $form leaves it the $createdBy's", (testCase) =>
+  withTaskService((service, beforeWrite) =>
+    Effect.gen(function* () {
+      const person = {
+        ...PERSONS_TASK,
+        workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+      };
+      yield* service.upsert(yield* decodeUpsertInput({ ...person, schedule: SIGNED }));
+      const edit = yield* decodeUpsertInput({
+        ...person,
+        prompt: "Something else.",
+        schedule: { ...WEBHOOK, signature: { ...WEBHOOK.signature, secret: "second" } },
+        createdBy: "agent",
+      });
+      yield* Ref.set(beforeWrite, service.upsert(edit).pipe(Effect.orDie, Effect.asVoid));
+      const { task } = yield* service.upsert(
+        yield* decodeUpsertInput({ ...person, schedule: testCase.schedule }),
+      );
+      expect(task.prompt).toBe(person.prompt);
+      expect(task.createdBy).toBe(testCase.createdBy);
+    }),
+  ),
+);
+
+it.effect("clearing a thread keeps one the agent bound during that save, and the task its", () =>
+  withTaskService((service, beforeWrite) =>
+    Effect.gen(function* () {
+      const bound = {
+        ...PERSONS_TASK,
+        threadMode: "continue",
+        threadId: "thread:first",
+        workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+      };
+      yield* service.upsert(yield* decodeUpsertInput({ ...bound, createdBy: "agent" }));
+      const moved = yield* decodeUpsertInput({
+        ...bound,
+        threadId: "thread:second",
+        createdBy: "agent",
+      });
+      yield* Ref.set(beforeWrite, service.upsert(moved).pipe(Effect.orDie, Effect.asVoid));
+      yield* service.upsert(
+        yield* decodeUpsertInput({ ...bound, threadId: null, unbindThread: true }),
+      );
+      expect((yield* service.list()).tasks[0]).toMatchObject({
+        threadId: "thread:second",
+        createdBy: "agent",
+      });
+    }),
+  ),
+);
+
 it.effect("preserves a due run when a save only pads the scheduled hour", () =>
   Effect.gen(function* () {
     const dueAt = DateTime.makeZonedUnsafe(

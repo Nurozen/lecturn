@@ -113,6 +113,7 @@ import {
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
+  WORKFLOWS_AVAILABLE,
   type AssistantCitation,
   type ResponseContextRecord,
   type ChatFileAttachment,
@@ -700,6 +701,9 @@ export default function ChatView(props: ChatViewProps) {
   const embedPresentation = useEmbedPresentation();
   // Lecturn: the server refuses a fork from an embed.
   const forkAllowed = allows("fork") && !embedded && embedPresentation === null;
+  const terminalDrawerAllowed = embedPresentation === null && allows("terminal") && !embedded;
+  const threadActionsAllowed = embedPresentation === null && allows("thread-actions");
+  const canChangeThreadSettings = canOperateThread && threadActionsAllowed;
   const navigate = useEmbedAwareNavigate();
   // Selects primitives: an object here is new on every router store update, which
   // re-renders ChatView on unrelated navigation state changes.
@@ -1076,7 +1080,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     // An agent step of a workflow run leads back to the run, which is where its work is read.
     const workflowRun = activeThread?.workflowRun ?? null;
-    if (workflowRun !== null && embedPresentation === null) {
+    if (WORKFLOWS_AVAILABLE && workflowRun !== null && embedPresentation === null) {
       return {
         title: `${workflowRun.workflow} · ${workflowRun.step}`,
         relation: { label: gt("Step of the workflow run"), actionLabel: gt("Open run") },
@@ -1781,6 +1785,10 @@ export default function ChatView(props: ChatViewProps) {
   };
   const downloadFileAttachmentStable = useStableCallback(downloadFileAttachment);
   const openFileAttachment = (attachment: ChatFileAttachment) => {
+    if (embedPresentation !== null || !allows("right-panel")) {
+      void downloadFileAttachment(attachment);
+      return;
+    }
     if (activeThreadRef) {
       useRightPanelStore.getState().openAttachment(activeThreadRef, attachment);
       return;
@@ -1968,7 +1976,7 @@ export default function ChatView(props: ChatViewProps) {
   // there with the reason surfaced in the button tooltip.
   const revertDisabledReason =
     resolveForkRevertDisabledReason(activeThread, messages) ??
-    resolveCheckpointsUnavailableReason(activeProject);
+    resolveCheckpointsUnavailableReason(activeProject, messages);
   const turnDiffSummaries = useThreadCheckpointSummaries(routeThreadDetailRef);
   const availableRevertTurnCounts = deriveAvailableRevertTurnCounts(serverProjection);
   // A paged history window cannot identify the first loaded run as the thread start.
@@ -2736,14 +2744,16 @@ export default function ChatView(props: ChatViewProps) {
       ? (draftThread?.worktreeRepositories ?? rememberedWorktreeRepositories)
       : undefined,
   }).strategyRepositories;
-  const localCheckoutBranchMismatch = isServerThread
-    ? resolveLocalCheckoutBranchMismatch({
-        effectiveEnvMode: envMode,
-        activeWorktreePath,
-        activeThreadBranch,
-        currentGitBranch: gitStatusQuery.data?.refName ?? null,
-      })
-    : null;
+  const branchChangeAllowed = embedPresentation === null && allows("branch-toolbar");
+  const localCheckoutBranchMismatch =
+    isServerThread && branchChangeAllowed
+      ? resolveLocalCheckoutBranchMismatch({
+          effectiveEnvMode: envMode,
+          activeWorktreePath,
+          activeThreadBranch,
+          currentGitBranch: gitStatusQuery.data?.refName ?? null,
+        })
+      : null;
   const publishComposerOverlayHeight = (height: number) => {
     const nextHeight = Math.ceil(height);
     if (nextHeight <= 0) return;
@@ -2928,6 +2938,7 @@ export default function ChatView(props: ChatViewProps) {
     routeThreadKey,
     currentRouteThreadKeyRef,
     canOperateThread,
+    threadActionsAllowed,
     clientSettingsHydrated,
     activeThread,
     activeThreadId,
@@ -3094,13 +3105,15 @@ export default function ChatView(props: ChatViewProps) {
           recovery: activeThreadShell.limitRecovery ?? null,
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
-          onChange: async (limitRecovery) => {
-            const result = await updateThreadMetadata({
-              environmentId,
-              input: { threadId: activeThreadShell.id, limitRecovery },
-            });
-            if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-          },
+          onChange: canChangeThreadSettings
+            ? async (limitRecovery) => {
+                const result = await updateThreadMetadata({
+                  environmentId,
+                  input: { threadId: activeThreadShell.id, limitRecovery },
+                });
+                if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+              }
+            : null,
         }
       : null,
     messages,
@@ -3415,6 +3428,7 @@ export default function ChatView(props: ChatViewProps) {
     setPendingRevert,
     revertFilesAvailable,
     revertFileRestore,
+    canRevertFiles,
     onRevertToTurnCount,
     onForkFromMessageStable,
     onForkFromRunStable,
@@ -3597,9 +3611,10 @@ export default function ChatView(props: ChatViewProps) {
   const onComposerResumeStable = useStableCallback(onResume);
   const onComposerCompactContextStable = useStableCallback(onCompactContext);
   // Read from the projection the footer renders, so the scroll below sees the new message.
+  // The server refuses an embed's answer to a guest message, so an embed leaves them out.
   const pendingGuestMessageIds =
-    serverProjection?.thread.guestShare?.messages.flatMap((message) =>
-      message.status === "pending" ? [message.id] : [],
+    (embedPresentation === null ? serverProjection?.thread.guestShare : null)?.messages.flatMap(
+      (message) => (message.status === "pending" ? [message.id] : []),
     ) ?? [];
   const pendingGuestMessageCount = pendingGuestMessageIds.length;
   const pendingGuestMessageKey = pendingGuestMessageIds.join(",");
@@ -4186,13 +4201,19 @@ export default function ChatView(props: ChatViewProps) {
                         : null
                     }
                     worktreeSetup={worktreeSetup}
-                    onCancelWorktreeSetup={onCancelWorktreeSetupStable}
+                    {...(canChangeThreadSettings
+                      ? {
+                          onCancelWorktreeSetup: onCancelWorktreeSetupStable,
+                          onRetryWorkspacePreparation: onRetryWorkspacePreparationStable,
+                        }
+                      : {})}
                     retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
-                    onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
                     {...(draftId
                       ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                       : {})}
-                    {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
+                    {...(onOpenWorktreeSetupTerminal && terminalDrawerAllowed
+                      ? { onOpenWorktreeSetupTerminal }
+                      : {})}
                     isPreparingWorktree={isPreparingWorktree}
                     footer={timelineFooter}
                     listRef={legendListRef}
@@ -4217,7 +4238,7 @@ export default function ChatView(props: ChatViewProps) {
                     displayThreadKey={displayedTimelineKey}
                     announceTurnStatus={!isProviderSubagent}
                     onOpenToolDiff={
-                      allows("diff")
+                      allows("diff") && embedPresentation === null
                         ? (parentPanel?.openToolDiff ?? onOpenToolDiffStable)
                         : undefined
                     }
@@ -4238,7 +4259,7 @@ export default function ChatView(props: ChatViewProps) {
                     onOpenThread={onOpenRelatedThreadStable}
                     parentThreadLink={parentThreadLink}
                     workflowOpening={workflowOpening}
-                    {...(embedded ? {} : { onForkFromRun: onForkFromRunStable })}
+                    {...(forkAllowed ? { onForkFromRun: onForkFromRunStable } : {})}
                     supportsConversationRollback={
                       supportsConversationRollback &&
                       allows("edit-from-here") &&
@@ -4545,10 +4566,14 @@ export default function ChatView(props: ChatViewProps) {
                                     terminalOpen={Boolean(terminalUiState.terminalOpen)}
                                     gitCwd={gitCwd}
                                     pullRequestProjectId={
-                                      supportsPullRequests ? (activeProject?.id ?? null) : null
+                                      supportsPullRequests && embedPresentation === null
+                                        ? (activeProject?.id ?? null)
+                                        : null
                                     }
                                     pullRequestRepository={
-                                      supportsPullRequests ? activeProjectRepository : null
+                                      supportsPullRequests && embedPresentation === null
+                                        ? activeProjectRepository
+                                        : null
                                     }
                                     threadPullRequests={
                                       (activeThreadShell ?? activeThread)?.pullRequests
@@ -4578,7 +4603,11 @@ export default function ChatView(props: ChatViewProps) {
                                     onAdvanceActivePendingUserInput={
                                       onAdvanceActivePendingUserInputStable
                                     }
-                                    onDismissActivePendingUserInput={onDismissUserInputStable}
+                                    onDismissActivePendingUserInput={
+                                      canOperateThread && allows("dismiss-question")
+                                        ? onDismissUserInputStable
+                                        : null
+                                    }
                                     onPreviousActivePendingUserInputQuestion={
                                       onPreviousActivePendingUserInputQuestionStable
                                     }
@@ -4754,7 +4783,7 @@ export default function ChatView(props: ChatViewProps) {
             </ThreadFindCanvas>
           </div>
 
-          {embedPresentation === null && allows("terminal") && !embedded ? (
+          {terminalDrawerAllowed ? (
             <ChatTerminalDrawers
               activeThreadKey={activeThreadKey}
               activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
@@ -4830,7 +4859,7 @@ export default function ChatView(props: ChatViewProps) {
             filesAvailable={activeProject !== null}
             pullRequestAvailable={pullRequestSurfaceAvailable}
             pullRequestsAvailable={linkedItemsSurfaceAvailable}
-            deviceAvailable={activeThreadRef !== null}
+            deviceAvailable={canOperateThread}
             sideChatAvailable={sideChat.available}
             sideChatDisabledReason={sideChatDisabledReason}
           >
@@ -4872,10 +4901,17 @@ export default function ChatView(props: ChatViewProps) {
               {revertFilesAvailable && pendingRevert ? (
                 <>
                   <RevertPathList
-                    title={gt(
-                      "{count, plural, one {Revert files too will also permanently delete {count} untracked file:} other {Revert files too will also permanently delete {count} untracked files:}}",
-                      { count: pendingRevert.removedPaths.length },
-                    )}
+                    title={
+                      revertFileRestore === "repositories"
+                        ? gt(
+                            "{count, plural, one {Revert repositories too will also permanently delete {count} untracked file:} other {Revert repositories too will also permanently delete {count} untracked files:}}",
+                            { count: pendingRevert.removedPaths.length },
+                          )
+                        : gt(
+                            "{count, plural, one {Revert files too will also permanently delete {count} untracked file:} other {Revert files too will also permanently delete {count} untracked files:}}",
+                            { count: pendingRevert.removedPaths.length },
+                          )
+                    }
                     paths={pendingRevert.removedPaths}
                     truncated={pendingRevert.removedTruncated}
                   />
@@ -4885,6 +4921,19 @@ export default function ChatView(props: ChatViewProps) {
                     )}
                     paths={pendingRevert.keptPaths ?? []}
                   />
+                  {revertFileRestore === null ||
+                  pendingRevert.preview === "ready" ? null : pendingRevert.preview === "loading" ? (
+                    <p className="text-sm text-muted-foreground">
+                      <T>Checking which files this would delete…</T>
+                    </p>
+                  ) : (
+                    <p role="alert" className="text-sm text-muted-foreground">
+                      <T>
+                        Could not check which files this would delete, so only the chat can be
+                        rewound. Close this and try again to include files.
+                      </T>
+                    </p>
+                  )}
                 </>
               ) : null}
             </AlertDialogHeader>
@@ -4895,10 +4944,10 @@ export default function ChatView(props: ChatViewProps) {
               {revertFilesAvailable ? (
                 <Button
                   variant="destructive-outline"
-                  disabled={revertFileRestore === null}
+                  disabled={!canRevertFiles}
                   onClick={() => {
                     if (
-                      revertFileRestore === null ||
+                      !canRevertFiles ||
                       !pendingRevert ||
                       pendingRevert.routeThreadKey !== routeThreadKey
                     )

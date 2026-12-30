@@ -15,6 +15,7 @@ import {
   squireOverlapThreadLine,
   squireOverlapView,
   squirePullRequestChips,
+  squireQuestionReason,
   squireQuestionRecommendation,
   squireQuestionRepeatsTitle,
   squireQuestionWhyFallback,
@@ -35,6 +36,7 @@ import type {
   ThreadId,
 } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { T, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon } from "lucide-react";
 import { memo, useState } from "react";
 
@@ -103,13 +105,15 @@ export const SquireApprovalRow = memo(function SquireApprovalRow(props: {
   readonly viewSquireId: SquireId;
   readonly entry: SquireApprovalEntry<SquireCardRow>;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, viewSquireId, entry } = props;
   const { row } = entry;
   const detail = useEnvironmentQuery(
     squireEnvironment.item({ environmentId, input: { squireId: viewSquireId, cardId: row.id } }),
   );
   const card = detail.data?.card ?? null;
-  const age = squireChildAgeText(useRelativeTimeState(squireWaitingSince(row)));
+  const age = squireChildAgeText(useRelativeTimeState(squireWaitingSince(row)), m);
   useSquireMarkOpened(environmentId, entry.phase === "open" ? row.id : null, row.openedAt);
   return (
     <section
@@ -125,7 +129,7 @@ export const SquireApprovalRow = memo(function SquireApprovalRow(props: {
       </header>
       {card === null ? (
         <p className="text-xs text-muted-foreground">
-          {detail.error ?? (detail.isPending ? "Loading…" : "")}
+          {detail.error ?? (detail.isPending ? gt("Loading…") : "")}
         </p>
       ) : (
         <SquireApprovalBody environmentId={environmentId} entry={entry} card={card} />
@@ -146,15 +150,20 @@ function SquireApprovalBody(props: {
   readonly entry: SquireApprovalEntry<SquireCardRow>;
   readonly card: SquireCard;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, entry, card } = props;
   const payload = payloadOf(card);
   const state = useSquireEnvironmentState(environmentId);
   const squires = state?.squires ?? [];
   const entryOf = (id: SquireId) => squires.find((candidate) => candidate.squire.id === id) ?? null;
-  const squireName = (id: SquireId) => entryOf(id)?.squire.name ?? "A Squire";
+  const squireName = (id: SquireId) => entryOf(id)?.squire.name ?? gt("A Squire");
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const caption = squireCardCaption(card, entryOf(card.squireId), (iso) =>
-    formatShortTimestamp(iso, timestampFormat),
+  const caption = squireCardCaption(
+    card,
+    entryOf(card.squireId),
+    (iso) => formatShortTimestamp(iso, timestampFormat),
+    m,
   );
   const recommendation = payload === null ? null : squireCardRecommendation(payload);
   return (
@@ -169,7 +178,7 @@ function SquireApprovalBody(props: {
         <SquireOverlapEvidence environmentId={environmentId} payload={payload} />
       ) : payload?.type === "control" ? (
         <p className="rounded-md bg-muted/40 px-2.5 py-2 text-foreground/90">
-          {squireControlText(payload, squireName, card.why)}
+          {squireControlText(payload, squireName, card.why, m)}
         </p>
       ) : recommendation === null ? null : (
         <p className="whitespace-pre-wrap rounded-md bg-muted/40 px-2.5 py-2 text-foreground/90">
@@ -191,6 +200,7 @@ function SquireApprovalMeta(props: {
   readonly card: SquireCard;
   readonly squireName: (squireId: SquireId) => string;
 }) {
+  const m = useMessages();
   const { environmentId, card } = props;
   const shell = useThreadShell(environmentId, card.targetThreadId);
   const provider = useProviderName(environmentId, shell?.providerInstanceId);
@@ -199,13 +209,18 @@ function SquireApprovalMeta(props: {
       ? null
       : squireEnvironment.rules({ environmentId, input: { squireId: card.squireId } }),
   );
-  const labels = squireCardOrigins(card, rules.data?.rules ?? [], {
-    squireName: props.squireName,
-    targetName: (rule) => rule.targetId,
-  });
+  const labels = squireCardOrigins(
+    card,
+    rules.data?.rules ?? [],
+    {
+      squireName: props.squireName,
+      targetName: (rule) => rule.targetId,
+    },
+    m,
+  );
   const pr = card.evidence.pullRequest;
-  const chips = pr === undefined ? [] : squirePullRequestChips(pr);
-  const steerKind = squireSteerKindLabel(card.steerKind);
+  const chips = pr === undefined ? [] : squirePullRequestChips(pr, m);
+  const steerKind = squireSteerKindLabel(card.steerKind, m);
   const branch = card.evidence.headBranch ?? shell?.branch ?? null;
   const stats = card.evidence.diffStats;
   const line = [
@@ -223,7 +238,7 @@ function SquireApprovalMeta(props: {
     stats === undefined ? null : (
       <span key="diff" className="inline-flex items-baseline gap-1">
         <PullRequestDiffStat additions={stats.insertions} deletions={stats.deletions} />
-        <span>{squireDiffStatsLabel(stats)}</span>
+        <span>{squireDiffStatsLabel(stats, m)}</span>
       </span>
     ),
   ].filter((segment) => segment !== null);
@@ -260,6 +275,7 @@ function SquireApprovalMeta(props: {
 }
 
 function SquireErrorEvidence(props: { readonly card: SquireCard }) {
+  const gt = useGT();
   const { evidence } = props.card;
   const errorLines = evidence.errorLines ?? [];
   if (errorLines.length === 0 && evidence.ciLog?.status !== "unavailable") return null;
@@ -272,10 +288,11 @@ function SquireErrorEvidence(props: { readonly card: SquireCard }) {
       )}
       {evidence.ciLog?.status === "unavailable" ? (
         <p className="text-xs text-muted-foreground">
-          The failing job's log could not be read
           {evidence.ciLog.jobs.length === 0
-            ? "."
-            : `; see ${evidence.ciLog.jobs.map((job) => job.name).join(", ")}.`}
+            ? gt("The failing job's log could not be read.")
+            : gt("The failing job's log could not be read; see {jobs}.", {
+                jobs: evidence.ciLog.jobs.map((job) => job.name).join(", "),
+              })}
         </p>
       ) : null}
     </div>
@@ -298,7 +315,9 @@ function SquireWhy(props: {
   }
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-xs font-medium text-muted-foreground">Why</span>
+      <span className="text-xs font-medium text-muted-foreground">
+        <T>Why</T>
+      </span>
       {why === "" ? null : <p className="text-foreground/85">{why}</p>}
       {quote === null ? null : (
         <blockquote className="whitespace-pre-wrap border-l-2 border-border pl-2.5 text-xs text-muted-foreground">
@@ -313,6 +332,7 @@ function SquireWaitingWhy(props: {
   readonly environmentId: EnvironmentId;
   readonly card: SquireCard;
 }) {
+  const m = useMessages();
   const shell = useThreadShell(props.environmentId, props.card.targetThreadId);
   const age = useRelativeTimeState(squireWaitingSince(props.card));
   return (
@@ -320,6 +340,7 @@ function SquireWaitingWhy(props: {
       {squireQuestionWhyFallback(
         shell?.title ?? null,
         age.status !== "relative" ? null : age.suffix === null ? "now" : { text: age.value },
+        m,
       )}
     </p>
   );
@@ -333,8 +354,10 @@ function SquireQuestionBody(props: {
   readonly card: SquireCard;
   readonly payload: QuestionPayload;
 }) {
+  const m = useMessages();
   const { environmentId, card, payload } = props;
-  const question = squireQuestionMode(payload);
+  const question = squireQuestionMode(payload, m);
+  const reason = squireQuestionReason(payload, card.title);
   const recommendation = squireQuestionRecommendation(payload, card.title);
   return (
     <>
@@ -344,9 +367,14 @@ function SquireQuestionBody(props: {
         squireQuestionRepeatsTitle(payload.question, card.title) ? null : (
           <p className="whitespace-pre-wrap text-foreground/90">{payload.question}</p>
         )}
+        {reason === null ? null : (
+          <p className="whitespace-pre-wrap text-xs text-muted-foreground">{reason}</p>
+        )}
         {recommendation === null ? null : (
           <div className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-muted-foreground">Recommended</span>
+            <span className="text-xs font-medium text-muted-foreground">
+              <T>Recommended</T>
+            </span>
             <p className="whitespace-pre-wrap rounded-md bg-muted/40 px-2.5 py-2 text-foreground/90">
               {recommendation}
             </p>
@@ -354,7 +382,7 @@ function SquireQuestionBody(props: {
         )}
         {question?.type === "secret" ? (
           <p className="text-xs text-muted-foreground">
-            Secrets are entered in the thread's own prompt, never through a card.
+            <T>Secrets are entered in the thread's own prompt, never through a card.</T>
           </p>
         ) : question?.type === "in-thread" ? (
           <p className="text-xs text-muted-foreground">{question.reason}</p>
@@ -369,11 +397,13 @@ function SquireOverlapEvidence(props: {
   readonly environmentId: EnvironmentId;
   readonly payload: OverlapPayload;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, payload } = props;
-  const view = squireOverlapView(payload, { showAllPaths: true });
+  const view = squireOverlapView(payload, m, { showAllPaths: true });
   return (
     <div className="flex flex-col gap-2">
-      <ul aria-label="Threads" className="flex flex-col gap-1">
+      <ul aria-label={gt("Threads")} className="flex flex-col gap-1">
         {payload.threads.map((thread) => (
           <SquireOverlapThread
             key={thread.threadId}
@@ -384,7 +414,9 @@ function SquireOverlapEvidence(props: {
       </ul>
       <div className="flex flex-col gap-1">
         <span className="text-xs font-medium text-muted-foreground">
-          {payload.paths.length === 1 ? "Shared file" : `${payload.paths.length} shared files`}
+          {payload.paths.length === 1
+            ? gt("Shared file")
+            : gt("{count, plural, other {{count} shared files}}", { count: payload.paths.length })}
         </span>
         <ul className="flex flex-col gap-0.5 rounded-md bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-foreground/85">
           {view.shownPaths.map((path) => (
@@ -396,7 +428,9 @@ function SquireOverlapEvidence(props: {
       </div>
       {view.recommendation === null ? null : (
         <div className="flex flex-col gap-1">
-          <span className="text-xs font-medium text-muted-foreground">Recommended order</span>
+          <span className="text-xs font-medium text-muted-foreground">
+            <T>Recommended order</T>
+          </span>
           <p className="rounded-md bg-muted/40 px-2.5 py-2 text-foreground/90">
             {view.recommendation}
           </p>
@@ -410,6 +444,8 @@ function SquireOverlapThread(props: {
   readonly environmentId: EnvironmentId;
   readonly thread: OverlapPayload["threads"][number];
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, thread } = props;
   const navigate = useNavigate();
   const state = useSquireEnvironmentState(environmentId);
@@ -423,6 +459,7 @@ function SquireOverlapThread(props: {
       instanceName,
       driverName: (driver) => PROVIDER_DISPLAY_NAMES[driver as keyof typeof PROVIDER_DISPLAY_NAMES],
     },
+    m,
   );
   return (
     <li className="flex min-w-0 items-center gap-2">
@@ -435,7 +472,7 @@ function SquireOverlapThread(props: {
           hood={owner.squire.companion.hood}
           isLead={owner.squire.role === "lead"}
           size={22}
-          label={`Tracked by ${owner.squire.name}`}
+          label={gt("Tracked by {name}", { name: owner.squire.name })}
         />
       )}
       <PullRequestMetaLine className="min-w-0 flex-1 text-xs text-muted-foreground">
@@ -449,8 +486,8 @@ function SquireOverlapThread(props: {
       <Button
         size="icon-xs"
         variant="ghost"
-        aria-label={`Open ${line.label}`}
-        title="Open in thread"
+        aria-label={gt("Open {label}", { label: line.label })}
+        title={gt("Open in thread")}
         onClick={() =>
           void navigate({
             to: "/$environmentId/$threadId",
@@ -469,6 +506,8 @@ function SquireApprovalActions(props: {
   readonly entry: SquireApprovalEntry<SquireCardRow>;
   readonly card: SquireCard;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, entry, card } = props;
   const { row } = entry;
   const payload = payloadOf(card);
@@ -479,8 +518,8 @@ function SquireApprovalActions(props: {
   const [ruleSaved, setRuleSaved] = useSquireApprovalRuleSaved(environmentId, row.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const controls = squireApprovalControls(entry, payload);
-  const question = payload === null ? null : squireQuestionMode(payload);
+  const controls = squireApprovalControls(entry, payload, m);
+  const question = payload === null ? null : squireQuestionMode(payload, m);
   const target = squireOpenInThreadTarget(environmentId, card);
   const answerable =
     entry.phase === "open" &&
@@ -498,7 +537,11 @@ function SquireApprovalActions(props: {
         ? { ok: false, error: "" }
         : {
             ok: false,
-            error: commandFailureMessage(result, "The item could not be updated. Try again."),
+            error: commandFailureMessage(
+              result,
+              gt("The item could not be updated. Try again."),
+              m,
+            ),
           };
     }
     const outcome = result.value.results.find((candidate) => candidate.cardId === row.id);
@@ -514,7 +557,7 @@ function SquireApprovalActions(props: {
     if (result._tag === "Success") return { ok: true };
     return {
       ok: false,
-      error: commandFailureMessage(result, "The rule could not be saved. Try again."),
+      error: commandFailureMessage(result, gt("The rule could not be saved. Try again."), m),
     };
   };
   const press = async (work: () => Promise<SquireApprovalResult>) => {
@@ -527,7 +570,7 @@ function SquireApprovalActions(props: {
   };
   const alwaysAllow = async () => {
     const saved = await press(() =>
-      runSquireAlwaysAllow(row, { accept: () => decide("accept"), saveRule }),
+      runSquireAlwaysAllow(row, { accept: () => decide("accept"), saveRule }, m),
     );
     if (saved) setRuleSaved(true);
   };
@@ -565,7 +608,7 @@ function SquireApprovalActions(props: {
   };
 
   const offerText = row.allowRuleOffer?.text;
-  const status = entry.phase === "sending" ? "Sending…" : entry.outcome;
+  const status = entry.phase === "sending" ? gt("Sending…") : entry.outcome;
 
   return (
     <div className="flex flex-col gap-2">
@@ -587,7 +630,7 @@ function SquireApprovalActions(props: {
         {status === null ? null : <span className="text-xs text-muted-foreground">{status}</span>}
         {ruleSaved ? (
           <Badge size="sm" variant="secondary">
-            Saved to rules
+            <T>Saved to rules</T>
           </Badge>
         ) : null}
         {controls.allow !== null && canAct ? (
@@ -603,7 +646,7 @@ function SquireApprovalActions(props: {
             title={offerText}
             onClick={() => void alwaysAllow()}
           >
-            Always allow
+            <T>Always allow</T>
           </Button>
         ) : null}
         {entry.phase === "open" && payload?.type === "squire-proposal" && canAct ? (
@@ -620,7 +663,7 @@ function SquireApprovalActions(props: {
               })
             }
           >
-            Edit
+            <T>Edit</T>
           </Button>
         ) : null}
         {controls.deny !== null && canAct ? (
@@ -636,7 +679,7 @@ function SquireApprovalActions(props: {
         {controls.inactivity && canAct ? (
           <>
             <Button size="xs" disabled={busy} onClick={() => void press(() => decide("accept"))}>
-              Keep
+              <T>Keep</T>
             </Button>
             <Button
               size="xs"
@@ -644,7 +687,7 @@ function SquireApprovalActions(props: {
               disabled={busy}
               onClick={() => void press(() => decide("dismiss"))}
             >
-              Pause
+              <T>Pause</T>
             </Button>
           </>
         ) : null}
@@ -656,19 +699,19 @@ function SquireApprovalActions(props: {
             title={offerText}
             onClick={() => void allowNextTime()}
           >
-            Always allow next time
+            <T>Always allow next time</T>
           </Button>
         ) : null}
         <span className="flex-1" />
         {payload !== null && squireOffersFollowUp(payload) ? (
           <Button size="xs" variant="ghost" onClick={followUp}>
-            Follow up in thread
+            <T>Follow up in thread</T>
             <ArrowUpRightIcon />
           </Button>
         ) : null}
         {target === null ? null : (
           <Button size="xs" variant="ghost" onClick={openInThread}>
-            Open in thread
+            <T>Open in thread</T>
             <ArrowUpRightIcon />
           </Button>
         )}

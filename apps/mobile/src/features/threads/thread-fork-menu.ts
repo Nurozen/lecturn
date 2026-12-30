@@ -1,5 +1,8 @@
+import { msg } from "gt-react-native";
 import type { MenuAction } from "@react-native-menu/menu";
 import type { ThreadRunSummary, ThreadRuntimeSummary } from "@lecturn/client-runtime/state/shell";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 export type ThreadForkUnavailableReason =
   | "disconnected"
@@ -59,18 +62,21 @@ export function resolveThreadForkAvailability(input: {
  * cannot fork (`supported` false); rendered disabled while a fork
  * is dispatching or the thread has no completed latest run to fork from.
  */
-export function buildThreadForkMenuItems(input: {
-  readonly supported: boolean;
-  readonly inFlight: boolean;
-  readonly canForkNow: boolean;
-}): MenuAction[] {
+export function buildThreadForkMenuItems(
+  input: {
+    readonly supported: boolean;
+    readonly inFlight: boolean;
+    readonly canForkNow: boolean;
+  },
+  resolve: MessageResolver,
+): MenuAction[] {
   if (!input.supported) return [];
 
   const disabled = input.inFlight || !input.canForkNow;
   return [
     {
       id: "fork-thread",
-      title: input.inFlight ? "Forking…" : "Fork thread",
+      title: input.inFlight ? resolve(msg("Forking…")) : resolve(msg("Fork thread")),
       image: "arrow.triangle.branch",
       ...(disabled ? { attributes: { disabled: true } } : {}),
     },

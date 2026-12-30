@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useId, useState, type ReactNode } from "react";
 import { Button } from "../ui/button";
 
@@ -9,6 +10,7 @@ export function PhoneAuthTerminal({
   readonly enabled: boolean;
   readonly children: (visible: boolean) => ReactNode;
 }) {
+  const gt = useGT();
   const id = useId();
   const [expanded, setExpanded] = useState(false);
   const [interactive, setInteractive] = useState(false);
@@ -27,14 +29,16 @@ export function PhoneAuthTerminal({
               setInteractive(false);
             }}
           >
-            {expanded ? "Hide terminal details" : "Show terminal details"}
+            {expanded ? gt("Hide terminal details") : gt("Show terminal details")}
           </Button>
           {expanded ? (
             <>
               <p className="text-xs text-muted-foreground">
                 {interactive
-                  ? "Terminal input enabled. Tap the terminal to type."
-                  : "Read-only terminal. Use the sign-in controls above, or enable advanced input if needed."}
+                  ? gt("Terminal input enabled. Tap the terminal to type.")
+                  : gt(
+                      "Read-only terminal. Use the sign-in controls above, or enable advanced input if needed.",
+                    )}
               </p>
               <Button
                 className="min-h-12 w-full"
@@ -42,7 +46,7 @@ export function PhoneAuthTerminal({
                 aria-pressed={interactive}
                 onClick={() => setInteractive(!interactive)}
               >
-                {interactive ? "Disable terminal input" : "Enable advanced terminal input"}
+                {interactive ? gt("Disable terminal input") : gt("Enable advanced terminal input")}
               </Button>
             </>
           ) : null}

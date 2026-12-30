@@ -52,17 +52,19 @@ import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
-import { erasableDeletedSince } from "./persistence/oldDeletedThreads.ts";
+import { erasableDeletions } from "./persistence/oldDeletedThreads.ts";
 import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/UsageLimitRecoveryWorker.ts";
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
+import { RepositoryHooks } from "./vcs/RepositoryHooks.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
+import { projectCommandsForLink } from "./workspace/ProjectCommands.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
@@ -1480,10 +1482,16 @@ const make = Effect.gen(function* () {
             () => Effect.succeed(false),
           ),
         );
+        // Threads bound to another checkout or a subdirectory inside the removed folder share it.
+        const threadsElsewhereInFolder = (keys: ReadonlyArray<string>) =>
+          Effect.filter(keys, (key) =>
+            key === worktreeKey ? Effect.succeed(false) : occupies(guardedPaths, key),
+          ).pipe(Effect.map((nested) => nested.length));
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
-        if (members.length > 1 && worktreeOwner(members) === undefined)
-          return keep(`shared by ${members.length} threads`);
+        const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
+        if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
+          return keep(`shared by ${members.length + elsewhere} threads`);
         if (project === undefined) return keep("project is unavailable");
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
           return keep(waitForStop("thread is running or has pending work"));
@@ -1555,6 +1563,8 @@ const make = Effect.gen(function* () {
             canonical(binding.worktreePath),
           );
           const latest = bindings.filter((_binding, index) => bindingKeys[index] === worktreeKey);
+          const latestElsewhere = yield* threadsElsewhereInFolder(bindingKeys);
+          if (latestElsewhere > 0) return `shared by ${members.length + latestElsewhere} threads`;
           if (yield* hasTerminal(guardedPaths)) return waitForStop("open terminal");
           if (deleted) {
             if (
@@ -1692,30 +1702,32 @@ const make = Effect.gen(function* () {
               const checkoutBytes = new Map<string, number | null>();
               const adminDirs = new Map<string, string>();
               // Each checkout passes the checks a single worktree does, or it stays.
-              const result = yield* taskFolders.remove({
-                root: taskFolder.root,
-                force: false,
-                forget: deleted,
-                projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
-                inspect: (checkout) =>
-                  worktreeAdminDir(checkout.worktreePath).pipe(
-                    Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
-                    Effect.ignore,
-                    Effect.andThen(
-                      inspectCheckout(
-                        checkout.worktreePath,
-                        thread.branch,
-                        settings,
-                        settingsChangedSinceCheck,
+              const result = yield* taskFolders
+                .remove({
+                  root: taskFolder.root,
+                  force: false,
+                  forget: deleted,
+                  projectCommands: projectCommandsForLink(thread.linkOrigin),
+                  inspect: (checkout) =>
+                    worktreeAdminDir(checkout.worktreePath).pipe(
+                      Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
+                      Effect.ignore,
+                      Effect.andThen(
+                        inspectCheckout(
+                          checkout.worktreePath,
+                          thread.branch,
+                          settings,
+                          settingsChangedSinceCheck,
+                        ),
                       ),
+                      Effect.tap(({ bytes }) =>
+                        Effect.sync(() => checkoutBytes.set(checkout.worktreePath, bytes)),
+                      ),
+                      Effect.provideService(FileSystem.FileSystem, fs),
+                      Effect.provideService(Path.Path, path),
                     ),
-                    Effect.tap(({ bytes }) =>
-                      Effect.sync(() => checkoutBytes.set(checkout.worktreePath, bytes)),
-                    ),
-                    Effect.provideService(FileSystem.FileSystem, fs),
-                    Effect.provideService(Path.Path, path),
-                  ),
-              });
+                })
+                .pipe(Effect.provideService(RepositoryHooks, "off"));
               for (const removedPath of result.removed)
                 entries.push({
                   ...entry,
@@ -1816,13 +1828,14 @@ const make = Effect.gen(function* () {
               new Map<string, Exit.Exit<void, GitCommandError>>();
             let refresh = refreshed.get(defaultRef);
             if (refresh === undefined) {
-              refresh = yield* Effect.exit(
-                git.fetchRemoteTrackingBranch({
+              // The server's own check, like the removals here, starts none of the repository's hooks.
+              refresh = yield* git
+                .fetchRemoteTrackingBranch({
                   cwd: repositoryCwd,
                   remoteName: remote,
                   remoteBranch: branch,
-                }),
-              );
+                })
+                .pipe(Effect.provideService(RepositoryHooks, "off"), Effect.exit);
               refreshed.set(defaultRef, refresh);
               refreshedDefaultRefs.set(repositoryCwd, refreshed);
             }
@@ -1949,8 +1962,11 @@ const make = Effect.gen(function* () {
               // Git requires force for submodules; recursive checks above cannot make removal atomic.
               force: submodules.force,
               execute: git.execute,
-              run: (args) => cleanupGit(repository, [...args], "git worktree remove"),
-            }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));
+              run: (args, cwd) => cleanupGit(cwd, [...args], "git worktree remove"),
+            }).pipe(
+              Effect.provideService(RepositoryHooks, "off"),
+              Effect.tapError(() => noteLeftover(adminDir, entry)),
+            );
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
@@ -2056,9 +2072,9 @@ const make = Effect.gen(function* () {
     ),
   );
   const cleanCheckpointRefs = Effect.fn("StorageCleanup.cleanCheckpointRefs")(function* () {
-    // Threads deleted before the update that brought this cleanup keep their checkpoints.
-    const deletedSince = yield* erasableDeletedSince();
-    if (deletedSince === null) return;
+    // Lecturn: a deleted thread keeps its checkpoints unless the owner's settings erase them.
+    const erasable = yield* erasableDeletions();
+    if (erasable === null) return;
     // Forks display their source history even after its thread is deleted. Keep
     // that ancestry, including deleted intermediate forks and archived children.
     const rows = yield* sql<{
@@ -2083,7 +2099,8 @@ const make = Effect.gen(function* () {
       FROM orchestration_v2_projection_threads t
       LEFT JOIN projection_projects p ON p.project_id = t.project_id
       LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = t.thread_id
-      WHERE t.deleted_at >= ${deletedSince}
+      WHERE t.deleted_at >= ${erasable.since}
+        AND (${erasable.before} IS NULL OR t.deleted_at < ${erasable.before})
         AND NOT EXISTS (SELECT 1 FROM retained_checkpoint_threads WHERE thread_id = t.thread_id)
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_effect_outbox e
@@ -2160,13 +2177,16 @@ const make = Effect.gen(function* () {
           );
         });
         if (refs.length === 0) return;
-        yield* git.execute({
-          operation: "StorageCleanup.deleteCheckpointRefs",
-          cwd,
-          // Remove a symbolic checkpoint itself, never its branch/tag target.
-          args: ["update-ref", "--no-deref", "-z", "--stdin"],
-          stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
-        });
+        yield* git
+          .execute({
+            operation: "StorageCleanup.deleteCheckpointRefs",
+            cwd,
+            // Remove a symbolic checkpoint itself, never its branch/tag target.
+            args: ["update-ref", "--no-deref", "-z", "--stdin"],
+            stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+            // The refs are Lecturn's own, so no repository hook hears of them.
+          })
+          .pipe(Effect.provideService(RepositoryHooks, "off"));
         yield* Effect.logInfo("storage cleanup removed checkpoint refs", { refCount: refs.length });
       }).pipe(
         Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),

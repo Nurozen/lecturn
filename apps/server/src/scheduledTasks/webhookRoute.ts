@@ -107,6 +107,12 @@ export const layer = HttpApiBuilder.group(
         if (ManagedPolicy.deniedBy(managedPolicy, "webhookTasks") !== undefined) {
           return json(403, { error: "blocked_by_policy" }, "blocked_by_policy");
         }
+        // A run keeps its request for good, so the sender's credentials stay out of it.
+        const {
+          authorization: _authorization,
+          "proxy-authorization": _proxyAuthorization,
+          ...keptHeaders
+        } = headers;
         // Answered only once the run is stored, so a sender that hears nothing may send again.
         const started = yield* workflows
           .deliver({
@@ -114,7 +120,7 @@ export const layer = HttpApiBuilder.group(
             token: params.token,
             request: {
               method: request.method,
-              headers,
+              headers: keptHeaders,
               query: queryIndex === -1 ? "" : request.url.slice(queryIndex + 1),
               body: new TextDecoder().decode(body.value),
             },

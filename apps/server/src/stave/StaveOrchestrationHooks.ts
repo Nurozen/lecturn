@@ -18,6 +18,7 @@ import {
   type LecturnCommandAdmissionInput,
   LecturnOrchestrationHooks,
   type LecturnOrchestrationHooksContribution,
+  type LecturnWorkflowUseInput,
 } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import type { ProjectCommand } from "../orchestration-v2/ProjectCommands.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -28,6 +29,7 @@ import { StaveReconciliation } from "./StaveOrchestration.ts";
 import { StaveRuntimeFence, StaveRuntimeFenced } from "./StaveRuntimeFence.ts";
 import { isPathUnder, StaveSpaceLock } from "./StaveSpaceLock.ts";
 import { STAVE_MANIFEST_FILE_NAME } from "./staveManifest.ts";
+import { isInsideStaveSpace } from "./staveSpaceAbove.ts";
 
 const CONTRIBUTION = "stave";
 
@@ -294,6 +296,28 @@ const make = Effect.gen(function* () {
       : aroundThreadCommand(input.command, commit);
   });
 
+  // A project can be registered inside a space, and a thread can work in a folder of one.
+  const refuseWorkflows = Effect.fn("StaveOrchestrationHooks.refuseWorkflows")(function* (
+    input: LecturnWorkflowUseInput,
+  ) {
+    const inSpace = (folder: string) =>
+      isInsideStaveSpace(folder).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+      );
+    const space =
+      Option.isSome(yield* reader.load(input.workspaceRoot)) ||
+      (yield* inSpace(input.workspaceRoot)) ||
+      (input.folder !== undefined && (yield* inSpace(input.folder)));
+    if (space) {
+      return yield* reject(
+        "Workflows are unavailable for Stave spaces.",
+        undefined,
+        "beforeWorkflowUse",
+      );
+    }
+  });
+
   const contribution: LecturnOrchestrationHooksContribution = {
     name: CONTRIBUTION,
     aroundCommand,
@@ -325,22 +349,7 @@ const make = Effect.gen(function* () {
           prepareWorktree: true,
         })
         .pipe(Effect.mapError((error) => reject(error.message, error, "beforeWorktreeProvision"))),
-    beforeWorkflowUse: (input) =>
-      reader
-        .load(input.workspaceRoot)
-        .pipe(
-          Effect.flatMap((space) =>
-            Option.isSome(space)
-              ? Effect.fail(
-                  reject(
-                    "Workflows are unavailable for Stave spaces.",
-                    undefined,
-                    "beforeWorkflowUse",
-                  ),
-                )
-              : Effect.void,
-          ),
-        ),
+    beforeWorkflowUse: refuseWorkflows,
     // Restoring checkpoint files would rewrite a space's member checkouts.
     beforeCheckpointRestore: (input) =>
       reader

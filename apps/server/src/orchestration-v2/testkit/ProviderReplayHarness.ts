@@ -2,11 +2,15 @@ import * as OtelEnvironment from "@lecturn/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@lecturn/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type {
-  ManagedPolicyDocument,
-  ProviderDriverKind,
-  ProviderReplayTranscript,
+import {
+  CommandId,
+  EventId,
+  type ManagedPolicyDocument,
+  type ProjectId,
+  type ProviderDriverKind,
+  type ProviderReplayTranscript,
 } from "@lecturn/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -284,6 +288,42 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
   return layerWithRegistry(scenario, layerRegistry, options);
 }
 
+/** Gives a project its row. Side chats need one; most other thread commands do not read it. */
+export const createProject = Effect.fn("ProviderReplayHarness.createProject")(function* (
+  projectId: ProjectId,
+) {
+  const events = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const at = DateTime.formatIso(now);
+  const commandId = CommandId.make(`${projectId}:create`);
+  yield* events.commitProjectCommand({
+    commandId,
+    projectId,
+    commandType: "project.create",
+    acceptedAt: now,
+    event: {
+      eventId: EventId.make(`${projectId}:created`),
+      aggregateKind: "project",
+      aggregateId: projectId,
+      occurredAt: at,
+      commandId,
+      causationEventId: null,
+      correlationId: commandId,
+      metadata: {},
+      type: "project.created",
+      payload: {
+        projectId,
+        title: "Project",
+        workspaceRoot: `/tmp/${projectId}`,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: at,
+        updatedAt: at,
+      },
+    },
+  });
+});
+
 export function layerWithRegistry<Error>(
   scenario: Pick<OrchestratorV2ProviderReplayScenario, "name" | "runtimePolicyOverride">,
   registryLayer: Layer.Layer<
@@ -468,6 +508,7 @@ export function layerWithRegistry<Error>(
         layerProviderEventIngestorProvided,
         layerStores,
         ProviderInstallationGate.layer,
+        ThreadCommandExecutor.layer,
       ),
     ),
   );

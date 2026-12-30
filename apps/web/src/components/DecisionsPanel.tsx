@@ -1,7 +1,9 @@
+import { T, useGT, useMessages, Var } from "gt-react";
 import { DecisionRelationSuggestions } from "./contextual/DecisionRelationSuggestions";
 import { ContextualDecisionGroupCard } from "./contextual/ContextualDecisionGroupCard";
 import { DecisionAttributionChip } from "./DecisionAttributionChip";
 import { useState } from "react";
+import { m } from "~/i18n/messages";
 import { useNavigate } from "@tanstack/react-router";
 import { namedClipboardTarget, writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { downloadTextFile } from "../lib/downloadTextFile";
@@ -18,6 +20,7 @@ import type {
   ThreadDecisionScanResult,
   ThreadDecisionExportResult,
 } from "@lecturn/contracts";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import {
   assembleDecisionJsonExport,
   decisionToMarkdown,
@@ -45,6 +48,8 @@ import { DecisionSourceDialog } from "./DecisionSourceDialog";
 import { DecisionsFunding } from "./DecisionsFunding";
 import { DecisionEditor } from "./DecisionEditor";
 import {
+  DECISION_REVIEW_STATE_LABELS,
+  DECISION_WORK_STATE_LABELS,
   decisionFilterKey,
   decisionRelationshipLabel,
   decisionStatusLabel,
@@ -67,7 +72,7 @@ export function DecisionsPanel({
   if (!available)
     return (
       <p className="p-4 text-sm text-muted-foreground">
-        Decisions are unavailable on this environment.
+        <T>Decisions are unavailable on this environment.</T>
       </p>
     );
   return (
@@ -88,6 +93,8 @@ function AvailableDecisionsPanel({
   projectId: ProjectId;
   threadId?: ThreadId;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const canOperate = useDecisionOperateAccess(environmentId);
   const [attribution, setAttribution] = useState<DecisionAttribution | "all">("all");
   const [search, setSearch] = useState(""),
@@ -167,7 +174,7 @@ function AvailableDecisionsPanel({
       if (result._tag === "Failure") {
         const cause = squashAtomCommandFailure(result);
         setError(
-          cause instanceof Error ? cause.message : "The request failed. Refresh and try again.",
+          cause instanceof Error ? cause.message : gt("The request failed. Refresh and try again."),
         );
         return null;
       }
@@ -175,7 +182,7 @@ function AvailableDecisionsPanel({
     };
     return await attempt()
       .catch((cause: unknown) => {
-        setError(cause instanceof Error ? cause.message : "The request failed.");
+        setError(cause instanceof Error ? cause.message : gt("The request failed."));
         return null;
       })
       .finally(() => {
@@ -209,7 +216,7 @@ function AvailableDecisionsPanel({
       );
       if (!before || !after || before._tag === "Failure" || after._tag === "Failure") {
         setError(
-          "Both decisions must be available to change this replacement. Refresh and try again.",
+          gt("Both decisions must be available to change this replacement. Refresh and try again."),
         );
         return;
       }
@@ -245,7 +252,8 @@ function AvailableDecisionsPanel({
         else pages.push(result.value.content);
         next = result.value.nextCursor;
         if (next) {
-          if (cursors.has(next)) throw new Error("Export did not advance. Refresh and try again.");
+          if (cursors.has(next))
+            throw new Error(gt("Export did not advance. Refresh and try again."));
           cursors.add(next);
         }
       } while (next);
@@ -262,15 +270,15 @@ function AvailableDecisionsPanel({
       else
         setNotice(
           saved.status === "saved"
-            ? "Decisions saved."
+            ? gt("Decisions saved.")
             : saved.status === "canceled"
-              ? "Export canceled."
-              : "Download requested. Complete the save dialog if prompted.",
+              ? gt("Export canceled.")
+              : gt("Download requested. Complete the save dialog if prompted."),
         );
     };
     return await attempt()
       .catch((cause: unknown) => {
-        setError(cause instanceof Error ? cause.message : "Export failed. Refresh and try again.");
+        setError(thrownErrorMessage(cause, m) ?? gt("Export failed. Refresh and try again."));
       })
       .finally(() => {
         setBusy(false);
@@ -286,11 +294,13 @@ function AvailableDecisionsPanel({
     !["access-expired", "allowance-exhausted", "unfunded"].includes(processing.blockedReason ?? "");
   const message = error ?? list.error ?? status.error;
   return (
-    <section className="flex min-h-0 flex-1 flex-col" aria-label="Decisions">
+    <section className="flex min-h-0 flex-1 flex-col" aria-label={gt("Decisions")}>
       <div className="space-y-3 border-b border-border/50 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <span role="status" className="mr-auto text-xs text-muted-foreground">
-            {processing ? decisionStatusLabel(processing) : "Loading tracking status…"}
+            {processing
+              ? decisionStatusLabel(processing, resolveMessage)
+              : gt("Loading tracking status…")}
           </span>
           <Button
             size="xs"
@@ -300,7 +310,7 @@ function AvailableDecisionsPanel({
               status.refresh();
             }}
           >
-            Refresh
+            <T>Refresh</T>
           </Button>
           <Button
             size="xs"
@@ -310,19 +320,21 @@ function AvailableDecisionsPanel({
               setConfigOpen(true);
             }}
           >
-            Settings
+            <T>Settings</T>
           </Button>
         </div>
         {!canOperate ? (
           <p className="text-xs text-muted-foreground">
-            Read-only access. You can read, copy, and export saved decisions.
+            <T>Read-only access. You can read, copy, and export saved decisions.</T>
           </p>
         ) : null}
         <label className="block">
-          <span className="sr-only">Search decisions</span>
+          <span className="sr-only">
+            <T>Search decisions</T>
+          </span>
           <input
             className={`${inputClass} w-full`}
-            placeholder="Search decisions and evidence…"
+            placeholder={gt("Search decisions and evidence…")}
             value={search}
             maxLength={500}
             onChange={(event) => setFilters(() => setSearch(event.target.value))}
@@ -330,7 +342,7 @@ function AvailableDecisionsPanel({
         </label>
         <div className="flex flex-wrap gap-2">
           <label className="text-xs">
-            Decision maker{" "}
+            <T>Decision maker</T>{" "}
             <select
               className={inputClass}
               value={attribution}
@@ -338,36 +350,60 @@ function AvailableDecisionsPanel({
                 setFilters(() => setAttribution(event.target.value as DecisionAttribution | "all"))
               }
             >
-              <option value="all">All origins</option>
-              <option value="user-directed">User directed</option>
-              <option value="user-accepted">User accepted</option>
-              <option value="agent-chosen">Agent chosen</option>
+              <option value="all">
+                <T>All origins</T>
+              </option>
+              <option value="user-directed">
+                <T>User directed</T>
+              </option>
+              <option value="user-accepted">
+                <T>User accepted</T>
+              </option>
+              <option value="agent-chosen">
+                <T>Agent chosen</T>
+              </option>
             </select>
           </label>
           <label className="text-xs">
-            Review{" "}
+            <T context="noun, decision filter">Review</T>{" "}
             <select
               className={inputClass}
               value={review}
               onChange={(e) => setFilters(() => setReview(e.target.value as typeof review))}
             >
-              <option value="active">Not dismissed</option>
-              <option value="unreviewed">Unreviewed</option>
-              <option value="confirmed">Confirmed</option>
-              <option value="dismissed">Dismissed</option>
-              <option value="all">All reviews</option>
+              <option value="active">
+                <T>Not dismissed</T>
+              </option>
+              <option value="unreviewed">
+                <T>Unreviewed</T>
+              </option>
+              <option value="confirmed">
+                <T>Confirmed</T>
+              </option>
+              <option value="dismissed">
+                <T context="decision status">Dismissed</T>
+              </option>
+              <option value="all">
+                <T>All reviews</T>
+              </option>
             </select>
           </label>
           <label className="text-xs">
-            History{" "}
+            <T>History</T>{" "}
             <select
               className={inputClass}
               value={lifecycle}
               onChange={(e) => setFilters(() => setLifecycle(e.target.value as typeof lifecycle))}
             >
-              <option value="current">Current</option>
-              <option value="superseded">Superseded</option>
-              <option value="all">All decisions</option>
+              <option value="current">
+                <T context="decision status">Current</T>
+              </option>
+              <option value="superseded">
+                <T context="decision status">Superseded</T>
+              </option>
+              <option value="all">
+                <T>All decisions</T>
+              </option>
             </select>
           </label>
         </div>
@@ -378,7 +414,7 @@ function AvailableDecisionsPanel({
             disabled={busy || !list.data}
             onClick={() => void exportNotes("markdown")}
           >
-            Export Markdown
+            <T>Export Markdown</T>
           </Button>
           <Button
             size="xs"
@@ -386,7 +422,7 @@ function AvailableDecisionsPanel({
             disabled={busy || !list.data}
             onClick={() => void exportNotes("json")}
           >
-            Export JSON
+            <T>Export JSON</T>
           </Button>
           {threadId && canOperate && processing ? (
             <Button
@@ -408,33 +444,47 @@ function AvailableDecisionsPanel({
                 )
               }
             >
-              {processing.paused ? "Resume thread" : "Pause thread"}
+              {processing.paused ? gt("Resume thread") : gt("Pause thread")}
             </Button>
           ) : null}
         </div>
         {processing ? (
           <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer">Processing details</summary>
+            <summary className="cursor-pointer">
+              <T>Processing details</T>
+            </summary>
             <p className="mt-2">
-              {processing.pendingCount} pending · {processing.incompleteCount} incomplete ·{" "}
-              {processing.unscannedMessageCount} unscanned messages
+              {gt("{pending} pending · {incomplete} incomplete · {unscanned} unscanned messages", {
+                pending: processing.pendingCount,
+                incomplete: processing.incompleteCount,
+                unscanned: processing.unscannedMessageCount,
+              })}
             </p>
             <p>
-              Tracking ready covers new conversation only; earlier history is scanned separately.
+              <T>
+                Tracking ready covers new conversation only; earlier history is scanned separately.
+              </T>
             </p>
             {processing.writerSupportReason ? <p>{processing.writerSupportReason}</p> : null}
             {settings?.fundingAccountLabel ? (
-              <p>Detection allowance: {settings.fundingAccountLabel}</p>
+              <p>
+                {gt("Detection allowance: {account}", { account: settings.fundingAccountLabel })}
+              </p>
             ) : null}
           </details>
         ) : null}
         {status.data?.activeScans.length ? (
           <details className="text-xs">
-            <summary>Historical scans ({status.data.activeScans.length})</summary>
+            <summary>
+              {gt("Historical scans ({count})", { count: status.data.activeScans.length })}
+            </summary>
             {status.data.activeScans.map((active) => (
               <div key={active.scanId} className="mt-2 flex items-center gap-2">
                 <span className="mr-auto">
-                  {active.messageCount} messages · {active.state}
+                  {gt("{count, plural, one {{count} message} other {{count} messages}} · {state}", {
+                    count: active.messageCount,
+                    state: resolveMessage(DECISION_WORK_STATE_LABELS[active.state]),
+                  })}
                 </span>
                 {canOperate ? (
                   <Button
@@ -450,7 +500,7 @@ function AvailableDecisionsPanel({
                       )
                     }
                   >
-                    Cancel scan
+                    <T>Cancel scan</T>
                   </Button>
                 ) : null}
               </div>
@@ -459,12 +509,15 @@ function AvailableDecisionsPanel({
         ) : null}
         {status.data?.incompleteJobs.length ? (
           <details className="text-xs">
-            <summary>Unfinished analysis ({status.data.incompleteJobs.length})</summary>
+            <summary>
+              {gt("Unfinished analysis ({count})", { count: status.data.incompleteJobs.length })}
+            </summary>
             <div className="mt-2 space-y-2">
               {status.data.incompleteJobs.map((job) => (
                 <div key={job.id} className="flex items-center gap-2">
                   <span className="mr-auto">
-                    {job.state} · {job.reason ?? "Needs attention"}
+                    {resolveMessage(DECISION_WORK_STATE_LABELS[job.state])} ·{" "}
+                    {job.reason ?? gt("Needs attention")}
                   </span>
                   {canAnalyze &&
                   (!job.reason ||
@@ -488,7 +541,7 @@ function AvailableDecisionsPanel({
                         )
                       }
                     >
-                      {job.reason === "detector-unavailable" ? "Retry detection" : "Retry"}
+                      {job.reason === "detector-unavailable" ? gt("Retry detection") : gt("Retry")}
                     </Button>
                   ) : null}
                 </div>
@@ -518,22 +571,29 @@ function AvailableDecisionsPanel({
               }));
             }}
           >
-            Show {newCount} new decisions
+            {gt(
+              "{count, plural, one {Show {count} new decision} other {Show {count} new decisions}}",
+              { count: newCount },
+            )}
           </Button>
         ) : null}
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         {list.isPending && !list.data ? (
           <p role="status" className="p-4 text-sm text-muted-foreground">
-            Loading decisions…
+            <T>Loading decisions…</T>
           </p>
         ) : null}
         {!list.isPending && visible.length === 0 ? (
           <div className="p-5 text-sm text-muted-foreground">
-            <p>No decisions match this view.</p>
+            <p>
+              <T>No decisions match this view.</T>
+            </p>
             <p className="mt-2">
-              Decisions capture agreed choices, constraints, and reversals with their source
-              evidence.
+              <T>
+                Decisions capture agreed choices, constraints, and reversals with their source
+                evidence.
+              </T>
             </p>
             {canOperate && !settings?.enabled ? (
               <Button
@@ -545,7 +605,7 @@ function AvailableDecisionsPanel({
                   setConfigOpen(true);
                 }}
               >
-                Set up tracking
+                <T>Set up tracking</T>
               </Button>
             ) : null}
           </div>
@@ -574,9 +634,17 @@ function AvailableDecisionsPanel({
           >
             <div className="mb-2 flex flex-wrap gap-2 text-2xs text-muted-foreground">
               <DecisionAttributionChip attribution={note.attribution} />
-              <span>{note.reviewState}</span>
-              {note.lifecycle === "superseded" ? <span>Superseded</span> : null}
-              {note.userEdited ? <span>Edited</span> : null}
+              <span>{resolveMessage(DECISION_REVIEW_STATE_LABELS[note.reviewState])}</span>
+              {note.lifecycle === "superseded" ? (
+                <span>
+                  <T context="decision status">Superseded</T>
+                </span>
+              ) : null}
+              {note.userEdited ? (
+                <span>
+                  <T>Edited</T>
+                </span>
+              ) : null}
             </div>
             <h3 className="text-sm font-semibold">{note.title}</h3>
             {note.consolidation && note.consolidation.occurrenceCount > 1 ? (
@@ -589,16 +657,25 @@ function AvailableDecisionsPanel({
             ) : null}
             <p className="mt-2 whitespace-pre-wrap break-words text-sm">{note.body}</p>
             {note.rationale ? (
-              <p className="mt-2 text-xs text-muted-foreground">Rationale: {note.rationale}</p>
+              <p className="mt-2 text-xs text-muted-foreground">
+                <T>
+                  Rationale: <Var>{note.rationale}</Var>
+                </T>
+              </p>
             ) : null}
             {note.comment ? (
               <p className="mt-3 rounded border border-border/50 p-2 text-sm whitespace-pre-wrap">
-                Comment: {note.comment}
+                <T>
+                  Comment: <Var>{note.comment}</Var>
+                </T>
               </p>
             ) : null}
             <details className="mt-3 text-xs">
               <summary className="cursor-pointer text-muted-foreground">
-                {note.evidence.length} source {note.evidence.length === 1 ? "excerpt" : "excerpts"}
+                {gt(
+                  "{count, plural, one {{count} source excerpt} other {{count} source excerpts}}",
+                  { count: note.evidence.length },
+                )}
                 {note.threadTitle ? ` · ${note.threadTitle}` : ""}
               </summary>
               <div className="mt-2 space-y-2">
@@ -611,8 +688,8 @@ function AvailableDecisionsPanel({
                     <span className="block whitespace-pre-wrap">{evidence.quote}</span>
                     <span className="mt-1 block text-3xs text-muted-foreground">
                       {evidence.availability === "available"
-                        ? "Open source"
-                        : "Saved evidence · source may be unavailable"}
+                        ? gt("Open source")
+                        : gt("Saved evidence · source may be unavailable")}
                     </span>
                   </button>
                 ))}
@@ -628,7 +705,7 @@ function AvailableDecisionsPanel({
               .filter((r) => r.state !== "rejected" && r.state !== "undone")
               .map((relation) => (
                 <div key={relation.id} className="mt-3 border-t border-border/50 pt-2 text-xs">
-                  <p>{decisionRelationshipLabel(note.id, relation)}</p>
+                  <p>{decisionRelationshipLabel(note.id, relation, resolveMessage)}</p>
                   {canOperate ? (
                     <div className="mt-1 flex gap-2">
                       {relation.state === "proposed" ? (
@@ -639,7 +716,7 @@ function AvailableDecisionsPanel({
                             disabled={busy}
                             onClick={() => void relationship("accept-replacement", relation)}
                           >
-                            Accept replacement
+                            <T>Accept replacement</T>
                           </Button>
                           <Button
                             size="xs"
@@ -647,7 +724,7 @@ function AvailableDecisionsPanel({
                             disabled={busy}
                             onClick={() => void relationship("reject-replacement", relation)}
                           >
-                            Reject
+                            <T>Reject</T>
                           </Button>
                         </>
                       ) : (
@@ -657,7 +734,7 @@ function AvailableDecisionsPanel({
                           disabled={busy}
                           onClick={() => void relationship("undo-replacement", relation)}
                         >
-                          Undo replacement
+                          <T>Undo replacement</T>
                         </Button>
                       )}
                     </div>
@@ -673,12 +750,12 @@ function AvailableDecisionsPanel({
                     decisionToMarkdown(note, environmentId),
                     namedClipboardTarget("decision"),
                   ).then(
-                    () => setNotice("Decision copied."),
-                    () => setError("Could not copy the decision."),
+                    () => setNotice(gt("Decision copied.")),
+                    () => setError(gt("Could not copy the decision.")),
                   )
                 }
               >
-                Copy
+                <T>Copy</T>
               </Button>
               {canOperate ? (
                 <>
@@ -696,7 +773,7 @@ function AvailableDecisionsPanel({
                       })
                     }
                   >
-                    {note.reviewState === "confirmed" ? "Undo confirmation" : "Confirm"}
+                    {note.reviewState === "confirmed" ? gt("Undo confirmation") : gt("Confirm")}
                   </Button>
                   <Button
                     size="xs"
@@ -704,7 +781,7 @@ function AvailableDecisionsPanel({
                     disabled={busy}
                     onClick={() => setEditing({ note, mode: "edit" })}
                   >
-                    Edit
+                    <T>Edit</T>
                   </Button>
                   <Button
                     size="xs"
@@ -712,7 +789,7 @@ function AvailableDecisionsPanel({
                     disabled={busy}
                     onClick={() => setEditing({ note, mode: "comment" })}
                   >
-                    Comment
+                    <T context="verb, button">Comment</T>
                   </Button>
                   <Button
                     size="xs"
@@ -728,7 +805,7 @@ function AvailableDecisionsPanel({
                       })
                     }
                   >
-                    {note.reviewState === "dismissed" ? "Restore" : "Dismiss"}
+                    {note.reviewState === "dismissed" ? gt("Restore") : gt("Dismiss")}
                   </Button>
                   <Button
                     size="xs"
@@ -736,7 +813,7 @@ function AvailableDecisionsPanel({
                     disabled={busy}
                     onClick={() => setDeleting(note)}
                   >
-                    Delete…
+                    <T>Delete…</T>
                   </Button>
                 </>
               ) : null}
@@ -753,7 +830,7 @@ function AvailableDecisionsPanel({
               setHistory(history.slice(0, -1));
             }}
           >
-            Previous page
+            <T>Previous page</T>
           </Button>
           <Button
             size="xs"
@@ -764,7 +841,7 @@ function AvailableDecisionsPanel({
               setCursor(list.data?.nextCursor ?? undefined);
             }}
           >
-            Next page
+            <T>Next page</T>
           </Button>
         </div>
       </div>
@@ -807,20 +884,24 @@ function AvailableDecisionsPanel({
       <Dialog open={configOpen} onOpenChange={setConfigOpen}>
         <DialogPopup>
           <DialogHeader>
-            <DialogTitle>Decision tracking</DialogTitle>
+            <DialogTitle>
+              <T>Decision tracking</T>
+            </DialogTitle>
             <DialogDescription>
-              Settings apply to this project on this environment.
+              <T>Settings apply to this project on this environment.</T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <DecisionsFunding environmentId={environmentId} onChange={status.refresh} />
             <p className="text-sm">
-              Lecturn’s evaluation service finds decisions in conversation excerpts. Your thread’s
-              connected agent writes the notes using that account’s usage allowance. Detection uses
-              your membership allowance.
+              <T>
+                Lecturn’s evaluation service finds decisions in conversation excerpts. Your thread’s
+                connected agent writes the notes using that account’s usage allowance. Detection
+                uses your membership allowance.
+              </T>
             </p>
             <label className="block text-sm">
-              What decisions should Lecturn track?
+              <T>What decisions should Lecturn track?</T>
               <textarea
                 className={`${inputClass} mt-1 w-full`}
                 rows={4}
@@ -828,7 +909,9 @@ function AvailableDecisionsPanel({
                 disabled={!canOperate}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Track agreed architecture, product behavior, scope, and constraints."
+                placeholder={gt(
+                  "Track agreed architecture, product behavior, scope, and constraints.",
+                )}
               />
             </label>
             {settings ? (
@@ -853,7 +936,7 @@ function AvailableDecisionsPanel({
                     )
                   }
                 >
-                  {settings.enabled ? "Turn tracking off" : "Enable from now on"}
+                  {settings.enabled ? gt("Turn tracking off") : gt("Enable from now on")}
                 </Button>
                 <Button
                   size="sm"
@@ -874,23 +957,27 @@ function AvailableDecisionsPanel({
                     )
                   }
                 >
-                  Save description
+                  <T>Save description</T>
                 </Button>
               </div>
             ) : null}
             <p className="text-xs text-muted-foreground">
-              Changing the description affects future work. Existing notes stay unchanged. Turning
-              tracking off preserves notes.
+              <T>
+                Changing the description affects future work. Existing notes stay unchanged. Turning
+                tracking off preserves notes.
+              </T>
             </p>
             {settings?.fundingState !== "active" ? (
               <p className="text-sm">
-                Membership funding is required before new tracking can start. Saved decisions remain
-                available.
+                <T>
+                  Membership funding is required before new tracking can start. Saved decisions
+                  remain available.
+                </T>
               </p>
             ) : null}
             {scan?.scanId ? (
               <Button size="sm" variant="outline" onClick={() => setScanOpen(true)}>
-                View last historical scan
+                <T>View last historical scan</T>
               </Button>
             ) : null}
             <Button
@@ -911,7 +998,7 @@ function AvailableDecisionsPanel({
                 })
               }
             >
-              Scan existing conversation…
+              <T>Scan existing conversation…</T>
             </Button>
             <Button
               size="sm"
@@ -919,7 +1006,7 @@ function AvailableDecisionsPanel({
               disabled={!canOperate || busy}
               onClick={() => setDeleting("project")}
             >
-              Delete project decision data…
+              <T>Delete project decision data…</T>
             </Button>
             {threadId ? (
               <Button
@@ -932,7 +1019,7 @@ function AvailableDecisionsPanel({
                   })
                 }
               >
-                Open all project decisions
+                <T>Open all project decisions</T>
               </Button>
             ) : null}
             {message ? (
@@ -951,21 +1038,30 @@ function AvailableDecisionsPanel({
       >
         <DialogPopup>
           <DialogHeader>
-            <DialogTitle>Review decision replacement</DialogTitle>
+            <DialogTitle>
+              <T>Review decision replacement</T>
+            </DialogTitle>
             <DialogDescription>
-              Both notes and their evidence stay available. This changes which decision is current.
+              <T>
+                Both notes and their evidence stay available. This changes which decision is
+                current.
+              </T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             {relationshipReview ? (
               <>
                 <div>
-                  <p className="text-xs text-muted-foreground">Earlier decision</p>
+                  <p className="text-xs text-muted-foreground">
+                    <T>Earlier decision</T>
+                  </p>
                   <h3 className="font-medium">{relationshipReview.before.title}</h3>
                   <p className="whitespace-pre-wrap text-sm">{relationshipReview.before.body}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground">Proposed replacement</p>
+                  <p className="text-xs text-muted-foreground">
+                    <T>Proposed replacement</T>
+                  </p>
                   <h3 className="font-medium">{relationshipReview.after.title}</h3>
                   <p className="whitespace-pre-wrap text-sm">{relationshipReview.after.body}</p>
                 </div>
@@ -975,7 +1071,7 @@ function AvailableDecisionsPanel({
                     disabled={busy}
                     onClick={() => setRelationshipReview(null)}
                   >
-                    Cancel
+                    <T>Cancel</T>
                   </Button>
                   <Button
                     disabled={busy || !canOperate}
@@ -993,10 +1089,10 @@ function AvailableDecisionsPanel({
                     }
                   >
                     {relationshipReview.action === "accept-replacement"
-                      ? "Accept replacement"
+                      ? gt("Accept replacement")
                       : relationshipReview.action === "reject-replacement"
-                        ? "Reject proposal"
-                        : "Undo replacement"}
+                        ? gt("Reject proposal")
+                        : gt("Undo replacement")}
                   </Button>
                 </div>
               </>
@@ -1008,33 +1104,48 @@ function AvailableDecisionsPanel({
       <Dialog open={scanOpen} onOpenChange={setScanOpen}>
         <DialogPopup>
           <DialogHeader>
-            <DialogTitle>Scan existing conversation</DialogTitle>
+            <DialogTitle>
+              <T>Scan existing conversation</T>
+            </DialogTitle>
             <DialogDescription>
-              Historical analysis uses detection allowance and your agent’s account.
+              <T>Historical analysis uses detection allowance and your agent’s account.</T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             {scan ? (
               <>
                 <p className="text-sm">
-                  Range: all finalized user and assistant messages currently in this{" "}
-                  {threadId ? "thread" : "project"}. The scan uses this captured snapshot; if its
-                  source changes before preparation finishes, preview a new scan.
+                  {threadId
+                    ? gt(
+                        "Range: all finalized user and assistant messages currently in this thread. The scan uses this captured snapshot; if its source changes before preparation finishes, preview a new scan.",
+                      )
+                    : gt(
+                        "Range: all finalized user and assistant messages currently in this project. The scan uses this captured snapshot; if its source changes before preparation finishes, preview a new scan.",
+                      )}
                 </p>
                 <p>
-                  {scan.messageCount} messages
-                  {scan.state === "preview" ? (
-                    <>
-                      {" "}
-                      · approximately {scan.estimatedInputTokens.toLocaleString()} detection input
-                      tokens.
-                    </>
-                  ) : null}
+                  {scan.state === "preview"
+                    ? gt(
+                        "{count, plural, one {{count} message} other {{count} messages}} · approximately {tokens} detection input tokens.",
+                        {
+                          count: scan.messageCount,
+                          tokens: scan.estimatedInputTokens.toLocaleString(),
+                        },
+                      )
+                    : gt("{count, plural, one {{count} message} other {{count} messages}}", {
+                        count: scan.messageCount,
+                      })}
                 </p>
                 <p className="text-sm">
-                  Funding account: {settings?.fundingAccountLabel ?? "Not linked"}
+                  {settings?.fundingAccountLabel
+                    ? gt("Funding account: {account}", { account: settings.fundingAccountLabel })
+                    : gt("Funding account: Not linked")}
                 </p>
-                <p className="text-xs">Status: {scan.state}</p>
+                <p className="text-xs">
+                  {gt("Status: {state}", {
+                    state: resolveMessage(DECISION_WORK_STATE_LABELS[scan.state]),
+                  })}
+                </p>
                 {scan.state === "preview" && scan.previewToken && settings ? (
                   <Button
                     disabled={!canAnalyze || busy}
@@ -1055,7 +1166,7 @@ function AvailableDecisionsPanel({
                       })
                     }
                   >
-                    Start this scan
+                    <T>Start this scan</T>
                   </Button>
                 ) : null}
                 {scan.scanId && ["queued", "running", "incomplete"].includes(scan.state) ? (
@@ -1073,7 +1184,7 @@ function AvailableDecisionsPanel({
                       })
                     }
                   >
-                    Cancel scan
+                    <T>Cancel scan</T>
                   </Button>
                 ) : null}
               </>
@@ -1092,19 +1203,23 @@ function AvailableDecisionsPanel({
           <DialogHeader>
             <DialogTitle>
               {deleting === "project"
-                ? "Delete all project decision data?"
-                : "Permanently delete this decision?"}
+                ? gt("Delete all project decision data?")
+                : gt("Permanently delete this decision?")}
             </DialogTitle>
             <DialogDescription>
               {deleting === "project"
-                ? "This disables tracking and removes this project’s decisions, evidence, processing jobs, and suppression history. Saved manual notes and conversation messages stay intact."
-                : "This deletes the note and keeps a minimal suppression marker to avoid immediate recreation. Conversation messages stay intact."}
+                ? gt(
+                    "This disables tracking and removes this project’s decisions, evidence, processing jobs, and suppression history. Saved manual notes and conversation messages stay intact.",
+                  )
+                : gt(
+                    "This deletes the note and keeps a minimal suppression marker to avoid immediate recreation. Conversation messages stay intact.",
+                  )}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <div className="flex justify-end gap-2">
               <Button variant="ghost" disabled={busy} onClick={() => setDeleting(null)}>
-                Cancel
+                <T>Cancel</T>
               </Button>
               <Button
                 variant="destructive"
@@ -1134,7 +1249,7 @@ function AvailableDecisionsPanel({
                     });
                 }}
               >
-                Delete permanently
+                <T>Delete permanently</T>
               </Button>
             </div>
             {message ? (

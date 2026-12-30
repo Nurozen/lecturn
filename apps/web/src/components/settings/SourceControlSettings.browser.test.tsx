@@ -1,8 +1,13 @@
 import { EnvironmentId } from "@lecturn/contracts";
+import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
-const state = vi.hoisted(() => ({ issues: undefined as boolean | undefined }));
+const state = vi.hoisted(() => ({
+  issues: undefined as boolean | undefined,
+  discovery: null as unknown,
+  canUpdateSettings: true,
+}));
 
 vi.mock(import("./SettingsScopeContext"), async (original) => ({
   ...(await original()),
@@ -20,12 +25,24 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: (() => ({
-    data: null,
+    data: state.discovery,
     error: null,
     isPending: false,
     refresh: () => {},
   })) as never,
 }));
+vi.mock(import("../../state/server"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const { serverEnvironment, ...rest } = await original();
+  const permissionAtom = Atom.make(() => state.canUpdateSettings);
+  return {
+    ...rest,
+    serverEnvironment: {
+      ...serverEnvironment,
+      updateSettings: { ...serverEnvironment.updateSettings, permissionAtom: () => permissionAtom },
+    },
+  };
+});
 vi.mock(import("./ProjectDefaultsSettings"), async (original) => ({
   ...(await original()),
   ProjectDefaultsSettings: () => <p>Project defaults</p>,
@@ -42,10 +59,55 @@ import { render } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { SourceControlSettingsPanel } from "./SourceControlSettings";
 
+function setup() {
+  state.issues = undefined;
+  state.discovery = null;
+  state.canUpdateSettings = true;
+}
+
+it("shows a viewer the host's credential forms without accepting input", async () => {
+  setup();
+  state.discovery = {
+    versionControlSystems: [],
+    sourceControlProviders: [
+      {
+        kind: "github",
+        label: "GitHub",
+        status: "missing",
+        version: Option.none(),
+        installHint: "Install it",
+        detail: Option.none(),
+        auth: {
+          status: "unauthenticated",
+          account: Option.none(),
+          host: Option.none(),
+          detail: Option.none(),
+        },
+      },
+    ],
+  };
+  const host = page.getByRole("textbox", { name: "Host" });
+  const settings = (
+    <AppAtomRegistryProvider>
+      <SourceControlSettingsPanel />
+    </AppAtomRegistryProvider>
+  );
+  {
+    await using _screen = await render(settings);
+    await page.getByRole("button", { name: /GitHub/ }).click();
+    await expect.element(host).toBeEnabled();
+  }
+  state.canUpdateSettings = false;
+  await using _screen = await render(settings);
+  await page.getByRole("button", { name: /GitHub/ }).click();
+  await expect.element(host).toBeDisabled();
+});
+
 it.each([
   ["asks a server that has issues for its trackers", true, 1],
   ["does not ask an older server, which would answer with an error", undefined, 0],
 ])("%s", async (_, issues, count) => {
+  setup();
   state.issues = issues;
   await using _screen = await render(
     <AppAtomRegistryProvider>

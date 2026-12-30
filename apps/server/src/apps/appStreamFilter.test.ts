@@ -689,14 +689,22 @@ describe("linked machines", () => {
   const subagent = { id: "task", childThreadId: null, prompt: "Check" };
   const task = { ...subagent, type: "subagent" };
   const workflow = { phases: [], agents: [] };
+  const approval = { id: "ask", type: "approval_request", requestKind: "file-change" };
   const items = [
     asked,
+    { ...approval, prompt: "update src/a.ts\nwrite /home/me/wt" },
     { ...task, remoteChild },
     { id: "link", type: "link_request", url: "https://vps.example" },
     ...answers.map((answer) => answer.item),
     plan,
   ];
-  const shownItems = [shownAsk, task, ...shownAnswers.map((answer) => answer.item), plan];
+  const shownItems = [
+    shownAsk,
+    { ...approval, prompt: "update src/a.ts\nwrite withheld" },
+    task,
+    ...shownAnswers.map((answer) => answer.item),
+    plan,
+  ];
   const rows = (of: ReadonlyArray<object>) => of.map((item) => ({ visibility: "local", item }));
   const checkout = { type: "existing_worktree", branch: "main" };
   const runHandles = { transcriptDir: "/home/me/.claude/x", scriptPath: "/home/me/x.js" };
@@ -769,7 +777,7 @@ describe("linked machines", () => {
         ]);
         const read = (item: object) =>
           filterTurnItemForSubject(subject, own)({ item } as never).item;
-        expect(items.map(read)).toEqual([...shownItems.slice(0, 2), null, ...shownItems.slice(2)]);
+        expect(items.map(read)).toEqual([...shownItems.slice(0, 3), null, ...shownItems.slice(3)]);
         const timeline = filterTimelineForSubject(subject, own)({ items: rows(items) as never });
         expect(timeline.items).toEqual(rows(shownItems));
         const wire = JSON.stringify([first, events, timeline]);
@@ -1248,6 +1256,30 @@ describe("providers and usage in an embed", () => {
     expect(new Set(shown.skills.map(({ path }) => path)).size).toBe(paths.length);
     expect(shown.workspaceSnapshots![0]!.skills).toEqual(shown.skills);
     expect(read()).toEqual(shown);
+  });
+
+  it("does not say which option is an agent's own mode", () => {
+    const mode = { id: "mode", label: "Mode", type: "boolean", agentMode: true };
+    const models = [{ slug: "m", name: "M", capabilities: { optionDescriptors: [mode] } }];
+    const [shown] = filterProvidersForSubject(embed)([
+      provider("acp", "acp", {
+        models,
+        workspaceSnapshots: [
+          {
+            cwd: "/w",
+            checkedAt,
+            slashCommands: [],
+            skills: [],
+            optionDescriptors: [mode],
+            models,
+          },
+        ],
+      }),
+    ]);
+    expect(JSON.stringify(shown)).not.toContain("agentMode");
+    expect(shown!.models[0]!.capabilities!.optionDescriptors).toEqual([
+      { id: "mode", label: "Mode", type: "boolean" },
+    ]);
   });
 
   it("counts a provider's banked resets without their ids", () => {

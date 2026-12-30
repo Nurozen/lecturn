@@ -68,6 +68,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { readSetupNotRunNotice } from "./ProjectScriptNotice.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
@@ -78,6 +79,7 @@ import {
 import * as LecturnOrchestrationHooks from "./fork/LecturnOrchestrationHooks.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -3076,9 +3078,11 @@ it.effect("cancels tracked setup before provider work is released", () =>
 const withLayoutProject = <A, E>(
   test: (context: {
     readonly ran: Effect.Effect<string>;
+    readonly git: (...args: ReadonlyArray<string>) => Effect.Effect<string>;
     readonly harness: ReturnType<typeof makeHarness>;
   }) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof makeHarness>["layer"]>>,
   options: Omit<HarnessOptions, "taskFolders"> = {},
+  worktreeAdd = 'git worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH"',
 ) => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   const layerGit = GitVcsDriver.layer.pipe(
@@ -3111,7 +3115,7 @@ const withLayoutProject = <A, E>(
       path.join(shop, "lecturn.json"),
       JSON.stringify({
         worktreeLayout: {
-          create: `echo create >> "${ran}" && git worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH"`,
+          create: `echo create >> "${ran}" && ${worktreeAdd}`,
         },
       }),
     );
@@ -3125,6 +3129,11 @@ const withLayoutProject = <A, E>(
       });
       return yield* test({
         ran: fileSystem.readFileString(ran).pipe(Effect.orElseSucceed(() => "")),
+        git: (...args) =>
+          git.execute({ operation: "launch-test", cwd: shop, args }).pipe(
+            Effect.map((result) => result.stdout.trim()),
+            Effect.orDie,
+          ),
         harness,
       }).pipe(Effect.provide(harness.layer));
     }).pipe(Effect.provide(layerTaskFolders));
@@ -3497,7 +3506,7 @@ it.effect(
 );
 
 it.effect(
-  "an agent's launch from a thread below Full access leaves the project's setup script unrun",
+  "a worktree launch runs the project's setup script only with project command permission",
   () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -3506,6 +3515,7 @@ it.effect(
       const launch = Effect.fnUntraced(function* (
         name: string,
         runtimeMode: "full-access" | "approval-required",
+        access?: "auto-accept-edits" | "full-access",
       ) {
         const launched = yield* launches.launch({
           ...launchInput({
@@ -3517,6 +3527,9 @@ it.effect(
           runtimeMode,
           createdBy: "agent",
           creationSource: "mcp",
+          ...(access === undefined
+            ? {}
+            : { linkOrigin: { sessionId: "mcp-session:linked", label: "Linked laptop", access } }),
         });
         yield* preparationSettled(launched.threadId);
         return (yield* tracker.get(launched.threadId))?.stages.find(
@@ -3525,13 +3538,47 @@ it.effect(
       });
 
       assert.equal(yield* launch("supervised", "approval-required"), "skipped");
+      assert.equal(yield* launch("limited-link", "full-access", "auto-accept-edits"), "skipped");
       assert.equal(harness.runSetup.mock.calls.length, 0);
 
-      yield* launch("full", "full-access");
+      yield* launch("full", "full-access", "full-access");
       assert.equal(harness.runSetup.mock.calls.length, 1);
     }).pipe(Effect.provide(harness.layer));
   },
 );
+
+it.live("a cancelled setup keeps a branch the project's layout command found there", () => {
+  let entered = Deferred.makeUnsafe<void>();
+  return withLayoutProject(
+    ({ git }) =>
+      Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        yield* git("branch", "feature/kept");
+        for (const name of ["kept", "made"]) {
+          const launched = yield* launches.launch(
+            launchInput({
+              command: `launch:layout-${name}`,
+              thread: `thread:layout-${name}`,
+              message: "Start",
+              workspace: { type: "worktree", baseRef: "main", branch: `feature/${name}` },
+            }),
+          );
+          yield* Deferred.await(entered);
+          entered = Deferred.makeUnsafe<void>();
+          assert.isTrue(yield* tracker.cancel(launched.threadId));
+        }
+        assert.equal(yield* git("branch", "--format=%(refname:short)"), "feature/kept\nmain");
+      }),
+    {
+      runSetup: () =>
+        Effect.suspend(() => Deferred.succeed(entered, undefined)).pipe(
+          Effect.andThen(Effect.never),
+        ),
+    },
+    'git worktree add -q "$LECTURN_WORKTREE_PROJECT_PATH" "$LECTURN_WORKTREE_BRANCH" || git worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH"',
+  );
+});
 
 it.live("launches into a task folder and leaves nothing behind when its setup is cancelled", () => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
@@ -4193,6 +4240,7 @@ it.effect("starts no agent step of a workflow where workflows may not work (Lect
   Effect.gen(function* () {
     const harness = makeHarness();
     const reason = "Workflows are unavailable for Stave spaces.";
+    const folders: Array<string | undefined> = [];
     yield* Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
       const threads = yield* ThreadManagement.ThreadManagementService;
@@ -4212,6 +4260,20 @@ it.effect("starts no agent step of a workflow where workflows may not work (Lect
       assert.instanceOf(error, ThreadLaunch.ThreadLaunchError);
       assert.equal(((error as ThreadLaunch.ThreadLaunchError).cause as Error).message, reason);
       assert.isNull(yield* threads.getThreadShell(step.threadId));
+      yield* launches
+        .launch({
+          ...step,
+          workspaceStrategy: { type: "existing_worktree", worktreePath: "/spaces/one/repo" },
+          workflowRun: {
+            environmentId: EnvironmentId.make("env-b"),
+            runId: "run-1",
+            workflow: "fix",
+            step: "write",
+          },
+        })
+        .pipe(Effect.flip);
+      // The hook hears which folder the thread would work in.
+      assert.deepEqual(folders, [undefined, "/spaces/one/repo"]);
       // The same launch by a person is not asked about.
       assert.equal((yield* launches.launch(step)).threadId, step.threadId);
     }).pipe(
@@ -4220,14 +4282,16 @@ it.effect("starts no agent step of a workflow where workflows may not work (Lect
           Layer.provide(
             withLecturnHooks({
               name: "test-stave",
-              beforeWorkflowUse: () =>
-                Effect.fail(
+              beforeWorkflowUse: ({ folder }) => {
+                folders.push(folder);
+                return Effect.fail(
                   new LecturnOrchestrationHooks.LecturnHookRejectedError({
                     hook: "beforeWorkflowUse",
                     contribution: "test-stave",
                     reason,
                   }),
-                ),
+                );
+              },
             }),
           ),
         ),
@@ -4588,3 +4652,154 @@ it.effect("replays an accepted send after the project disables the instance", ()
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
+
+it.effect.each([
+  { projectCommands: undefined, hooks: "run" },
+  { projectCommands: "permitted", hooks: "run" },
+  { projectCommands: "agent-below-full-access", hooks: "off" },
+  { projectCommands: "request-not-permitted", hooks: "off" },
+] as const)(
+  "the check of a base only a remote has fetches with hooks $hooks for $projectCommands",
+  ({ projectCommands, hooks }) => {
+    const seen: Array<string> = [];
+    const harness = makeHarness({
+      fetchWorktreeBaseCommit: () =>
+        Effect.map(RepositoryHooks, (value) => {
+          seen.push(value);
+          return { commitSha: "remote-main-sha", remoteRefName: "origin/main" };
+        }),
+    });
+    return ThreadLaunch.ThreadLaunchService.pipe(
+      Effect.flatMap((launches) =>
+        launches.checkWorktreeBase({
+          projectId,
+          workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+          ...(projectCommands === undefined ? {} : { projectCommands }),
+        }),
+      ),
+      Effect.andThen(Effect.sync(() => assert.deepEqual(seen, [hooks]))),
+      Effect.provide(harness.layer),
+    );
+  },
+);
+
+// "delegated task" is what OrchestratorMcpService does: a deferred message, then prepareRun.
+it.effect.each(
+  (
+    ["person", "agent in another thread", "agent's scheduled task", "delegated task"] as const
+  ).flatMap((asker) =>
+    (["approval-required", "auto-accept-edits", "auto", "full-access"] as const).map(
+      (runtimeMode) => ({ asker, runtimeMode }),
+    ),
+  ),
+)(
+  "a worktree for a $asker in $runtimeMode runs hooks and the setup script by who asked",
+  ({ asker, runtimeMode }) => {
+    const hooks: Array<string> = [];
+    const harness = makeHarness({
+      serverSettings: {
+        projectSettingsOverrides: {
+          [projectId]: {
+            defaultProjectScripts: [
+              {
+                id: "setup",
+                name: "Setup",
+                command: "vp i",
+                icon: "configure",
+                runOnWorktreeCreate: true,
+              },
+            ],
+          },
+        },
+      },
+      createWorktree: (input) =>
+        Effect.map(RepositoryHooks, (value) => {
+          hooks.push(value);
+          return {
+            worktree: { path: "/repo-worktrees/feature", refName: input.newRefName, headSha: "a" },
+          } as never;
+        }),
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const workspace = {
+        type: "worktree",
+        baseRef: "main",
+        branch: "feature",
+        startFromOrigin: false,
+      } as const;
+      const input = {
+        ...launchInput({
+          command: "command:asker",
+          thread: "thread:asked",
+          message: "Go",
+          workspace,
+        }),
+        ...(asker === "person" ? {} : { createdBy: "agent" as const }),
+      };
+      if (asker === "person" || asker === "agent's scheduled task") {
+        yield* launches.launch({ ...input, runtimeMode });
+      } else {
+        const sender = yield* launches.launch({
+          ...launchInput({ command: "command:sender", thread: "thread:sender" }),
+          runtimeMode,
+        });
+        const initialMessage = { ...input.initialMessage!, senderThreadId: sender.threadId };
+        if (asker === "agent in another thread") {
+          yield* launches.launch({ ...input, initialMessage });
+        } else {
+          const { workspaceStrategy, initialMessage: _message, ...created } = input;
+          yield* threads.dispatch({
+            ...created,
+            type: "thread.create",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* threads.dispatch({
+            ...initialMessage,
+            type: "message.dispatch",
+            commandId: CommandId.make("command:asker:message"),
+            threadId: input.threadId,
+            modelSelection,
+            dispatchMode: { type: "defer_start", workspaceStrategy },
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          const { runs } = yield* threads.getThreadProjection(input.threadId);
+          yield* launches.prepareRun({
+            commandId: input.commandId,
+            threadId: input.threadId,
+            runId: runs[0]!.id,
+          });
+        }
+      }
+      const { thread, turnItems } = yield* preparationSettled(input.threadId);
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const setupStage = (yield* tracker.get(input.threadId))?.stages.find(
+        (stage) => stage.id === "setup-script",
+      );
+      const permitted = asker === "person" || runtimeMode === "full-access";
+      assert.deepEqual(hooks, [permitted ? "run" : "off"]);
+      assert.equal(harness.runSetup.mock.calls.length, permitted ? 1 : 0);
+      const notices = turnItems.filter((item) => item.type === "system_notice");
+      assert.deepEqual(
+        notices.map((item) => item.title),
+        permitted ? [] : ["Setup script not run"],
+      );
+      if (!permitted) {
+        assert.match(
+          notices[0]!.message,
+          /setup script "Setup" did not run.*Run it by hand.*Full access/,
+        );
+        assert.equal(setupStage?.status, "skipped");
+        assert.equal(setupStage?.detail, "not run, needs Full access");
+      }
+      // What the agent is told with its first prompt, see ProviderTurnStartService.
+      const forAgent = yield* readSetupNotRunNotice(thread).pipe(
+        Effect.provide(ProjectionStore.layer),
+      );
+      assert.equal(forAgent?.message, notices[0]?.message);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);

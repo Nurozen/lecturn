@@ -12,7 +12,9 @@ import {
   type TerminalAttachStreamEvent,
   type TerminalEvent,
   type TerminalOpenInput,
+  type AuthMcpClientAccess,
   ProviderDriverKind,
+  RuntimeMode,
   ProviderInstanceId,
   retainedTerminalHistory,
   terminalSequenceEnd,
@@ -56,6 +58,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { makePrepareTerminalLaunch } from "../workspace/restoreMissingWorktree.ts";
 import { layerNoTaskFolders } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import { terminalOutputStream } from "./OutputProtocol.ts";
 import * as PtyAdapter from "@lecturn/shared/PtyAdapter";
 import packageJson from "../../package.json" with { type: "json" };
@@ -599,9 +602,20 @@ it.layer(
     { method: "open", location: "subdirectory" },
     { method: "open", location: "unmanaged" },
     { method: "open", location: "no-worktree" },
-  ] as const)(
+    // Only a person opens a terminal, so the thread's mode keeps no hook off, but its link does.
+    ...RuntimeMode.literals.flatMap((runtimeMode) =>
+      ([undefined, "auto", "full-access"] as const).map(
+        (link) => ({ method: "open", location: "managed", runtimeMode, link }) as const,
+      ),
+    ),
+  ] as ReadonlyArray<{
+    readonly method: "open" | "attach";
+    readonly location: "managed" | "subdirectory" | "unmanaged" | "no-worktree";
+    readonly runtimeMode?: RuntimeMode;
+    readonly link?: AuthMcpClientAccess | undefined;
+  }>)(
     "recovers $method with a $location cwd without a cleanup gap",
-    ({ method, location }) =>
+    ({ method, location, runtimeMode, link }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -620,6 +634,12 @@ it.layer(
             projectId: ProjectId.make("project-1"),
             worktreePath: location === "no-worktree" ? null : worktreePath,
             branch: "feature",
+            runtimeMode,
+            ...(link === undefined
+              ? {}
+              : {
+                  linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: link },
+                }),
           }),
         ).pipe(
           Effect.provide(
@@ -638,6 +658,7 @@ it.layer(
                 createWorktree: () =>
                   Effect.gen(function* () {
                     creations++;
+                    assert.equal(yield* RepositoryHooks, link === "auto" ? "off" : "run");
                     yield* fs.makeDirectory(cwd, { recursive: true }).pipe(Effect.orDie);
                     const cleanup = yield* withWorkspaceLease(
                       worktreePath,

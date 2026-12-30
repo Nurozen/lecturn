@@ -7,6 +7,7 @@ import type {
   Squire,
   SquireRole,
 } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react";
 import { useState, type ReactNode } from "react";
 
 import { cn, randomUUID } from "../../../lib/utils";
@@ -124,6 +125,7 @@ function SetupFooter(props: {
   readonly canSave: boolean;
   readonly onSave: () => void;
 }) {
+  const gt = useGT();
   return (
     <div className="flex flex-col gap-2 border-t border-border/60 px-6 py-3">
       {props.error === null ? null : (
@@ -136,10 +138,10 @@ function SetupFooter(props: {
           <span className="me-auto text-xs text-muted-foreground">{props.reason}</span>
         )}
         <Button variant="ghost" onClick={closeSquireSetup}>
-          Cancel
+          <T>Cancel</T>
         </Button>
         <Button disabled={!props.canSave || props.saving} onClick={props.onSave}>
-          {props.saving ? "Saving…" : "Save"}
+          {props.saving ? gt("Saving…") : gt("Save")}
         </Button>
       </div>
     </div>
@@ -167,6 +169,8 @@ export interface SquireSetupFormProps {
 }
 
 export function SquireSetupForm(props: SquireSetupFormProps) {
+  const gt = useGT();
+  const m = useMessages();
   const { target, environmentId, role, squire, entry, options, projects } = props;
   const [draft, setDraft] = useState(props.initialDraft);
   // The record the draft started from, so the patch carries only the user's own changes even
@@ -192,8 +196,8 @@ export function SquireSetupForm(props: SquireSetupFormProps) {
     homeProjectId: draft.homeProjectId ?? projects[0]?.id ?? null,
     providerInstanceId: draft.providerInstanceId ?? squireDefaultProvider(options),
   };
-  const saveState = squireSetupSaveState(effective, options);
-  const reason = !canWrite ? "Read-only access" : saveState.canSave ? null : saveState.reason;
+  const saveState = squireSetupSaveState(effective, options, m);
+  const reason = !canWrite ? gt("Read-only access") : saveState.canSave ? null : saveState.reason;
   const update = (patch: Partial<SquireSetupDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
   const fields: SetupFieldsProps = { draft: effective, update, disabled: !canWrite || saving };
@@ -222,7 +226,7 @@ export function SquireSetupForm(props: SquireSetupFormProps) {
       },
     });
     if (created._tag === "Failure") {
-      return failed(squireCommandError(created, "The Squire could not be created."));
+      return failed(squireCommandError(created, gt("The Squire could not be created."), m));
     }
     if (target.kind !== "proposal") return SAVED;
     // The server's accept ignores edits, so Edit creates here and retires the proposal.
@@ -232,7 +236,7 @@ export function SquireSetupForm(props: SquireSetupFormProps) {
     });
     if (dismissed._tag === "Failure") {
       return failed(
-        squireCommandError(dismissed, "Created, but the proposal could not be dismissed."),
+        squireCommandError(dismissed, gt("Created, but the proposal could not be dismissed."), m),
       );
     }
     const refused = dismissed.value.results.find((result) => result.error !== null)?.error;
@@ -262,7 +266,7 @@ export function SquireSetupForm(props: SquireSetupFormProps) {
       },
     });
     return result._tag === "Failure"
-      ? failed(squireCommandError(result, "The changes could not be saved."))
+      ? failed(squireCommandError(result, gt("The changes could not be saved."), m))
       : SAVED;
   };
 
@@ -316,7 +320,7 @@ export function SquireSetupForm(props: SquireSetupFormProps) {
         );
       case "rules":
         return (
-          <SetupSection key={id} title="Rules">
+          <SetupSection key={id} title={gt("Rules")}>
             {squire === null ? (
               <SavedFirst />
             ) : (
@@ -326,7 +330,7 @@ export function SquireSetupForm(props: SquireSetupFormProps) {
         );
       case "triggers":
         return (
-          <SetupSection key={id} title="Triggers">
+          <SetupSection key={id} title={gt("Triggers")}>
             {squire === null ? (
               <SavedFirst />
             ) : (
@@ -379,5 +383,9 @@ export function SquireSetupForm(props: SquireSetupFormProps) {
 }
 
 function SavedFirst() {
-  return <p className="text-sm text-muted-foreground">Available once the Squire is saved.</p>;
+  return (
+    <p className="text-sm text-muted-foreground">
+      <T>Available once the Squire is saved.</T>
+    </p>
+  );
 }

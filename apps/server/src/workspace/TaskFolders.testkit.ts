@@ -37,6 +37,8 @@ export interface TaskFoldersTestState {
   onApprovalRead?: Effect.Effect<void>;
   /** Runs after each listing of a repository's branches, in the fiber that asked. */
   onBranchListing?: Effect.Effect<void>;
+  /** Runs after a worktree of the repository at `cwd` is made, before the caller learns of it. */
+  onWorktreeCreated?: (cwd: string) => Effect.Effect<void>;
   /** Runs before each layout command starts, while it holds the project's turn. */
   onLayoutCommand?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
@@ -59,7 +61,14 @@ export const layerTaskFoldersWithGit = (
           .execute({ operation: "task-folders-test", cwd, args, allowNonZeroExit: true })
           .pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() : null)));
       return Layer.mock(GitWorkflowService.GitWorkflowService)({
-        createWorktree: git.createWorktree,
+        createWorktree: (input, options) =>
+          git
+            .createWorktree(input, options)
+            .pipe(
+              Effect.tap(() =>
+                Effect.suspend(() => state.onWorktreeCreated?.(input.cwd) ?? Effect.void),
+              ),
+            ),
         removeWorktree: git.removeWorktree,
         deleteLocalBranch: git.deleteLocalBranch,
         listLocalBranchNames: (cwd) =>

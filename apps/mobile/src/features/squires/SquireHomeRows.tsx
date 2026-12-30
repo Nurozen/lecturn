@@ -3,6 +3,7 @@ import type { SquireSnapshotEntry } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireId, SquireRoomId } from "@lecturn/contracts";
 import { useRecyclingState, useViewabilityAmount } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { memo, useCallback, useMemo } from "react";
 import { Pressable, View } from "react-native";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -167,6 +168,8 @@ function SquireHomeRowBody(props: {
   readonly fold: LeadFold | null;
   readonly pane: Pane;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, entry, isLead, fold } = props;
   const folded = fold?.collapsed === true;
   const squire = entry.squire;
@@ -178,8 +181,8 @@ function SquireHomeRowBody(props: {
   const aggregate = useAtomValue(folded ? leadAggregateAtom(environmentId) : NO_AGGREGATE_ATOM);
   const sidebarState = useSquireSidebarState(environmentId, entry);
   const trailing = isLead ? squireHomeLeadTrailing(sidebarState, aggregate, folded) : sidebarState;
-  const statusLine = squireHomeRowStatusLine(entry, indicator);
-  const label = squireHomeRowLabel(squire.name, trailing, indicator);
+  const statusLine = squireHomeRowStatusLine(entry, indicator, m);
+  const label = squireHomeRowLabel(squire.name, trailing, indicator, m);
   const subtitle = [props.environmentLabel, statusLine].filter(Boolean).join(" · ");
   const tint = squireTint(squire.companion.palette, isLead, themeAppearance);
   const sidebarPane = props.pane === "sidebar";
@@ -200,7 +203,11 @@ function SquireHomeRowBody(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: !fold.collapsed }}
-          accessibilityLabel={`${fold.collapsed ? "Expand" : "Collapse"} ${squire.name}'s Squires`}
+          accessibilityLabel={
+            fold.collapsed
+              ? gt("Expand {name}'s Squires", { name: squire.name })
+              : gt("Collapse {name}'s Squires", { name: squire.name })
+          }
           style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}
           className="self-stretch pl-1"
           onPress={() => setMobileProjectGroupCollapsed(fold.key, !fold.collapsed)}
@@ -211,7 +218,7 @@ function SquireHomeRowBody(props: {
       <RowPressable
         accessibilityRole="button"
         accessibilityLabel={[label, props.environmentLabel, statusLine].filter(Boolean).join(", ")}
-        accessibilityHint="Opens the Squire's chat"
+        accessibilityHint={gt("Opens the Squire's chat")}
         onPress={() => navigation.navigate("Squire", { environmentId, squireId: squire.id })}
         className="min-w-0 flex-1"
       >
@@ -248,7 +255,9 @@ function SquireHomeRowBody(props: {
             )}
           </View>
           {trailing === "working" ? (
-            <Text className="text-xs text-foreground-muted">working</Text>
+            <Text className="text-xs text-foreground-muted">
+              {gt("working", { $context: "Squire status" })}
+            </Text>
           ) : trailing === "needs-you" ? (
             <View
               className="items-center justify-center rounded-full px-2"
@@ -261,7 +270,7 @@ function SquireHomeRowBody(props: {
             >
               {/* The thread tone is the palette's text-safe one: light on dark, deepened on light. */}
               <Text className="text-xs font-lecturn-bold" style={{ color: tint.thread }}>
-                Needs you
+                <T>Needs you</T>
               </Text>
             </View>
           ) : trailing === "unread" ? (
@@ -282,6 +291,7 @@ const SquireHomeRoomRow = memo(function SquireHomeRoomRow(props: {
   readonly unread: boolean;
   readonly pane: Pane;
 }) {
+  const gt = useGT();
   const { environmentId, roomId } = props;
   const navigation = useNavigation();
   const [visible, setVisible] = useRecyclingState(false);
@@ -290,8 +300,10 @@ const SquireHomeRoomRow = memo(function SquireHomeRoomRow(props: {
   return (
     <RowPressable
       accessibilityRole="button"
-      accessibilityLabel={props.unread ? `${props.topic}, new posts` : props.topic}
-      accessibilityHint="Opens the room"
+      accessibilityLabel={
+        props.unread ? gt("{topic}, new posts", { topic: props.topic }) : props.topic
+      }
+      accessibilityHint={gt("Opens the room")}
       onPress={() => navigation.navigate("SquireRoom", { environmentId, roomId })}
       style={{
         borderRadius: ROW_RADIUS,

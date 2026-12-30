@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { normalizeSecureRelayUrl } from "@lecturn/shared/relayUrl";
 import {
   ConnectAccountStatus,
@@ -22,8 +24,8 @@ export interface PhoneConnectApi {
   logout(): Promise<PhoneConnectStatus>;
 }
 
-const UPDATE_REQUIRED = "Update Lecturn on this phone to use native Connect sign-in.";
-const REQUEST_FAILED = "Could not update the Connect account. Refresh status and try again.";
+const UPDATE_REQUIRED = msg("Update Lecturn on this phone to use native Connect sign-in.");
+const REQUEST_FAILED = msg("Could not update the Connect account. Refresh status and try again.");
 class PhoneConnectRequestError extends Schema.TaggedError<PhoneConnectRequestError>()(
   "PhoneConnectRequestError",
   { message: Schema.String },
@@ -40,12 +42,13 @@ export function createPhoneConnectApi(
     action: (native: NativeConnectHost) => Promise<unknown>,
     decode: (value: unknown) => T,
   ): Promise<T> => {
-    if (!hasNativeConnect(host)) throw new PhoneConnectRequestError({ message: UPDATE_REQUIRED });
+    if (!hasNativeConnect(host))
+      throw new PhoneConnectRequestError({ message: m(UPDATE_REQUIRED) });
     try {
       return decode(await action(host));
     } catch {
       // Schema errors and native failures may contain private provider details.
-      throw new PhoneConnectRequestError({ message: REQUEST_FAILED });
+      throw new PhoneConnectRequestError({ message: m(REQUEST_FAILED) });
     }
   };
   return {
@@ -83,7 +86,7 @@ export function createPhoneConnectAccount(api: PhoneConnectApi) {
   };
   const fail = (error?: unknown) => {
     if (snapshot.status) applyStatus({ ...snapshot.status, state: "error" });
-    update({ error: isPhoneConnectRequestError(error) ? error.message : REQUEST_FAILED });
+    update({ error: isPhoneConnectRequestError(error) ? error.message : m(REQUEST_FAILED) });
   };
   const refresh = (): Promise<void> => {
     if (snapshot.busy) {

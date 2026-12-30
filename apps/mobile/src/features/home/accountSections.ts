@@ -1,3 +1,5 @@
+import { msg } from "gt-react-native";
+import type { MessageResolver } from "../../i18n/messages";
 import type { MobileConnectAccount } from "../cloud/knownAccounts";
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell";
 
@@ -19,14 +21,23 @@ export function accountAttention(
       "hasPendingApprovals" | "hasPendingUserInput" | "hasActionableProposedPlan"
     >
   >,
+  resolve: MessageResolver,
 ): string {
   const approvals = threads.filter((thread) => thread.hasPendingApprovals).length;
   const inputs = threads.filter((thread) => thread.hasPendingUserInput).length;
   const plans = threads.filter((thread) => thread.hasActionableProposedPlan).length;
   return [
-    plans ? `${plans} plans ready` : "",
-    approvals ? `${approvals} awaiting approval` : "",
-    inputs ? `${inputs} awaiting input` : "",
+    plans
+      ? resolve(
+          msg("{count, plural, one {{count} plan ready} other {{count} plans ready}}", {
+            count: plans,
+          }),
+        )
+      : "",
+    approvals
+      ? resolve(msg("{count} awaiting approval", { count: approvals, $context: "threads" }))
+      : "",
+    inputs ? resolve(msg("{count} awaiting input", { count: inputs, $context: "threads" })) : "",
   ]
     .filter(Boolean)
     .join(" · ");

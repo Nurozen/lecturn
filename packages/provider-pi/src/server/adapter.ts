@@ -503,6 +503,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
     openSession: Effect.fn("PiAdapterV2.openSession")(function* (
       input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
     ) {
+      if (input.runtimePolicy.interactionMode === "plan")
+        return yield* protocolError("Pi does not support dedicated Plan mode");
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
@@ -2755,7 +2757,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             if (event["success"] !== false) return;
             if (command === "steer" || pendingPrompt?.kind === "steer") {
-              // A rejected steer refuses only that message; its target turn keeps running.
+              // A rejected steer refuses only that message; its target turn keeps running. Its item
+              // turns unread, so the orchestrator sends it as the next turn once this run ends.
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+              }
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
               });
@@ -3531,6 +3537,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }),
         startTurn: Effect.fn("PiAdapter.startTurn")(
           function* (turnInput) {
+            if (turnInput.runtimePolicy.interactionMode === "plan")
+              return yield* protocolError("Pi does not support dedicated Plan mode");
             if (registrationInProgress)
               return yield* protocolError("Cannot start a Pi turn during registration");
             if (rollbackBarrier !== null)

@@ -14,6 +14,8 @@ describe("threadQueueControlPresentation", () => {
     "gates sending a stopped thread's queued message with $busy busy and $isEditing editing",
     ({ busy, isEditing, expected }) => {
       const controls = resolveThreadQueueRowControls({
+        canOperate: true,
+        canEditDraft: true,
         busy,
         isEditing,
         canPromoteToSteer: false,
@@ -38,6 +40,8 @@ describe("threadQueueControlPresentation", () => {
       suffix: "",
     });
     const controls = resolveThreadQueueRowControls({
+      canOperate: true,
+      canEditDraft: true,
       busy: false,
       canPromoteToSteer: true,
       canSendNow: false,
@@ -68,6 +72,8 @@ describe("threadQueueControlPresentation", () => {
 
     expect(
       resolveThreadQueueRowControls({
+        canOperate: true,
+        canEditDraft: true,
         busy: false,
         canPromoteToSteer: true,
         canSendNow: false,
@@ -78,6 +84,8 @@ describe("threadQueueControlPresentation", () => {
 
   it("keeps the row already open in the composer from being reopened or steered", () => {
     const editing = resolveThreadQueueRowControls({
+      canOperate: true,
+      canEditDraft: true,
       busy: false,
       canPromoteToSteer: true,
       canSendNow: false,
@@ -93,6 +101,8 @@ describe("threadQueueControlPresentation", () => {
 
   it("lets the owner cancel a guest's queued message but not rewrite it", () => {
     const guest = resolveThreadQueueRowControls({
+      canOperate: true,
+      canEditDraft: true,
       busy: false,
       canPromoteToSteer: true,
       canSendNow: false,
@@ -102,5 +112,31 @@ describe("threadQueueControlPresentation", () => {
 
     expect(guest.canEdit).toBe(false);
     expect(guest.canDismiss).toBe(true);
+  });
+
+  it("lets a viewer read the queue and change nothing in it", () => {
+    expect(
+      resolveThreadQueueRowControls({
+        canOperate: false,
+        canEditDraft: false,
+        busy: false,
+        canPromoteToSteer: true,
+        canSendNow: true,
+        text: "Later",
+      }),
+    ).toMatchObject({ canDismiss: false, canEdit: false, canSend: false, displayText: "Later" });
+  });
+
+  it("still edits a queued message while the host is offline, but sends and removes nothing", () => {
+    expect(
+      resolveThreadQueueRowControls({
+        canOperate: false,
+        canEditDraft: true,
+        busy: false,
+        canPromoteToSteer: true,
+        canSendNow: true,
+        text: "Later",
+      }),
+    ).toMatchObject({ canDismiss: false, canEdit: true, canSend: false });
   });
 });

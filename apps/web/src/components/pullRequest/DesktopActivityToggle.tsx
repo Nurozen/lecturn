@@ -1,9 +1,11 @@
+import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
 import { toastManager } from "../ui/toast";
 import { Button } from "../ui/button";
 
 export const DESKTOP_ACTIVITY_ENABLED_EVENT = "lecturn:activity-enabled";
 export function DesktopActivityToggle() {
+  const gt = useGT();
   const [enabled, setEnabled] = useState(false);
   const [pending, setPending] = useState(false);
   const activity = typeof window === "undefined" ? undefined : window.desktopBridge?.activity;
@@ -38,8 +40,8 @@ export function DesktopActivityToggle() {
           .catch((cause: unknown) => {
             toastManager.add({
               type: "error",
-              title: "Could not change activity panel",
-              description: cause instanceof Error ? cause.message : "Try again.",
+              title: gt("Could not change activity panel"),
+              description: cause instanceof Error ? cause.message : gt("Try again."),
             });
           })
           .finally(() => {
@@ -47,7 +49,7 @@ export function DesktopActivityToggle() {
           });
       }}
     >
-      {enabled ? "Hide activity notch" : "Show activity notch"}
+      {enabled ? gt("Hide activity notch") : gt("Show activity notch")}
     </Button>
   );
 }

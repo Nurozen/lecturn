@@ -721,7 +721,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   // The composer retains resolved thread details while bootstrap cleanup can remove its shell.
   const activeProjectRef = scopeProjectRef(environmentId, projectId);
   const activeProject = useProject(activeProjectRef);
-  const staveContext = describeStaveWorkspace(activeProject);
+  const staveContext = describeStaveWorkspace(activeProject, m);
   const showGitControls =
     requestedGitControls && (!staveContext || staveContext.primaryRepoPath !== null);
   // A Stave space's repos are already worktrees: the mode is pinned to local

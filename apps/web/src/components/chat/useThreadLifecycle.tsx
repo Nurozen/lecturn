@@ -102,6 +102,8 @@ interface ThreadLifecycleInput {
   readonly routeThreadKey: string;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly canOperateThread: boolean;
+  /** False in a view that never changes the thread's own settings, such as an embed. */
+  readonly threadActionsAllowed: boolean;
   readonly clientSettingsHydrated: boolean;
   readonly activeThread: EnvironmentThreadShell | undefined;
   readonly activeThreadId: ThreadId | null;
@@ -161,6 +163,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     routeThreadKey,
     currentRouteThreadKeyRef,
     canOperateThread,
+    threadActionsAllowed,
     clientSettingsHydrated,
     activeThread,
     activeThreadId,
@@ -615,7 +618,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
             threadId: activeThread.id,
             goal: activeGoal,
             isWorking,
-            onSendCommand: sendStandaloneCommandStable,
+            onSendCommand: canOperateThread ? sendStandaloneCommandStable : null,
           },
           messages,
         )
@@ -675,8 +678,13 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         }
         clockMinute={nowMinute}
         actionLabel={isUnsnoozing ? gt("Waking...") : gt("Wake now")}
-        actionDisabled={!canTriageThread || isUnsnoozing}
-        onAction={() => void handleUnsnoozeActiveThreadStable()}
+        actionDisabled={isUnsnoozing}
+        // Waking is queued offline, so only a host's refusal hides it.
+        onAction={
+          canTriageThread && threadActionsAllowed
+            ? () => void handleUnsnoozeActiveThreadStable()
+            : undefined
+        }
       />
     )
   ) : activeThreadWokeVisible ? (

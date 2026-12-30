@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { DEFAULT_RUNTIME_MODE, type RuntimeMode } from "@lecturn/contracts";
 
 export interface AndroidAccessState {
@@ -38,8 +40,9 @@ declare global {
   }
 }
 
-const ANDROID_ACCESS_REQUIRED =
-  "Full access was not confirmed by Android. Review Device access or choose a different mode.";
+const ANDROID_ACCESS_REQUIRED = msg(
+  "Full access was not confirmed by Android. Review Device access or choose a different mode.",
+);
 
 function granted(state: AndroidAccessState | undefined): boolean {
   return (
@@ -59,7 +62,7 @@ export async function requireAndroidFullAccess(
   host = typeof window === "undefined" ? undefined : window.symbaHost,
 ): Promise<void> {
   if (mode !== "full-access" || host === undefined) return;
-  if (host.protocolVersion !== 2) throw new Error(ANDROID_ACCESS_REQUIRED);
+  if (host.protocolVersion !== 2) throw new Error(m(ANDROID_ACCESS_REQUIRED));
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active = true;
   try {
@@ -77,9 +80,9 @@ export async function requireAndroidFullAccess(
         timer = setTimeout(() => resolve(false), 185_000);
       }),
     ]);
-    if (!allowed) throw new Error(ANDROID_ACCESS_REQUIRED);
+    if (!allowed) throw new Error(m(ANDROID_ACCESS_REQUIRED));
   } catch {
-    throw new Error(ANDROID_ACCESS_REQUIRED);
+    throw new Error(m(ANDROID_ACCESS_REQUIRED));
   } finally {
     active = false;
     clearTimeout(timer);

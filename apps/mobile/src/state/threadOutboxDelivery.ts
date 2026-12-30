@@ -779,7 +779,7 @@ function reportCommandFailure(
   return {
     action,
     message:
-      staveAdmissionErrorMessage(error) ??
+      staveAdmissionErrorMessage(error, m) ??
       errorDisplayMessage(error, m) ??
       m(msg("The message could not be sent.")),
   };

@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { useConnectAccountAuth } from "../../cloud/useConnectAccountAuth";
 import { selectTeam, selectedTeam, subscribeTeamSelection } from "@lecturn/client-runtime/relay";
 import type { RelayTeamOrganization } from "@lecturn/contracts";
@@ -29,6 +30,7 @@ export function useSelectedTeam(accountId?: string | null | undefined) {
 export function TeamSelector({
   accountId,
 }: { readonly accountId?: string | null | undefined } = {}) {
+  const gt = useGT();
   const { userId, isSignedIn } = useTeamAccount(accountId);
   const client = useTeamClient(accountId);
   const selected = useSelectedTeam(accountId);
@@ -75,7 +77,7 @@ export function TeamSelector({
   return (
     <div className="space-y-2 rounded-lg border border-primary/20 bg-primary/5 p-3">
       <label className="block text-sm font-medium">
-        Connect account
+        <T>Connect account</T>
         <select
           className="mt-2 block w-full rounded-md border bg-background p-2 text-foreground"
           value={selected ?? ""}
@@ -90,7 +92,9 @@ export function TeamSelector({
             }
           }}
         >
-          <option value="">Personal</option>
+          <option value="">
+            <T>Personal</T>
+          </option>
           {organizations.map((org) => (
             <option key={org.organizationId} value={org.organizationId}>
               {org.name}
@@ -100,11 +104,22 @@ export function TeamSelector({
       </label>
       <p className="text-xs text-muted-foreground">
         {error
-          ? "Could not load teams. Reopen this page to try again."
+          ? gt("Could not load teams. Reopen this page to try again.")
           : organization
-            ? `${organization.hasAccess ? "Company Connect access is active." : organization.hasSeat ? "Your seat is assigned; company billing is not active." : "Ask your administrator to assign a seat."} New links use ${organization.name}.`
-            : "New links use your personal Connect access."}{" "}
-        Existing environments keep their current account.
+            ? organization.hasAccess
+              ? gt("Company Connect access is active. New links use {organization}.", {
+                  organization: organization.name,
+                })
+              : organization.hasSeat
+                ? gt(
+                    "Your seat is assigned; company billing is not active. New links use {organization}.",
+                    { organization: organization.name },
+                  )
+                : gt("Ask your administrator to assign a seat. New links use {organization}.", {
+                    organization: organization.name,
+                  })
+            : gt("New links use your personal Connect access.")}{" "}
+        <T>Existing environments keep their current account.</T>
       </p>
     </div>
   );

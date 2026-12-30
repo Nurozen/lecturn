@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import { hasPhoneConnectAccount } from "../../lib/androidHostAccess";
 import { PhoneConnectAccountSection } from "../cloud/PhoneConnectAccount";
 import { useAtomValue } from "@effect/atom-react";
@@ -19,6 +20,8 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsL
 import { relayHealthStatus } from "./RelaySettings.logic";
 
 function ConfiguredRelaySettings() {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const primary = usePrimaryEnvironment();
   const link = usePrimaryCloudLinkState();
   const profiles = useAtomValue(connectAccountProfilesAtom);
@@ -36,25 +39,30 @@ function ConfiguredRelaySettings() {
   const owner = ownerId ? profiles.get(ownerId) : undefined;
   const accountState = ownerId ? accounts.get(ownerId) : undefined;
   const environment = primary ? accountState?.environments.get(primary.environmentId) : undefined;
-  const status = relayHealthStatus({
-    deviceRelayConflict: link.data?.deviceRelayConflict,
-    linked: link.data?.linked ?? false,
-    managedTunnel: link.data?.managedTunnelActive ?? link.data?.linked ?? false,
-    checking: link.isPending || (accountState?.refreshing ?? false),
-    error: link.error ?? (accountState ? Option.getOrNull(accountState.error)?.message : null),
-    availability: environment?.availability,
-    offline: accountState?.offline ?? false,
-  });
+  const status = relayHealthStatus(
+    {
+      deviceRelayConflict: link.data?.deviceRelayConflict,
+      linked: link.data?.linked ?? false,
+      managedTunnel: link.data?.managedTunnelActive ?? link.data?.linked ?? false,
+      checking: link.isPending || (accountState?.refreshing ?? false),
+      error: link.error ?? (accountState ? Option.getOrNull(accountState.error)?.message : null),
+      availability: environment?.availability,
+      offline: accountState?.offline ?? false,
+    },
+    resolveMessage,
+  );
 
   if (!link.target) {
     return (
-      <SettingsSection title="Relay">
+      <SettingsSection title={gt("Relay")}>
         <SettingsRow
-          title="Manage relay on your host"
-          description="Open Settings → Relay in the Lecturn desktop app or the web app served by your host to publish that environment. This hosted web client does not run a relay."
+          title={gt("Manage relay on your host")}
+          description={gt(
+            "Open Settings → Relay in the Lecturn desktop app or the web app served by your host to publish that environment. This hosted web client does not run a relay.",
+          )}
           control={
             <Button render={<Link to="/settings/connections" />} variant="outline">
-              View connections
+              <T>View connections</T>
             </Button>
           }
         />
@@ -64,9 +72,9 @@ function ConfiguredRelaySettings() {
 
   return (
     <>
-      <SettingsSection id="relay-health" title="Relay health">
+      <SettingsSection id="relay-health" title={gt("Relay health")}>
         <SettingsRow
-          title={primary?.label ?? "This environment"}
+          title={primary?.label ?? gt("This environment")}
           description={
             <span role="status" className="flex items-start gap-2">
               <span
@@ -88,30 +96,35 @@ function ConfiguredRelaySettings() {
                 void refreshDiscovery();
               }}
             >
-              Refresh status
+              <T>Refresh status</T>
             </Button>
           }
         />
         {link.data?.deviceRelayConflict ? (
-          <SettingsRow title="Device relay in use" description={link.data.deviceRelayConflict} />
+          <SettingsRow
+            title={gt("Device relay in use")}
+            description={link.data.deviceRelayConflict}
+          />
         ) : null}
         <SettingsRow
-          title="Associated account"
+          title={gt("Associated account")}
           description={
             link.data?.linked
-              ? (owner?.email ?? owner?.label ?? "Another Lecturn account")
-              : "Not linked to an account"
+              ? (owner?.email ?? owner?.label ?? gt("Another Lecturn account"))
+              : gt("Not linked to an account")
           }
         />
         {link.data?.relayUrl ? (
-          <SettingsRow title="Relay service" description={link.data.relayUrl} />
+          <SettingsRow title={gt("Relay service")} description={link.data.relayUrl} />
         ) : null}
       </SettingsSection>
-      <SettingsSection id="relay-publishing" title="Publishing">
+      <SettingsSection id="relay-publishing" title={gt("Publishing")}>
         <p className="px-3 py-4 text-sm leading-relaxed text-muted-foreground sm:px-4">
-          This device can publish through one relay at a time, across all Lecturn installations. The
-          relay belongs to one account. Switching accounts does not move its projects. Unlink it
-          before publishing to another account.
+          <T>
+            This device can publish through one relay at a time, across all Lecturn installations.
+            The relay belongs to one account. Switching accounts does not move its projects. Unlink
+            it before publishing to another account.
+          </T>
         </p>
         <CloudLinkRow
           environmentId={link.target.environmentId}
@@ -129,22 +142,25 @@ function ConfiguredRelaySettings() {
 }
 
 export function RelaySettings() {
+  const gt = useGT();
   return (
     <SettingsPageContainer>
       {hasPhoneConnectAccount() ? (
         <>
           <PhoneConnectAccountSection />
           <Button render={<Link to="/settings/connections" />} variant="outline">
-            View connections
+            <T>View connections</T>
           </Button>
         </>
       ) : hasCloudPublicConfig() ? (
         <ConfiguredRelaySettings />
       ) : (
-        <SettingsSection title="Relay">
+        <SettingsSection title={gt("Relay")}>
           <SettingsRow
-            title="Lecturn Connect is not configured"
-            description="This installation supports local and direct connections. Configure Lecturn Connect to publish this environment through a relay."
+            title={gt("Lecturn Connect is not configured")}
+            description={gt(
+              "This installation supports local and direct connections. Configure Lecturn Connect to publish this environment through a relay.",
+            )}
           />
         </SettingsSection>
       )}

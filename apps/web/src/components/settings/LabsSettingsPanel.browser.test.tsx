@@ -36,7 +36,7 @@ vi.mock(import("./settingsLayout"), async (original) => ({
   SettingsRow: ({ control }) => <div>{control}</div>,
 }));
 
-import { AgentFeedbackRow, WorkflowSkippedRunsRow } from "./LabsSettingsPanel";
+import { AgentFeedbackRow, LabsSettingsPanel, WorkflowSkippedRunsRow } from "./LabsSettingsPanel";
 
 describe("WorkflowSkippedRunsRow", () => {
   it("saves the number of skipped runs kept on blur and on Enter", async () => {
@@ -77,6 +77,15 @@ describe("WorkflowSkippedRunsRow", () => {
     await using screen = await render(<WorkflowSkippedRunsRow />, { router: false });
     expect(screen.container.textContent).toBe("");
   });
+});
+
+it("offers no switch for workflows in a version without them", async () => {
+  state.workflowsEnabled = true;
+  state.mixed = false;
+  await using screen = await render(<LabsSettingsPanel />);
+  expect(screen.container.querySelector('[aria-label="Suggest next prompt"]')).not.toBeNull();
+  expect(screen.container.querySelector('[aria-label="Workflows"]')).toBeNull();
+  expect(screen.container.querySelector('[aria-label="Skipped runs kept"]')).toBeNull();
 });
 
 it("shows agent feedback only when every machine in scope advertises it", async () => {

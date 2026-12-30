@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import { vi } from "vite-plus/test";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { MspError } from "@muse-code/sdk";
+import { MspError, ProtocolError } from "@muse-code/sdk";
 import {
   MUSE_DEFAULT_MODEL,
   EnvironmentId,
@@ -1459,9 +1459,43 @@ describe("MuseAdapterV2", () => {
         providerThread: harness.providerThread,
         providerTurnId: ProviderTurnId.make("unrelated-turn"),
         message: input.message,
-      }).pipe(Effect.exit);
-      assert.strictEqual(invalid._tag, "Failure");
+      }).pipe(Effect.flip);
+      assert.isTrue(ProviderAdapter.isSteerNotDelivered(invalid));
       assert.isFalse(fake.calls.some((call) => call.method === "turn/steer"));
+      // Once sent, only a refusal by Muse itself tells that it did not take the message.
+      const refusal = (code: number, kind: string) =>
+        new MspError({ code, message: "Steer refused", data: { kind } });
+      for (const { answer, notDelivered } of [
+        { answer: refusal(-32030, "commandRejected"), notDelivered: true },
+        { answer: refusal(-32001, "overloaded"), notDelivered: true },
+        { answer: refusal(-32031, "backpressured"), notDelivered: true },
+        { answer: refusal(-32000, "inputTooLarge"), notDelivered: true },
+        { answer: refusal(-32603, "overloaded"), notDelivered: false },
+        { answer: refusal(-32603, "backpressured"), notDelivered: false },
+        { answer: refusal(-32603, "internal"), notDelivered: false },
+        { answer: refusal(-32000, "interrupted"), notDelivered: false },
+        { answer: refusal(-32000, "cancelled"), notDelivered: false },
+        { answer: refusal(-32000, "aKindFromALaterMuse"), notDelivered: false },
+        { answer: new ProtocolError("connection reached EOF"), notDelivered: false },
+        { answer: new ProtocolError("commandRejected"), notDelivered: false },
+        { answer: new Error("connection lost"), notDelivered: false },
+        { answer: { turnId: "another-turn" }, notDelivered: false },
+      ]) {
+        fake.queueResponse("turn/steer", answer);
+        const failed = yield* harness.runtime.steerTurn!({
+          threadId: THREAD_ID,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: turn.providerTurn.id,
+          message: input.message,
+        }).pipe(Effect.flip);
+        assert.strictEqual(
+          ProviderAdapter.isSteerNotDelivered(failed),
+          notDelivered,
+          answer instanceof MspError ? `${answer.code} ${answer.kind}` : String(answer),
+        );
+        yield* fake.takeCall("turn/steer");
+      }
       yield* harness.runtime.steerTurn!({
         threadId: THREAD_ID,
         runId: input.runId,
@@ -1480,6 +1514,26 @@ describe("MuseAdapterV2", () => {
       yield* fake.emit("turn/completed", { turnId: turn.nativeId, terminal: "cancelled" });
       yield* Fiber.join(interrupt);
       assert.strictEqual((yield* harness.takeEvent("turn.terminal")).status, "interrupted");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.effect("does not know whether Muse took a steer it never answered", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeMuse();
+      const harness = yield* makeHarness(fake);
+      const turn = yield* startConversation(harness, fake);
+      const input = yield* turnInput(harness.providerThread);
+      fake.queueResponse("turn/steer", pendingPromise<Record<string, unknown>>().promise);
+      const steer = yield* harness.runtime.steerTurn!({
+        threadId: THREAD_ID,
+        runId: input.runId,
+        providerThread: harness.providerThread,
+        providerTurnId: turn.providerTurn.id,
+        message: input.message,
+      }).pipe(Effect.flip, Effect.forkScoped);
+      yield* fake.takeCall("turn/steer");
+      yield* TestClock.adjust("30 seconds");
+      assert.isFalse(ProviderAdapter.isSteerNotDelivered(yield* Fiber.join(steer)));
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 

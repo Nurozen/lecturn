@@ -297,7 +297,7 @@ export function NewTaskBranchPickerRouteScreen() {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
           gt("Could not switch branch"),
-          staveAdmissionErrorMessage(error) ??
+          staveAdmissionErrorMessage(error, m) ??
             errorDisplayMessage(error, m) ??
             gt("The branch could not be checked out."),
         );
@@ -566,6 +566,8 @@ export function BranchPickerScreen(props: {
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={branchListContentStyle}
         data={props.branches}
+        // A row draws the end of the group from the count; the refs keep their identity.
+        extraData={props.branches.length}
         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
         keyboardShouldPersistTaps="handled"
         keyExtractor={(branch) =>

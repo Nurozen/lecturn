@@ -25,7 +25,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import { forkInheritedRunOrdinals, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+import {
+  forkInheritedRunOrdinals,
+  hasRunlessHistory,
+  ProjectionStoreThreadNotFoundError,
+} from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 import { formatThreadTitleContext } from "@lecturn/provider-core/server/threadTitleContext";
@@ -117,7 +121,7 @@ const make = Effect.gen(function* () {
       if (forkOrdinal === undefined) return undefined;
       const messages = source.messages.filter((message) => {
         if (message.streaming) return false;
-        if (message.runId === null) return source.thread.historyOrigin === "v1_import";
+        if (message.runId === null) return hasRunlessHistory(source.thread);
         return (ordinals.get(message.runId) ?? Infinity) <= forkOrdinal;
       });
       return { thread: source.thread, messages };

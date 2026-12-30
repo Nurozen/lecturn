@@ -12,6 +12,10 @@ import {
   OrchestratorMcpThreadReadResult,
   ProjectId,
   ProviderDriverKind,
+  type ProviderOptionDescriptor,
+  RuntimeMode,
+  type ServerProvider,
+  type ServerProviderWorkspaceSnapshot,
   ProviderInstanceId,
   RunId,
   ScheduledTaskError,
@@ -90,13 +94,19 @@ const decodeTaskRun = Schema.decodeUnknownSync(
   ThreadToolkit.tools.run_scheduled_task_now.successSchema,
 );
 
-const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
-  Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
-  Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
-  Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-  Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-  Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-);
+const layerThreadToolkitWith = (providers: ReadonlyArray<ServerProvider>) =>
+  McpHttpServer.layerThreadToolkit.pipe(
+    Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+    Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+    Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+    Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+    Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+    // Tool analytics read the registry whenever one is present.
+    Layer.provide(
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
+    ),
+  );
+const layerThreadToolkit = layerThreadToolkitWith([]);
 
 const threadId = ThreadId.make("mcp-core-thread");
 const scope: McpInvocationContext.McpInvocationScope = {
@@ -850,6 +860,113 @@ it.effect("a client caller targets any thread within its ceiling and cannot act 
   ),
 );
 
+const agentModeOption: ProviderOptionDescriptor = {
+  id: "folder-mode",
+  label: "Mode",
+  type: "select",
+  agentMode: true,
+  options: [{ id: "yolo", label: "YOLO" }],
+};
+const folderSnapshot: ServerProviderWorkspaceSnapshot = {
+  cwd: "/home/me/app",
+  checkedAt: "2026-12-01T00:00:00.000Z",
+  slashCommands: [],
+  skills: [],
+};
+
+it.effect.each(
+  [
+    {
+      place: "a folder's options",
+      snapshot: { ...folderSnapshot, optionDescriptors: [agentModeOption] },
+    },
+    {
+      place: "a folder's models",
+      snapshot: {
+        ...folderSnapshot,
+        models: [
+          {
+            slug: "folder-model",
+            name: "Folder model",
+            isCustom: false,
+            capabilities: { optionDescriptors: [agentModeOption] },
+          },
+        ],
+      },
+    },
+  ].flatMap((from) => RuntimeMode.literals.map((access) => ({ ...from, access }))),
+)(
+  "a caller limited to $access picks an agent's own mode from $place only in full access",
+  ({ snapshot, access }) =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const configured = yield* server
+        .callTool({
+          name: "lecturn_thread_configure",
+          arguments: {
+            threadId: "other-project-thread",
+            modelSelection: {
+              instanceId: "codex",
+              model: "folder-model",
+              options: [{ id: agentModeOption.id, value: "yolo" }],
+            },
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope(access)),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      if (access === "full-access") expect(configured.isError).toBe(false);
+      else
+        expect(declaredFailure(configured)).toMatchObject({
+          code: "runtime_mode_escalation_denied",
+        });
+    }).pipe(
+      Effect.provide(
+        layerThreadToolkitWith([
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            version: "test",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-01T00:00:00.000Z",
+            models: [],
+            slashCommands: [],
+            skills: [],
+            workspaceSnapshots: [snapshot],
+          },
+        ]).pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: (id) =>
+                Effect.succeed(
+                  McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "approval-required" }),
+                ),
+              getProjectThreadRecords: () =>
+                Effect.succeed({
+                  thread: {
+                    id: ThreadId.make("other-project-thread"),
+                    projectId: "other-project",
+                    providerInstanceId: "codex",
+                    modelSelection: { instanceId: "codex", model: "gpt-5" },
+                    runtimeMode: "approval-required",
+                    interactionMode: "default",
+                    deletedAt: null,
+                  },
+                } as never),
+              dispatch: () => Effect.succeed({ sequence: 7, storedEvents: [] }),
+            }),
+          ),
+        ),
+      ),
+    ),
+);
+
 it.effect("an MCP pin lands above every existing pin, as a client pin does", () => {
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   let targetPinnedAt: DateTime.Utc | null = null;
@@ -948,6 +1065,7 @@ it.effect("search names the calling thread, so an agent can tell its own match a
   }).pipe(
     Effect.provide(
       McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
@@ -1044,6 +1162,82 @@ it.effect("a read-only client reads threads and is refused every write before it
   ),
 );
 const dispatched: Array<string> = [];
+
+it.effect("only a full-access client may change a thread's own agent mode", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const picks: Array<unknown> = [];
+    const configure = (access: "approval-required" | "full-access", mode: string) =>
+      server
+        .callTool({
+          name: "lecturn_thread_configure",
+          arguments: {
+            threadId: "agent-thread",
+            modelSelection: {
+              instanceId: "acp-agent",
+              model: "default",
+              options: [{ id: "_lecturn/session-mode", value: mode }],
+            },
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope(access)),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.provideService(
+            ThreadManagement.ThreadManagementService,
+            ThreadManagement.ThreadManagementService.of({
+              getThreadShell: () =>
+                Effect.succeed({
+                  id: ThreadId.make("agent-thread"),
+                  projectId: "project",
+                  runtimeMode: "approval-required",
+                  interactionMode: "default",
+                  deletedAt: null,
+                } as never),
+              getProjectThreadRecords: () =>
+                Effect.succeed({
+                  thread: {
+                    id: ThreadId.make("agent-thread"),
+                    projectId: "project",
+                    providerInstanceId: "acp-agent",
+                    modelSelection: {
+                      instanceId: "acp-agent",
+                      model: "default",
+                      options: [{ id: "_lecturn/session-mode", value: "ask" }],
+                    },
+                    runtimeMode: "approval-required",
+                    interactionMode: "default",
+                    deletedAt: null,
+                  },
+                } as never),
+              dispatch: (command: { readonly modelSelection?: unknown }) =>
+                Effect.sync(() => {
+                  picks.push(command.modelSelection);
+                  return { sequence: 7 } as never;
+                }),
+            } as never),
+          ),
+        );
+
+    expect(declaredFailure(yield* configure("approval-required", "yolo"))).toMatchObject({
+      code: "runtime_mode_escalation_denied",
+    });
+    expect(picks).toEqual([]);
+
+    // The mode the thread already runs in can be sent again.
+    expect((yield* configure("approval-required", "ask")).isError).toBe(false);
+    expect((yield* configure("full-access", "yolo")).isError).toBe(false);
+    expect(picks).toHaveLength(2);
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+      ),
+    ),
+  ),
+);
 
 it.effect("hides act-as-caller tools from a client caller", () =>
   Effect.gen(function* () {
@@ -1197,6 +1391,7 @@ it.effect.each([
   }).pipe(
     Effect.provide(
       McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
@@ -1247,6 +1442,7 @@ it.effect("run_scheduled_task_now reports why a started run failed to dispatch",
   }).pipe(
     Effect.provide(
       McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),

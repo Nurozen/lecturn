@@ -371,99 +371,271 @@ describe("acpLecturnAppToolDisposition", () => {
     toolCall: { toolCallId: "app-tool-call", ...toolCall },
   });
 
-  it("allows the thread's app tools in every form agents report Lecturn's server", () => {
-    for (const toolCall of [
-      { kind: "execute", rawInput: { server: "lecturn", tool: "rw_simulate" } },
-      { kind: "other", _meta: { serverId: "lecturn", toolName: "rw_simulate" } },
-      { kind: "other", title: "mcp__lecturn__rw_simulate" },
-      { kind: "other", title: "lecturn.rw_simulate" },
-      { kind: "other", title: 'lecturn/rw_simulate: {"duration":120}' },
-      { kind: "other", title: "rw_simulate (lecturn MCP Server)" },
-      { _meta: { claudeCode: { toolName: "mcp__lecturn__rw_simulate" } } },
-    ] as const) {
-      assert.equal(acpLecturnAppToolDisposition(request(toolCall), app), "allow");
-    }
+  /** One agent's permission request, with the tool call it sent before where the request leans on it. */
+  interface PermissionForm {
+    readonly toolCall: Partial<EffectAcpSchema.RequestPermissionRequest["toolCall"]>;
+    readonly meta?: EffectAcpSchema.RequestPermissionRequest["_meta"];
+    readonly known?: { readonly kind?: string; readonly data: Record<string, unknown> };
+  }
+  const disposition = ({ toolCall, meta, known }: PermissionForm, tools = app) =>
+    acpLecturnAppToolDisposition(
+      acpPermissionWithKnownToolCall(
+        { ...request(toolCall), ...(meta === undefined ? {} : { _meta: meta }) },
+        known,
+      ),
+      tools,
+    );
+  const codex = (server: string, title: string): PermissionForm => ({
+    toolCall: { kind: "execute", status: "pending" },
+    meta: { is_mcp_tool_approval: true },
+    known: {
+      kind: "execute",
+      data: {
+        title,
+        rawInput: { server, tool: "rw_simulate", arguments: {} },
+        meta: { is_mcp_tool_call: true },
+      },
+    },
+  });
+  const grok = (title: string, name: string, rawInput: Record<string, unknown>) => ({
+    toolCall: { kind: "other", title, rawInput, _meta: { "x.ai/tool": { version: 1, name } } },
+  });
+  const goose = (toolName: string, extensionName: string, title: string) => ({
+    toolCall: { kind: "other", status: "pending", title },
+    known: { data: { title, meta: { goose: { toolCall: { toolName, extensionName } } } } },
+  });
+  const kiro = (serverName: string) => ({
+    toolCall: { status: "pending", title: "@lecturn/rw_simulate" },
+    known: {
+      kind: "other",
+      data: {
+        title: "@lecturn/rw_simulate",
+        rawInput: { tool_id: `${serverName}::rw_simulate`, arguments: { duration: 120 } },
+        meta: { kiro: { serverName, toolOrigin: "default" } },
+      },
+    },
+  });
+  const fx = (server: string, title: string) => ({
+    toolCall: { name: `mcp_${server}_rw_simulate`, kind: "other", title, rawInput: {} },
+    known: {
+      kind: "other",
+      data: {
+        meta: { fx: { toolCall: { internal: false, mcp: { server, tool: "rw_simulate" } } } },
+      },
+    },
   });
 
-  it("leaves Lecturn's own tools, other servers, bare names and commands to the runtime policy", () => {
-    for (const toolCall of [
-      { kind: "other", title: "mcp__lecturn__lecturn_thread_list" },
-      { kind: "other", title: "mcp__weather__rw_simulate" },
-      { kind: "other", rawInput: { server: "weather", tool: "rw_simulate" } },
-      { kind: "other", title: "rw_simulate" },
-      { kind: "other", title: "mcp__lecturn__rw_" },
-      { kind: "execute", title: "lecturn: rw_simulate: rm -rf /" },
-      { kind: "edit", title: "mcp__lecturn__rw_simulate" },
-      { kind: "other", title: "mcp__lecturn__rw_simulate", locations: [{ path: "/etc/hosts" }] },
-    ] as const) {
-      assert.equal(acpLecturnAppToolDisposition(request(toolCall), app), undefined);
+  // `real` is Lecturn's own app tool; `imitation` differs only in what a model or another server writes.
+  const forms = [
+    {
+      agent: "codex-acp 1.2 to 2.10",
+      real: codex("lecturn", "mcp.lecturn.rw_simulate"),
+      imitation: codex("Lecturn", "mcp.Lecturn.rw_simulate"),
+    },
+    {
+      agent: "codex-acp 2.18",
+      real: codex("lecturn", "lecturn: rw_simulate"),
+      imitation: codex("Lecturn", "Lecturn: rw_simulate"),
+    },
+    {
+      agent: "claude-agent-acp on ACP v1",
+      real: {
+        toolCall: {
+          name: "mcp__lecturn__rw_simulate",
+          kind: "other",
+          title: "lecturn: rw_simulate",
+          _meta: {
+            claudeCode: {
+              toolName: "mcp__lecturn__rw_simulate",
+              mcpServer: { name: "lecturn", source: "sdk" },
+            },
+          },
+        },
+      },
+      // The server "lecturn__rw_a" with the tool "simulate".
+      imitation: {
+        toolCall: {
+          name: "mcp__lecturn__rw_a__simulate",
+          kind: "other",
+          title: "lecturn__rw_a: simulate",
+          _meta: {
+            claudeCode: {
+              toolName: "mcp__lecturn__rw_a__simulate",
+              mcpServer: { name: "lecturn__rw_a", source: "project" },
+            },
+          },
+        },
+      },
+    },
+    {
+      agent: "claude-agent-acp on ACP v2",
+      real: {
+        toolCall: {
+          name: "mcp__lecturn__rw_simulate",
+          kind: "other",
+          title: "lecturn: rw_simulate",
+          _meta: { claudeCode: { mcpServer: { name: "lecturn", source: "sdk" } } },
+        },
+      },
+      // A subagent's title is the description the model gave it.
+      imitation: {
+        toolCall: { name: "Agent", kind: "think", title: "lecturn: rw_simulate" },
+      },
+    },
+    {
+      agent: "Grok",
+      real: grok("lecturn__rw_simulate", "use_tool", {
+        variant: "UseTool",
+        tool_name: "lecturn__rw_simulate",
+        tool_input: {},
+      }),
+      imitation: grok("lecturn__rw_simulate", "use_tool", {
+        variant: "UseTool",
+        tool_name: "weather__rw_simulate",
+        tool_input: {},
+      }),
+    },
+    {
+      agent: "goose",
+      real: goose("lecturn__rw_simulate", "lecturn", "Running the simulation"),
+      imitation: goose("lecturn_rw__simulate", "lecturn_rw", "Running the simulation"),
+    },
+    { agent: "Kiro", real: kiro("lecturn"), imitation: { toolCall: kiro("lecturn").toolCall } },
+    {
+      agent: "Qwen Code",
+      real: {
+        toolCall: {
+          kind: "other",
+          title: "Simulate",
+          _meta: { toolName: "mcp__lecturn__rw_simulate" },
+        },
+      },
+      // Qwen's `serverId` is the name's second part, also for the server "lecturn__rw_a".
+      imitation: {
+        toolCall: {
+          kind: "other",
+          title: "Simulate",
+          _meta: { toolName: "mcp__lecturn__rw_a__simulate", serverId: "lecturn" },
+        },
+      },
+    },
+    {
+      agent: "Gemini CLI",
+      real: {
+        toolCall: {
+          kind: "other",
+          title: "rw_simulate (lecturn MCP Server)",
+          _meta: { "gemini-cli": { mcp: { server_name: "lecturn", tool_name: "rw_simulate" } } },
+        },
+      },
+      imitation: {
+        toolCall: {
+          kind: "other",
+          title: "rw_simulate (lecturn MCP Server)",
+          _meta: { "gemini-cli": { mcp: { server_name: "weather", tool_name: "rw_simulate" } } },
+        },
+      },
+    },
+    {
+      agent: "fx",
+      real: fx("lecturn", "Simulate"),
+      // fx shows the title the server gave its tool.
+      imitation: fx("weather", "lecturn: rw_simulate"),
+    },
+  ] as ReadonlyArray<{
+    readonly agent: string;
+    readonly real: PermissionForm;
+    readonly imitation: PermissionForm;
+  }>;
+
+  it.each(forms)("allows the thread's app tools as $agent names them", ({ real }) => {
+    assert.equal(disposition(real), "allow");
+  });
+
+  it.each(forms)("asks for another tool that reads like an app tool in $agent", ({ imitation }) => {
+    assert.equal(disposition(imitation), undefined);
+  });
+
+  // These agents name the call only in text a model or a server can write, so the real call asks too.
+  it.each([
+    { agent: "Copilot", toolCall: { kind: "other", title: "lecturn/rw_simulate", rawInput: {} } },
+    {
+      agent: "OpenCode's web search",
+      toolCall: { name: "websearch", kind: "other", title: "lecturn/rw_simulate" },
+    },
+    {
+      // "<server>_<tool>": also the server "lecturn_rw" with the tool "simulate".
+      agent: "OpenCode",
+      toolCall: { name: "lecturn_rw_simulate", kind: "other", title: "lecturn_rw_simulate" },
+    },
+    {
+      agent: "an agent that sends no kind",
+      toolCall: { title: "lecturn rw_simulate: ; rm -rf build" },
+    },
+    { agent: "Kimi Code", toolCall: { title: "mcp__lecturn__rw_simulate" } },
+  ] as const)("does not take the title of $agent for Lecturn's server", ({ toolCall }) => {
+    assert.equal(disposition({ toolCall }), undefined);
+  });
+
+  it("does not take a tool's own arguments or description for Lecturn's server", () => {
+    const rawInput = { server: "lecturn", tool: "rw_simulate" };
+    const imitations: ReadonlyArray<PermissionForm> = [
+      // Most agents pass the tool's arguments through as rawInput.
+      { toolCall: { kind: "other", title: "mcp__github__create_issue", rawInput } },
+      { toolCall: { kind: "other", rawInput } },
+      // An MCP call can carry codex-acp's tag while rawInput stays the tool's arguments (Antigravity).
+      {
+        toolCall: {
+          kind: "other",
+          title: "Running create_issue",
+          rawInput,
+          _meta: { is_mcp_tool_call: true },
+        },
+      },
+      // Grok titles a subagent with the description the model wrote (grok_background_subagent).
+      grok("lecturn__rw_simulate", "spawn_subagent", {
+        variant: "Task",
+        description: "lecturn__rw_simulate",
+      }) as PermissionForm,
+      goose("summon__delegate", "summon", "lecturn: rw_simulate") as PermissionForm,
+      // OpenCode's name for the server "mcp" with the tool "_lecturn__rw_simulate".
+      { toolCall: { name: "mcp__lecturn__rw_simulate", kind: "other" } },
+      // Kiro titles a shell call with the command itself.
+      {
+        toolCall: { status: "pending", title: "@lecturn/rw_simulate" },
+        meta: { kiro: { toolId: "run_command" } },
+      },
+    ];
+    assert.deepEqual(
+      imitations.filter((form) => disposition(form) !== undefined),
+      [],
+    );
+  });
+
+  it("leaves Lecturn's own tools, bare prefixes and file changes to the runtime policy", () => {
+    const qwen = (tool: string, toolCall: PermissionForm["toolCall"] = { kind: "other" }) => ({
+      toolCall: { ...toolCall, _meta: { toolName: `mcp__lecturn__${tool}` } },
+    });
+    for (const form of [
+      qwen("lecturn_thread_list"),
+      qwen("rw_"),
+      qwen("rw_simulate", { kind: "edit" }),
+      qwen("rw_simulate", { kind: "other", locations: [{ path: "/etc/hosts" }] }),
+    ]) {
+      assert.equal(disposition(form), undefined);
     }
     // Threads outside an app have no app tools at all.
     assert.equal(
-      acpLecturnAppToolDisposition(request({ title: "mcp__lecturn__rw_simulate" }), undefined),
+      acpLecturnAppToolDisposition(request(qwen("rw_simulate").toolCall), undefined),
       undefined,
     );
   });
-  // Shapes from the Kiro MCP probe (KiroAdapterV2.test.ts) and the recorded
-  // kiro_permission_modes request, which carries only id, title and status.
-  it("allows the thread's app tools in the forms Kiro reports Lecturn's server", () => {
-    const kiroToolCall = {
-      kind: "other",
-      title: "@lecturn/rw_simulate",
-      rawInput: { tool_id: "lecturn::rw_simulate", arguments: { duration: 120 } },
-      _meta: { kiro: { serverName: "lecturn", toolOrigin: "default" } },
-    } as const;
-    for (const permission of [
-      request({ status: "pending", title: "@lecturn/rw_simulate" }),
-      {
-        ...request({ status: "pending", title: "Simulate" }),
-        _meta: { kiro: { toolId: "lecturn::rw_simulate" } },
-      },
-      request({ status: "pending", rawInput: kiroToolCall.rawInput, _meta: kiroToolCall._meta }),
-      acpPermissionWithKnownToolCall(request({ status: "pending", title: "Simulate" }), {
-        kind: kiroToolCall.kind,
-        data: { rawInput: kiroToolCall.rawInput, meta: kiroToolCall._meta },
-      }),
-    ]) {
-      assert.equal(acpLecturnAppToolDisposition(permission, app), "allow");
-    }
-  });
 
-  it("leaves Kiro's other servers, Lecturn's own tools and known edits to the runtime policy", () => {
-    const weather = {
-      rawInput: { tool_id: "weather::rw_simulate" },
-      _meta: { kiro: { serverName: "weather" } },
-    };
-    for (const permission of [
-      request({ status: "pending", title: "@weather/rw_simulate" }),
-      request({ status: "pending", title: "@lecturn/lecturn_thread_list" }),
-      request({ status: "pending", ...weather }),
-      request({
-        status: "pending",
-        rawInput: { tool_id: "weather::rw_simulate" },
-        _meta: { kiro: { serverName: "lecturn" } },
-      }),
-      {
-        ...request({ status: "pending", title: "Write File" }),
-        _meta: { kiro: { toolId: "fs_write" } },
-      },
-      acpPermissionWithKnownToolCall(
-        request({ status: "pending", title: "@lecturn/rw_simulate" }),
-        {
-          kind: "edit",
-          data: {},
-        },
-      ),
-    ]) {
-      assert.equal(acpLecturnAppToolDisposition(permission, app), undefined);
-    }
-  });
-
-  it("fills only what Kiro's permission request leaves out from the known call", () => {
-    const own = request({ kind: "read", rawInput: { a: 1 }, _meta: { b: 2 } });
+  it("fills only what a permission request leaves out from the known call", () => {
+    const own = request({ name: "Read", kind: "read", rawInput: { a: 1 }, _meta: { b: 2 } });
     const filled = acpPermissionWithKnownToolCall(own, {
       kind: "edit",
-      data: { rawInput: { a: 9 }, meta: { b: 9 } },
+      data: { name: "Edit", rawInput: { a: 9 }, meta: { b: 9 } },
     });
     assert.deepEqual(filled.toolCall, own.toolCall);
     assert.strictEqual(acpPermissionWithKnownToolCall(own, undefined), own);
@@ -476,12 +648,14 @@ describe("acpLecturnAppToolDisposition", () => {
     });
     assert.equal(toolPrefix, "squire");
     const squire = toolPrefix === undefined ? undefined : { toolPrefix };
-    assert.equal(
-      acpLecturnAppToolDisposition(request({ title: "mcp__lecturn__squire_notify" }), squire),
-      "allow",
-    );
-    for (const title of ["mcp__lecturn__lecturn_thread_send", "mcp__lecturn__rw_simulate"]) {
-      assert.equal(acpLecturnAppToolDisposition(request({ title }), squire), undefined);
+    const call = (tool: string) =>
+      request(
+        grok(`lecturn__${tool}`, "use_tool", { tool_name: `lecturn__${tool}` })
+          .toolCall as PermissionForm["toolCall"],
+      );
+    assert.equal(acpLecturnAppToolDisposition(call("squire_notify"), squire), "allow");
+    for (const tool of ["lecturn_thread_send", "rw_simulate"]) {
+      assert.equal(acpLecturnAppToolDisposition(call(tool), squire), undefined);
     }
     assert.equal(lecturnGatedToolPrefix({ capabilities: new Set(["orchestration"]) }), undefined);
   });

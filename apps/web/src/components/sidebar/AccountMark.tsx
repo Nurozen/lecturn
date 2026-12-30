@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { accountTintColor } from "@lecturn/shared/accountTint";
 import { useAtomValue } from "@effect/atom-react";
 
@@ -24,6 +25,7 @@ function KnownAccountMark({
   readonly environmentId: string;
   readonly className?: string;
 }) {
+  const gt = useGT();
   const mark = useAtomValue(accountMarkByEnvironmentIdAtom).get(environmentId);
   if (mark === undefined) return null;
   return (
@@ -33,7 +35,7 @@ function KnownAccountMark({
           <span
             style={{ borderInlineStart: `3px solid ${accountTintColor(mark.preset)}` }}
             role="img"
-            aria-label={`Account ${mark.email}`}
+            aria-label={gt("Account {email}", { email: mark.email })}
             className={cn(
               "max-w-16 shrink-0 truncate rounded-sm bg-muted/60 px-1 text-3xs text-muted-foreground leading-4",
               className,

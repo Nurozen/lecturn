@@ -10,6 +10,7 @@ import {
 import { resolveWorkGroupScrollAnchor } from "@lecturn/client-runtime/work-log/scroll-anchor";
 import { useAssetUrls } from "~/assets/assetUrls";
 import { observeResize } from "~/lib/observeResize";
+import { useRightPanelAllowed } from "~/lib/rightPanelAllowed";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { T, useGT, useMessages } from "gt-react";
@@ -146,6 +147,7 @@ function useWorkGroupViewedImages(
   groupedEntries: ReadonlyArray<TimelineWorkEntry>,
 ): ReadonlyArray<WorkGroupViewedImage> {
   const { threadRef, workspaceRoot, activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const panelAllowed = useRightPanelAllowed();
   const gt = useGT();
   const fallbackName = gt("image", { $context: "fallback name of an image without alt text" });
   const viewed = threadRef
@@ -179,6 +181,7 @@ function useWorkGroupViewedImages(
           name: asset.alt || fallbackName,
           src,
           workspaceRoot,
+          panelAllowed,
         }),
       },
     };

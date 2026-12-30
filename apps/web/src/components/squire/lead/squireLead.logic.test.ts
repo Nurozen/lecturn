@@ -14,6 +14,7 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   createSquireLeadGreets,
   createSquireLeadOnboardingRuns,
@@ -145,10 +146,10 @@ describe("proposal portraits", () => {
         }),
         LEAD,
       );
-      return decoded === null ? null : squireProposalPaletteLabel(decoded.companion.palette);
+      return decoded === null ? null : squireProposalPaletteLabel(decoded.companion.palette, m);
     });
     expect(labels).toEqual(["Rose", "Sage", "Moonstone"]);
-    expect(squireProposalPaletteLabel(DEFAULT_SQUIRE_COMPANION.palette)).toBe("Brass");
+    expect(squireProposalPaletteLabel(DEFAULT_SQUIRE_COMPANION.palette, m)).toBe("Brass");
   });
 
   it("keep an emblem proposal's frame, weight, and glow", () => {
@@ -275,28 +276,28 @@ describe("Lead greet on proposals", () => {
 
 describe("Lead greeting line", () => {
   it("speaks as the Lead in its intro, while looking, and once proposals are shown", () => {
-    expect(squireLeadGreeting("Lead", "intro", 0)).toBe(
+    expect(squireLeadGreeting("Lead", "intro", 0, m)).toBe(
       "Hi, I'm your Lead. Here's what Squires can do for you.",
     );
-    expect(squireLeadGreeting("Lead", "looking", 0)).toBe(
+    expect(squireLeadGreeting("Lead", "looking", 0, m)).toBe(
       "Hi, I'm your Lead. I'm looking at your projects…",
     );
-    expect(squireLeadGreeting("Lead", "proposals", 3)).toBe(
+    expect(squireLeadGreeting("Lead", "proposals", 3, m)).toBe(
       "Hi, I'm your Lead. I looked at your projects and suggest these Squires.",
     );
-    expect(squireLeadGreeting("Lead", "proposals", 1)).toBe(
+    expect(squireLeadGreeting("Lead", "proposals", 1, m)).toBe(
       "Hi, I'm your Lead. I looked at your projects and suggest this Squire.",
     );
   });
 
   it("uses the Lead's own name once renamed", () => {
-    expect(squireLeadGreeting(" Marshal ", "proposals", 2)).toBe(
+    expect(squireLeadGreeting(" Marshal ", "proposals", 2, m)).toBe(
       "Hi, I'm Marshal, your Lead. I looked at your projects and suggest these Squires.",
     );
-    expect(squireLeadGreeting("Marshal", "looking", 0)).toBe(
+    expect(squireLeadGreeting("Marshal", "looking", 0, m)).toBe(
       "Hi, I'm Marshal, your Lead. I'm looking at your projects…",
     );
-    expect(squireLeadGreeting("lead", "looking", 0)).toBe(
+    expect(squireLeadGreeting("lead", "looking", 0, m)).toBe(
       "Hi, I'm your Lead. I'm looking at your projects…",
     );
   });
@@ -310,29 +311,35 @@ describe("Lead badge tooltip", () => {
 
   it("splits the Lead's own items from its Squires'", () => {
     expect(
-      squireLeadBadgeTooltip({
-        lead: counted("Lead", 1),
-        squires: [counted("Release", 1), counted("Research", 1), counted("Docs", 0)],
-      }),
+      squireLeadBadgeTooltip(
+        {
+          lead: counted("Lead", 1),
+          squires: [counted("Release", 1), counted("Research", 1), counted("Docs", 0)],
+        },
+        m,
+      ),
     ).toBe("1 raised by Lead · 2 by your Squires");
   });
 
   it("names the one Squire with items", () => {
     expect(
-      squireLeadBadgeTooltip({
-        lead: counted("Lead", 1),
-        squires: [counted("Release", 2), counted("Research", 0)],
-      }),
+      squireLeadBadgeTooltip(
+        {
+          lead: counted("Lead", 1),
+          squires: [counted("Release", 2), counted("Research", 0)],
+        },
+        m,
+      ),
     ).toBe("1 raised by Lead · 2 by Release");
     expect(
-      squireLeadBadgeTooltip({ lead: counted("Lead", 0), squires: [counted("Release", 3)] }),
+      squireLeadBadgeTooltip({ lead: counted("Lead", 0), squires: [counted("Release", 3)] }, m),
     ).toBe("3 raised by Release");
   });
 
   it("says only what is there", () => {
     expect(
-      squireLeadBadgeTooltip({ lead: counted("Lead", 2), squires: [counted("Release", 0)] }),
+      squireLeadBadgeTooltip({ lead: counted("Lead", 2), squires: [counted("Release", 0)] }, m),
     ).toBe("2 raised by Lead");
-    expect(squireLeadBadgeTooltip({ lead: counted("Lead", 0), squires: [] })).toBeNull();
+    expect(squireLeadBadgeTooltip({ lead: counted("Lead", 0), squires: [] }, m)).toBeNull();
   });
 });

@@ -1,3 +1,4 @@
+import { msg, T, useGT, useMessages } from "gt-react";
 import { scopeProjectRef } from "@lecturn/client-runtime/environment";
 import type { EnvironmentId, ModelSelection, ProjectId } from "@lecturn/contracts";
 import { createModelSelection } from "@lecturn/shared/model";
@@ -27,11 +28,11 @@ const STATE_BADGES: Record<
   EmbedProviderState,
   { readonly label: string; readonly variant: "success" | "secondary" | "warning" }
 > = {
-  ready: { label: "Ready", variant: "success" },
-  checking: { label: "Checking", variant: "secondary" },
-  "not-installed": { label: "Not installed", variant: "warning" },
-  "signed-out": { label: "Signed out", variant: "warning" },
-  attention: { label: "Needs attention", variant: "warning" },
+  ready: { label: msg("Ready"), variant: "success" },
+  checking: { label: msg("Checking"), variant: "secondary" },
+  "not-installed": { label: msg("Not installed"), variant: "warning" },
+  "signed-out": { label: msg("Signed out"), variant: "warning" },
+  attention: { label: msg("Needs attention"), variant: "warning" },
 };
 
 /**
@@ -48,12 +49,14 @@ export function EmbedProvidersPanel({
   readonly projectId: ProjectId;
   readonly onBack: () => void;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const projectRef = scopeProjectRef(environmentId, projectId);
   const providers = useEnvironmentProviders().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
   const settings = useEnvironmentSettings(environmentId);
   const project = useProject(projectRef);
-  const appName = useAppEmbedContext(projectRef)?.name ?? "this app";
-  const rows = deriveEmbedProviderRows(providers);
+  const appName = useAppEmbedContext(projectRef)?.name;
+  const rows = deriveEmbedProviderRows(providers, resolveMessage);
   const defaults = resolveEmbedDefaultModel({ settings, projectId, project, providers });
   const selection = defaults.selection;
   const entries = providerInstanceEntriesFor(providers, settings, projectId);
@@ -74,13 +77,13 @@ export function EmbedProvidersPanel({
     const result = await refresh({ environmentId, input: {} });
     setChecking(false);
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: "Couldn't check providers" });
+      toastManager.add({ type: "error", title: gt("Couldn't check providers") });
     }
   };
   const saveDefault = async (modelSelection: ModelSelection | null) => {
     const result = await setDefaultModel({ environmentId, input: { projectId, modelSelection } });
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: "Default model not saved" });
+      toastManager.add({ type: "error", title: gt("Default model not saved") });
     }
   };
 
@@ -89,21 +92,25 @@ export function EmbedProvidersPanel({
       <div className="flex min-w-0 shrink-0 items-center gap-1 border-b px-2 py-1">
         <Button variant="ghost" size="xs" onClick={onBack}>
           <ArrowLeftIcon aria-hidden="true" />
-          Back to chat
+          <T>Back to chat</T>
         </Button>
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">Providers</h1>
+        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">
+          <T>Providers</T>
+        </h1>
         <Button variant="ghost" size="xs" disabled={checking} onClick={() => void checkAgain()}>
           <RotateCwIcon aria-hidden="true" />
-          {checking ? "Checking…" : "Check again"}
+          {checking ? gt("Checking…") : gt("Check again")}
         </Button>
       </div>
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
         <section className="space-y-2" aria-labelledby="embed-default-model">
           <h2 id="embed-default-model" className="text-sm font-medium">
-            Default model
+            <T>Default model</T>
           </h2>
           <p className="text-sm text-muted-foreground">
-            New threads in {appName} start with this model.
+            {appName
+              ? gt("New threads in {app} start with this model.", { app: appName })
+              : gt("New threads in this app start with this model.")}
           </p>
           {selection ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -120,22 +127,24 @@ export function EmbedProvidersPanel({
               />
               {defaults.projectOverride ? (
                 <Button variant="link" size="xs-flush" onClick={() => void saveDefault(null)}>
-                  Use Lecturn's default
+                  <T>Use Lecturn's default</T>
                 </Button>
               ) : null}
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
-              No provider is ready. Install or sign in to one below.
+              <T>No provider is ready. Install or sign in to one below.</T>
             </p>
           )}
         </section>
         <section className="space-y-2" aria-labelledby="embed-provider-status">
           <h2 id="embed-provider-status" className="text-sm font-medium">
-            Status on this computer
+            <T>Status on this computer</T>
           </h2>
           {rows.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No providers are turned on.</p>
+            <p className="text-sm text-muted-foreground">
+              <T>No providers are turned on.</T>
+            </p>
           ) : (
             <ul className="divide-y rounded-lg border">
               {rows.map((row) => {
@@ -156,7 +165,7 @@ export function EmbedProvidersPanel({
                           </span>
                         ) : null}
                         <Badge variant={badge.variant} className="ml-auto shrink-0">
-                          {badge.label}
+                          {resolveMessage(badge.label)}
                         </Badge>
                       </div>
                       {row.account ? (

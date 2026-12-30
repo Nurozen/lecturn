@@ -79,4 +79,15 @@ describe("squireSteerTitle", () => {
       }),
     ).toBe("Rebase onto main.");
   });
+
+  it("never ends a cut title on half an emoji", () => {
+    const title = squireSteerTitle({
+      project: "",
+      threadTitle: "",
+      pullRequest: null,
+      steerKind: "other",
+      steer: `${"a".repeat(118)}👍 and more`,
+    });
+    expect(title).toBe(`${"a".repeat(118)}…`);
+  });
 });

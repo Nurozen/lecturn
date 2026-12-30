@@ -7,6 +7,7 @@ import type {
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireCardId, SquireId, SquireRuleOffer } from "@lecturn/contracts";
 import { useNavigation } from "@react-navigation/native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
@@ -78,6 +79,8 @@ function TrackedThreadBanner(props: {
   readonly squireId: SquireId;
   readonly name: string;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const items = useEnvironmentQuery(
     squireEnvironment.decisionItems({
@@ -85,13 +88,13 @@ function TrackedThreadBanner(props: {
       squireId: props.squireId,
     }),
   );
-  const banner = trackedThreadBanner(items.data?.items ?? [], props.threadId, props.name);
+  const banner = trackedThreadBanner(items.data?.items ?? [], props.threadId, props.name, m);
   if (banner === null) return null;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={banner.text}
-      accessibilityHint="Opens the Squire's chat"
+      accessibilityHint={gt("Opens the Squire's chat")}
       onPress={() =>
         navigation.navigate("Squire", {
           environmentId: props.environmentId,
@@ -113,9 +116,10 @@ function SquireComposerBanners(props: {
   readonly environmentId: EnvironmentId;
   readonly entry: SquireSnapshotEntry;
 }) {
+  const m = useMessages();
   // Ticks only while something is held; an executed or undone hold leaves the snapshot.
   const now = useVisibleSecondClock(props.entry.held.length > 0);
-  const state = squireComposerBannerState(props.entry, now, formatTime);
+  const state = squireComposerBannerState(props.entry, now, formatTime, m);
   // Held here, since the undone hold leaves the snapshot and takes its banner with it.
   const [undoOffer, setUndoOffer] = useState<{
     readonly cardId: SquireCardId;
@@ -142,7 +146,7 @@ function SquireComposerBanners(props: {
           environmentId={props.environmentId}
           card={{ id: undoOffer.cardId, squireId: props.entry.squire.id }}
           offer={undoOffer.offer}
-          prompt={squireUndoOffer(undoOffer.offer)}
+          prompt={squireUndoOffer(undoOffer.offer, m)}
           onClose={() => setUndoOffer(null)}
         />
       )}
@@ -175,6 +179,8 @@ function SquireHoldBanner(props: {
   readonly hold: SquireHoldBannerState;
   readonly onUndone: (offer: SquireRuleOffer | undefined) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, hold } = props;
   const target = useQuietThreadShell(
     hold.targetThreadId === null ? null : scopeThreadRef(environmentId, hold.targetThreadId),
@@ -197,11 +203,11 @@ function SquireHoldBanner(props: {
     <View className="flex-row items-center gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5">
       <SymbolView name="timer" size={16} tintColorClassName="accent-icon-muted" />
       <AppText className="min-w-0 flex-1 text-sm font-lecturn-medium text-foreground tabular-nums">
-        {squireHoldText(hold.kind, target?.title ?? null, hold.seconds)}
+        {squireHoldText(hold.kind, target?.title ?? null, hold.seconds, m)}
       </AppText>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Undo"
+        accessibilityLabel={gt("Undo")}
         accessibilityState={{ disabled }}
         disabled={disabled}
         onPress={() => void undo()}
@@ -209,7 +215,9 @@ function SquireHoldBanner(props: {
         className="min-h-8 justify-center rounded-lg border border-border bg-subtle px-3 active:opacity-65"
         style={{ opacity: disabled ? 0.5 : 1 }}
       >
-        <AppText className="text-xs font-lecturn-bold text-foreground">Undo</AppText>
+        <AppText className="text-xs font-lecturn-bold text-foreground">
+          <T>Undo</T>
+        </AppText>
       </Pressable>
     </View>
   );

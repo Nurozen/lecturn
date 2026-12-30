@@ -506,7 +506,7 @@ export function SourceControlSettingsPanel() {
   const canUpdateSettings = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(environmentId),
   );
-  const hostSettingsPanel = (item: SourceControlProviderDiscoveryItem) => {
+  const hostSettingsForm = (item: SourceControlProviderDiscoveryItem) => {
     const definition = sourceControlClients.find(item.kind);
     if (!definition?.settings || environmentId === null) return undefined;
     const { credentials } = definition;
@@ -562,6 +562,14 @@ export function SourceControlSettingsPanel() {
         />
       </SettingsSearchTarget>
     );
+  };
+  const hostSettingsPanel = (item: SourceControlProviderDiscoveryItem) => {
+    const form = hostSettingsForm(item);
+    return form ? (
+      <fieldset disabled={!canUpdateSettings} className="contents">
+        {form}
+      </fieldset>
+    ) : undefined;
   };
   const scanButton = (
     <Tooltip>

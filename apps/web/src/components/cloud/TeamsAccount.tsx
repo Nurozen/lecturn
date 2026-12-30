@@ -1,3 +1,6 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { m } from "~/i18n/messages";
 import { providerClients } from "../settings/providerDriverMeta";
 import { useAuth } from "@clerk/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -9,11 +12,43 @@ import type { PickedConnectAccount } from "../clerk/ConnectAccountPicker";
 import { TeamSelector, useSelectedTeam, useTeamClient } from "./TeamSelector";
 
 const inputClass = "w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground";
+
+const TEAM_ROLE_LABELS: Record<TeamDetail["organization"]["role"], string> = {
+  owner: msg("owner", { $context: "team role" }),
+  admin: msg("admin", { $context: "team role" }),
+  member: msg("member", { $context: "team role" }),
+};
+const ENVIRONMENT_STATUS_LABELS: Record<TeamDetail["environments"][number]["status"], string> = {
+  linked: msg("linked", { $context: "environment status" }),
+  unlinked: msg("unlinked", { $context: "environment status" }),
+};
+/** The relay's own state names; one that is not listed shows as the relay sent it. */
+const TEAM_BILLING_STATE_LABELS: Readonly<Record<string, string>> = {
+  active: msg("active", { $context: "subscription state" }),
+  trialing: msg("trialing", { $context: "subscription state" }),
+  canceled: msg("canceled", { $context: "subscription state" }),
+};
+const AUDIT_LABELS: Readonly<Record<string, string>> = {
+  "seat.assigned": msg("Seat assigned"),
+  "seat.revoked": msg("Seat revoked"),
+  "environment.funded": msg("Environment linked to company"),
+  "environment.unfunded": msg("Company environment unlinked"),
+  "policy.updated": msg("Managed settings updated"),
+  "organization.created": msg("Company created"),
+  "member.invited": msg("Member invited"),
+  "invitation.revoked": msg("Invitation revoked"),
+  "role.admin": msg("Administrator role granted"),
+  "role.member": msg("Member role granted"),
+  "member.removed": msg("Member removed"),
+};
+const UNKNOWN_AUDIT_LABEL = msg("Team account updated");
+
 /**
  * `account` is the dialog's chosen account. Without a choice,
  * teams follow Clerk's active account.
  */
 export function TeamsAccount({ account }: { readonly account?: PickedConnectAccount }) {
+  const gt = useGT();
   const chosen = account?.visible ? account : null;
   // Keyed by a chosen account, so one account's team is never shown under another's name.
   const key = chosen ? (chosen.accountId ?? "signed-out") : undefined;
@@ -23,12 +58,16 @@ export function TeamsAccount({ account }: { readonly account?: PickedConnectAcco
     );
   return (
     <section className="space-y-5 p-6">
-      <h2 className="text-2xl">Lecturn Teams</h2>
+      <h2 className="text-2xl">
+        <T>Lecturn Teams</T>
+      </h2>
       {chosen?.picker}
       <TeamSelector key={key} accountId={chosen?.accountId} />
       <p className="text-sm text-muted-foreground">
-        Choose company access here. Manage your company, members, seats and policies in the hosted
-        Lecturn web app.
+        <T>
+          Choose company access here. Manage your company, members, seats and policies in the hosted
+          Lecturn web app.
+        </T>
       </p>
       <a
         className="inline-flex rounded-lg border border-primary/30 bg-primary/10 px-4 py-2 text-sm font-medium text-foreground"
@@ -40,12 +79,12 @@ export function TeamsAccount({ account }: { readonly account?: PickedConnectAcco
         target="_blank"
         rel="noopener noreferrer"
       >
-        Manage Teams in browser
+        <T>Manage Teams in browser</T>
       </a>
       <p className="text-sm text-muted-foreground">
         {chosen?.email
-          ? `Use ${chosen.email} in your browser.`
-          : "Use the same Lecturn account in your browser."}
+          ? gt("Use {email} in your browser.", { email: chosen.email })
+          : gt("Use the same Lecturn account in your browser.")}
       </p>
     </section>
   );
@@ -59,6 +98,8 @@ function HostedTeamsAccount({
   readonly accountId: string | null | undefined;
   readonly picker: ReactNode;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const auth = useAuth();
   const userId = accountId === undefined ? auth.userId : accountId;
   const isSignedIn =
@@ -99,7 +140,7 @@ function HostedTeamsAccount({
           setPublish(value.organization.policy.publishAgentActivity);
         },
         (cause: unknown) => {
-          if (!disposed) setError(cause instanceof Error ? cause.message : "Could not load team.");
+          if (!disposed) setError(thrownErrorMessage(cause, m) ?? m(msg("Could not load team.")));
         },
       );
     return () => {
@@ -118,32 +159,45 @@ function HostedTeamsAccount({
       if (refresh && currentContext.current === expected) setVersion((value) => value + 1);
     } catch (cause) {
       if (currentContext.current === expected)
-        setError(cause instanceof Error ? cause.message : "Could not complete action.");
+        setError(thrownErrorMessage(cause, m) ?? gt("Could not complete action."));
     }
     setBusy(false);
   }
-  if (!isSignedIn || !userId) return <p className="p-6">Sign in to manage a team.</p>;
+  if (!isSignedIn || !userId)
+    return (
+      <p className="p-6">
+        <T>Sign in to manage a team.</T>
+      </p>
+    );
   const admin = data?.organization.role === "owner" || data?.organization.role === "admin";
   const owner = data?.organization.role === "owner";
   return (
     <div className="space-y-6 p-6">
       <header>
-        <p className="text-xs uppercase tracking-widest text-primary">Lecturn Teams</p>
-        <h2 className="mt-2 text-2xl">One company. Your own workspace.</h2>
+        <p className="text-xs uppercase tracking-widest text-primary">
+          <T>Lecturn Teams</T>
+        </p>
+        <h2 className="mt-2 text-2xl">
+          <T>One company. Your own workspace.</T>
+        </h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          Manage seats centrally. Members retain private environments, projects and provider
-          credentials.
+          <T>
+            Manage seats centrally. Members retain private environments, projects and provider
+            credentials.
+          </T>
         </p>
       </header>
       {picker}
       <TeamSelector key={`${userId}:${version}`} accountId={accountId} />
       <Button variant="outline" disabled={busy} onClick={() => setVersion((value) => value + 1)}>
-        Refresh team status
+        <T>Refresh team status</T>
       </Button>
       {new URLSearchParams(window.location.search).get("checkout") === "complete" && (
         <p role="status" className="text-sm text-muted-foreground">
-          Checkout returned. Refresh team status while payment confirmation arrives. Seats become
-          available after your payment is confirmed.
+          <T>
+            Checkout returned. Refresh team status while payment confirmation arrives. Seats become
+            available after your payment is confirmed.
+          </T>
         </p>
       )}
       {error && (
@@ -172,9 +226,11 @@ function HostedTeamsAccount({
               });
             }}
           >
-            <h3 className="text-lg">Create your company</h3>
+            <h3 className="text-lg">
+              <T>Create your company</T>
+            </h3>
             <label className="block text-sm">
-              Company name
+              <T>Company name</T>
               <input
                 className={`${inputClass} mt-2`}
                 required
@@ -183,27 +239,46 @@ function HostedTeamsAccount({
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
-            <Button type="submit">Create company</Button>
+            <Button type="submit">
+              <T>Create company</T>
+            </Button>
           </form>
         ) : !data ? (
-          <p role="status">Loading team…</p>
+          <p role="status">
+            <T>Loading team…</T>
+          </p>
         ) : (
           <>
             <section className="border-b pb-5">
               <h3 className="text-xl">{data.organization.name}</h3>
               <p className="mt-2 text-sm">
-                {data.organization.assignedSeats} assigned / {data.organization.purchasedSeats}{" "}
-                purchased seats ·{" "}
-                {data.billing?.state ??
-                  (data.organization.hasAccess ? "Access active" : "Access inactive")}
+                {gt(
+                  "{assigned} assigned / {purchased, plural, one {{purchased} purchased seat} other {{purchased} purchased seats}}",
+                  {
+                    assigned: data.organization.assignedSeats,
+                    purchased: data.organization.purchasedSeats,
+                  },
+                )}{" "}
+                ·{" "}
+                {data.billing
+                  ? resolveMessage(
+                      TEAM_BILLING_STATE_LABELS[data.billing.state] ?? data.billing.state,
+                    )
+                  : data.organization.hasAccess
+                    ? gt("Access active")
+                    : gt("Access inactive")}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Three managed environments per assigned seat. Invitations never purchase seats.
+                <T>
+                  Three managed environments per assigned seat. Invitations never purchase seats.
+                </T>
               </p>
             </section>
             {admin && (
               <section className="space-y-3">
-                <h3 className="text-lg">Members</h3>
+                <h3 className="text-lg">
+                  <T>Members</T>
+                </h3>
                 <form
                   className="flex gap-2"
                   onSubmit={(event) => {
@@ -215,7 +290,7 @@ function HostedTeamsAccount({
                   }}
                 >
                   <input
-                    aria-label="Invite email"
+                    aria-label={gt("Invite email")}
                     className={inputClass}
                     type="email"
                     required
@@ -223,7 +298,9 @@ function HostedTeamsAccount({
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
                   />
-                  <Button type="submit">Invite</Button>
+                  <Button type="submit">
+                    <T>Invite</T>
+                  </Button>
                 </form>
                 {data.members.map((member) => (
                   <div
@@ -233,7 +310,8 @@ function HostedTeamsAccount({
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium">{member.name || member.email}</p>
                       <p className="text-xs text-muted-foreground">
-                        {member.role} · {member.hasSeat ? "Seat assigned" : "No seat"}
+                        {resolveMessage(TEAM_ROLE_LABELS[member.role])} ·{" "}
+                        {member.hasSeat ? gt("Seat assigned") : gt("No seat")}
                       </p>
                     </div>
                     <Button
@@ -247,7 +325,7 @@ function HostedTeamsAccount({
                         void run(() => client.seat(organizationId, member.userId, !member.hasSeat))
                       }
                     >
-                      {member.hasSeat ? "Revoke seat" : "Assign seat"}
+                      {member.hasSeat ? gt("Revoke seat") : gt("Assign seat")}
                     </Button>
                     {member.role !== "owner" && (owner || member.role === "member") && (
                       <>
@@ -265,7 +343,7 @@ function HostedTeamsAccount({
                               )
                             }
                           >
-                            {member.role === "admin" ? "Make member" : "Make admin"}
+                            {member.role === "admin" ? gt("Make member") : gt("Make admin")}
                           </Button>
                         )}
                         <Button
@@ -275,7 +353,7 @@ function HostedTeamsAccount({
                             void run(() => client.removeMember(organizationId, member.userId))
                           }
                         >
-                          Remove
+                          <T>Remove</T>
                         </Button>
                       </>
                     )}
@@ -286,7 +364,7 @@ function HostedTeamsAccount({
                     key={invite.id}
                     className="flex flex-col items-stretch justify-between gap-2 text-sm sm:flex-row sm:items-center"
                   >
-                    <span>{invite.email} · Invited</span>
+                    <span>{gt("{email} · Invited", { email: invite.email })}</span>
                     <Button
                       size="sm"
                       variant="ghost"
@@ -294,22 +372,26 @@ function HostedTeamsAccount({
                         void run(() => client.revokeInvitation(organizationId, invite.id))
                       }
                     >
-                      Revoke invitation
+                      <T>Revoke invitation</T>
                     </Button>
                   </div>
                 ))}
                 <p className="text-xs text-muted-foreground">
-                  Revoking a seat or removing a member stops their company-funded Connect access
-                  immediately. Personal access stays theirs.
+                  <T>
+                    Revoking a seat or removing a member stops their company-funded Connect access
+                    immediately. Personal access stays theirs.
+                  </T>
                 </p>
               </section>
             )}
             {owner && data.billing && (
               <section className="space-y-3">
-                <h3 className="text-lg">Seats and billing</h3>
+                <h3 className="text-lg">
+                  <T>Seats and billing</T>
+                </h3>
                 <div className="flex gap-3">
                   <label className="flex-1 text-sm">
-                    Purchased seats
+                    <T>Purchased seats</T>
                     <input
                       className={`${inputClass} mt-1`}
                       type="number"
@@ -324,14 +406,14 @@ function HostedTeamsAccount({
                     />
                   </label>
                   <label className="flex-1 text-sm">
-                    Billing interval
+                    <T>Billing interval</T>
                     {data.organization.purchasedSeats > 0 ? (
                       <span className="mt-1 block rounded-md border px-3 py-2">
                         {data.billing.interval === "year"
-                          ? "Annually"
+                          ? gt("Annually")
                           : data.billing.interval === "month"
-                            ? "Monthly"
-                            : "Not available"}
+                            ? gt("Monthly")
+                            : gt("Not available")}
                       </span>
                     ) : (
                       <select
@@ -341,8 +423,12 @@ function HostedTeamsAccount({
                           setInterval(event.target.value === "year" ? "year" : "month")
                         }
                       >
-                        <option value="month">Monthly</option>
-                        <option value="year">Annually</option>
+                        <option value="month">
+                          <T>Monthly</T>
+                        </option>
+                        <option value="year">
+                          <T>Annually</T>
+                        </option>
                       </select>
                     )}
                   </label>
@@ -357,7 +443,7 @@ function HostedTeamsAccount({
                       })
                     }
                   >
-                    Continue to secure checkout
+                    <T>Continue to secure checkout</T>
                   </Button>
                 ) : (
                   <div className="flex flex-wrap gap-2">
@@ -371,8 +457,8 @@ function HostedTeamsAccount({
                     >
                       {data.billing.pendingSeats !== null &&
                       seats === data.organization.purchasedSeats
-                        ? "Keep current seats"
-                        : "Preview seat change"}
+                        ? gt("Keep current seats")
+                        : gt("Preview seat change")}
                     </Button>
                     <Button
                       variant="outline"
@@ -383,23 +469,29 @@ function HostedTeamsAccount({
                         })
                       }
                     >
-                      Payment details and invoices
+                      <T>Payment details and invoices</T>
                     </Button>
                   </div>
                 )}
                 {preview && (
                   <div className="space-y-2 rounded-lg border border-primary/30 p-3">
                     <p className="text-sm">
-                      Change to {preview.quantity} seats. Due now:{" "}
-                      {new Intl.NumberFormat(undefined, {
-                        style: "currency",
-                        currency: preview.currency,
-                      }).format(preview.amountDue / 100)}
-                      .
+                      {gt(
+                        "{count, plural, one {Change to {count} seat. Due now: {amount}.} other {Change to {count} seats. Due now: {amount}.}}",
+                        {
+                          count: preview.quantity,
+                          amount: new Intl.NumberFormat(undefined, {
+                            style: "currency",
+                            currency: preview.currency,
+                          }).format(preview.amountDue / 100),
+                        },
+                      )}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      Effective {new Date(preview.effectiveAt * 1000).toLocaleDateString()}. New
-                      capacity is available after payment confirmation; reductions apply at renewal.
+                      {gt(
+                        "Effective {date}. New capacity is available after payment confirmation; reductions apply at renewal.",
+                        { date: new Date(preview.effectiveAt * 1000).toLocaleDateString() },
+                      )}
                     </p>
                     <Button
                       onClick={() =>
@@ -409,22 +501,29 @@ function HostedTeamsAccount({
                         })
                       }
                     >
-                      Confirm seat change
+                      <T>Confirm seat change</T>
                     </Button>
                   </div>
                 )}
                 {data.billing.pendingSeats !== null && (
                   <p className="text-sm">
-                    {data.billing.pendingSeats} seats scheduled for renewal.
+                    {gt(
+                      "{count, plural, one {{count} seat scheduled for renewal.} other {{count} seats scheduled for renewal.}}",
+                      { count: data.billing.pendingSeats },
+                    )}
                   </p>
                 )}
               </section>
             )}
             {admin && (
               <section className="space-y-3">
-                <h3 className="text-lg">Managed settings</h3>
+                <h3 className="text-lg">
+                  <T>Managed settings</T>
+                </h3>
                 <fieldset className="space-y-2">
-                  <legend className="mb-2 text-sm font-medium">Allowed providers</legend>
+                  <legend className="mb-2 text-sm font-medium">
+                    <T>Allowed providers</T>
+                  </legend>
                   <label className="flex min-h-9 items-center gap-2 text-sm">
                     <input
                       type="checkbox"
@@ -437,7 +536,7 @@ function HostedTeamsAccount({
                         )
                       }
                     />
-                    Allow all providers, including new providers
+                    <T>Allow all providers, including new providers</T>
                   </label>
                   {providers !== null && (
                     <div className="grid grid-cols-2 gap-2">
@@ -464,7 +563,7 @@ function HostedTeamsAccount({
                   )}
                   {providers?.length === 0 && (
                     <p className="text-xs text-muted-foreground">
-                      No providers will be allowed on company-funded environments.
+                      <T>No providers will be allowed on company-funded environments.</T>
                     </p>
                   )}
                 </fieldset>
@@ -474,7 +573,7 @@ function HostedTeamsAccount({
                     checked={publish}
                     onChange={(event) => setPublish(event.target.checked)}
                   />
-                  Allow company environments to publish agent activity
+                  <T>Allow company environments to publish agent activity</T>
                 </label>
                 <Button
                   variant="outline"
@@ -487,22 +586,26 @@ function HostedTeamsAccount({
                     )
                   }
                 >
-                  Save policy
+                  <T>Save policy</T>
                 </Button>
               </section>
             )}
             {admin && (
               <section className="space-y-3">
-                <h3 className="text-lg">Environment inventory</h3>
+                <h3 className="text-lg">
+                  <T>Environment inventory</T>
+                </h3>
                 {data.environments.length === 0 && (
                   <p className="text-sm text-muted-foreground">
-                    No company-funded environments yet.
+                    <T>No company-funded environments yet.</T>
                   </p>
                 )}
                 {data.environments.map((env) => (
                   <div key={env.environmentId} className="border-b py-2 text-sm">
                     <span>{env.name}</span>
-                    <span className="float-right text-muted-foreground">{env.status}</span>
+                    <span className="float-right text-muted-foreground">
+                      {resolveMessage(ENVIRONMENT_STATUS_LABELS[env.status])}
+                    </span>
                     <p className="text-xs text-muted-foreground">
                       {data.members.find((member) => member.userId === env.userId)?.email ??
                         env.userId}
@@ -513,13 +616,17 @@ function HostedTeamsAccount({
             )}
             {admin && (
               <section className="space-y-3">
-                <h3 className="text-lg">Audit history</h3>
+                <h3 className="text-lg">
+                  <T>Audit history</T>
+                </h3>
                 {data.audit.length === 0 && (
-                  <p className="text-sm text-muted-foreground">No recorded changes.</p>
+                  <p className="text-sm text-muted-foreground">
+                    <T>No recorded changes.</T>
+                  </p>
                 )}
                 {data.audit.map((entry) => (
                   <div key={entry.id} className="border-b py-2 text-sm">
-                    <p>{auditLabel(entry.action)}</p>
+                    <p>{resolveMessage(AUDIT_LABELS[entry.action] ?? UNKNOWN_AUDIT_LABEL)}</p>
                     <p className="text-xs text-muted-foreground">
                       {data.members.find((member) => member.userId === entry.actorUserId)?.email ??
                         entry.actorUserId}{" "}
@@ -534,21 +641,4 @@ function HostedTeamsAccount({
       </fieldset>
     </div>
   );
-}
-
-function auditLabel(action: string): string {
-  const labels: Record<string, string> = {
-    "seat.assigned": "Seat assigned",
-    "seat.revoked": "Seat revoked",
-    "environment.funded": "Environment linked to company",
-    "environment.unfunded": "Company environment unlinked",
-    "policy.updated": "Managed settings updated",
-    "organization.created": "Company created",
-    "member.invited": "Member invited",
-    "invitation.revoked": "Invitation revoked",
-    "role.admin": "Administrator role granted",
-    "role.member": "Member role granted",
-    "member.removed": "Member removed",
-  };
-  return labels[action] ?? "Team account updated";
 }

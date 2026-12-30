@@ -308,6 +308,7 @@ function SidebarThreadTooltip({
   const showLinkedPullRequests = supportsMultiplePullRequests && thread.pullRequests.length > 0;
   const allRequests = threadPullRequestLinks(
     pullRequestWatches,
+    m,
     pullRequest
       ? {
           ...pullRequest,
@@ -800,7 +801,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     fallbackCwd: props.project?.workspaceRoot ?? null,
   });
   const gitCwd = gitTarget.cwd;
-  const staveWorkspace = describeStaveWorkspace(threadProject);
+  const staveWorkspace = describeStaveWorkspace(threadProject, messages);
   const pullRequestReference = resolveThreadPullRequestRef(thread, threadProject);
   const linkedPullRequestStatus = useLinkedThreadPullRequest(
     thread.environmentId,
@@ -849,6 +850,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   });
   const pullRequestLinks = threadPullRequestLinks(
     pullRequestWatches,
+    messages,
     pr
       ? {
           ...pr,
@@ -870,8 +872,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       typeof IntersectionObserver === "undefined"
         ? null
         : new IntersectionObserver(
-            ([entry]) => {
-              visible = entry?.isIntersecting === true;
+            (entries) => {
+              visible = entries.at(-1)?.isIntersecting === true;
               sync();
             },
             { root: borderRow.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') },
@@ -1727,7 +1729,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
-        "list-none py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_78px]",
+        "list-none py-0.5 [content-visibility:auto]",
+        props.nested ? "[contain-intrinsic-size:auto_52px]" : "[contain-intrinsic-size:auto_78px]",
         sortable?.isDragging && "relative z-20",
       )}
     >
@@ -2162,7 +2165,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
           thread={checkoutThread}
           project={props.project}
           projectDisplayName={props.projectDisplayName}
-          staveWorkspace={describeStaveWorkspace(threadProject)}
+          staveWorkspace={describeStaveWorkspace(threadProject, messages)}
           environmentLabel={props.environmentLabel}
           environmentMachine={props.environmentMachine}
           providerEntry={providerEntry}

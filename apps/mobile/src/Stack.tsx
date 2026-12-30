@@ -883,9 +883,9 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: ThreadQueueSheet,
       options: sheetRoute({ detent: 0.65, androidMaxDetent: 0.95 }),
     }),
+    // Lecturn: no `linking` while the server keeps Workflows off, so a link cannot open an empty run.
     WorkflowRun: createNativeStackScreen({
       screen: WorkflowRunRouteScreen,
-      linking: { path: "workflows/:environmentId/:runId" },
       options: pageRoute(),
     }),
     WorkflowStep: createNativeStackScreen({

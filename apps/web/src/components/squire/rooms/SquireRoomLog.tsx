@@ -15,6 +15,7 @@ import type {
   SquireRoomPost,
   SquireRoomPostId,
 } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react";
 import { ArrowRightIcon, UserIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -60,7 +61,7 @@ export function SquireRoomLog(props: {
       />
       {props.posts.length === 0 && props.nextBefore === null ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
-          No posts yet. Mention a Squire with @ to wake it.
+          <T>No posts yet. Mention a Squire with @ to wake it.</T>
         </p>
       ) : (
         <LogRows context={props.context} posts={props.posts} />
@@ -79,7 +80,7 @@ function EarlierPosts(props: {
     return (
       <div className="flex justify-center">
         <Button size="xs" variant="ghost" onClick={props.context.onLoadEarlier}>
-          Load earlier
+          <T>Load earlier</T>
         </Button>
       </div>
     );
@@ -103,7 +104,9 @@ function EarlierPage(props: {
   );
   if (page.data === null) {
     return page.error === null ? null : (
-      <p className="text-center text-xs text-muted-foreground">Earlier posts could not load.</p>
+      <p className="text-center text-xs text-muted-foreground">
+        <T>Earlier posts could not load.</T>
+      </p>
     );
   }
   return (
@@ -124,6 +127,7 @@ function LogRows(props: {
 }
 
 function LogRow(props: { readonly context: SquireRoomLogContext; readonly row: SquireRoomLogRow }) {
+  const m = useMessages();
   const { context, row } = props;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const time = formatShortTimestamp(row.post.createdAt, timestampFormat);
@@ -145,7 +149,7 @@ function LogRow(props: { readonly context: SquireRoomLogContext; readonly row: S
     author.kind === "squire" || author.kind === "lead"
       ? (context.squires.find((candidate) => candidate.squire.id === author.squireId) ?? null)
       : null;
-  const name = squireRoomAuthorLabel(author, context.nameOf);
+  const name = squireRoomAuthorLabel(author, context.nameOf, m);
   return (
     <article data-testid="squire-room-post" className="flex gap-3">
       <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center">
@@ -179,6 +183,7 @@ function HandoffRow(props: {
   readonly row: Extract<SquireRoomLogRow, { kind: "handoff" }>;
   readonly time: string;
 }) {
+  const gt = useGT();
   const { context, row } = props;
   const [expanded, setExpanded] = useState(false);
   const to = row.to.map(context.nameOf).join(", ");
@@ -192,7 +197,10 @@ function HandoffRow(props: {
       >
         <span className="shrink-0 font-medium text-foreground">
           {context.nameOf(row.from)}
-          <ArrowRightIcon aria-label="to" className="mx-1 inline size-3" />
+          <ArrowRightIcon
+            aria-label={gt("to", { $context: "one Squire writes to another" })}
+            className="mx-1 inline size-3"
+          />
           {to}:
         </span>
         <span className={cn("min-w-0 flex-1 wrap-anywhere", !expanded && "truncate")}>
@@ -211,6 +219,8 @@ function RoutingChip(props: {
   readonly context: SquireRoomLogContext;
   readonly post: SquireRoomPost;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { context, post } = props;
   const canReroute = useAtomValue(
     squireEnvironment.roomReroute.permissionAtom(context.environmentId),
@@ -229,7 +239,7 @@ function RoutingChip(props: {
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
-        title: commandFailureMessage(result, "The post could not be rerouted. Try again."),
+        title: commandFailureMessage(result, gt("The post could not be rerouted. Try again."), m),
       });
     }
   };
@@ -242,19 +252,25 @@ function RoutingChip(props: {
         data-testid="squire-room-routing"
         className="min-w-0 truncate text-xs text-foreground/75"
       >
-        {squireRoutingChip(post.routing, context.nameOf)}
+        {squireRoutingChip(post.routing, context.nameOf, m)}
       </span>
       {targets.length === 0 ? null : (
         <Menu>
-          <MenuTrigger render={<Button size="micro" variant="ghost-muted" />}>Reroute</MenuTrigger>
+          <MenuTrigger render={<Button size="micro" variant="ghost-muted" />}>
+            <T>Reroute</T>
+          </MenuTrigger>
           <MenuPopup align="start">
             <MenuGroup>
-              <MenuGroupLabel>Send this post to</MenuGroupLabel>
+              <MenuGroupLabel>
+                <T>Send this post to</T>
+              </MenuGroupLabel>
               {targets.map((squireId) => (
                 <MenuItem key={squireId} onClick={() => void send(squireId)}>
                   {context.nameOf(squireId)}
                   {squireId === context.leadId ? (
-                    <span className="ml-auto text-xs text-muted-foreground">Lead</span>
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      <T context="the Squire that leads the others">Lead</T>
+                    </span>
                   ) : null}
                 </MenuItem>
               ))}

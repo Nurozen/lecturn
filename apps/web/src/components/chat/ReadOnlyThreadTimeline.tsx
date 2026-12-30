@@ -21,7 +21,11 @@ import type { ChatFileAttachment } from "~/types";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "./MessagesTimeline";
 import { ScrollToEndButton } from "./TimelineOverlays";
-import type { TimelineRow, TurnItemSource } from "./timelineRowContext";
+import {
+  RequestCardsAnswerableContext,
+  type TimelineRow,
+  type TurnItemSource,
+} from "./timelineRowContext";
 import { useTimelineFollow } from "./useTimelineFollow";
 
 // The timeline needs an environment id to key its rows. No environment answers to this one, so a
@@ -100,42 +104,44 @@ export function ReadOnlyThreadTimeline(props: {
     <>
       <div className="relative min-h-0 flex-1">
         <SideThreadsOpenContext value={false}>
-          <MessagesTimeline
-            listRef={listRef}
-            timelineEntries={entries}
-            isWorking={isWorking}
-            activeTurnStartedAt={workStartedAt}
-            latestRun={activityRun}
-            runningRunId={runningRunId}
-            turnDiffSummaries={NO_TURN_DIFFS}
-            runs={projection.runs}
-            routeThreadKey={threadKey}
-            onOpenThread={ignore}
-            supportsConversationRollback={false}
-            onRevertToTurnCount={ignore}
-            isRevertingCheckpoint={false}
-            onImageExpand={props.onImageExpand}
-            onFileOpen={props.onFileOpen}
-            onFileDownload={props.onFileOpen}
-            renderHtmlRender={props.renderHtmlRender}
-            turnItemSource={props.turnItemSource}
-            historyControls={props.historyControls}
-            activeThreadEnvironmentId={NO_ENVIRONMENT_ID}
-            markdownCwd={undefined}
-            resolvedTheme={resolvedTheme}
-            timestampFormat="locale"
-            workspaceRoot={undefined}
-            anchorMessageId={null}
-            onAnchorReady={ignore}
-            onAnchorSizeChanged={ignore}
-            contentInsetEndAdjustment={0}
-            emptyPlaceholderInset={0}
-            liveFollowEnabled={follow.timelineLiveFollowEnabled}
-            onIsAtEndChange={follow.onIsAtEndChangeStable}
-            onViewportAttach={follow.attachTimelineViewport}
-            onFooterGrow={follow.onTimelineFooterGrowStable}
-            footer={props.renderFooter?.(items) ?? null}
-          />
+          <RequestCardsAnswerableContext value={false}>
+            <MessagesTimeline
+              listRef={listRef}
+              timelineEntries={entries}
+              isWorking={isWorking}
+              activeTurnStartedAt={workStartedAt}
+              latestRun={activityRun}
+              runningRunId={runningRunId}
+              turnDiffSummaries={NO_TURN_DIFFS}
+              runs={projection.runs}
+              routeThreadKey={threadKey}
+              onOpenThread={ignore}
+              supportsConversationRollback={false}
+              onRevertToTurnCount={ignore}
+              isRevertingCheckpoint={false}
+              onImageExpand={props.onImageExpand}
+              onFileOpen={props.onFileOpen}
+              onFileDownload={props.onFileOpen}
+              renderHtmlRender={props.renderHtmlRender}
+              turnItemSource={props.turnItemSource}
+              historyControls={props.historyControls}
+              activeThreadEnvironmentId={NO_ENVIRONMENT_ID}
+              markdownCwd={undefined}
+              resolvedTheme={resolvedTheme}
+              timestampFormat="locale"
+              workspaceRoot={undefined}
+              anchorMessageId={null}
+              onAnchorReady={ignore}
+              onAnchorSizeChanged={ignore}
+              contentInsetEndAdjustment={0}
+              emptyPlaceholderInset={0}
+              liveFollowEnabled={follow.timelineLiveFollowEnabled}
+              onIsAtEndChange={follow.onIsAtEndChangeStable}
+              onViewportAttach={follow.attachTimelineViewport}
+              onFooterGrow={follow.onTimelineFooterGrowStable}
+              footer={props.renderFooter?.(items) ?? null}
+            />
+          </RequestCardsAnswerableContext>
         </SideThreadsOpenContext>
         {follow.showScrollToBottom ? (
           <ScrollToEndButton

@@ -10,6 +10,7 @@ import {
   BearerConnectionCredential,
   BearerConnectionProfile,
   BearerConnectionRegistration,
+  DpopConnectionCredential,
   RelayConnectionRegistration,
   SshConnectionProfile,
   SshConnectionRegistration,
@@ -33,6 +34,7 @@ import {
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeConnectionFromCatalog,
+  salvageConnectionCatalog,
   setConnectionEnabledInCatalog,
 } from "./storageDocument.ts";
 
@@ -539,4 +541,168 @@ describe("ConnectionCatalogDocument accountId", () => {
     expect(document.remoteDpopTokens).toHaveLength(1);
     expect("accountId" in document.remoteDpopTokens[0]!).toBe(false);
   });
+});
+
+// What 0.0.52 reads, copied field by field so that later schema changes do not move it.
+const ReleasedConnectionBase = {
+  connectionId: Schema.String,
+  environmentId: EnvironmentId,
+  label: Schema.String,
+};
+const ReleasedSshTarget = Schema.Struct({
+  alias: Schema.String,
+  hostname: Schema.String,
+  username: Schema.NullOr(Schema.String),
+  port: Schema.NullOr(Schema.Number),
+});
+const ReleasedCatalogJson = Schema.fromJsonString(
+  Schema.Struct({
+    schemaVersion: Schema.Literal(1),
+    targets: Schema.Array(
+      Schema.Union([
+        Schema.TaggedStruct("BearerConnectionTarget", ReleasedConnectionBase),
+        Schema.TaggedStruct("RelayConnectionTarget", {
+          environmentId: EnvironmentId,
+          label: Schema.String,
+          accountId: Schema.optional(Schema.String),
+        }),
+        Schema.TaggedStruct("SshConnectionTarget", ReleasedConnectionBase),
+      ]),
+    ),
+    profiles: Schema.Array(
+      Schema.Union([
+        Schema.TaggedStruct("BearerConnectionProfile", {
+          ...ReleasedConnectionBase,
+          httpBaseUrl: Schema.String,
+          wsBaseUrl: Schema.String,
+          learned: Schema.optionalKey(Schema.Literal(true)),
+          authorization: Schema.optionalKey(Schema.Literal("lecturn-connect")),
+          network: Schema.optionalKey(Schema.Literal("tailscale")),
+        }),
+        Schema.TaggedStruct("SshConnectionProfile", {
+          ...ReleasedConnectionBase,
+          target: ReleasedSshTarget,
+        }),
+      ]),
+    ),
+    credentials: Schema.Array(
+      Schema.Struct({
+        connectionId: Schema.String,
+        credential: Schema.Union([
+          Schema.TaggedStruct("BearerConnectionCredential", { token: Schema.String }),
+        ]),
+      }),
+    ),
+    remoteDpopTokens: Schema.Array(
+      Schema.Struct({
+        environmentId: EnvironmentId,
+        label: Schema.String,
+        endpoint: RelayManagedEndpoint,
+        accessToken: Schema.String,
+        expiresAtEpochMs: Schema.Number,
+        dpopThumbprint: Schema.String,
+        accountId: Schema.optional(Schema.String),
+      }),
+    ),
+    disabledEnvironmentIds: Schema.Array(EnvironmentId).pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed([])),
+    ),
+  }),
+);
+const decodeReleasedCatalog = Schema.decodeUnknownSync(ReleasedCatalogJson);
+const encodeReleasedCatalog = Schema.encodeSync(ReleasedCatalogJson);
+
+describe("ConnectionCatalogDocument with a key-bound credential", () => {
+  const dpopTarget = new BearerConnectionTarget({
+    environmentId: EnvironmentId.make("environment-2"),
+    label: "Paired later",
+    connectionId: "bearer-2",
+  });
+  const DPOP_CREDENTIAL = new DpopConnectionCredential({
+    accessToken: "bound-token",
+    expiresAtEpochMs: 1_000_000,
+  });
+  const relayTarget = new RelayConnectionTarget({
+    environmentId: EnvironmentId.make("environment-3"),
+    label: "Relay",
+  });
+  const document = [
+    new BearerConnectionRegistration({
+      target: BEARER_TARGET,
+      profile: BEARER_PROFILE,
+      credential: BEARER_CREDENTIAL,
+    }),
+    new BearerConnectionRegistration({
+      target: dpopTarget,
+      profile: new BearerConnectionProfile({
+        connectionId: dpopTarget.connectionId,
+        environmentId: dpopTarget.environmentId,
+        label: dpopTarget.label,
+        httpBaseUrl: "https://later.example.test",
+        wsBaseUrl: "wss://later.example.test",
+      }),
+      credential: DPOP_CREDENTIAL,
+    }),
+    new RelayConnectionRegistration({ target: relayTarget }),
+  ].reduce(
+    (current, registration) => registerConnectionInCatalog(current, registration),
+    EMPTY_CONNECTION_CATALOG_DOCUMENT,
+  );
+  const stored = encodeCatalogJson(document);
+
+  it("lets 0.0.52 keep every connection", () => {
+    const released = decodeReleasedCatalog(stored);
+
+    expect(released.targets).toHaveLength(3);
+    expect(released.profiles).toHaveLength(2);
+    expect(released.credentials).toEqual([
+      {
+        connectionId: "bearer-1",
+        credential: { _tag: "BearerConnectionCredential", token: "bearer-token" },
+      },
+    ]);
+  });
+
+  it("reads back what it wrote", () => {
+    expect(decodeCatalogJson(stored)).toEqual(document);
+  });
+
+  it("reads the credential among the others and moves it on the next save", () => {
+    const { dpopCredentials, ...rest } = JSON.parse(stored);
+    const inline = JSON.stringify({
+      ...rest,
+      credentials: [...rest.credentials, ...dpopCredentials],
+    });
+    expect(() => decodeReleasedCatalog(inline)).toThrow();
+
+    const read = decodeCatalogJson(inline);
+    expect(read).toEqual(document);
+    expect(JSON.parse(encodeCatalogJson(read))).toEqual(JSON.parse(stored));
+  });
+
+  it("asks to pair only the key-bound connection again after 0.0.52 saved the document", () => {
+    const read = decodeCatalogJson(encodeReleasedCatalog(decodeReleasedCatalog(stored)));
+
+    expect(read.targets).toEqual(document.targets);
+    expect(read.profiles).toEqual(document.profiles);
+    expect(read.credentials).toEqual([{ connectionId: "bearer-1", credential: BEARER_CREDENTIAL }]);
+  });
+
+  it.effect("salvages the readable entries of a document it rejects", () =>
+    Effect.gen(function* () {
+      const parsed = JSON.parse(stored);
+      const damaged = JSON.stringify({
+        ...parsed,
+        targets: [{ _tag: "FutureConnectionTarget", environmentId: "future" }, ...parsed.targets],
+        credentials: [
+          { connectionId: "future", credential: { _tag: "FutureCredential" } },
+          ...parsed.credentials,
+        ],
+      });
+      expect(() => decodeCatalogJson(damaged)).toThrow();
+
+      expect(yield* salvageConnectionCatalog(damaged)).toEqual(Option.some(document));
+      expect(yield* salvageConnectionCatalog("{not-json")).toEqual(Option.none());
+    }),
+  );
 });

@@ -26,6 +26,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Atom } from "effect/reactivity";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { runStream } from "../rpc/client.ts";
@@ -245,11 +247,20 @@ const isAdmissionFailure = Schema.is(
   ]),
 );
 
+const STREAM_ENDED_REASON = msg("The operation stream ended unexpectedly.");
+
 function describeStreamFailure(error: unknown): string {
-  if (error instanceof Error && error.message.length > 0) {
-    return error.message;
-  }
-  return "The operation stream ended unexpectedly.";
+  return error instanceof Error && error.message.length > 0 ? error.message : STREAM_ENDED_REASON;
+}
+
+/** `disconnectReason` as shown; a transport's own message stays as it came. */
+export function staveDisconnectReason(
+  state: Pick<StaveOperationState, "disconnectReason">,
+  resolve: MFunctionType,
+): string | null {
+  const reason = state.disconnectReason;
+  if (reason === undefined) return null;
+  return reason === STREAM_ENDED_REASON ? resolve(STREAM_ENDED_REASON) : reason;
 }
 
 function markDisconnected(state: StaveOperationState, reason?: string): StaveOperationState {

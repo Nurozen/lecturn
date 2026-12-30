@@ -1,7 +1,12 @@
 import { AppId, ProjectId } from "@lecturn/contracts";
 import { describe, expect, it } from "@effect/vitest";
 
-import { formatAppSubject, formatEmbedSubject, parseAppSubject } from "./subjects.ts";
+import {
+  formatAppSubject,
+  formatEmbedSubject,
+  isMalformedAppSubject,
+  parseAppSubject,
+} from "./subjects.ts";
 
 const appId = AppId.make("dev.rocketwright.app");
 const projectId = ProjectId.make("project-1");
@@ -36,7 +41,10 @@ describe("connected app subjects", () => {
       "embedded:dev.rocketwright.app:project-1",
     ]) {
       expect(parseAppSubject(subject)).toBeNull();
+      expect(isMalformedAppSubject(subject)).toBe(false);
     }
+    expect(isMalformedAppSubject(formatAppSubject(appId))).toBe(false);
+    expect(isMalformedAppSubject(formatEmbedSubject(appId, projectId))).toBe(false);
   });
 
   it("refuses malformed app-looking subjects", () => {
@@ -51,6 +59,7 @@ describe("connected app subjects", () => {
       "embed:bad id:project-1",
     ]) {
       expect(parseAppSubject(subject)).toBeNull();
+      expect(isMalformedAppSubject(subject)).toBe(true);
     }
   });
 });

@@ -78,6 +78,7 @@ it.effect.each([
       scenario === "disabled-default" ? "custom" : "codex",
     );
     const events: ServerLifecycleStreamEvent[] = [];
+    const phases: Array<string> = [];
     const recovery = {
       terminalizedRuns: 0,
       stoppedSessions: 0,
@@ -135,9 +136,14 @@ it.effect.each([
         prepareForShutdown: Effect.void,
         reconcile: () => Effect.succeed(recovery),
       }),
-      Layer.mock(Orchestrator.OrchestratorV2)({ recoverDelegatedTasks: Effect.void }),
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        recoverDelegatedTasks: Effect.sync(() => void phases.push("tasks")),
+        resumeQueuedRuns: Effect.sync(() => phases.push("queued runs")),
+      }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
-      Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({ start: () => Effect.void }),
+      Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({
+        start: () => Effect.sync(() => void phases.push("worker and relay")),
+      }),
       Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
       Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
         publish: (event) =>
@@ -244,6 +250,7 @@ it.effect.each([
       yield* startup.markHttpListening;
       const ready = yield* Effect.exit(startup.awaitCommandReady);
       assert.equal(Exit.isSuccess(ready), scenario !== "project-failure");
+      assert.deepEqual(phases, ["tasks", "queued runs", "worker and relay"]);
       const welcome = events.find((event) => event.type === "welcome");
       if (scenario === "project-failure") {
         assert.isUndefined(welcome);

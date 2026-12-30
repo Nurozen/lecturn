@@ -18,7 +18,7 @@ import {
 } from "@lecturn/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
-import { msg } from "gt-react";
+import { msg, useMessages } from "gt-react";
 import { createAccountBillingClient, createAccountTeamsClient } from "./accountRelayClients";
 import { readToken } from "./accountTokens";
 import { describePublishAccount } from "./cloudLinkAccount";
@@ -79,6 +79,7 @@ export function useCloudLinkController(
     readonly onSelectAccount?: (accountId: string) => void;
   } = {},
 ) {
+  const resolveMessage = useMessages();
   const auth = useConnectAccountAuth();
   const known = useAtomValue(knownConnectAccountsAtom);
   const profiles = useAtomValue(connectAccountProfilesAtom);
@@ -175,16 +176,19 @@ export function useCloudLinkController(
       ((desired.managedTunnel || desired.publish) && Boolean(linkData.deviceRelayConflict)));
 
   const { onSelectAccount } = options;
-  const publishAccount = describePublishAccount({
-    linked,
-    accountId: userId,
-    accountSignedIn: Boolean(isSignedIn),
-    publisherId: cloudLinkState.data?.cloudUserId,
-    knownAccountIds: known.accountIds,
-    needsSignIn: known.needsSignIn,
-    profiles,
-    canChoose: onSelectAccount !== undefined,
-  });
+  const publishAccount = describePublishAccount(
+    {
+      linked,
+      accountId: userId,
+      accountSignedIn: Boolean(isSignedIn),
+      publisherId: cloudLinkState.data?.cloudUserId,
+      knownAccountIds: known.accountIds,
+      needsSignIn: known.needsSignIn,
+      profiles,
+      canChoose: onSelectAccount !== undefined,
+    },
+    resolveMessage,
+  );
   const accountMismatchMessage = publishAccount.message;
   const { actAs } = publishAccount;
   const accountMismatchAction =

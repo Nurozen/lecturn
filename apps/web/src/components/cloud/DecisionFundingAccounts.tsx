@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import type { DecisionFundedEnvironment } from "@lecturn/contracts";
 import { settlePromise } from "@lecturn/client-runtime/state/runtime";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -8,6 +9,7 @@ export function DecisionFundingAccounts({ accountId }: { accountId: string }) {
   return <AccountFunding key={accountId} accountId={accountId} />;
 }
 function AccountFunding({ accountId }: { accountId: string }) {
+  const gt = useGT();
   const [rows, setRows] = useState<ReadonlyArray<DecisionFundedEnvironment>>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -42,7 +44,7 @@ function AccountFunding({ accountId }: { accountId: string }) {
       setCursor(result.nextCursor);
       setLoaded(true);
     } else {
-      setError("Funded hosts could not be loaded. Refresh or sign in again.");
+      setError(gt("Funded hosts could not be loaded. Refresh or sign in again."));
     }
     setPending(false);
   };
@@ -80,26 +82,36 @@ function AccountFunding({ accountId }: { accountId: string }) {
       setConfirm(null);
     } else {
       setError(
-        "Funding could not be revoked. Refresh to check whether it changed, then try again.",
+        gt("Funding could not be revoked. Refresh to check whether it changed, then try again."),
       );
     }
     setPending(false);
   }
   return (
-    <section className="space-y-3 rounded-xl border p-4" aria-label="Decisions funding">
-      <h3 className="font-medium">Decisions funding</h3>
+    <section className="space-y-3 rounded-xl border p-4" aria-label={gt("Decisions funding")}>
+      <h3 className="font-medium">
+        <T>Decisions funding</T>
+      </h3>
       <p className="text-sm text-muted-foreground">
-        Hosts using this account’s Decisions allowance. You can stop funding a host without access
-        to its connection.
+        <T>
+          Hosts using this account’s Decisions allowance. You can stop funding a host without access
+          to its connection.
+        </T>
       </p>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
-      {!loaded && pending && <p role="status">Loading funded hosts…</p>}
+      {!loaded && pending && (
+        <p role="status">
+          <T>Loading funded hosts…</T>
+        </p>
+      )}
       {loaded && rows.length === 0 && (
-        <p className="text-sm text-muted-foreground">This account is not funding any hosts.</p>
+        <p className="text-sm text-muted-foreground">
+          <T>This account is not funding any hosts.</T>
+        </p>
       )}
       {rows.map((row) => (
         <div key={row.environmentId} className="space-y-2 rounded-lg border p-3">
@@ -108,35 +120,40 @@ function AccountFunding({ accountId }: { accountId: string }) {
           {confirm?.environmentId === row.environmentId ? (
             <div
               role="group"
-              aria-label={`Confirm stop funding ${row.environmentLabel}`}
+              aria-label={gt("Confirm stop funding {environmentLabel}", {
+                environmentLabel: row.environmentLabel,
+              })}
               className="space-y-2"
             >
               <p className="text-sm">
-                Stop this host from using your Decisions allowance? Existing notes remain available.
+                <T>
+                  Stop this host from using your Decisions allowance? Existing notes remain
+                  available.
+                </T>
               </p>
               <div className="flex gap-2">
                 <Button disabled={pending} onClick={() => void revoke()}>
-                  Confirm stop funding
+                  <T>Confirm stop funding</T>
                 </Button>
                 <Button variant="outline" disabled={pending} onClick={() => setConfirm(null)}>
-                  Cancel
+                  <T>Cancel</T>
                 </Button>
               </div>
             </div>
           ) : (
             <Button variant="outline" disabled={pending} onClick={() => setConfirm(row)}>
-              Stop funding
+              <T>Stop funding</T>
             </Button>
           )}
         </div>
       ))}
       <div className="flex gap-2">
         <Button variant="outline" disabled={pending} onClick={() => void load()}>
-          Refresh funded hosts
+          <T>Refresh funded hosts</T>
         </Button>
         {cursor && (
           <Button variant="outline" disabled={pending} onClick={() => void load(cursor)}>
-            Load more hosts
+            <T>Load more hosts</T>
           </Button>
         )}
       </div>

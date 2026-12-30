@@ -4701,6 +4701,10 @@ describe("Squire home thread event rows", () => {
     expect(squireEventBatchLabel(batch(undefined, "2 Squire events"))).toBe(
       "Squire update · 2 events",
     );
+    const single = batch(undefined, "1 Squire event");
+    expect(squireEventBatchLabel({ ...single, source: { ...single.source, eventCount: 1 } })).toBe(
+      "Squire update · 1 event",
+    );
   });
 
   it("keeps a Squire's handoff line, which says more than its kind", () => {

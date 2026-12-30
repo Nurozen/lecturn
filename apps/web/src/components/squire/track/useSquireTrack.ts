@@ -1,9 +1,12 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@lecturn/client-runtime/state/runtime";
 import type { EnvironmentId, SquireGrantInput } from "@lecturn/contracts";
+import { msg } from "gt-react";
 
+import { m } from "../../../i18n/messages";
 import { randomUUID } from "../../../lib/utils";
 import { squireEnvironment } from "../../../state/squires";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -42,8 +45,10 @@ export function useSquireTrack() {
           stackedThreadToast({
             type: "error",
             title:
-              choice.action === "track" ? "Could not start tracking" : "Could not stop tracking",
-            description: error instanceof Error ? error.message : "An error occurred.",
+              choice.action === "track"
+                ? m(msg("Could not start tracking"))
+                : m(msg("Could not stop tracking")),
+            description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
           }),
         );
       }

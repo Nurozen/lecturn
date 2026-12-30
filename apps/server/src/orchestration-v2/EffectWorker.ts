@@ -376,6 +376,7 @@ export const layerExecutor: Layer.Layer<
                 ...(effect.request.modelSelection === undefined
                   ? {}
                   : { modelSelection: effect.request.modelSelection }),
+                repeated: effect.attemptCount > 1,
               })
               .pipe(
                 Effect.tap(() =>
@@ -401,7 +402,6 @@ export const layerExecutor: Layer.Layer<
                   Effect.gen(function* () {
                     if (
                       !isProviderTurnControlError(error) ||
-                      (!error.turnCompleted && !error.steerDeclined) ||
                       effect.request.type !== "provider-turn.steer"
                     ) {
                       return yield* error;
@@ -415,11 +415,23 @@ export const layerExecutor: Layer.Layer<
                     const message = projection.messages.find((item) => item.id === messageId);
                     const run = projection.runs.find((item) => item.id === message?.runId);
                     if (message === undefined || run === undefined) return yield* error;
-                    // Notifications must be queued messages.
-                    const queued =
-                      message.delegatedCompletion !== undefined ||
-                      message.notification !== undefined ||
-                      error.steerDeclined === true;
+                    if (
+                      message.delegatedCompletion === undefined &&
+                      message.notification === undefined
+                    ) {
+                      yield* threads.dispatch({
+                        type: "thread.steer.unconfirmed",
+                        commandId: CommandId.make(`${effect.id}:unconfirmed`),
+                        threadId: effect.threadId,
+                        runId: run.id,
+                        messageId,
+                        mayHaveArrived: error.steerMayHaveArrived === true,
+                      });
+                      return;
+                    }
+                    // Task results and notices of a turn that did not complete have their own retry.
+                    if (error.steerStopped) return;
+                    if (!error.turnCompleted && !error.steerDeclined) return yield* error;
                     // Reuse message ids and receipts so retries cannot duplicate messages or follow-ups.
                     yield* threads
                       .dispatch({
@@ -442,9 +454,7 @@ export const layerExecutor: Layer.Layer<
                           : message.delegatedCompletion === undefined
                             ? {}
                             : { modelSelection: run.modelSelection }),
-                        dispatchMode: {
-                          type: queued ? "queue_after_active" : "start_immediately",
-                        },
+                        dispatchMode: { type: "queue_after_active" },
                         createdBy: message.createdBy,
                         creationSource: message.creationSource,
                         ...(message.delegatedCompletion === undefined

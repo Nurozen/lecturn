@@ -675,8 +675,12 @@ export function AddProjectSourceScreen(props: { readonly environmentId?: string 
             {selectedEnvironment.newProjectsRoot !== null ? (
               <ListRow
                 title={gt("New project")}
-                subtitle={gt("Start a new Git repository from a name")}
-                disabled={!isConnected}
+                subtitle={
+                  canCreateProject
+                    ? gt("Start a new Git repository from a name")
+                    : gt("This connection cannot add projects.")
+                }
+                disabled={!isConnected || !canCreateProject}
                 icon={
                   <SymbolView
                     name="plus"
@@ -750,8 +754,14 @@ export function AddProjectSourceScreen(props: { readonly environmentId?: string 
               <ListRow
                 title={importFolderSourceLabel(
                   importAvailability.providers.map((provider) => provider.driver),
+                  messages,
                 )}
-                subtitle={IMPORT_FOLDER_SOURCE_DESCRIPTION}
+                subtitle={
+                  canCreateProject
+                    ? messages(IMPORT_FOLDER_SOURCE_DESCRIPTION)
+                    : gt("This connection cannot add projects.")
+                }
+                disabled={!canCreateProject}
                 icon={
                   <SymbolView
                     name="clock"
@@ -777,7 +787,12 @@ export function AddProjectSourceScreen(props: { readonly environmentId?: string 
                 <ListRow
                   key={source}
                   title={addProjectStaveSourceLabel(source, messages)}
-                  subtitle={addProjectStaveSourceDescription(source, messages)}
+                  subtitle={
+                    canCreateProject
+                      ? addProjectStaveSourceDescription(source, messages)
+                      : gt("This connection cannot add projects.")
+                  }
+                  disabled={!canCreateProject}
                   icon={
                     <SymbolView
                       name={source === "stave-space" ? "cube" : "square.grid.2x2"}

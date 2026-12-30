@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { staveRpcErrorMessage } from "@lecturn/client-runtime/errors";
 import type { StaveArchiveClient } from "@lecturn/client-runtime/state/stave-archive";
 import { runAtomCommand, squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
@@ -13,10 +15,10 @@ function failureMessage(result: {
 }) {
   const error = squashAtomCommandFailure(result);
   return (
-    staveRpcErrorMessage(error) ??
+    staveRpcErrorMessage(error, m) ??
     (error instanceof Error && error.message.length > 0
       ? error.message
-      : "The Stave request failed.")
+      : m(msg("The Stave request failed.")))
   );
 }
 

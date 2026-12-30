@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@lecturn/shared/AgentScope";
 import {
+  CodexSettings,
   DeviceHostUnavailableError,
   EnvironmentId,
   MessageId,
@@ -28,9 +29,12 @@ import {
   ThreadId,
   TurnItemId,
 } from "@lecturn/contracts";
+import type * as CodexClient from "effect-codex-app-server/client";
+import * as CodexErrors from "effect-codex-app-server/errors";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -39,6 +43,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
@@ -55,9 +60,11 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   CodexProviderCapabilitiesV2,
+  makeCodexAdapterV2,
   normalizeCodexThreadLoadModelSelection,
 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import { makeReplayServerConfig } from "./testkit/ProviderReplayHarness.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
@@ -255,6 +262,8 @@ const modelSelection = {
   model: "gpt-5.4",
 } satisfies ModelSelection;
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
+
+const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
 const runtimePolicy = {
   runtimeMode: "full-access",
@@ -664,8 +673,162 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   });
 });
 
+/**
+ * The real Codex adapter on an app-server that, as Codex does, ignores the config of a resume
+ * while the thread is loaded and subscribed, and loads a sub-agent with its parent's servers.
+ * Every turn hands work down a chain of sub-agents; `turns` lists the memory server each of the
+ * three threads ran with.
+ */
+const makeCodexOnFakeAppServer = Effect.fnUntraced(
+  function* (input: {
+    readonly memoryOf: (cwd: string) => string | undefined;
+    readonly turns: Array<ReadonlyArray<string | undefined>>;
+    readonly appReads: Array<string | undefined>;
+    /** Whether the last sub-agent leaves a command running. */
+    readonly leavesCommand: () => boolean;
+  }) {
+    const threads = new Map<string, { memory: string | undefined; subscribed: boolean }>();
+    const notifications = new Map<string, (payload: never) => Effect.Effect<void>>();
+    const notify = (method: string, payload: unknown) =>
+      notifications.get(method)?.(payload as never) ?? Effect.void;
+    const chain = ["native-thread", "native-child", "native-grandchild"];
+    const runTurn = (
+      index: number,
+      ran: Array<string | undefined>,
+    ): Effect.Effect<Record<string, unknown>> =>
+      Effect.gen(function* () {
+        const threadId = chain[index]!;
+        if (index > 0 && threads.get(threadId)?.subscribed !== true)
+          threads.set(threadId, {
+            memory: threads.get(chain[index - 1]!)!.memory,
+            subscribed: true,
+          });
+        ran.push(threads.get(threadId)!.memory);
+        const turn = {
+          id: `${threadId}-turn-${input.turns.length}`,
+          items: [],
+          status: "completed",
+          error: null,
+          startedAt: 1,
+          completedAt: 1,
+        };
+        const item = { threadId, turnId: turn.id, startedAtMs: 1, completedAtMs: 1 };
+        yield* notify("turn/started", { threadId, turn: { ...turn, status: "inProgress" } });
+        const child = chain[index + 1];
+        if (child !== undefined) {
+          if (input.turns.length === 1)
+            yield* notify("item/completed", {
+              ...item,
+              item: {
+                type: "collabAgentToolCall",
+                id: `spawn-${child}`,
+                tool: "spawnAgent",
+                status: "completed",
+                senderThreadId: threadId,
+                receiverThreadIds: [child],
+                prompt: "work",
+                model: modelSelection.model,
+                agentsStates: {},
+              },
+            });
+          yield* runTurn(index + 1, ran);
+        } else if (input.leavesCommand()) {
+          yield* notify("item/started", {
+            ...item,
+            item: {
+              type: "commandExecution",
+              id: "background-command",
+              command: "serve",
+              cwd: "/",
+              processId: "1",
+              status: "inProgress",
+              commandActions: [],
+            },
+          });
+        }
+        yield* notify("turn/completed", { threadId, turn });
+        return turn;
+      });
+    const request = (method: string, params: unknown) =>
+      Effect.gen(function* () {
+        const { threadId = chain[0]!, config } = params as {
+          readonly threadId?: string;
+          readonly config?: Record<string, { readonly command: string } | undefined>;
+        };
+        const thread = { id: threadId, createdAt: 1, updatedAt: 1, turns: [] };
+        switch (method) {
+          case "initialize":
+            return { userAgent: "lecturn_desktop/0.177.4" };
+          case "config/read":
+            return { config: {} };
+          case "thread/name/set":
+            return {};
+          case "mcpServer/resource/read":
+            if (threads.get(threadId)?.subscribed !== true)
+              return yield* new CodexErrors.CodexAppServerRequestError({
+                code: -32600,
+                errorMessage: `thread not found: ${threadId}`,
+              });
+            input.appReads.push(threads.get(threadId)!.memory);
+            return { contents: [] };
+          case "thread/read":
+            return { thread: { ...thread, status: { type: "idle" } } };
+          case "thread/start":
+          case "thread/resume":
+            if (threads.get(threadId)?.subscribed !== true) {
+              const memory = config?.["mcp_servers.memory"]?.command;
+              threads.set(threadId, { memory, subscribed: true });
+            }
+            return { thread };
+          case "thread/unsubscribe":
+            threads.get(threadId)!.subscribed = false;
+            return { status: "unsubscribed" };
+          case "turn/start": {
+            const ran: Array<string | undefined> = [];
+            input.turns.push(ran);
+            return { turn: yield* runTurn(0, ran) };
+          }
+          default:
+            return yield* Effect.die(`unexpected ${method}`);
+        }
+      });
+    const client = {
+      request,
+      raw: { request },
+      notify: () => Effect.void,
+      awaitTermination: Effect.never,
+      handleServerRequest: () => Effect.void,
+      handleUnknownServerRequest: () => Effect.void,
+      handleUnknownServerNotification: () => Effect.void,
+      handleServerNotification: (
+        method: string,
+        handler: (payload: never) => Effect.Effect<void>,
+      ) => Effect.sync(() => void notifications.set(method, handler)),
+    } as unknown as CodexClient.CodexAppServerClient["Service"];
+    return yield* makeCodexAdapterV2({
+      instanceId: modelSelection.instanceId,
+      settings: defaultCodexSettings,
+      environment: {},
+      clientFactory: { open: () => Effect.succeed(client) },
+      digest: yield* Digest.Digest,
+      fileSystem: yield* FileSystem.FileSystem,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      serverConfig: yield* makeReplayServerConfig("codex-folder-change").pipe(Effect.orDie),
+      extraMcpServersKey: (cwd) => Effect.sync(() => input.memoryOf(cwd)),
+      resolveExtraMcpServers: ({ cwd }) =>
+        Effect.sync(() => {
+          const command = input.memoryOf(cwd);
+          return command === undefined ? undefined : { memory: { command } };
+        }),
+    });
+  },
+  Effect.provide(Layer.merge(IdAllocator.layer, NodeCrypto.layer)),
+);
+
 function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
+  /** Replaces the adapter that runs on `state`. */
+  readonly adapter?: ReturnType<typeof makeCodexOnFakeAppServer>;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
   readonly failEventStream?: boolean;
@@ -725,42 +888,45 @@ function layerTest(input: {
               ? layerReleaseRecordedEventSink(input.releaseRecorded)
               : layerTestEventSink;
   const layerBaseRegistry = Layer.unwrap(
-    makeProviderAdapter(input.state, {
-      failEventStream: input.failEventStream ?? false,
-      ...(input.normalizeThreadLoadModelSelection === undefined
-        ? {}
-        : { normalizeThreadLoadModelSelection: input.normalizeThreadLoadModelSelection }),
-      ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
-      ...(input.extensionStatuses === undefined
-        ? {}
-        : { extensionStatuses: input.extensionStatuses }),
-      ...(input.mcpConfigs === undefined ? {} : { mcpConfigs: input.mcpConfigs }),
-      ...(input.beforeOpen === undefined ? {} : { beforeOpen: input.beforeOpen }),
-      ...(input.hasPendingBackgroundWork === undefined
-        ? {}
-        : { hasPendingBackgroundWork: input.hasPendingBackgroundWork }),
-      ...(input.hasPendingBackgroundWorkForThread === undefined
-        ? {}
-        : { hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread }),
-      ...(input.backgroundTasksEndWithProcess === undefined
-        ? {}
-        : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
-      ...(input.hangSessionScopeClose === undefined
-        ? {}
-        : { hangSessionScopeClose: input.hangSessionScopeClose }),
-      ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
-      ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
-      ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
-      ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
-      ...(input.archive === undefined ? {} : { archive: input.archive }),
-      ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
-      ...(input.scopeCloseReached === undefined
-        ? {}
-        : { scopeCloseReached: input.scopeCloseReached }),
-      ...(input.eventStreamsEnded === undefined
-        ? {}
-        : { eventStreamsEnded: input.eventStreamsEnded }),
-    }).pipe(Effect.map(ProviderAdapterRegistry.layerSingle)),
+    (
+      input.adapter ??
+      makeProviderAdapter(input.state, {
+        failEventStream: input.failEventStream ?? false,
+        ...(input.normalizeThreadLoadModelSelection === undefined
+          ? {}
+          : { normalizeThreadLoadModelSelection: input.normalizeThreadLoadModelSelection }),
+        ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+        ...(input.extensionStatuses === undefined
+          ? {}
+          : { extensionStatuses: input.extensionStatuses }),
+        ...(input.mcpConfigs === undefined ? {} : { mcpConfigs: input.mcpConfigs }),
+        ...(input.beforeOpen === undefined ? {} : { beforeOpen: input.beforeOpen }),
+        ...(input.hasPendingBackgroundWork === undefined
+          ? {}
+          : { hasPendingBackgroundWork: input.hasPendingBackgroundWork }),
+        ...(input.hasPendingBackgroundWorkForThread === undefined
+          ? {}
+          : { hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread }),
+        ...(input.backgroundTasksEndWithProcess === undefined
+          ? {}
+          : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
+        ...(input.hangSessionScopeClose === undefined
+          ? {}
+          : { hangSessionScopeClose: input.hangSessionScopeClose }),
+        ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
+        ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
+        ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
+        ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
+        ...(input.archive === undefined ? {} : { archive: input.archive }),
+        ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
+        ...(input.scopeCloseReached === undefined
+          ? {}
+          : { scopeCloseReached: input.scopeCloseReached }),
+        ...(input.eventStreamsEnded === undefined
+          ? {}
+          : { eventStreamsEnded: input.eventStreamsEnded }),
+      })
+    ).pipe(Effect.map(ProviderAdapterRegistry.layerSingle)),
   );
   const instanceEnabled = input.instanceEnabled;
   const layerRegistry =
@@ -811,6 +977,7 @@ function layerTest(input: {
     IdAllocator.layer,
     layerConfiguredMcpRegistry,
     McpProviderSessions.layer,
+    ThreadCommandExecutor.layer,
     ProviderSessionManager.layerWithOptions({
       ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
       ...(input.maxIdlePinMs === undefined ? {} : { maxIdlePinMs: input.maxIdlePinMs }),
@@ -827,6 +994,7 @@ function layerTest(input: {
           layerConfiguredMcpRegistry,
           layerTestStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
+          ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
           ...(input.projectStoreLayer === undefined ? [] : [input.projectStoreLayer]),
@@ -922,7 +1090,7 @@ function runBrowserAccessScenario(input: {
             ? Option.none()
             : Option.some(makeBrowserAccessProject(requestedProjectId)),
         ),
-      getShell: input.projectShell ?? (() => Effect.succeedNone),
+      getShell: input.projectShell ?? (() => Effect.succeedSome({} as OrchestrationProjectShell)),
     });
 
     yield* Effect.gen(function* () {
@@ -1399,6 +1567,72 @@ it.effect(
       yield* effect.pipe(
         Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })),
         Effect.provideService(AgentScope, agentScope),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 releases a session that finishes opening as its thread is deleted",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const opening = yield* Deferred.make<void>();
+      const finishOpening = yield* Deferred.make<void>();
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-deleted-while-opening");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
+        yield* eventSink.write({ events: [created] });
+
+        const open = yield* manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(opening);
+        // A deletion plans and commits under the thread lock while the provider finishes connecting.
+        yield* threadCommands.withLock(
+          threadId,
+          Effect.gen(function* () {
+            yield* Deferred.succeed(finishOpening, undefined);
+            yield* eventSink.write({
+              events: [
+                {
+                  ...created,
+                  id: yield* idAllocator.allocate.event({ threadId }),
+                  type: "thread.deleted",
+                  payload: { ...created.payload, deletedAt: now },
+                },
+              ],
+            });
+          }),
+        );
+
+        assert.isTrue(Exit.isFailure(yield* Fiber.await(open)));
+        assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
+        const captured = yield* Ref.get(state);
+        assert.equal(captured.openCount, 1);
+        assert.equal(captured.closeCount, 1);
+      });
+
+      yield* effect.pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            beforeOpen: () =>
+              Deferred.succeed(opening, undefined).pipe(
+                Effect.andThen(Deferred.await(finishOpening)),
+              ),
+          }),
+        ),
       );
     }),
 );
@@ -6164,8 +6398,136 @@ it.effect(
       assert.deepEqual(yield* issueTools(shell({})), { issues: true, app: false });
       const appTools = yield* issueTools(shell({ appBinding: { appId: "dev.fixture" } }));
       assert.deepEqual(appTools, { issues: false, app: true });
-      // An unreadable project may be an app's: a session without its limits would reach further.
+      // Without a readable project nobody can say which limits apply, so there is no session.
       assert.isUndefined(yield* open(() => Effect.die("unreadable")));
+      assert.isUndefined(yield* open(() => Effect.succeedNone));
+    }),
+);
+
+it.effect(
+  "runs a loaded Codex thread's next turn and its sub-agents with the folder's current memory server",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const memory = new Map([[runtimePolicy.cwd, "first-space"]]);
+      const turns: Array<ReadonlyArray<string | undefined>> = [];
+      const appReads: Array<string | undefined> = [];
+      let leavesCommand = false;
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const fixtureName = "provider-session-manager-codex-folder";
+        const projectId = yield* idAllocator.allocate.project({ fixtureName });
+        const threadId = yield* idAllocator.allocate.thread({ fixtureName, projectId });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const appThread = (yield* projectionStore.getThreadProjection(threadId)).thread;
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId: idAllocator.derive.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+          }),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const runTurn = Effect.fnUntraced(function* (ordinal: number, cwd: string) {
+          const policy = { ...runtimePolicy, cwd };
+          const runId = idAllocator.derive.run({ threadId, ordinal });
+          yield* runtime.resumeThread({
+            providerThread,
+            threadId,
+            modelSelection,
+            runtimePolicy: policy,
+          });
+          yield* runtime.startTurn({
+            appThread,
+            threadId,
+            runId,
+            runOrdinal: ordinal,
+            providerTurnOrdinal: ordinal,
+            attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+            rootNodeId: idAllocator.derive.rootNode({ runId }),
+            providerThread,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: yield* idAllocator.allocate.message({ threadId, ordinal }),
+              text: "turn",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy: policy,
+          });
+        });
+
+        yield* runTurn(1, runtimePolicy.cwd);
+        // The project's folder changes; the thread stays loaded.
+        memory.set("/second-folder", "second-space");
+        yield* runTurn(2, "/second-folder");
+        yield* runTurn(3, "/plain-folder");
+        // Memory is switched on, given another entry, and switched off in the same folder.
+        memory.set("/plain-folder", "new-space");
+        yield* runTurn(4, "/plain-folder");
+        memory.set("/plain-folder", "changed-space");
+        yield* runTurn(5, "/plain-folder");
+        memory.delete("/plain-folder");
+        yield* runTurn(6, "/plain-folder");
+        // An idle unload leaves the sub-agents loaded.
+        yield* runtime.unloadThread!({ providerThread });
+        yield* runTurn(7, "/second-folder");
+        // An app in an unloaded sub-agent's conversation loads it with its folder's servers.
+        const child = {
+          ...providerThread,
+          nativeThreadRef: { ...providerThread.nativeThreadRef!, nativeId: "native-grandchild" },
+        };
+        yield* runtime.unloadThread!({ providerThread: child });
+        yield* runtime.mcpApps!.readResource({
+          providerThread: child,
+          server: "weather",
+          uri: "ui://weather",
+        });
+        leavesCommand = true;
+        yield* runTurn(8, "/second-folder");
+        const refused = yield* runTurn(9, "/plain-folder").pipe(Effect.flip);
+        assert.equal(refused._tag, "ProviderAdapterThreadInUseError");
+      });
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            adapter: makeCodexOnFakeAppServer({
+              memoryOf: (cwd) => memory.get(cwd),
+              turns,
+              appReads,
+              leavesCommand: () => leavesCommand,
+            }),
+          }),
+        ),
+      );
+      assert.deepEqual(
+        turns,
+        [
+          "first-space",
+          "second-space",
+          undefined,
+          "new-space",
+          "changed-space",
+          undefined,
+          "second-space",
+          "second-space",
+        ].map((space) => [space, space, space]),
+      );
+      assert.deepEqual(appReads, ["second-space"]);
     }),
 );
 

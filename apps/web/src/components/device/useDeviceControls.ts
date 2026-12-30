@@ -1,9 +1,15 @@
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import type { DeviceHubAccess } from "@lecturn/client-runtime/state/deviceHubAccess";
-import type { DeviceActionInput, DeviceSummary, EnvironmentId } from "@lecturn/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type DeviceActionInput,
+  type DeviceSummary,
+  type EnvironmentId,
+} from "@lecturn/contracts";
 import { useRef, useState } from "react";
 import { deviceDetailAtom, deviceDetailReadAtom, deviceEnvironment } from "~/state/device";
 import { formatEnvironmentQueryError } from "~/state/query";
+import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { deviceForegroundAtom, NO_FOREGROUND_ATOM, NOOP_ATOM } from "./deviceHubAtoms";
 
@@ -37,7 +43,8 @@ export function useDeviceControls(options: {
   // rather than letting a reopened panel race the previous command.
   const busy = useRef(false);
 
-  const available = detail !== null && visible;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const available = detail !== null && visible && canOperate;
   const act = async (body: ActionBody) => {
     if (busy.current || !available) return false;
     busy.current = true;
@@ -66,7 +73,8 @@ export function useDeviceControls(options: {
     pending,
     error,
     act,
-    disabled: pending || !detail || !visible,
+    canOperate,
+    disabled: pending || !available,
     foregroundApp: foreground === undefined ? (detail?.foregroundApp ?? null) : foreground,
   };
 }

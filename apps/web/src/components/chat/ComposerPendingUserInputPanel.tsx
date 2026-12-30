@@ -25,7 +25,8 @@ interface PendingUserInputPanelProps {
   questionIndex: number;
   onToggleOption: (questionId: string, optionValue: string) => void;
   onAdvance: () => void;
-  onDismiss: (requestId: RuntimeRequestId) => void;
+  /** Null where the server refuses a dismissal, so the question can only be answered. */
+  onDismiss: ((requestId: RuntimeRequestId) => void) | null;
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
@@ -82,7 +83,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   questionIndex: number;
   onToggleOption: (questionId: string, optionValue: string) => void;
   onAdvance: () => void;
-  onDismiss: (requestId: RuntimeRequestId) => void;
+  onDismiss: ((requestId: RuntimeRequestId) => void) | null;
 }) {
   const gt = useGT();
   // Message-mode requests remain answerable after their provider turn ends.
@@ -239,7 +240,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             </ComposerBanner.Count>
           ) : null}
           <ComposerBanner.ToggleIcon expanded={!isCollapsed} />
-          {prompt.dismissible ? (
+          {prompt.dismissible && onDismiss !== null ? (
             <ComposerBanner.Dismiss
               render={<span role="button" tabIndex={isResponding ? -1 : 0} />}
               aria-label={gt("Dismiss question without answering")}

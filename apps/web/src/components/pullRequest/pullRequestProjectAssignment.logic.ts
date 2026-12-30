@@ -1,3 +1,4 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
 import {
   resolveProjectGitTargets,
@@ -27,6 +28,7 @@ export interface AssignableProject {
     | null
     | undefined;
   readonly stave?: OrchestrationProjectShell["stave"];
+  readonly appBinding?: OrchestrationProjectShell["appBinding"];
 }
 
 export type PullRequestHostAvailability = ReadonlyMap<
@@ -330,6 +332,7 @@ export function resolvePickableEnvironments(
     if (environment.environmentId === current.environmentId) return [];
     const copy = projects.find(
       (project) =>
+        !isHiddenInProjectsMode(project) &&
         project.environmentId === environment.environmentId &&
         (current.repository
           ? projectPullRequestRepository(project, {

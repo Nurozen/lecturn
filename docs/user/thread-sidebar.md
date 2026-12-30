@@ -264,9 +264,20 @@ sidebar and search and shows only in **Settings → Archive**, where you can una
 delete it. It refuses new messages, including ones from agents and scheduled tasks, until you
 unarchive it. Removing a project deletes its threads either way.
 
-Deleting a thread also erases its messages and tool output on its environment. [Thread notes](./thread-notes.md)
-and [Decisions](./decisions.md) taken from it stay. Threads you deleted before updating to this release keep
-their stored text; to erase it too, start the server once with `LECTURN_ERASE_OLD_DELETED_THREADS=1`.
+A deleted thread cannot be reopened, but its messages, tool output, and Git checkpoints stay on its
+environment unless you have them erased. Two settings in the server's environment do that, and both are
+off unless set to `1`:
+
+- `LECTURN_ERASE_NEW_DELETED_THREADS` erases them for threads deleted since you updated to the
+  release that added these settings.
+  If you turn it on later, it also erases the threads you deleted while it was off.
+- `LECTURN_ERASE_OLD_DELETED_THREADS` erases them for threads deleted before that update.
+
+This cannot be undone. The server erases in the background, and can take more than six hours to reach
+threads deleted earlier, so keep the setting on until then. A thread that a fork still shows is kept until
+the fork is deleted too. [Thread notes](./thread-notes.md) and [Decisions](./decisions.md) taken from an
+erased thread stay, and so does what [Contextual](./contextual.md) and your [Squires](./squires.md) keep
+about it, which can quote the conversation.
 
 A scheduled task that posts into one thread keeps running after you archive that thread, and
 each run fails. Settle the thread instead, or move or pause the task in **Settings → Scheduled

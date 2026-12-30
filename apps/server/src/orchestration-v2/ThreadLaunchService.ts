@@ -18,6 +18,7 @@ import {
   type ProviderDriverKind,
   type ProviderInteractionMode,
   ProjectId,
+  type ProjectScript,
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
@@ -54,6 +55,7 @@ import {
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -68,11 +70,13 @@ import type * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@lecturn/provider-core/server/failure";
 import * as LecturnOrchestrationHooks from "./fork/LecturnOrchestrationHooks.ts";
 import { guardWorktreeRemoval } from "./fork/WorktreeRemovalGuard.ts";
+import { reportProjectScriptNotRun } from "./ProjectScriptNotice.ts";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 import type * as ProjectStore from "./ProjectStore.ts";
 import { randomUuidV4 } from "@lecturn/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { type ProjectCommands, projectCommandsForMessage } from "../workspace/ProjectCommands.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
@@ -143,7 +147,7 @@ type PreparationInput = Pick<
   "commandId" | "projectId" | "workspaceStrategy" | "initialMessage" | "linkOrigin"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
-  /** Set when an agent asked for this run, with the thread it asked from if it has one. */
+  /** An agent asked for this; without a sending thread, the launched one's own modes count. */
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
 };
 
@@ -266,6 +270,8 @@ export class ThreadLaunchService extends Context.Service<
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy"> & {
         /** Skips the check when this launch was already accepted, so its retry replays. */
         readonly commandId?: CommandId;
+        /** The check can fetch the base, so an agent's call brings the answer for that agent. */
+        readonly projectCommands?: ProjectCommands;
       },
     ) => Effect.Effect<
       void,
@@ -310,6 +316,7 @@ const make = Effect.gen(function* () {
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -344,8 +351,6 @@ const make = Effect.gen(function* () {
         cause,
       });
 
-  // The administrator's limit, fixed for the server's life as it is where turns start.
-  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   /**
    * Whether the project's own code may run for this preparation. An agent has it run only from a
    * thread in Full access: the thread it asked from, or the one being prepared when it named
@@ -356,20 +361,16 @@ const make = Effect.gen(function* () {
     input: PreparationInput,
     threadId: ThreadId,
   ) {
-    if (input.askedByAgent === undefined)
-      return TaskFolders.projectCommandsForLink(input.linkOrigin);
-    const live = (id: ThreadId) =>
-      threads.getThreadShell(id).pipe(
-        Effect.map((shell) => (shell === null || shell.deletedAt !== null ? null : shell)),
-        Effect.orElseSucceed(() => null),
-      );
-    const asker = yield* live(input.askedByAgent.threadId ?? threadId);
-    // A thread that cannot be read might be below Full access, the one that asked included.
-    return TaskFolders.projectCommandsForAgent(
-      input.linkOrigin,
-      asker ?? { runtimeMode: "approval-required", interactionMode: "default" },
+    return yield* projectCommandsForMessage({
+      linkOrigin: input.linkOrigin,
+      threadId,
+      message: input.askedByAgent && {
+        createdBy: "agent",
+        senderThreadId: input.askedByAgent.threadId,
+      },
+      readThread: threads.getThreadShell,
       maxRuntimeMode,
-    );
+    });
   });
 
   // Who sent a run's message asked for the run; preparing it again asks for the same run.
@@ -420,6 +421,32 @@ const make = Effect.gen(function* () {
       Effect.logWarning("Could not record the branch rename failure", { cause }),
     ),
   );
+
+  // The setup stage and the thread both say so: a script left out must not look like a finished one.
+  const reportSetupNotRun = Effect.fn("ThreadLaunchService.reportSetupNotRun")(function* (
+    threadId: ThreadId,
+    project: { readonly id: ProjectId; readonly scripts: ReadonlyArray<ProjectScript> },
+    worktreePath: string,
+    reason: ProjectCommands,
+  ) {
+    const message = yield* reportProjectScriptNotRun({
+      threadId,
+      trigger: "setup",
+      reason,
+      worktreePath,
+      project,
+    }).pipe(
+      Effect.provideService(EventSink.EventSinkV2, eventSink),
+      Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+      Effect.provide(worktreeUseContext),
+    );
+    yield* setupTracker.stageStatus(
+      threadId,
+      "setup-script",
+      "skipped",
+      message === null ? null : "not run, needs Full access",
+    );
+  });
 
   const readReceipt = (input: ThreadLaunchInput, commandId: CommandId) =>
     receipts
@@ -527,7 +554,10 @@ const make = Effect.gen(function* () {
         // git worktree add accepts remote-tracking branches; let Git decide when any matching ref exists.
         if (yield* git.hasRefNamed({ cwd, refName: baseRef })) return true;
         return !(yield* git.hasCommit({ cwd, refName: "HEAD" }));
-      }).pipe(Effect.orElseSucceed(() => true)));
+      }).pipe(
+        withRepositoryHooksFor(Effect.succeed(input.projectCommands ?? "permitted")),
+        Effect.orElseSucceed(() => true),
+      ));
     if (!baseResolves)
       return yield* new ThreadLaunchBaseRefError({
         projectId: project.id,
@@ -640,6 +670,7 @@ const make = Effect.gen(function* () {
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
+    let keepBranchIn: ReadonlySet<string> | undefined;
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
     let runReleased = false;
@@ -664,6 +695,7 @@ const make = Effect.gen(function* () {
       });
     }
     const projectCommandsNow = projectCommandsFor(input, threadId);
+    const withHooksNow = withRepositoryHooksFor(projectCommandsNow);
     yield* Effect.gen(function* () {
       const initialMessage = input.initialMessage;
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
@@ -799,7 +831,7 @@ const make = Effect.gen(function* () {
               refName: input.workspaceStrategy.baseRef,
               remote,
             })
-            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+            .pipe(withHooksNow, Effect.mapError(mapError(input, "provision-worktree", threadId)));
           if (remoteBase !== null) {
             startRef = remoteBase.commitSha;
             baseRefName = `refs/remotes/${remoteBase.remoteRefName}`;
@@ -827,6 +859,7 @@ const make = Effect.gen(function* () {
               .resolvePrimaryRemoteName(project.workspaceRoot)
               .pipe(Effect.orElseSucceed(() => null)));
           const fallback = yield* worktreeFallbackBase(project.workspaceRoot, remoteName).pipe(
+            withHooksNow,
             Effect.orElseSucceed(() => null),
           );
           if (fallback !== null) {
@@ -915,6 +948,7 @@ const make = Effect.gen(function* () {
                   { progress },
                 )
                 .pipe(
+                  withHooksNow,
                   Effect.catchIf(
                     (error) => error.reason === "ref_not_found",
                     (cause) =>
@@ -951,10 +985,11 @@ const make = Effect.gen(function* () {
                     }),
                 })
                 .pipe(
-                  Effect.map((created) => ({
-                    path: created.taskFolder.projectPath,
-                    refName: created.branch,
-                  })),
+                  withHooksNow,
+                  Effect.map((created) => {
+                    keepBranchIn = created.existingBranchIn;
+                    return { path: created.taskFolder.projectPath, refName: created.branch };
+                  }),
                   Effect.mapError(mapError(input, "provision-worktree", threadId)),
                 );
         worktreePath = worktree.path;
@@ -1022,6 +1057,7 @@ const make = Effect.gen(function* () {
                       ...(exactName ? { exactName: true } : {}),
                     }),
             ).pipe(
+              withHooksNow,
               // A cancel must see the renamed branch, or its cleanup deletes the old name.
               Effect.tap((renamed) =>
                 Effect.sync(() => {
@@ -1115,8 +1151,21 @@ const make = Effect.gen(function* () {
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       // The saved setup script is the project's code too.
+      const setupWorktreePath = worktreePath;
+      const setupPermittedNow =
+        setupWorktreePath === null
+          ? Effect.succeed(false)
+          : projectCommandsNow.pipe(
+              Effect.tap((policy) =>
+                policy === "permitted"
+                  ? Effect.void
+                  : reportSetupNotRun(threadId, project, setupWorktreePath, policy),
+              ),
+              Effect.map((policy) => policy === "permitted"),
+            );
+      const setupPermitted = yield* setupPermittedNow;
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) === "agent-below-full-access"
+        worktreePath === null || !setupPermitted
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1124,6 +1173,7 @@ const make = Effect.gen(function* () {
                 projectId: input.projectId,
                 projectCwd: project.workspaceRoot,
                 worktreePath,
+                canWriteCommand: setupPermittedNow,
                 ...(tracked
                   ? {
                       observeCompletion: {
@@ -1154,6 +1204,7 @@ const make = Effect.gen(function* () {
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
+            if (completion.skipped) return;
             yield* setupTracker.stageStatus(
               threadId,
               "setup-script",
@@ -1273,6 +1324,7 @@ const make = Effect.gen(function* () {
                         forget: true,
                         projectCommands: projectCommandsNow,
                         deleteBranch: removedBranch ?? undefined,
+                        keepBranchIn,
                       })
                       .pipe(
                         Effect.flatMap(({ kept }) =>
@@ -1289,6 +1341,7 @@ const make = Effect.gen(function* () {
               ),
               { excludeThreadId: threadId },
             ).pipe(
+              withHooksNow,
               Effect.provide(worktreeUseContext),
               Effect.andThen(
                 threads
@@ -1480,7 +1533,13 @@ const make = Effect.gen(function* () {
       // Lecturn: a run's agent step, from here or from a linked environment.
       if (input.workflowRun !== undefined) {
         yield* lecturnHooks
-          .beforeWorkflowUse({ projectId: project.id, workspaceRoot: project.workspaceRoot })
+          .beforeWorkflowUse({
+            projectId: project.id,
+            workspaceRoot: project.workspaceRoot,
+            ...(input.workspaceStrategy.type === "existing_worktree"
+              ? { folder: input.workspaceStrategy.worktreePath }
+              : {}),
+          })
           .pipe(Effect.mapError(mapError(input, "resolve-project")));
       }
       if (input.reuseExistingThread === true && input.threadId === undefined) {

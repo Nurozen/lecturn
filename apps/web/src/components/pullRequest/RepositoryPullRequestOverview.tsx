@@ -1,3 +1,4 @@
+import { useGT, useMessages } from "gt-react";
 import { useSagaRepositoryIndex } from "../../state/stave";
 import { readLocalApi } from "~/localApi";
 import { useState } from "react";
@@ -16,6 +17,7 @@ import { useProjects, useThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { vcsEnvironment } from "../../state/vcs";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { PULL_REQUEST_STATE_LABELS } from "./pullRequestWatchLabels";
 import { PullRequestWatchButton } from "./PullRequestWatchControls";
 import { Button } from "../ui/button";
 
@@ -26,6 +28,8 @@ function RepositoryRow({
   target: RepositoryScopeTarget;
   threadRef: ScopedThreadRef;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const status = useEnvironmentQuery(
     vcsEnvironment.status({ environmentId: target.environmentId, input: { cwd: target.cwd } }),
   );
@@ -48,16 +52,17 @@ function RepositoryRow({
   return (
     <div className="flex flex-wrap items-center gap-2 py-1 text-xs">
       <span className="min-w-24 font-medium">
-        {target.repoName}
-        {target.mode === "reference" ? " · reference" : ""}
+        {target.mode === "reference"
+          ? gt("{repository} · reference", { repository: target.repoName })
+          : target.repoName}
       </span>
       <span className="text-muted-foreground">
         {status.error ??
           (pr
-            ? `${pr.state} #${pr.number} ${pr.title}`
+            ? `${resolveMessage(PULL_REQUEST_STATE_LABELS[pr.state])} #${pr.number} ${pr.title}`
             : status.isPending && status.data === null
-              ? "Loading…"
-              : "No pull request")}
+              ? gt("Loading…")
+              : gt("No pull request"))}
       </span>
       {reference ? (
         <>
@@ -70,7 +75,7 @@ function RepositoryRow({
               else useRightPanelStore.getState().openPullRequest(threadRef, reference);
             }}
           >
-            {target.mode === "reference" ? "Open PR on provider" : "Open PR"}
+            {target.mode === "reference" ? gt("Open PR on provider") : gt("Open PR")}
           </Button>
           {target.mode === "edit" ? (
             <PullRequestWatchButton
@@ -93,6 +98,7 @@ export function RepositoryPullRequestOverview({
   projectRef: ScopedProjectRef;
   threadRef: ScopedThreadRef;
 }) {
+  const gt = useGT();
   const projects = useProjects();
   const sagaIndex = useSagaRepositoryIndex(projects);
   const thread = useThreadShell(threadRef);
@@ -113,7 +119,12 @@ export function RepositoryPullRequestOverview({
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
       <summary className="cursor-pointer text-xs text-muted-foreground">
-        Pull requests across {targets.length} repositories
+        {gt(
+          "{count, plural, one {Pull requests across {count} repository} other {Pull requests across {count} repositories}}",
+          {
+            count: targets.length,
+          },
+        )}
       </summary>
       {expanded ? (
         <div className="pt-2">

@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { useState } from "react";
 import type { EnvironmentId, ProjectId } from "@lecturn/contracts";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
@@ -12,6 +13,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "../settings/settingsLayout";
+import { CONTEXTUAL_NAME } from "./contextualLabels";
 export function ContextualProjectSettings({
   environmentId,
   projectId,
@@ -19,6 +21,7 @@ export function ContextualProjectSettings({
   environmentId: EnvironmentId;
   projectId: ProjectId;
 }) {
+  const gt = useGT();
   const available = useContextualAvailable(environmentId);
   const access = useContextualAccess(environmentId);
   const query = useEnvironmentQuery(
@@ -59,13 +62,15 @@ export function ContextualProjectSettings({
   }
   if (!available) return null;
   return (
-    <SettingsSection title="Contextual">
+    <SettingsSection title={CONTEXTUAL_NAME}>
       <SettingsRow
-        title="Default for new threads"
-        description="Copies this setting to new threads. Existing threads keep their own setting."
+        title={gt("Default for new threads")}
+        description={gt(
+          "Copies this setting to new threads. Existing threads keep their own setting.",
+        )}
         control={
           <Switch
-            aria-label="Contextual default for new threads"
+            aria-label={gt("Contextual default for new threads")}
             checked={settings?.defaultEnabled ?? false}
             disabled={!settings || !access.operate || busy}
             onCheckedChange={(value) => void update(value, settings?.sourceIds ?? [])}
@@ -88,7 +93,7 @@ export function ContextualProjectSettings({
                 )
               }
             />
-            Saved Decisions from this project
+            <T>Saved Decisions from this project</T>
           </label>
           {sources.data?.sources
             .filter((source) => source.selected && source.sourceKind === "slack")
@@ -125,7 +130,7 @@ export function ContextualProjectSettings({
                 disabled={!sourceCursor}
                 onClick={() => setSourceCursor(undefined)}
               >
-                First source page
+                <T>First source page</T>
               </Button>
               <Button
                 type="button"
@@ -134,7 +139,7 @@ export function ContextualProjectSettings({
                 disabled={!sources.data?.nextCursor}
                 onClick={() => setSourceCursor(sources.data?.nextCursor ?? undefined)}
               >
-                More permitted sources
+                <T>More permitted sources</T>
               </Button>
             </div>
           ) : null}
@@ -143,8 +148,10 @@ export function ContextualProjectSettings({
       {settings ? (
         <div className="space-y-2 text-xs text-muted-foreground">
           <p>
-            Project sources limit what threads can use. Host administrators manage the available
-            source list.
+            <T>
+              Project sources limit what threads can use. Host administrators manage the available
+              source list.
+            </T>
           </p>
           {settings.sourceIds.length ? (
             settings.sourceIds.map((sourceId) => (
@@ -154,7 +161,7 @@ export function ContextualProjectSettings({
               >
                 <span className="break-all">
                   {sourceId === `decisions:${projectId}`
-                    ? "Saved Decisions"
+                    ? gt("Saved Decisions")
                     : (sources.data?.sources.find((source) => source.id === sourceId)?.label ??
                       sourceId)}
                 </span>
@@ -170,19 +177,23 @@ export function ContextualProjectSettings({
                       )
                     }
                   >
-                    Remove from project
+                    <T>Remove from project</T>
                   </Button>
                 ) : null}
               </div>
             ))
           ) : (
-            <p>No sources selected for this project.</p>
+            <p>
+              <T>No sources selected for this project.</T>
+            </p>
           )}
         </div>
       ) : null}
       {!access.operate ? (
         <p className="text-xs text-muted-foreground">
-          Your connection can view these settings. Changing them requires thread operation access.
+          <T>
+            Your connection can view these settings. Changing them requires thread operation access.
+          </T>
         </p>
       ) : null}
       {error || query.error ? (

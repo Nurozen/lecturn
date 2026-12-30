@@ -7,6 +7,8 @@ import { normalizeSecureRelayUrl } from "@lecturn/shared/relayUrl";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { msg } from "gt-i18n";
+import { MarkedText, translatableMessage } from "../errors/translatable.ts";
 
 const BILLING_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -16,9 +18,11 @@ const decodeBillingRedirect = Schema.decodeUnknownSync(RelayBillingRedirect);
 type BillingRequestReason = "unauthenticated" | "unavailable" | "rejected";
 
 const BILLING_REQUEST_MESSAGES: Record<BillingRequestReason, string> = {
-  unauthenticated: "Sign in to view your subscription.",
-  unavailable: "Billing is currently unavailable. Your subscription status could not be checked.",
-  rejected: "The billing request could not be completed. Refresh your status and try again.",
+  unauthenticated: msg("Sign in to view your subscription."),
+  unavailable: msg(
+    "Billing is currently unavailable. Your subscription status could not be checked.",
+  ),
+  rejected: msg("The billing request could not be completed. Refresh your status and try again."),
 };
 
 export class BillingRequestError extends Schema.TaggedError<BillingRequestError>()(
@@ -26,12 +30,13 @@ export class BillingRequestError extends Schema.TaggedError<BillingRequestError>
   {
     reason: Schema.Literals(["unauthenticated", "unavailable", "rejected"]),
     message: Schema.String,
+    i18nMessage: Schema.optionalKey(MarkedText),
   },
 ) {}
 
 const isBillingRequestError = Schema.is(BillingRequestError);
 const billingRequestError = (reason: BillingRequestReason) =>
-  new BillingRequestError({ reason, message: BILLING_REQUEST_MESSAGES[reason] });
+  new BillingRequestError({ reason, ...translatableMessage(BILLING_REQUEST_MESSAGES[reason]) });
 
 /** Account authentication is independent of any connected environment. Never infer unpaid from a failed request. */
 export function createBillingClient(options: {

@@ -8,6 +8,7 @@ import {
   type ProjectTrackedFolder,
   TaskFolderError,
   ThreadId,
+  type TaskFolder,
 } from "@lecturn/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import type * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type { ProjectCommands } from "./ProjectCommands.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import {
@@ -85,6 +87,7 @@ const create = Effect.fnUntraced(function* (
   branch: string,
   repositories?: ReadonlyArray<{ readonly path: string }>,
   baseBranch?: string,
+  onRepository?: (progress: { readonly name: string }) => Effect.Effect<unknown>,
 ) {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const plan = yield* taskFolders.plan({ projectId, repositories });
@@ -96,6 +99,9 @@ const create = Effect.fnUntraced(function* (
     baseBranch,
     startFromOrigin: false,
     projectCommands: "permitted",
+    ...(onRepository === undefined
+      ? {}
+      : { onRepository: (progress) => Effect.asVoid(onRepository(progress)) }),
   });
 });
 
@@ -183,6 +189,39 @@ it.live("lays a plain wrapper out as links around its repositories' worktrees", 
       );
     }),
   ),
+);
+
+it.live.each([{ last: "api" }, { last: "web" }])(
+  "lists the repositories in the project's order when $last finishes last (Lecturn)",
+  ({ last }) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, repository } = yield* fixture;
+        const api = yield* repository("shop/api");
+        const web = yield* repository("web");
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(api, web);
+        const otherDone = yield* Deferred.make<void>();
+        state.onWorktreeCreated = (cwd) =>
+          path.basename(cwd) === last ? Deferred.await(otherDone) : Effect.void;
+        const finished: string[] = [];
+
+        const { taskFolder } = yield* create(
+          "feature",
+          [{ path: web }, { path: api }],
+          undefined,
+          ({ name }) => {
+            finished.push(name);
+            return Deferred.succeed(otherDone, undefined);
+          },
+        );
+        assert.equal(finished.at(-1), last);
+        const names = (folder: TaskFolder | null) => folder?.repositories.map(({ name }) => name);
+        assert.deepEqual(names(taskFolder), ["api", "web"]);
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        assert.deepEqual(names(yield* taskFolders.find(taskFolder.root)), ["api", "web"]);
+      }),
+    ),
 );
 
 const byName = (left: { readonly name: string }, right: { readonly name: string }) =>
@@ -1028,6 +1067,119 @@ it.live("adds a repository to an existing task folder on the thread's branch", (
   ),
 );
 
+it.live("keeps the link to a repository inside a linked folder when adding it fails", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, isLink } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const unborn = path.join(shop, "tools", "unborn");
+      yield* fileSystem.makeDirectory(unborn, { recursive: true });
+      yield* fileSystem.writeFileString(path.join(shop, "tools", "run.sh"), "#!/bin/sh\n");
+      state.workspaceRoot = shop;
+      const { taskFolder } = yield* create("feature", [{ path: api }]);
+      const root = taskFolder.root;
+      assert.isTrue(yield* isLink(path.join(root, "tools")));
+      state.thread = { worktreePath: root, branch: "feature" };
+      // Made a repository after the thread folder was laid out.
+      yield* run(unborn, "init", "-b", "main");
+
+      // A repository with no commit gets no worktree, and the thread folder still shows it.
+      yield* taskFolders.addRepository({ threadId, repositoryPath: unborn }).pipe(Effect.flip);
+      assert.equal(
+        yield* fileSystem.readLink(path.join(root, "tools", "run.sh")),
+        path.join(shop, "tools", "run.sh"),
+      );
+      assert.isTrue(yield* fileSystem.exists(path.join(root, "tools", "unborn")));
+    }),
+  ),
+);
+
+it.live("takes back only a branch it made itself when Git leaves no checkout", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      const { taskFolder } = yield* create("feature", [{ path: api }]);
+      state.thread = { worktreePath: taskFolder.root, branch: "feature" };
+      const web = yield* repository("shop/web");
+      const kept = yield* repository("shop/kept");
+      yield* run(kept, "branch", "feature");
+      const branchOf = (cwd: string) => run(cwd, "branch", "--list", "feature");
+      const moved = yield* repository("shop/moved");
+      yield* run(moved, "commit", "--allow-empty", "-m", "second");
+      // Git ends as soon as it has made the branch, which in one repository somebody then moves on.
+      const endGit = '[ "$1" = committed ] && grep -q refs/heads/feature && kill -9 $PPID\n';
+      const endAfterMove = `[ -n "$MOVING" ] && exit 0\n[ "$1" = committed ] && grep -q refs/heads/feature && MOVING=1 git update-ref refs/heads/feature main~1 && kill -9 $PPID\n`;
+      for (const [cwd, script] of [
+        [web, endGit],
+        [moved, endAfterMove],
+      ] as const) {
+        const hook = path.join(cwd, ".git", "hooks", "reference-transaction");
+        yield* fileSystem.writeFileString(hook, `#!/bin/sh\n${script}exit 0\n`);
+        yield* fileSystem.chmod(hook, 0o755);
+      }
+      // Git can still make a branch here, but not register a worktree.
+      yield* fileSystem.writeFileString(path.join(kept, ".git", "worktrees"), "");
+
+      for (const repositoryPath of [web, moved, kept])
+        yield* taskFolders.addRepository({ threadId, repositoryPath }).pipe(Effect.flip);
+      assert.equal(yield* branchOf(web), "");
+      assert.include(yield* branchOf(moved), "feature");
+      assert.include(yield* branchOf(kept), "feature");
+      assert.lengthOf((yield* taskFolders.find(taskFolder.root))!.repositories, 1);
+    }),
+  ),
+);
+
+it.live("takes back a checkout whose hook failed and restores the repository's link", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      yield* fileSystem.makeDirectory(path.join(shop, "tools"), { recursive: true });
+      state.workspaceRoot = shop;
+      const { taskFolder } = yield* create("feature", [{ path: api }]);
+      const root = taskFolder.root;
+      state.thread = { worktreePath: root, branch: "feature" };
+      const web = yield* repository("shop/tools/web");
+      // Git keeps a worktree whose post-checkout hook failed.
+      const hook = path.join(web, ".git", "hooks", "post-checkout");
+      yield* fileSystem.writeFileString(hook, "#!/bin/sh\nexit 1\n");
+      yield* fileSystem.chmod(hook, 0o755);
+
+      yield* taskFolders.addRepository({ threadId, repositoryPath: web }).pipe(Effect.flip);
+      assert.equal(yield* fileSystem.readLink(path.join(root, "tools", "web")), web);
+      assert.equal(yield* worktreeCount(web), 1);
+      assert.notInclude(yield* run(web, "branch", "--list", "feature"), "feature");
+    }),
+  ),
+);
+
+it.live("takes back a checkout whose hook failed when creating a task folder", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      // Git keeps a worktree whose post-checkout hook failed.
+      const hook = path.join(api, ".git", "hooks", "post-checkout");
+      yield* fileSystem.writeFileString(hook, "#!/bin/sh\nexit 1\n");
+      yield* fileSystem.chmod(hook, 0o755);
+
+      yield* create("feature", [{ path: api }]).pipe(Effect.flip);
+      assert.equal(yield* worktreeCount(api), 1);
+      assert.notInclude(yield* run(api, "branch", "--list", "feature"), "feature");
+    }),
+  ),
+);
 it.live("keeps a repository git will not remove and removes the rest", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -1508,7 +1660,7 @@ it.live(
         yield* writeLayout("create-1", "remove-1");
         state.workspaceRoot = project;
         yield* approveLayoutCommands;
-        let asker: TaskFolders.ProjectCommands = "permitted";
+        let asker: ProjectCommands = "permitted";
 
         const second = yield* afterWaitingItsTurn(
           state,
@@ -1574,7 +1726,7 @@ it.live.each([
       yield* writeLayout("create-1", "remove-1");
       state.workspaceRoot = project;
       yield* approveLayoutCommands;
-      let asker: TaskFolders.ProjectCommands = "permitted";
+      let asker: ProjectCommands = "permitted";
       const change = detail.includes("Full access")
         ? Effect.sync(() => {
             asker = "agent-below-full-access";

@@ -1,3 +1,5 @@
+import { msg, T, useGT, useMessages } from "gt-react";
+import { m } from "~/i18n/messages";
 import { useAuth, useClerk, useUser } from "@clerk/react";
 import type { RelayBillingStatus } from "@lecturn/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -13,6 +15,16 @@ import { useConnectSignOut } from "../clerk/useConnectSignOut";
 import { useLecturnConnectAuthPrompt } from "../clerk/useLecturnConnectAuthPrompt";
 import { DecisionFundingAccounts } from "./DecisionFundingAccounts";
 import { createBillingStatusLoader } from "./billingStatusLoader";
+
+const BILLING_STATE_LABELS: Record<RelayBillingStatus["state"], string> = {
+  disabled: msg("Subscription billing is not enabled"),
+  unavailable: msg("Subscription status unavailable"),
+  free: msg("No active Connect subscription"),
+  trialing: msg("Subscription: trialing"),
+  active: msg("Subscription: active"),
+  past_due: msg("Subscription: past due"),
+  canceled: msg("Subscription: canceled"),
+};
 
 /**
  * `account` is the dialog's chosen account. Without one, as in Clerk's profile,
@@ -51,13 +63,15 @@ function HostedBillingAccount({
   if (loadFailed)
     return (
       <div className="p-8">
-        <Button onClick={retryClerkLoad}>Retry sign-in</Button>
+        <Button onClick={retryClerkLoad}>
+          <T>Retry sign-in</T>
+        </Button>
       </div>
     );
   if (!isLoaded)
     return (
       <div className="p-8" role="status">
-        Loading account…
+        <T>Loading account…</T>
       </div>
     );
   return (
@@ -90,6 +104,8 @@ function SignedBillingAccount({
   embedded: boolean;
   hosted: boolean;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const clerk = useClerk();
   const { requestSignOut, requestSignOutAll, canSignOutAll, signOutDialog } = useConnectSignOut(
     hosted ? `${window.location.origin}/account/billing` : undefined,
@@ -113,7 +129,8 @@ function SignedBillingAccount({
         setStatus(value);
         setError(null);
       },
-      error: () => setError("Your subscription could not be checked. Refresh to try again."),
+      error: () =>
+        setError(m(msg("Your subscription could not be checked. Refresh to try again."))),
     });
     statusLoader.current = loader;
     const refresh = () => {
@@ -149,11 +166,14 @@ function SignedBillingAccount({
       }
     } catch {
       if (mounted.current)
-        setError("The billing request could not be completed. Refresh your status and try again.");
+        setError(
+          gt("The billing request could not be completed. Refresh your status and try again."),
+        );
     }
     busy.current = false;
     if (mounted.current) setPending(false);
   }
+  const signedInEmail = picker ? email : user?.primaryEmailAddress?.emailAddress;
   return (
     <section className="mx-auto w-full max-w-2xl space-y-7 px-6 py-8 sm:px-8">
       {authPrompt}
@@ -165,10 +185,12 @@ function SignedBillingAccount({
         <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground">
           Lecturn Connect
         </p>
-        <h2 className="mt-2 text-2xl font-semibold">Your connection, everywhere.</h2>
+        <h2 className="mt-2 text-2xl font-semibold">
+          <T>Your connection, everywhere.</T>
+        </h2>
       </header>
       <p className="text-sm text-muted-foreground">
-        Local connections, direct pairing, SSH and Tailscale remain free.
+        <T>Local connections, direct pairing, SSH and Tailscale remain free.</T>
       </p>
       {!signedIn ? (
         <Button
@@ -180,66 +202,77 @@ function SignedBillingAccount({
               : openAuthPrompt()
           }
         >
-          Sign in
+          <T>Sign in</T>
         </Button>
       ) : (
         <>
           {picker}
           {userId && <DecisionFundingAccounts accountId={userId} />}
           <p className="text-sm">
-            Signed in as{" "}
-            {(picker ? email : user?.primaryEmailAddress?.emailAddress) ?? "your Lecturn account"}
+            {signedInEmail
+              ? gt("Signed in as {email}", { email: signedInEmail })
+              : gt("Signed in as your Lecturn account")}
           </p>
           {error && <p role="alert">{error}</p>}
-          {!status && !error && <p role="status">Checking subscription…</p>}
+          {!status && !error && (
+            <p role="status">
+              <T>Checking subscription…</T>
+            </p>
+          )}
           {status && (
             <section className="space-y-5 rounded-xl border border-primary/20 bg-primary/5 p-5">
               <p className="flex items-center gap-2 font-medium">
                 <CreditCardIcon aria-hidden="true" className="size-4 text-primary" />
-                {status.state === "disabled"
-                  ? "Subscription billing is not enabled"
-                  : status.state === "unavailable"
-                    ? "Subscription status unavailable"
-                    : status.state === "free"
-                      ? "No active Connect subscription"
-                      : `Subscription: ${status.state.replaceAll("_", " ")}`}
+                {resolveMessage(BILLING_STATE_LABELS[status.state])}
               </p>
               {status.state !== "disabled" && (
                 <p className="text-sm" role="status">
                   {status.accessReason === "suspended"
-                    ? "Managed access is suspended while a payment issue is reviewed."
+                    ? gt("Managed access is suspended while a payment issue is reviewed.")
                     : status.accessReason === "grant" || status.accessReason === "paid_and_grant"
-                      ? "Complimentary Connect access is active."
+                      ? gt("Complimentary Connect access is active.")
                       : status.hasAccess
-                        ? "Managed Connect access is active."
-                        : "Managed Connect access is not active."}
-                  {status.accessUntil &&
-                    status.hasAccess &&
-                    ` Available through ${new Date(status.accessUntil).toLocaleDateString()}.`}
+                        ? gt("Managed Connect access is active.")
+                        : gt("Managed Connect access is not active.")}
+                  {status.accessUntil && status.hasAccess && (
+                    <>
+                      {" "}
+                      {gt("Available through {date}.", {
+                        date: new Date(status.accessUntil).toLocaleDateString(),
+                      })}
+                    </>
+                  )}
                 </p>
               )}
               {status.state !== "disabled" && status.state !== "unavailable" && (
                 <>
                   <p className="text-sm">
-                    Managed environments: {status.quota.used} / {status.quota.limit}
+                    {gt("Managed environments: {used} / {limit}", {
+                      used: status.quota.used,
+                      limit: status.quota.limit,
+                    })}
                   </p>
                   {status.currentPeriodEnd && (
                     <p className="text-sm">
-                      Current term ends {new Date(status.currentPeriodEnd).toLocaleDateString()}.
+                      {gt("Current term ends {date}.", {
+                        date: new Date(status.currentPeriodEnd).toLocaleDateString(),
+                      })}
                     </p>
                   )}
                   {(status.cancelAt || status.cancelAtPeriodEnd) && (
                     <p className="text-sm">
-                      Cancellation is scheduled
                       {status.cancelAt
-                        ? ` for ${new Date(status.cancelAt).toLocaleDateString()}`
-                        : " at the end of this term"}
-                      .
+                        ? gt("Cancellation is scheduled for {date}.", {
+                            date: new Date(status.cancelAt).toLocaleDateString(),
+                          })
+                        : gt("Cancellation is scheduled at the end of this term.")}
                     </p>
                   )}
                   {status.state === "trialing" && status.trialEnd && (
                     <p className="text-sm">
-                      Trial ends {new Date(status.trialEnd).toLocaleDateString()}.
+                      {gt("Trial ends {date}.", {
+                        date: new Date(status.trialEnd).toLocaleDateString(),
+                      })}
                     </p>
                   )}
                 </>
@@ -249,46 +282,56 @@ function SignedBillingAccount({
                 !status.hasAccess &&
                 !status.checkoutEnabled && (
                   <p className="text-sm text-muted-foreground">
-                    Checkout is temporarily unavailable. Managed Connect requires an active
-                    subscription, trial, or complimentary access. Refresh your status to try again.
+                    <T>
+                      Checkout is temporarily unavailable. Managed Connect requires an active
+                      subscription, trial, or complimentary access. Refresh your status to try
+                      again.
+                    </T>
                   </p>
                 )}
               {hosted && status.checkoutEnabled && (
                 <>
                   <p className="text-sm">
-                    Connect includes three managed environments, push notifications and Live
-                    Activities.
+                    <T>
+                      Connect includes three managed environments, push notifications and Live
+                      Activities.
+                    </T>
                   </p>
                   {status.trialEligible && (
                     <p className="text-sm">
-                      14-day trial. A card is required; your selected subscription renews
-                      automatically after the trial. Cancel before the trial ends to avoid a charge.
+                      <T>
+                        14-day trial. A card is required; your selected subscription renews
+                        automatically after the trial. Cancel before the trial ends to avoid a
+                        charge.
+                      </T>
                     </p>
                   )}
                   <p className="text-xs text-muted-foreground">
-                    Available in the United States. Prices are in USD; applicable taxes are
-                    calculated at Checkout.
+                    <T>
+                      Available in the United States. Prices are in USD; applicable taxes are
+                      calculated at Checkout.
+                    </T>
                   </p>
                   <div className="flex flex-wrap gap-3">
                     <Button
                       disabled={pending}
                       onClick={() => void run(() => client.checkout("month"))}
                     >
-                      Continue with $10/month
+                      <T>Continue with $10/month</T>
                     </Button>
                     <Button
                       variant="outline"
                       disabled={pending}
                       onClick={() => void run(() => client.checkout("year"))}
                     >
-                      Continue with $100/year
+                      <T>Continue with $100/year</T>
                     </Button>
                   </div>
                 </>
               )}
               {hosted && status.portalEnabled && (
                 <Button disabled={pending} onClick={() => void run(client.portal)}>
-                  Manage payment and cancellation
+                  <T>Manage payment and cancellation</T>
                 </Button>
               )}
             </section>
@@ -299,14 +342,14 @@ function SignedBillingAccount({
               disabled={pending}
               onClick={() => void run(() => statusLoader.current?.refresh() ?? Promise.resolve())}
             >
-              Refresh status
+              <T>Refresh status</T>
             </Button>
             <Button variant="ghost" onClick={requestSignOut}>
-              Sign out
+              <T>Sign out</T>
             </Button>
             {canSignOutAll ? (
               <Button variant="ghost" onClick={requestSignOutAll}>
-                Sign out of all accounts
+                <T>Sign out of all accounts</T>
               </Button>
             ) : null}
           </div>
@@ -318,68 +361,84 @@ function SignedBillingAccount({
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                Manage billing in browser
+                <T>Manage billing in browser</T>
               </a>
               <p className="text-sm text-muted-foreground">
-                Use the same Lecturn account in your browser. Your subscription status refreshes
-                when you return.
+                <T>
+                  Use the same Lecturn account in your browser. Your subscription status refreshes
+                  when you return.
+                </T>
               </p>
             </div>
           )}
           <p className="text-sm text-muted-foreground">
-            If you just completed Checkout, refresh status while confirmation arrives. Returning
-            from Checkout alone does not activate access.
+            <T>
+              If you just completed Checkout, refresh status while confirmation arrives. Returning
+              from Checkout alone does not activate access.
+            </T>
           </p>
         </>
       )}
       <details className="border-t pt-4 text-sm text-muted-foreground">
-        <summary className="cursor-pointer font-medium text-foreground">Subscription terms</summary>
+        <summary className="cursor-pointer font-medium text-foreground">
+          <T>Subscription terms</T>
+        </summary>
         <div className="mt-3 space-y-3">
           <p>
-            Subscriptions renew automatically. Cancel in the payment portal to stop the next
-            renewal; access continues through the current paid or trial term.
+            <T>
+              Subscriptions renew automatically. Cancel in the payment portal to stop the next
+              renewal; access continues through the current paid or trial term.
+            </T>
           </p>
           <p>
-            A failed renewal after a paid term has a three-day grace period. A trial does not
-            receive extra grace after its first payment fails.
+            <T>
+              A failed renewal after a paid term has a three-day grace period. A trial does not
+              receive extra grace after its first payment fails.
+            </T>
           </p>
           <p>
-            For refunds or billing help, contact{" "}
-            <a className="underline" href="mailto:accounts@cloudgatherer.net">
-              accounts@cloudgatherer.net
-            </a>
-            . A full refund of the current term ends that term’s access. Partial refunds and refunds
-            for earlier terms do not end a newer paid term. Disputed payments may suspend the
-            affected term while reviewed.
+            <T>
+              For refunds or billing help, contact{" "}
+              <a className="underline" href="mailto:accounts@cloudgatherer.net">
+                accounts@cloudgatherer.net
+              </a>
+              . A full refund of the current term ends that term’s access. Partial refunds and
+              refunds for earlier terms do not end a newer paid term. Disputed payments may suspend
+              the affected term while reviewed.
+            </T>
           </p>
           <p>
-            Existing users receive a 30-day transition without automatic enrollment or charges.
-            Local, direct, SSH and Tailscale connections remain free.
+            <T>
+              Existing users receive a 30-day transition without automatic enrollment or charges.
+              Local, direct, SSH and Tailscale connections remain free.
+            </T>
           </p>
           <p>
-            <a
-              className="underline"
-              href={new URL("/terms-of-service/", configuredHostedAppUrl()).href}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Service terms
-            </a>{" "}
-            and{" "}
-            <a
-              className="underline"
-              href={new URL("/privacy-policy/", configuredHostedAppUrl()).href}
-              target="_blank"
-              rel="noreferrer"
-            >
-              privacy notice
-            </a>
+            <T>
+              <a
+                className="underline"
+                href={new URL("/terms-of-service/", configuredHostedAppUrl()).href}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Service terms
+              </a>{" "}
+              and{" "}
+              <a
+                className="underline"
+                href={new URL("/privacy-policy/", configuredHostedAppUrl()).href}
+                target="_blank"
+                rel="noreferrer"
+              >
+                privacy notice
+              </a>
+            </T>
           </p>
         </div>
       </details>
       {!embedded && hosted && (
         <a href="/" className="text-sm underline">
-          Back to Lecturn
+          <T>Back to Lecturn</T>
         </a>
       )}
     </section>

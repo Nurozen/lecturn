@@ -1,13 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
-import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -17,6 +17,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
+import { DELETED_THREAD_ERASURE_MIGRATION_ID } from "./oldDeletedThreads.ts";
 import * as Sqlite from "./Sqlite.ts";
 
 const freePages = Effect.map(
@@ -208,15 +209,13 @@ it.effect(
     }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
 );
 
-// Lecturn: threads deleted before the update keep their text unless the owner says otherwise.
+// Lecturn: a deleted thread keeps its text unless the owner's settings erase it.
 it.effect.each([
-  { eraseOld: "", left: 1, name: "keeps threads deleted before upgrading" },
-  {
-    eraseOld: "1",
-    left: 0,
-    name: "purges them on the owner's switch without waiting for the next six-hour pass",
-  },
-])("$name", ({ eraseOld, left }) =>
+  { eraseOld: "", eraseNew: "", left: ["new", "old"], name: "neither setting" },
+  { eraseOld: "1", eraseNew: "", left: ["new"], name: "only the old deletions" },
+  { eraseOld: "", eraseNew: "1", left: ["old"], name: "only the new deletions" },
+  { eraseOld: "1", eraseNew: "1", left: [], name: "both settings" },
+])("the passes and a restart erase deleted threads as set: $name", ({ eraseOld, eraseNew, left }) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(startupTime);
     const fs = yield* FileSystem.FileSystem;
@@ -228,53 +227,75 @@ it.effect.each([
       path.join(path.dirname(config.dbPath), "compacted-at"),
       String(startupTime - minute),
     );
-    const contentRows = Effect.flatMap(
+    const passes = yield* Queue.unbounded<number>();
+    const server = DatabaseStorage.layer.pipe(
+      Layer.provide(
+        Layer.effect(
+          ProjectionMaintenance.ProjectionMaintenanceV2,
+          Effect.map(ProjectionMaintenance.ProjectionMaintenanceV2, (maintenance) => ({
+            ...maintenance,
+            // Unpaced: pacing sleeps on the test clock.
+            pruneEventStore: () =>
+              maintenance
+                .pruneEventStore()
+                .pipe(Effect.tap(({ purgedRowCount }) => Queue.offer(passes, purgedRowCount))),
+          })),
+        ).pipe(Layer.provide(Layer.fresh(ProjectionMaintenance.layer))),
+      ),
+      Layer.provideMerge(Layer.fresh(Sqlite.layerFromPath(config.dbPath))),
+    );
+    const messagesOf = Effect.flatMap(
       SqlClient.SqlClient,
-      (sql) => sql<{ readonly count: number }>`
-        SELECT COUNT(*) AS count FROM orchestration_v2_projection_messages
-        WHERE thread_id = 'thread:deleted-before-upgrade'
+      (sql) => sql<{ readonly thread_id: string }>`
+        SELECT thread_id FROM orchestration_v2_projection_messages ORDER BY thread_id
       `,
-    ).pipe(Effect.map((rows) => rows[0]?.count ?? 0));
+    ).pipe(Effect.map((rows) => rows.map((row) => row.thread_id)));
 
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const at = DateTime.formatIso(DateTime.makeUnsafe(startupTime - 2 * minute));
-      yield* sql`
-        INSERT INTO orchestration_v2_projection_threads (
-          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
-          created_at, updated_at, deleted_at, payload_json
-        ) VALUES (
-          'thread:deleted-before-upgrade', 'project:upgrade', 'private title', 'codex',
-          'full-access', 'default', ${at}, ${at}, ${at}, '{"title":"private title"}'
-        )
-      `;
-      yield* sql`
-        INSERT INTO orchestration_v2_projection_messages (
-          message_id, thread_id, role, streaming, created_at, updated_at, payload_json
-        ) VALUES (
-          'message:deleted-before-upgrade', 'thread:deleted-before-upgrade', 'user', 0,
-          ${at}, ${at}, '{"text":"private message"}'
-        )
-      `;
-      assert.equal(yield* contentRows, 1);
+      yield* sql`UPDATE effect_sql_migrations SET created_at = '2026-10-18 23:59:00'
+        WHERE migration_id = ${DELETED_THREAD_ERASURE_MIGRATION_ID}`;
+      for (const [id, at] of [
+        ["old", "2026-10-18T23:58:59.999Z"],
+        ["new", "2026-10-18T23:59:00.000Z"],
+      ] as const) {
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, deleted_at, payload_json
+          ) VALUES (
+            ${id}, 'project:upgrade', 'private title', 'codex',
+            'full-access', 'default', ${at}, ${at}, ${at}, '{"title":"private title"}'
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, role, streaming, created_at, updated_at, payload_json
+          ) VALUES (${id}, ${id}, 'user', 0, ${at}, ${at}, '{"text":"private message"}')
+        `;
+      }
+      assert.deepEqual(yield* messagesOf, ["new", "old"]);
       yield* DatabaseStorage.DatabaseStorage;
-
+      // The first pass does not wait six hours for the previous version's stamp.
       yield* TestClock.adjust(5 * minute);
-
-      assert.equal(yield* contentRows, left);
-    }).pipe(
-      Effect.provide(
-        DatabaseStorage.layer.pipe(
-          Layer.provide(ProjectionMaintenance.layer),
-          Layer.provideMerge(Sqlite.layerMemory),
-        ),
-      ),
-    );
+      const purged = yield* Queue.take(passes);
+      assert.equal(purged > 0, left.length < 2);
+      assert.deepEqual(yield* messagesOf, left);
+    }).pipe(Effect.provide(server));
+    yield* Effect.gen(function* () {
+      yield* DatabaseStorage.DatabaseStorage;
+      yield* TestClock.adjust(6 * 60 * minute);
+      assert.equal(yield* Queue.take(passes), 0);
+      assert.deepEqual(yield* messagesOf, left);
+    }).pipe(Effect.provide(server));
   }).pipe(
     Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer))),
     Effect.provideService(
       ConfigProvider.ConfigProvider,
-      ConfigProvider.fromUnknown({ LECTURN_ERASE_OLD_DELETED_THREADS: eraseOld }),
+      ConfigProvider.fromUnknown({
+        LECTURN_ERASE_OLD_DELETED_THREADS: eraseOld,
+        LECTURN_ERASE_NEW_DELETED_THREADS: eraseNew,
+      }),
     ),
   ),
 );

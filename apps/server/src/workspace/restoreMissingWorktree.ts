@@ -1,9 +1,9 @@
 import {
-  ThreadId,
   type OrchestrationV2LinkOrigin,
   type Project,
   type ProjectId,
   type TerminalCwdNotFoundError,
+  ThreadId,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -21,7 +21,9 @@ import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import { STAVE_WORKTREE_FORBIDDEN_MESSAGE } from "../stave/StaveAdmission.ts";
 import { isInsideStaveSpace } from "../stave/staveSpaceAbove.ts";
+import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
+import { type ProjectCommands, projectCommandsForLink } from "./ProjectCommands.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import { TerminalCwdRecovery } from "../terminal/Manager.ts";
 
@@ -165,46 +167,54 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     return null;
   });
 
-  const recreateMissingWorktree = Effect.fn("restoreMissingWorktree.recreate")(function* (input: {
-    readonly cwd: string;
-    readonly worktreePath: string;
-    readonly branch: string;
-  }) {
-    const { cwd, worktreePath, branch } = input;
-    yield* gitWorkflow.pruneWorktrees({ cwd });
-    const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
-    if (localBranchNames.includes(branch)) {
-      yield* gitWorkflow.createWorktree({ cwd, refName: branch, path: worktreePath });
-      return;
-    }
-    const remoteName = yield* gitWorkflow
-      .resolvePrimaryRemoteName(cwd)
-      .pipe(Effect.orElseSucceed(() => null));
-    // Push keeps the tracking ref current, so recovery reads it without fetching.
-    const pushedRef = remoteName === null ? null : `refs/remotes/${remoteName}/${branch}`;
-    if (pushedRef !== null && (yield* gitWorkflow.hasCommit({ cwd, refName: pushedRef }))) {
+  const recreateMissingWorktree = Effect.fn("restoreMissingWorktree.recreate")(
+    function* (input: {
+      readonly cwd: string;
+      readonly worktreePath: string;
+      readonly branch: string;
+      readonly projectCommands: Effect.Effect<ProjectCommands>;
+    }) {
+      const { cwd, worktreePath, branch } = input;
+      yield* gitWorkflow.pruneWorktrees({ cwd });
+      const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
+      if (localBranchNames.includes(branch)) {
+        yield* gitWorkflow.createWorktree({ cwd, refName: branch, path: worktreePath });
+        return;
+      }
+      const remoteName = yield* gitWorkflow
+        .resolvePrimaryRemoteName(cwd)
+        .pipe(Effect.orElseSucceed(() => null));
+      // Push keeps the tracking ref current, so recovery reads it without fetching.
+      const pushedRef = remoteName === null ? null : `refs/remotes/${remoteName}/${branch}`;
+      if (pushedRef !== null && (yield* gitWorkflow.hasCommit({ cwd, refName: pushedRef }))) {
+        yield* gitWorkflow.createWorktree({
+          cwd,
+          refName: pushedRef,
+          newRefName: branch,
+          path: worktreePath,
+        });
+        return;
+      }
+      const base = yield* resolveRecreateBase(cwd, remoteName);
+      if (base === null) {
+        return yield* new WorktreeRecreateNoBaseError({ worktreePath, branch });
+      }
       yield* gitWorkflow.createWorktree({
         cwd,
-        refName: pushedRef,
+        refName: base.refName,
         newRefName: branch,
+        ...(base.baseRefName === undefined ? {} : { baseRefName: base.baseRefName }),
         path: worktreePath,
       });
-      return;
-    }
-    const base = yield* resolveRecreateBase(cwd, remoteName);
-    if (base === null) {
-      return yield* new WorktreeRecreateNoBaseError({ worktreePath, branch });
-    }
-    yield* gitWorkflow.createWorktree({
-      cwd,
-      refName: base.refName,
-      newRefName: branch,
-      ...(base.baseRefName === undefined ? {} : { baseRefName: base.baseRefName }),
-      path: worktreePath,
-    });
-  });
+    },
+    (effect, input) => effect.pipe(withRepositoryHooksFor(input.projectCommands)),
+  );
 
-  return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
+  /** `projectCommands` answers for who asked; below "permitted" the repository's hooks stay off. */
+  return Effect.fn("restoreMissingWorktree")(function* (
+    thread: WorktreeThread,
+    projectCommands: Effect.Effect<ProjectCommands>,
+  ) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
     if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
@@ -215,7 +225,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
         .restore({
           taskFolder,
           branch,
-          projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
+          projectCommands,
           recreate: (checkout) =>
             Effect.logWarning("recreating missing worktree", {
               threadId: thread.id,
@@ -231,6 +241,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
                   cwd: checkout.repositoryPath,
                   worktreePath: checkout.worktreePath,
                   branch,
+                  projectCommands,
                 }),
               ),
             ),
@@ -265,7 +276,14 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       branch,
     });
     yield* (leftover ? clearLeftovers(worktreePath) : Effect.void).pipe(
-      Effect.andThen(recreateMissingWorktree({ cwd: project.workspaceRoot, worktreePath, branch })),
+      Effect.andThen(
+        recreateMissingWorktree({
+          cwd: project.workspaceRoot,
+          worktreePath,
+          branch,
+          projectCommands,
+        }),
+      ),
       Effect.mapError((cause) =>
         cause._tag === "WorktreeRecreateNoBaseError"
           ? cause
@@ -281,6 +299,7 @@ export class ThreadWorktreeRestore extends Context.Service<
   {
     readonly restore: (
       thread: WorktreeThread,
+      projectCommands: Effect.Effect<ProjectCommands>,
     ) => Effect.Effect<
       void,
       WorktreeRecreateError | WorktreeRecreateNoBaseError | WorktreeRestoreRefusedError
@@ -299,10 +318,14 @@ export const layerThreadWorktreeRestore = Layer.effect(
     // Sends restore before dispatch, so turn start finds the checkout present and runs setup from here.
     const recreated = new Map<ThreadId, RecreatedWorktree>();
     return {
-      restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (thread: WorktreeThread) {
+      restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (
+        thread: WorktreeThread,
+        projectCommands: Effect.Effect<ProjectCommands>,
+      ) {
+        const restoring = restore(thread, projectCommands);
         const result = yield* thread.worktreePath === null
-          ? restore(thread)
-          : withWorkspaceLease(path.resolve(thread.worktreePath), restore(thread));
+          ? restoring
+          : withWorkspaceLease(path.resolve(thread.worktreePath), restoring);
         if (result !== undefined) recreated.set(thread.id, result);
       }),
       takeRecreated: Effect.fn("ThreadWorktreeRestore.takeRecreated")(function* (
@@ -343,7 +366,11 @@ export const makePrepareTerminalLaunch = Effect.fn(
       return { input, recover: TerminalCwdRecovery.defaultValue() };
     }
     const recover = (error: TerminalCwdNotFoundError) =>
-      restoreMissingWorktree(thread).pipe(
+      // A person opens a terminal, so only the thread's link can keep the hooks off.
+      restoreMissingWorktree(
+        thread,
+        Effect.succeed(projectCommandsForLink(thread.linkOrigin)),
+      ).pipe(
         Effect.asVoid,
         Effect.catch((cause) =>
           Effect.logWarning("failed to recreate missing worktree", {

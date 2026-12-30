@@ -13,7 +13,8 @@ import { act, render } from "../../../test/render";
 type Result =
   | { _tag: "Success"; value: DeviceDetail }
   | { _tag: "Failure"; cause: Cause.Cause<Error> };
-const { read, action, subscribe } = vi.hoisted(() => ({
+const { read, action, subscribe, grants } = vi.hoisted(() => ({
+  grants: { operate: true },
   read: vi.fn<() => Promise<Result>>(),
   action: vi.fn<() => Promise<Result>>(),
   subscribe:
@@ -59,6 +60,11 @@ vi.mock(import("./deviceHubApi"), async (original) => ({
   subscribeDeviceForeground: subscribe as never,
 }));
 
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: (() => grants.operate) as never,
+}));
+
 import { deviceDetailReadAtom } from "~/state/device";
 import { useDeviceControls, type DeviceControls } from "./useDeviceControls";
 
@@ -99,6 +105,7 @@ function Probe({ visible, access = null }: { visible: boolean; access?: DeviceHu
   return null;
 }
 function setup() {
+  grants.operate = true;
   read.mockReset();
   action.mockReset();
   subscribe.mockReset();
@@ -145,6 +152,18 @@ it("serializes rapid actions and retains confirmed settings while pending or aft
   expect(controls.detail?.settings.appearance).toBe("dark");
   expect(controls.error).toBe("Device offline");
   expect(controls.disabled).toBe(false);
+});
+
+it("shows a viewer the device's settings without changing them", async () => {
+  const { view } = setup();
+  grants.operate = false;
+  await using _screen = await render(view(true));
+  await vi.waitFor(() => expect(controls.detail?.settings.appearance).toBe("light"));
+  expect(controls.disabled).toBe(true);
+  await act(async () => {
+    expect(await controls.act({ type: "setAppearance", value: "dark" })).toBe(false);
+  });
+  expect(action).not.toHaveBeenCalled();
 });
 
 it("confirms settings again after a command sent before the panel reopened", async () => {

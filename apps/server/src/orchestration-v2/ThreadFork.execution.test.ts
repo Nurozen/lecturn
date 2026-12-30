@@ -830,11 +830,13 @@ const writeImportedHistory = (threadId: ThreadId, text: string) =>
 const createParent = (threadId: ThreadId) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projectId = ProjectId.make("side-chat-project");
+    yield* ProviderReplayHarness.createProject(projectId);
     yield* orchestrator.dispatch({
       type: "thread.create",
       commandId: CommandId.make(`${threadId}:create`),
       threadId,
-      projectId: ProjectId.make("side-chat-project"),
+      projectId,
       title: "Side chat parent",
       modelSelection: forkCases[0]!.modelSelection,
       runtimeMode: "full-access",

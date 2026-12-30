@@ -246,6 +246,31 @@ it("keeps a letter typed before the frame that follows focusing the field", asyn
   expect(toolbar.native.text).toBe("a");
 });
 
+it.each([{ reported: false }, { reported: true }])(
+  "keeps letters typed before the folded Duo's opened search settles (first reported: $reported)",
+  async ({ reported }) => {
+    using toolbar = await mountToolbar("duo-folded");
+    await toolbar.dispatch({ type: "search", tab: "threads" });
+    if (reported) await toolbar.key("a").reported();
+    const next = toolbar.key("p");
+    expect(toolbar.settle()).not.toContainEqual(expect.stringContaining("setText"));
+    await next.reported();
+    toolbar.settle();
+    expect(toolbar.native.text).toBe(reported ? "ap" : "p");
+    expect(toolbar.query()).toBe(reported ? "ap" : "p");
+  },
+);
+
+it("keeps a first letter typed as a transition ends", async () => {
+  using toolbar = await mountToolbar();
+  await toolbar.focusField();
+  toolbar.settle();
+  const a = toolbar.key("a");
+  toolbar.transitionEnd();
+  await a.reported();
+  expect(toolbar.native.text).toBe("a");
+});
+
 it.each([
   { deviceType: "phone", event: "its screen gets the focus back" },
   { deviceType: "phone", event: "its tab is shown again" },

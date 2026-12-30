@@ -23,8 +23,9 @@ app_get() { # reuse the simulator app of an earlier run; any doubt means: build
   (cd "$t" && shasum -a 256 -c app.sha256) || return 1
   from=$(sed -n 's/^commit //p' "$t/APP"); cat "$t/APP"
   git fetch --depth 1 origin "$from" || return 1
-  # Metro serves the JavaScript from this checkout, so only native inputs must be equal.
-  changed=$(git diff --name-only "$from" "$GITHUB_SHA" -- . ':(exclude)scripts' ':(exclude).github' ':(exclude)docs' ':(exclude)apps/web' ':(exclude)apps/server' ':(exclude)apps/desktop' ':(exclude)apps/mobile/src' ':(exclude)apps/mobile/index.ts')
+  # Metro serves the JavaScript from this checkout, so only native inputs must be equal. packages/, infra/ and
+  # apps/marketing hold no native source; a new native dependency also changes pnpm-lock.yaml.
+  changed=$(git diff --name-only "$from" "$GITHUB_SHA" -- . ':(exclude)scripts' ':(exclude).github' ':(exclude)docs' ':(exclude)apps/web' ':(exclude)apps/server' ':(exclude)apps/desktop' ':(exclude)apps/marketing' ':(exclude)infra' ':(exclude)packages' ':(exclude)apps/mobile/src' ':(exclude)apps/mobile/index.ts' ':(exclude)apps/mobile/app.config.test.ts')
   [ -z "$changed" ] || { echo "APP native inputs differ from $from:"; echo "$changed"; return 1; }
   mkdir -p "$DIR"; rm -rf "$DIR/Lecturn.app"; tar -xzf "$t/app.tgz" -C "$DIR"
   min=$(plist "$DIR/Lecturn.app" MinimumOSVersion)

@@ -1,5 +1,6 @@
 import { filterStaveRepoRows } from "@lecturn/client-runtime/stave-repo-filter";
 import type { StaveRepoRow } from "@lecturn/contracts";
+import { useGT } from "gt-react";
 import { SearchIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
@@ -21,6 +22,7 @@ export function StaveRepoPicker<Row extends StaveWizardRepoRow>(props: {
   readonly listClassName?: string;
 }) {
   const { rows, registry, empty, renderRow, listClassName = "flex flex-col gap-2" } = props;
+  const gt = useGT();
   const [query, setQuery] = useState("");
 
   if (rows.length === 0) return empty;
@@ -39,8 +41,8 @@ export function StaveRepoPicker<Row extends StaveWizardRepoRow>(props: {
             type="search"
             size="sm"
             value={query}
-            placeholder="Filter repos by name or branch"
-            aria-label="Filter repos"
+            placeholder={gt("Filter repos by name or branch")}
+            aria-label={gt("Filter repos")}
             spellCheck={false}
             autoComplete="off"
             onChange={(event) => setQuery(event.currentTarget.value)}
@@ -53,13 +55,16 @@ export function StaveRepoPicker<Row extends StaveWizardRepoRow>(props: {
           />
         </InputGroup>
         <p className="shrink-0 text-xs text-muted-foreground tabular-nums" aria-live="polite">
-          {selected} of {rows.length} selected
+          {gt(
+            "{count, plural, one {{count} of {total} selected} other {{count} of {total} selected}}",
+            { count: selected, total: rows.length },
+          )}
         </p>
       </div>
       <ScrollArea scrollFade className="max-h-80">
         {visible.length === 0 ? (
           <p className="rounded-lg border border-border/70 bg-muted/35 p-3 text-sm text-muted-foreground">
-            No repos match “{query.trim()}”.
+            {gt("No repos match “{query}”.", { query: query.trim() })}
           </p>
         ) : (
           <div className={listClassName}>{visible.map(renderRow)}</div>

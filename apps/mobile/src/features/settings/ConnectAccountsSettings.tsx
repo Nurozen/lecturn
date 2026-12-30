@@ -1,8 +1,10 @@
+import { useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useClerk } from "@clerk/expo";
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { accountTintColor } from "@lecturn/shared/accountTint";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useConnectAccounts } from "../cloud/knownAccounts";
@@ -19,6 +21,8 @@ export function ConnectAccountsSettings({
   readonly selectedAccountId: string | null;
   readonly onSelect: (accountId: string) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const accounts = useConnectAccounts();
   const gate = useAddConnectAccountGate();
   const clerk = useClerk();
@@ -32,8 +36,8 @@ export function ConnectAccountsSettings({
     })()
       .catch((error: unknown) => {
         Dialog.alert(
-          "Could not open account",
-          error instanceof Error ? error.message : "Try again.",
+          gt("Could not open account"),
+          thrownErrorMessage(error, m) ?? gt("Try again."),
         );
       })
       .finally(() => {
@@ -42,12 +46,14 @@ export function ConnectAccountsSettings({
   };
   const signOut = (accountId: string, label: string) =>
     Dialog.alert(
-      `Sign out of ${label}?`,
-      "This account's connected environments will be removed from this device. Other accounts remain signed in.",
+      gt("Sign out of {label}?", { label }),
+      gt(
+        "This account's connected environments will be removed from this device. Other accounts remain signed in.",
+      ),
       [
-        { text: "Cancel", style: "cancel" },
+        { text: gt("Cancel"), style: "cancel" },
         {
-          text: "Sign out",
+          text: gt("Sign out"),
           style: "destructive",
           onPress: () => {
             setBusy(accountId);
@@ -56,14 +62,16 @@ export function ConnectAccountsSettings({
                 ({ unregisterFailed }) => {
                   if (unregisterFailed)
                     Dialog.alert(
-                      "Signed out",
-                      "This device could not unregister while offline. Push registration will be corrected the next time it connects.",
+                      gt("Signed out"),
+                      gt(
+                        "This device could not unregister while offline. Push registration will be corrected the next time it connects.",
+                      ),
                     );
                 },
                 (error: unknown) =>
                   Dialog.alert(
-                    "Could not sign out",
-                    error instanceof Error ? error.message : "Try again.",
+                    gt("Could not sign out"),
+                    thrownErrorMessage(error, m) ?? gt("Try again."),
                   ),
               )
               .finally(() => setBusy(null));
@@ -72,7 +80,7 @@ export function ConnectAccountsSettings({
       ],
     );
   return (
-    <SettingsSection title="Connect accounts">
+    <SettingsSection title={gt("Connect accounts")}>
       {accounts.map((account) => (
         <View key={account.accountId} className="gap-1 px-4 py-3">
           <Pressable
@@ -102,7 +110,7 @@ export function ConnectAccountsSettings({
           {account.signedIn ? (
             <SettingsRow
               icon="person.crop.circle"
-              label="Manage account"
+              label={gt("Manage account")}
               disabled={busy !== null}
               onPress={() => {
                 void openProfile(account.accountId);
@@ -111,7 +119,7 @@ export function ConnectAccountsSettings({
           ) : (
             <SettingsRow
               icon="person.crop.circle"
-              label="Sign in again"
+              label={gt("Sign in again")}
               onPress={() =>
                 navigation.navigate("SettingsAddAccount", { accountId: account.accountId })
               }
@@ -124,14 +132,14 @@ export function ConnectAccountsSettings({
             className="min-h-11 justify-center"
           >
             <Text className="text-sm text-foreground-muted">
-              {busy === account.accountId ? "Signing out…" : "Sign out"}
+              {busy === account.accountId ? gt("Signing out…") : gt("Sign out")}
             </Text>
           </Pressable>
         </View>
       ))}
       <SettingsRow
         icon="plus"
-        label={accounts.length === 0 ? "Sign in" : "Add account"}
+        label={accounts.length === 0 ? gt("Sign in") : gt("Add account")}
         disabled={!gate.available}
         onPress={() => navigation.navigate("SettingsAddAccount", {})}
       />

@@ -4,11 +4,11 @@ import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
 } from "@lecturn/client-runtime/state/project-grouping";
+import { useListedProjects } from "../components/stave/useListedProjects";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import {
   useDelegatedUnderParent,
-  useProjects,
   useQuietThreadShells,
   useThreadListingCapabilities,
 } from "../state/entities";
@@ -17,7 +17,7 @@ import { useClientSettings } from "./useSettings";
 import { useMessages } from "gt-react";
 
 export function useSidebarProjectGroups() {
-  const projects = useProjects();
+  const { projects } = useListedProjects();
   // Activity order lags a running thread's streaming ticks until its next
   // real change; reading every tick re-rendered the whole sidebar with it.
   const listing = useThreadListingCapabilities();

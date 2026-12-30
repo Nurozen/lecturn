@@ -72,6 +72,24 @@ model.
   read. A command that waited for another one's turn is checked again, who asked, file and
   approval, before it starts; one refused then ran nothing, so the project's `remove` does not run
   for it either.
+  The same rule ([`ProjectCommands`](../../apps/server/src/workspace/ProjectCommands.ts)) covers the
+  settle script and the repository's Git hooks
+  ([`RepositoryHooks`](../../apps/server/src/vcs/RepositoryHooks.ts)) wherever an agent asks: for a
+  new thread, a handoff, a pull request, a settle, or a message to a thread whose worktree has to be
+  made again. A push from a repository that has a push hook is then refused, not sent without its
+  hook, which can carry part of the push (Git LFS). A script left out is reported in the thread, in
+  the setup stage and to the agent
+  ([`ProjectScriptNotice`](../../apps/server/src/orchestration-v2/ProjectScriptNotice.ts)).
+- **Whose request it is can change.** A person's scheduled task counts as the agent's once an agent
+  changes what it does. A person's save takes it back only if the request states every setting: a
+  webhook secret or filters left out keep the stored ones, which can be an agent's change the form
+  did not show. A subagent thread that settles with its parent counts as settled by whoever settled
+  the parent.
+- **Git work that nobody asked for starts no hooks in any mode**: checkpoints, temporary indexes,
+  review guides, the status fetch, storage cleanup. `RepositoryHooks` has no effect on Git calls that
+  go straight through `VcsProcess`; those take their arguments and environment from `readHooksOff`.
+  A new Git call names its kind in
+  [`repositoryHookCalls.test.ts`](../../apps/server/src/vcs/repositoryHookCalls.test.ts).
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `lecturn auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather
@@ -97,5 +115,8 @@ relative paths and writes remain constrained by
 
 Signed asset URLs are bearer credentials for a single canonical file, rechecked by device/inode
 identity on serve ([`AssetAccess.ts`](../../apps/server/src/assets/AssetAccess.ts)). They never
-grant access to sibling files, and because `filesystem:read` is checked only at mint time, an issued
-URL remains valid until it expires even if the session or grant is revoked.
+grant access to sibling files, with one exception: the URL of an HTML page opened from a workspace
+also serves the files that page loads (styles, scripts, images, media, fonts and other pages) from
+the page's own folder and the folders below it. It serves no hidden file, and no file that a link
+in that folder points to outside it. Because `filesystem:read` is checked only at mint time, an
+issued URL remains valid until it expires even if the session or grant is revoked.

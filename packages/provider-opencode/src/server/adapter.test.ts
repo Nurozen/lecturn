@@ -763,6 +763,94 @@ describe("OpenCodeAdapterV2", () => {
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
+  it.effect("resumes a child written before the marker within a raised policy", () =>
+    Effect.gen(function* () {
+      const nativeEvents = asyncEventStream();
+      const push = (event: unknown) => Effect.promise(() => nativeEvents.push(event));
+      const fullAccess = runtimePolicy("full-access", { cwd: "/workspace" });
+      const supervised = runtimePolicy("approval-required", { cwd: "/workspace" });
+      const root = "ses_legacy_root";
+      const child = "ses_legacy_child";
+      const taskDeny = { permission: "task", pattern: "*", action: "deny" as const };
+      // Written by a Lecturn without the marker while the thread was supervised; then Lecturn restarted.
+      const nativePermissions = new Map<string, ReturnType<typeof openCodePermissionRules>>([
+        [child, [...openCodePermissionRules(supervised), taskDeny]],
+      ]);
+      const harness = yield* makeOpenCodeRuntimeHarness("legacy-child", root, {
+        event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+        session: {
+          create: async () => ({ data: { id: root, time: { created: 1, updated: 1 } } }),
+          get: async ({ sessionID }: { sessionID: string }) => ({
+            data: {
+              id: sessionID,
+              directory: "/workspace",
+              ...(sessionID === child ? { parentID: root } : {}),
+              permission: nativePermissions.get(sessionID),
+              time: { created: 1, updated: 1 },
+            },
+          }),
+          // OpenCode appends the rules of an update to the session's stored rules.
+          update: async (input: {
+            sessionID: string;
+            permission: ReturnType<typeof openCodePermissionRules>;
+          }) => {
+            nativePermissions.set(input.sessionID, [
+              ...(nativePermissions.get(input.sessionID) ?? []),
+              ...input.permission,
+            ]);
+            return { data: { id: input.sessionID, time: { created: 1, updated: 2 } } };
+          },
+          promptAsync: async () => ({ data: true }),
+          abort: async () => ({ data: true }),
+          children: async () => ({ data: [] }),
+        },
+      });
+
+      yield* harness.startTurn("hello", harness.providerThread, fullAccess);
+      yield* push({
+        type: "message.part.updated",
+        properties: {
+          sessionID: root,
+          part: {
+            id: "prt_task_resume",
+            sessionID: root,
+            messageID: "msg_root_assistant",
+            type: "tool",
+            tool: "task",
+            callID: "call_task_resume",
+            state: {
+              status: "running",
+              input: {
+                description: "Explore",
+                prompt: "continue",
+                subagent_type: "general",
+                task_id: child,
+              },
+              title: "Explore",
+              metadata: { parentSessionId: root, sessionId: child },
+              time: { start: 3 },
+            },
+          },
+        },
+      });
+      yield* harness.runtime.resumeThread({
+        providerThread: harness.providerThread,
+        runtimePolicy: fullAccess,
+      });
+      const rules = nativePermissions.get(child)!;
+      assert.equal(permissionAction(rules, "read"), "allow");
+      assert.equal(permissionAction(rules, "bash"), "allow");
+      assert.equal(permissionAction(rules, "task"), "deny");
+
+      yield* harness.runtime.resumeThread({
+        providerThread: harness.providerThread,
+        runtimePolicy: supervised,
+      });
+      assert.equal(permissionAction(nativePermissions.get(child)!, "bash"), "ask");
+      assert.equal(permissionAction(nativePermissions.get(child)!, "task"), "deny");
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
   it.effect("applies a changed runtime policy to existing subagent sessions", () =>
     Effect.gen(function* () {
       const nativeEvents = asyncEventStream();
@@ -5192,6 +5280,72 @@ describe("OpenCodeAdapterV2", () => {
     assert.equal(permissionAction(reappliedRules, "task"), "deny");
   });
 
+  it("keeps a child's own rules from loosening the parent's policy", () => {
+    const supervised = runtimePolicy("approval-required");
+    const readOnly = runtimePolicy("approval-required", {
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "readOnly" },
+    });
+    // OpenCode adds project-configured allows (experimental.primary_tools) to a new child.
+    const childAllows = [
+      { permission: "bash", pattern: "*", action: "allow" as const },
+      { permission: "edit", pattern: "*", action: "allow" as const },
+      { permission: "*", pattern: "*", action: "allow" as const },
+    ];
+    const taskDeny = { permission: "task", pattern: "*", action: "deny" as const };
+
+    const supervisedChild = openCodeChildPermissionRules(supervised, [...childAllows, taskDeny]);
+    assert.equal(permissionAction(supervisedChild, "bash"), "ask");
+    assert.equal(permissionAction(supervisedChild, "edit"), "ask");
+    assert.equal(permissionAction(supervisedChild, "unknown_plugin_tool"), "ask");
+    assert.equal(permissionAction(supervisedChild, "task"), "deny");
+
+    const readOnlyChild = openCodeChildPermissionRules(readOnly, [...childAllows, taskDeny]);
+    assert.equal(permissionAction(readOnlyChild, "bash"), "deny");
+    assert.equal(permissionAction(readOnlyChild, "edit"), "deny");
+    assert.equal(permissionAction(readOnlyChild, "task"), "deny");
+  });
+
+  it("replaces a resumed child's earlier parent rules when the mode changes after a restart", () => {
+    const fullAccess = runtimePolicy("full-access");
+    const supervised = runtimePolicy("approval-required");
+    const taskDeny = { permission: "task", pattern: "*", action: "deny" as const };
+
+    // Read back after a restart, so the parent rules written into the child are unknown.
+    const lowered = openCodeChildPermissionRules(
+      supervised,
+      openCodeChildPermissionRules(fullAccess, [taskDeny]),
+    );
+    assert.equal(permissionAction(lowered, "bash"), "ask");
+    assert.equal(permissionAction(lowered, "edit"), "ask");
+    assert.equal(permissionAction(lowered, "external_directory"), "ask");
+    assert.equal(permissionAction(lowered, "task"), "deny");
+
+    const raised = openCodeChildPermissionRules(
+      fullAccess,
+      openCodeChildPermissionRules(supervised, [taskDeny]),
+    );
+    assert.equal(permissionAction(raised, "read"), "allow");
+    assert.equal(permissionAction(raised, "bash"), "allow");
+    assert.equal(permissionAction(raised, "edit"), "allow");
+    assert.equal(permissionAction(raised, "task"), "deny");
+  });
+
+  it("keeps a child written without the marker within the parent's policy", () => {
+    const fullAccess = runtimePolicy("full-access");
+    const supervised = runtimePolicy("approval-required");
+    const taskDeny = { permission: "task", pattern: "*", action: "deny" as const };
+    const fullAccessRules = openCodePermissionRules(fullAccess);
+    const persisted = [...fullAccessRules, taskDeny];
+
+    for (const previousParentRules of [[], fullAccessRules]) {
+      const resumed = openCodeChildPermissionRules(supervised, persisted, previousParentRules);
+      assert.equal(permissionAction(resumed, "bash"), "ask");
+      assert.equal(permissionAction(resumed, "external_directory"), "ask");
+      assert.equal(permissionAction(resumed, "task"), "deny");
+    }
+  });
+
   it("uses the next native user message as the exclusive fork and revert boundary", () => {
     const first = providerTurn({ id: "turn:first", ordinal: 1, nativeId: "msg-user-1" });
     const synthetic = providerTurn({ id: "turn:synthetic", ordinal: 2, nativeId: null });
@@ -5267,6 +5421,66 @@ it.effect.each([false, true])(
         assert.deepEqual(calls, ["fork", "permissions"]);
       }
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+);
+
+it.effect("OpenCode rewind gives the fork the thread's own rules, not the session's", () =>
+  Effect.gen(function* () {
+    const events = asyncEventStream();
+    const nativeSessionId = "rewind-policy-source";
+    const updates: Array<{ sessionID: string; permission: unknown }> = [];
+    const removed = {
+      info: { id: "first-user", sessionID: nativeSessionId, role: "user", time: { created: 1 } },
+      parts: [],
+    };
+    const harness = yield* makeOpenCodeRuntimeHarness("rewind-policy", nativeSessionId, {
+      event: {
+        subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+          options.signal?.addEventListener("abort", () => events.close(), { once: true });
+          return { stream: events.stream };
+        },
+      },
+      session: {
+        create: async () => ({ data: { id: nativeSessionId, time: { created: 1, updated: 1 } } }),
+        get: async ({ sessionID }: { sessionID: string }) => ({
+          data: { id: sessionID, time: { created: 1, updated: 2 } },
+        }),
+        messages: async ({ sessionID }: { sessionID: string }) => ({
+          data: sessionID === nativeSessionId ? [removed] : [],
+        }),
+        fork: async () => ({
+          data: { id: "rewind-policy-fork", time: { created: 1, updated: 2 } },
+        }),
+        update: async (update: { sessionID: string; permission: unknown }) => {
+          updates.push(update);
+          return { data: {} };
+        },
+      },
+    });
+    const rollback = (policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+      harness.runtime.rollbackThread({
+        providerThread: harness.providerThread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("rewind-policy-checkpoint"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: [],
+        runtimePolicy: policy,
+      });
+    // The harness opens the session with full access.
+    const own = runtimePolicy("approval-required", { cwd: "/workspace" });
+    yield* rollback(own);
+    assert.deepEqual(updates, [
+      { sessionID: "rewind-policy-fork", permission: openCodePermissionRules(own) },
+    ]);
+
+    // An ordinary session never serves a Squire thread.
+    const refused = yield* rollback(
+      runtimePolicy("full-access", { cwd: "/workspace", squireIsolation: "home" }),
+    ).pipe(Effect.flip);
+    assert.equal(refused._tag, "ProviderAdapterRollbackThreadError");
+    assert.lengthOf(updates, 1);
+  }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
 );
 
 it.live.each([true, false])("opens an authenticated OpenCode session (external=%s)", (external) =>

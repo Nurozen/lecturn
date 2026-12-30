@@ -66,6 +66,7 @@ import { usePreparedConnection } from "../../state/session";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { withImplicitFastModeSelection } from "../../lib/providerOptions";
 import { useProjects, useEnvironmentServerConfig } from "../../state/entities";
+import { offeredProjects } from "../../state/listed-entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { usePaginatedBranches } from "../../state/queries";
 import { serverEnvironment } from "../../state/server";
@@ -83,7 +84,9 @@ import {
   parseIntervalMinutes,
   scheduledTaskDefaultModel,
   scheduleFromDraft,
+  staysAgentsOnSave,
   unbindDraftFromThread,
+  withCurrentSignature,
   type ScheduledTaskDraft as Draft,
 } from "./scheduledTaskDraft";
 import { settingsTargetsForProject } from "./settings-environment-filter.logic";
@@ -737,15 +740,14 @@ function TaskForm({
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  // Pinned first. The chosen project stays listed after it is archived.
-  const projects = useProjects()
-    .filter(
-      (project) =>
-        project.environmentId === environmentId &&
-        (project.archivedAt == null ||
-          project.id === draft.projectId ||
-          project.id === draft.task?.projectId),
-    )
+  const isChosenProject = (project: { readonly id: string }) =>
+    project.id === draft.projectId || project.id === draft.task?.projectId;
+  // Pinned first. The chosen project stays listed after it is archived or hidden.
+  const projects = offeredProjects(
+    useProjects().filter((project) => project.environmentId === environmentId),
+    isChosenProject,
+  )
+    .filter((project) => project.archivedAt == null || isChosenProject(project))
     .sort((left, right) => Number(right.pinnedAt != null) - Number(left.pinnedAt != null));
   const automaticBaseRef = draft.workspace === "worktree" && !draft.baseRef.trim();
   const automaticBaseRefCwd = automaticBaseRef
@@ -785,6 +787,9 @@ function TaskForm({
     draft.task !== null &&
     tasks.data !== null &&
     !tasks.data.tasks.some((task) => task.id === draft.task?.id);
+  const shownTask = tasks.data
+    ? (tasks.data.tasks.find((task) => task.id === draft.task?.id) ?? null)
+    : draft.task;
   const runAtZone = scheduleTimeZoneLabel(tasks.data?.timeZone);
   const environmentUnavailable = !availableTargets.some(
     (target) => target.environmentId === environmentId,
@@ -814,13 +819,8 @@ function TaskForm({
       automaticBaseRefLoading
     )
       return;
-    // Preserve signatures edited on other clients by sending the task's current value.
     const liveTask = tasks.data?.tasks.find((task) => task.id === draft.task?.id);
-    const schedule = scheduleFromDraft(
-      draft.schedule.mode === "webhook" && liveTask?.schedule.type === "webhook"
-        ? { ...draft.schedule, signature: liveTask.schedule.signature }
-        : draft.schedule,
-    );
+    const schedule = scheduleFromDraft(withCurrentSignature(draft.schedule, liveTask), liveTask);
     if (
       draft.schedule.mode === "webhook" &&
       parseMaxDeliveryAge(draft.schedule.maxDeliveryAgeMinutes) === undefined
@@ -1342,11 +1342,7 @@ function TaskForm({
               <WebhookScheduleDetails
                 environmentId={environmentId}
                 // Use the live row for rotated URLs; hide the URL once a loaded list no longer contains the task.
-                task={
-                  tasks.data
-                    ? (tasks.data.tasks.find((task) => task.id === draft.task?.id) ?? null)
-                    : draft.task
-                }
+                task={shownTask}
                 signatureConfigured={draft.schedule.signature !== null}
                 disabled={!canOperate || saving || environmentUnavailable}
               />
@@ -1470,6 +1466,14 @@ function TaskForm({
             <T>Time uses the environment's time zone, which may differ from your phone's.</T>
           </Text>
         ) : null}
+        {staysAgentsOnSave(draft.schedule, shownTask) ? (
+          <Text className="px-2 text-sm text-foreground-muted">
+            <T>
+              An agent created or changed this task. Saving here does not make it yours. To do that,
+              save it in the web or desktop app and enter its signing secret.
+            </T>
+          </Text>
+        ) : null}
       </View>
       <Button
         tone="primary"
@@ -1581,11 +1585,13 @@ function WebhookScheduleDetails({
           />
         </>
       )}
-      {signatureConfigured ? (
-        <Text className="text-sm text-foreground-muted">
+      <Text className="text-sm text-foreground-muted">
+        {signatureConfigured ? (
           <T>Signature check configured on desktop/web.</T>
-        </Text>
-      ) : null}
+        ) : (
+          <T>No signature check. Set one up on desktop/web.</T>
+        )}
+      </Text>
     </View>
   );
 }

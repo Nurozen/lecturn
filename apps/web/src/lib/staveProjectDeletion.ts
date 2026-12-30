@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import type { StaveSagaTeardownAuthorization } from "@lecturn/contracts";
 import {
@@ -26,12 +28,12 @@ export async function prepareStaveProjectDeletion(
   const lifecycle = config?.settings.stave.lifecycle;
   if (!config?.environment.capabilities.stave || !config.settings.stave.enabled) {
     return {
-      lines: ["Stave cleanup is disabled. The space remains on disk."],
+      lines: [m(msg("Stave cleanup is disabled. The space remains on disk."))],
       staveSagaRemoveConfirmed: false,
     };
   }
   if (member.stave.state === "archived" || lifecycle?.onProjectDelete === "keep") {
-    return { lines: ["The Stave space is left on disk."], staveSagaRemoveConfirmed: false };
+    return { lines: [m(msg("The Stave space is left on disk."))], staveSagaRemoveConfirmed: false };
   }
   if (member.stave.isSaga) {
     const archive = lifecycle?.onProjectDelete === "archive";
@@ -70,15 +72,21 @@ export async function prepareStaveProjectDeletion(
     if (!review || !authorization)
       return {
         lines: [
-          "The saga cleanup scope could not be reviewed. Only this project will be removed now; saga cleanup requires review in Stave settings.",
+          m(
+            msg(
+              "The saga cleanup scope could not be reviewed. Only this project will be removed now; saga cleanup requires review in Stave settings.",
+            ),
+          ),
         ],
         staveSagaRemoveConfirmed: false,
       };
     return {
       lines: [
-        ...staveSagaReviewLines(review, true),
-        ...(review.memory === "destroy" ? ["Owned memory stores will also be destroyed."] : []),
-        "Cleanup is never automatically forced.",
+        ...staveSagaReviewLines(review, m, true),
+        ...(review.memory === "destroy"
+          ? [m(msg("Owned memory stores will also be destroyed."))]
+          : []),
+        m(msg("Cleanup is never automatically forced.")),
       ],
       staveSagaRemoveConfirmed: false,
       staveSagaTeardown: authorization,
@@ -86,11 +94,19 @@ export async function prepareStaveProjectDeletion(
   }
   const lines = [
     lifecycle?.onProjectDelete === "archive"
-      ? "Stave will archive this space after the project is deleted. Its spec, notes, and committed branches survive."
-      : "Stave will destroy this space after the project is deleted. Its spec and notes are permanently removed; committed branches survive. Cleanup is never automatically forced.",
+      ? m(
+          msg(
+            "Stave will archive this space after the project is deleted. Its spec, notes, and committed branches survive.",
+          ),
+        )
+      : m(
+          msg(
+            "Stave will destroy this space after the project is deleted. Its spec and notes are permanently removed; committed branches survive. Cleanup is never automatically forced.",
+          ),
+        ),
   ];
   if (lifecycle?.onProjectDelete !== "archive" && lifecycle?.memoryFateOnDestroy === "destroy") {
-    lines.push("Owned memory stores will also be destroyed.");
+    lines.push(m(msg("Owned memory stores will also be destroyed.")));
   }
   const result = await runAtomCommand(
     appAtomRegistry,
@@ -103,6 +119,7 @@ export async function prepareStaveProjectDeletion(
   );
   const warning = staveMembershipDeletionWarning(
     result._tag === "Success" ? result.value : { membershipUnknown: true },
+    m,
   );
   if (warning.message) lines.push(warning.message);
   return { lines, staveSagaRemoveConfirmed: warning.confirmed };

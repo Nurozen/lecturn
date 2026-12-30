@@ -6,6 +6,9 @@ import type {
   StaveProjectInfo,
   StaveProjectNotice,
 } from "@lecturn/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 export function lifecycleOperation(input: {
   projectId: ProjectId;
@@ -35,14 +38,19 @@ export function lifecycleOperation(input: {
   };
 }
 
-export function lifecycleNoticeLabel(notice: StaveProjectNotice | null | undefined): string | null {
+export function lifecycleNoticeLabel(
+  notice: StaveProjectNotice | null | undefined,
+  resolve: MessageResolver,
+): string | null {
   switch (notice?.kind) {
     case "archive_scheduled":
-      return notice.code === "archive_suggested" ? "Archive suggested" : "Archive pending";
+      return notice.code === "archive_suggested"
+        ? resolve(msg("Archive suggested"))
+        : resolve(msg("Archive pending"));
     case "refused":
-      return "Cleanup refused";
+      return resolve(msg("Cleanup refused"));
     case "pending_cleanup":
-      return "Cleanup pending";
+      return resolve(msg("Cleanup pending"));
     default:
       return null;
   }
@@ -51,18 +59,23 @@ export function lifecycleNoticeLabel(notice: StaveProjectNotice | null | undefin
 export function lifecycleNoticeDescription(
   notice: StaveProjectNotice,
   policy: StaveLifecycleSettings,
+  resolve: MessageResolver,
 ): string {
   if (notice.message) return notice.message;
   if (notice.kind === "archive_scheduled") {
     if (policy.onAllThreadsSettled === "suggest")
-      return "All threads are settled. You can archive this space when ready.";
+      return resolve(msg("All threads are settled. You can archive this space when ready."));
     if (notice.at)
-      return `This space is scheduled to archive after ${new Date(notice.at).toLocaleString()}.`;
-    return "This space is scheduled to archive.";
+      return resolve(
+        msg("This space is scheduled to archive after {date}.", {
+          date: new Date(notice.at).toLocaleString(),
+        }),
+      );
+    return resolve(msg("This space is scheduled to archive."));
   }
   return notice.code
-    ? `Cleanup needs attention: ${notice.code}.`
-    : "Space cleanup needs your attention.";
+    ? resolve(msg("Cleanup needs attention: {code}.", { code: notice.code }))
+    : resolve(msg("Space cleanup needs your attention."));
 }
 
 /**

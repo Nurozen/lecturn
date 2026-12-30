@@ -5,14 +5,14 @@ import { shouldPrepareLegacyImportHandoff } from "./Orchestrator.ts";
 it("reissues imported context until a V2 run completes", () => {
   assert.isTrue(
     shouldPrepareLegacyImportHandoff({
-      historyOrigin: "v1_import",
+      runlessHistory: true,
       hasCompletedRun: false,
       legacyImportItemCount: 2,
     }),
   );
   assert.isFalse(
     shouldPrepareLegacyImportHandoff({
-      historyOrigin: "v1_import",
+      runlessHistory: true,
       hasCompletedRun: false,
       legacyImportItemCount: 2,
       hasNativeHistory: true,
@@ -20,21 +20,21 @@ it("reissues imported context until a V2 run completes", () => {
   );
   assert.isFalse(
     shouldPrepareLegacyImportHandoff({
-      historyOrigin: "v1_import",
+      runlessHistory: true,
       hasCompletedRun: true,
       legacyImportItemCount: 2,
     }),
   );
   assert.isFalse(
     shouldPrepareLegacyImportHandoff({
-      historyOrigin: undefined,
+      runlessHistory: false,
       hasCompletedRun: false,
       legacyImportItemCount: 2,
     }),
   );
   assert.isFalse(
     shouldPrepareLegacyImportHandoff({
-      historyOrigin: "v1_import",
+      runlessHistory: true,
       hasCompletedRun: false,
       legacyImportItemCount: 0,
     }),

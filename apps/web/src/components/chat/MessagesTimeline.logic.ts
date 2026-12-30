@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   OrchestrationV2Notification,
   SquireCardRow,
+  SquireEventType,
   SquireId,
 } from "@lecturn/contracts";
 import { worktreeSetupAgentStarted } from "@lecturn/client-runtime/worktree-setup";
@@ -243,6 +244,28 @@ export function workEntryDisplayLabel(
   return `${heading.charAt(0).toUpperCase()}${heading.slice(1)}`;
 }
 
+/** `msg()` labels of the event kinds this app knows; a newer server's kind shows as its own words. */
+const SQUIRE_EVENT_KIND_LABELS: Readonly<Record<SquireEventType, string>> = {
+  "turn-finished": msg("turn finished", { $context: "what a Squire was told about" }),
+  "thread-stopped": msg("thread stopped", { $context: "what a Squire was told about" }),
+  "waiting-on-user": msg("waiting on user", { $context: "what a Squire was told about" }),
+  "pull-request-changed": msg("pull request changed", { $context: "what a Squire was told about" }),
+  "digest-due": msg("digest due", { $context: "what a Squire was told about" }),
+  "voice-note": msg("voice note", { $context: "what a Squire was told about" }),
+  onboarding: msg("onboarding", { $context: "what a Squire was told about" }),
+  "item-raised": msg("item raised", { $context: "what a Squire was told about" }),
+  "item-resolved": msg("item resolved", { $context: "what a Squire was told about" }),
+  "routed-task": msg("routed task", { $context: "what a Squire was told about" }),
+  "schedule-due": msg("schedule due", { $context: "what a Squire was told about" }),
+  "webhook-received": msg("webhook received", { $context: "what a Squire was told about" }),
+  "sweep-due": msg("sweep due", { $context: "what a Squire was told about" }),
+  message: msg("message", { $context: "what a Squire was told about" }),
+  "room-proposed": msg("room proposed", { $context: "what a Squire was told about" }),
+};
+const squireEventKindLabels: ReadonlyMap<string, string> = new Map(
+  Object.entries(SQUIRE_EVENT_KIND_LABELS),
+);
+
 /**
  * Lecturn: a Squire home thread shows a delivered event batch as one compact row. A
  * single message from another Squire keeps its handoff line, which says more than its kind.
@@ -259,21 +282,24 @@ export function squireEventBatchLabel(
   if (eventCount === 1 && distinct[0] === "message" && handoff) {
     return resolve(msg("Squire update · {summary}", { summary: item.summary }));
   }
-  const kinds = distinct.map((kind) => kind.replaceAll("-", " "));
+  const kinds = distinct.map((kind) => {
+    const label = squireEventKindLabels.get(kind);
+    return label === undefined ? kind.replaceAll("-", " ") : resolve(label);
+  });
   if (eventCount === 1 && kinds.length === 1) {
     return resolve(msg("Squire update · {summary}", { summary: kinds[0]! }));
   }
   if (kinds.length === 0) {
     return resolve(
       msg(
-        "{count, plural, one {Squire update · {count} events} other {Squire update · {count} events}}",
+        "{count, plural, one {Squire update · {count} event} other {Squire update · {count} events}}",
         { count: eventCount },
       ),
     );
   }
   return resolve(
     msg(
-      "{count, plural, one {Squire update · {count} events: {kinds}} other {Squire update · {count} events: {kinds}}}",
+      "{count, plural, one {Squire update · {count} event: {kinds}} other {Squire update · {count} events: {kinds}}}",
       { count: eventCount, kinds: kinds.join(", ") },
     ),
   );

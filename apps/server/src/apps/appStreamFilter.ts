@@ -30,12 +30,14 @@ import {
   type ProjectSnapshot,
   type ProviderInstallState,
   type ProviderInstanceConfig,
+  type ProviderOptionDescriptor,
   type RepositoryIdentity,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   type ServerProviderDelta,
+  type ServerProviderModel,
   type ServerProviderSkill,
   type ServerProviderUsageLimits,
   type ServerSettings,
@@ -72,6 +74,7 @@ import {
   withheldEvent,
   withoutFields,
   withoutFolder,
+  withoutHostPlaces,
 } from "../orchestration-v2/outsideView.ts";
 import { isWrittenByServer } from "../orchestration-v2/UserFacingErrors.ts";
 import { messageForApps } from "./appsErrors.ts";
@@ -550,6 +553,24 @@ const filterSkill = (skill: ServerProviderSkill): ServerProviderSkill => {
   return { ...skill, path: `${WITHHELD}${plugins}${opaque(skill.path).slice(0, 12)}` };
 };
 
+/** Which option is an agent's own mode matters to the server alone. */
+const filterDescriptors = (descriptors: ReadonlyArray<ProviderOptionDescriptor>) =>
+  descriptors.map(({ agentMode: _, ...descriptor }) => descriptor);
+
+const filterModels = (models: ReadonlyArray<ServerProviderModel>) =>
+  models.map((model) => {
+    const descriptors = model.capabilities?.optionDescriptors;
+    return descriptors?.some(({ agentMode }) => agentMode)
+      ? {
+          ...model,
+          capabilities: {
+            ...model.capabilities,
+            optionDescriptors: filterDescriptors(descriptors),
+          },
+        }
+      : model;
+  });
+
 /** What the page says about a provider; the host's own message can quote its folders. */
 const providerMessage = ({ installed, auth, status }: ServerProviderDelta): string | undefined => {
   // The page names a provider that is not installed and says how to go on.
@@ -591,6 +612,7 @@ const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): 
     continuation,
     discovery,
     message,
+    models,
     skills,
     workspaceSnapshots,
     usageLimits,
@@ -601,11 +623,16 @@ const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): 
   const shown: ServerProviderDelta = {
     ...provider,
     auth: filterProviderAuth(whole),
+    ...(models && { models: filterModels(models) }),
     ...(skills && { skills: skills.map(filterSkill) }),
     ...(workspaceSnapshots && {
       workspaceSnapshots: workspaceSnapshots.map((snapshot) => ({
         ...snapshot,
         skills: snapshot.skills.map(filterSkill),
+        ...(snapshot.optionDescriptors && {
+          optionDescriptors: filterDescriptors(snapshot.optionDescriptors),
+        }),
+        ...(snapshot.models && { models: filterModels(snapshot.models) }),
       })),
     }),
     ...(shownMessage && { message: shownMessage }),
@@ -863,7 +890,10 @@ const callErrorMessage = (error: object & { readonly message?: unknown }) => {
   const isDispatch = Predicate.isTagged(error, "OrchestrationV2DispatchCommandError");
   const cause = Predicate.hasProperty(error, "cause") ? error.cause : undefined;
   if (isDispatch && !isWrittenByServer(cause)) return "The server could not do this.";
-  return messageForApps(error) ?? error.message;
+  // An `AppsError` answers the app itself and may repeat the folder the app sent.
+  const { message } = error;
+  if (Predicate.isTagged(error, "AppsError")) return messageForApps(error) ?? message;
+  return typeof message === "string" ? withoutHostPlaces(message) : message;
 };
 
 /**

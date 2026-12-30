@@ -1,4 +1,6 @@
 import {
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
   EnvironmentId,
   ProviderDriverKind,
   ServerSelfUpdateError,
@@ -73,6 +75,31 @@ import {
   waitForDesktopUpdateTarget,
   runDesktopCommitWithReconnectObserver,
 } from "./server.ts";
+
+// Every host here grants what a settings change needs.
+vi.mock(import("./session.ts"), async (original) => {
+  const actual = await original();
+  const session = Atom.make(
+    AsyncResult.success({
+      authenticated: true,
+      auth: {
+        policy: "remote-reachable" as const,
+        bootstrapMethods: [],
+        sessionMethods: [],
+        sessionCookieName: "test",
+      },
+      scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
+      permissions: [AuthSettingsWriteScope, AuthProvidersManageScope],
+    }),
+  );
+  return {
+    ...actual,
+    createEnvironmentSessionAtoms: ((runtime: never) => ({
+      ...actual.createEnvironmentSessionAtoms(runtime),
+      sessionStateAtom: () => session,
+    })) as never,
+  };
+});
 import { errorDisplayMessage, errorI18nMessage } from "../errors/translatable.ts";
 import { runAtomCommand } from "./runtime.ts";
 import { applyServerConfigProjection } from "./serverConfigProjection.ts";

@@ -397,7 +397,7 @@ function SettledThreadMetadata({
   const runtimeChoice = RUNTIME_MODE_CHOICES.find((choice) => choice.mode === thread.runtimeMode);
   const modeLabels = [
     runtimeChoice ? messages(runtimeChoice.label) : thread.runtimeMode,
-    ...threadModeLabels(thread),
+    ...threadModeLabels(thread, messages),
   ];
   return (
     <View
@@ -1907,7 +1907,7 @@ function ThreadDetailBody(
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
-                      readOnly={!allows("usage-limits")}
+                      readOnly={!allows("usage-limits") || !props.canOperateThread}
                     />
                     {/* Lecturn: subagent approvals follow the agents gate a Squire's home thread denies. */}
                     {allows("agents") ? (
@@ -2059,7 +2059,7 @@ function ThreadDetailBody(
                             onSelectOption={props.onSelectUserInputOption}
                             onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
                             onSubmit={props.onSubmitUserInput}
-                            onDismiss={props.onDismissUserInput}
+                            onDismiss={allows("dismiss-question") ? props.onDismissUserInput : null}
                           />
                         ) : null}
                       </Animated.View>

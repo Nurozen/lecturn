@@ -247,7 +247,6 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         ProviderEventLoggers.NoOpProviderEventLoggers,
       ),
     ),
-    Layer.provideMerge(ProviderLatestVersions.layer),
     Layer.provideMerge(McpProviderSessions.layer),
     Layer.provideMerge(ProviderInstallationGate.layer),
     Layer.provideMerge(ModelManifest.layerTest),
@@ -255,7 +254,11 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     Layer.provideMerge(ResetCreditCoordinator.layerTest),
     Layer.provideMerge(PortScanner.layerTest),
   );
-  const layerBase = ProviderHostLive.layer.pipe(Layer.provideMerge(layerBaseDeps));
+  const layerBase = ProviderHostLive.layer.pipe(
+    // Above the config layer: a running npm lookup stops before its cache folder is removed.
+    Layer.provideMerge(ProviderLatestVersions.layer),
+    Layer.provideMerge(layerBaseDeps),
+  );
   const layerTest = ProviderOrchestrationAdapterInfrastructure.layer.pipe(
     Layer.provide(SqlitePersistence.layerMemory),
     Layer.provideMerge(PortScanner.layerTest),
@@ -1203,7 +1206,6 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
         ProviderEventLoggers.NoOpProviderEventLoggers,
       ),
     ),
-    Layer.provideMerge(ProviderLatestVersions.layer),
     Layer.provideMerge(McpProviderSessions.layer),
     Layer.provideMerge(ProviderInstallationGate.layer),
     Layer.provideMerge(ModelManifest.layerTest),
@@ -1211,7 +1213,11 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
     Layer.provideMerge(ResetCreditCoordinator.layerTest),
     Layer.provideMerge(PortScanner.layerTest),
   );
-  const layerBase = ProviderHostLive.layer.pipe(Layer.provideMerge(layerBaseDeps));
+  const layerBase = ProviderHostLive.layer.pipe(
+    // Above the config layer: a running npm lookup stops before its cache folder is removed.
+    Layer.provideMerge(ProviderLatestVersions.layer),
+    Layer.provideMerge(layerBaseDeps),
+  );
   const layerTest = ProviderOrchestrationAdapterInfrastructure.layer.pipe(
     Layer.provide(SqlitePersistence.layerMemory),
     Layer.provideMerge(layerBase),

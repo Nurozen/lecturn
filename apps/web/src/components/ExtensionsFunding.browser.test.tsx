@@ -27,6 +27,9 @@ vi.mock(import("../state/session"), async (original) => ({
   ...(await original()),
   readPreparedConnection: (() => ({})) as never,
   readEnvironmentCanConfigureRelay: () => mocks.canConfigure,
+  useEnvironmentSessionState: (() => ({
+    data: { authenticated: true, scopes: ["relay:write"] },
+  })) as never,
 }));
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
@@ -85,6 +88,7 @@ vi.mock(import("../state/use-atom-command"), async (original) => ({
 
 import { act, fakeTimers, render as renderUi, type Screen } from "../../test/render";
 import { ExtensionsFunding } from "./ExtensionsFunding";
+import { LegacyDecisionsFunding } from "./LegacyDecisionsFunding";
 import {
   FUNDING_OBSERVATION_LIMIT,
   FUNDING_OBSERVATION_INTERVAL_MS,
@@ -292,6 +296,26 @@ describe("feature funding host linking", () => {
     await click("Link membership");
     expect(mocks.remoteLink).toHaveBeenCalledTimes(2);
     expect(calls("create")).toHaveLength(1);
+  });
+  it("asks a linked remote host for decision funding the same way", async () => {
+    await using _setup = setup();
+    mocks.configured = true;
+    mocks.remoteLink.mockResolvedValue(
+      AsyncResult.failure(Cause.fail(new Error("relay:configure is required"))),
+    );
+    view = await renderUi(
+      <LegacyDecisionsFunding environmentId={EnvironmentId.make("remote")} onChange={() => {}} />,
+      { router: false },
+    );
+    await click("Link membership…");
+    expect(calls("challenge")).toHaveLength(0);
+    expect(text()).toContain("relay:configure is required");
+
+    mocks.canConfigure = false;
+    await click("Link membership…");
+    expect(mocks.remoteLink).toHaveBeenCalledTimes(2);
+    expect(calls("challenge")).toHaveLength(1);
+    expect(text()).not.toContain("relay:configure is required");
   });
   it("observes exact consent and automatically redeems once at the next funding generation", async () => {
     await using _setup = setup();

@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { describe, expect, it } from "vite-plus/test";
 import {
   MessageId,
@@ -63,7 +64,7 @@ describe("notes panel behavior", () => {
     for (const state of ["thread-deleted", "message-missing", null] as const) {
       const item = note("x", a, { anchorState: state });
       expect(noteCanNavigate(item)).toBe(false);
-      expect(noteUnavailableReason(item)).toBeTruthy();
+      expect(noteUnavailableReason(item, m)).toBeTruthy();
     }
     expect(noteCanNavigate(note("x", a, { anchorState: "thread-archived" }))).toBe(true);
   });

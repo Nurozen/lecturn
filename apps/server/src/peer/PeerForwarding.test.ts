@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AppId,
   EnvironmentId,
+  managedPolicyDeniedMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type SourceControlCloneRepositoryInput,
@@ -22,8 +23,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import type { ProjectionTimelinePageOptions } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -488,6 +491,74 @@ it.effect("an agent here works on a linked environment's threads within its own 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a policy lock stops existing links from reading threads or probing peers", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const b = yield* serveBox(seen, linkSession);
+      const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
+      yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
+      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+
+      const readThread = Effect.gen(function* () {
+        const forwarding = yield* PeerForwarding.PeerForwarding;
+        return yield* forwarding.readThread(
+          {
+            environmentId: laptop.environmentId,
+            requestNamespace: "client:test",
+            thread: undefined,
+            client: { sessionId: "test", label: "Test", access: "full-access" },
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          },
+          box.environmentId,
+          { threadId: boxThread },
+        );
+      }).pipe(
+        Effect.provide(
+          PeerForwarding.layer.pipe(
+            Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+          ),
+        ),
+      );
+      yield* Context.get(linking, ServerSettings.ServerSettingsService).updateSettings({
+        linkedEnvironmentsEnabled: false,
+      });
+      yield* readThread.pipe(Effect.provideContext(linking));
+
+      const policy = {
+        organization: "Example Corp",
+        lockedSettings: ["linkedEnvironmentsEnabled"],
+      };
+      const locked = yield* Layer.build(
+        layerLinkingEnvironment(
+          laptop,
+          Layer.succeed(
+            ServerSecretStore.ServerSecretStore,
+            Context.get(linking, ServerSecretStore.ServerSecretStore),
+          ),
+          Layer.succeed(SqlClient.SqlClient, Context.get(linking, SqlClient.SqlClient)),
+          ServerSettings.layerTest({ linkedEnvironmentsEnabled: false }, policy),
+        ),
+      );
+      yield* Ref.set(b.probes, 0);
+      yield* Ref.set(b.bearers, []);
+      const read = yield* readThread.pipe(Effect.provideContext(locked), Effect.result);
+      const links = yield* Context.get(locked, PeerLinks.PeerLinks).list;
+      const message = managedPolicyDeniedMessage(policy.organization, "linked environments");
+      expect.soft(read).toMatchObject({ _tag: "Failure", failure: { message } });
+      expect
+        .soft(links)
+        .toMatchObject([
+          { environmentId: box.environmentId, status: "unreachable", lastError: message },
+        ]);
+      expect.soft(yield* Ref.get(b.probes)).toBe(0);
+      expect(yield* Ref.get(b.bearers)).toHaveLength(0);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("keeps a forwarded wait short and its retries scoped to the caller", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -815,10 +886,21 @@ const refusedRead = (message: string) =>
 const beforePositionRefusal = refusedRead(
   `Invalid parameters for tool 'lecturn_thread_read': Unknown argument "beforePosition". Accepted arguments: limit, view.`,
 );
+// The whole text 0.0.52 answers with.
+const beforePositionRefusal0052 = refusedRead(
+  `Invalid parameters for tool 'lecturn_thread_read': Expected no excess property\n  at ["beforePosition"]`,
+);
 
 it("recognizes only a validation refusal of beforePosition", () => {
   const cases: Array<[OrchestratorMcpFailure, boolean]> = [
     [beforePositionRefusal, true],
+    [beforePositionRefusal0052, true],
+    [
+      refusedRead(
+        `Invalid parameters for tool 'lecturn_thread_read': Expected no excess property\n  at ["runLimit"]`,
+      ),
+      false,
+    ],
     [
       refusedRead(
         `Invalid parameters for tool 'lecturn_thread_read': Unknown arguments "runLimit", "beforePosition". Accepted arguments: limit.`,
@@ -843,13 +925,16 @@ it("recognizes only a validation refusal of beforePosition", () => {
   }
 });
 
-it.effect("retries a newest-page read without its cursor when the peer refuses the cursor", () =>
+it.effect.each([
+  { peer: "a current build", refusal: beforePositionRefusal },
+  { peer: "0.0.52", refusal: beforePositionRefusal0052 },
+])("retries a newest-page read without its cursor when $peer refuses the cursor", ({ refusal }) =>
   Effect.gen(function* () {
     const sent: Array<unknown> = [];
     const olderPeer = (args: unknown): Effect.Effect<string, OrchestratorMcpFailure> => {
       sent.push(args);
       return "beforePosition" in (args as object)
-        ? Effect.fail(beforePositionRefusal)
+        ? Effect.fail(refusal)
         : Effect.succeed("forward page");
     };
     const params = { threadId: "thread:box-auto", limit: 35 };

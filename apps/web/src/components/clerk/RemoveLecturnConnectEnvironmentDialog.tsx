@@ -75,8 +75,8 @@ export function RemoveLecturnConnectEnvironmentDialog({
             <AlertDialogDescription>
               {shown.registration === "registered" ? (
                 <T>
-                  It stays on your Lecturn Connect account and keeps its host space. Deregister it
-                  in <Var>{accountPageLink}</Var> to free it.
+                  It stays on your Lecturn Connect account and keeps using a host space. To free
+                  that space, deregister it in <Var>{accountPageLink}</Var>.
                 </T>
               ) : shown.registration === "unregistered" ? (
                 gt("It's no longer on your Lecturn Connect account.")

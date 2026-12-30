@@ -601,6 +601,7 @@ export function useThreadActions() {
             m(msg("This thread is the only one linked to this worktree:")),
             displayWorktreePath ?? orphanedWorktreePath,
             "",
+            m(msg("Files in it that are not committed are deleted with it.")),
             m(msg("Delete the worktree too?")),
           ].join("\n"),
           { variant: "destructive" },
@@ -733,7 +734,7 @@ export function useThreadActions() {
       const removalFailed = removeResult._tag === "Failure";
       const error = squashAtomCommandFailure(cleanupFailure);
       const message =
-        staveAdmissionErrorMessage(error) ??
+        staveAdmissionErrorMessage(error, m) ??
         thrownErrorMessage(error, m) ??
         m(msg("An error occurred."));
       console.error("Worktree cleanup failed after thread deletion", {

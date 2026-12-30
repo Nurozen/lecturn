@@ -15,6 +15,7 @@ import type {
   SquireRoomPost,
   SquireRoomPostId,
 } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Pressable, View, type ViewInstance } from "react-native";
 
@@ -64,7 +65,7 @@ export function SquireRoomLog(props: {
       />
       {props.posts.length === 0 && props.nextBefore === null ? (
         <Text className="py-8 text-center font-sans text-sm text-foreground-muted">
-          No posts yet. Mention a Squire with @ to wake it.
+          <T>No posts yet. Mention a Squire with @ to wake it.</T>
         </Text>
       ) : (
         <LogRows context={props.context} posts={props.posts} />
@@ -86,7 +87,9 @@ function EarlierPosts(props: {
         onPress={props.context.onLoadEarlier}
         className="items-center py-2 active:opacity-70"
       >
-        <Text className="font-lecturn-medium text-sm text-foreground-secondary">Load earlier</Text>
+        <Text className="font-lecturn-medium text-sm text-foreground-secondary">
+          <T>Load earlier</T>
+        </Text>
       </Pressable>
     );
   }
@@ -110,7 +113,7 @@ function EarlierPage(props: {
   if (page.data === null) {
     return page.error === null ? null : (
       <Text className="text-center font-sans text-xs text-foreground-muted">
-        Earlier posts could not load.
+        <T>Earlier posts could not load.</T>
       </Text>
     );
   }
@@ -142,6 +145,7 @@ function LogRow(props: {
   readonly row: SquireRoomLogRow;
   readonly time: string;
 }) {
+  const m = useMessages();
   const { context, row, time } = props;
   if (row.kind === "system") {
     return (
@@ -156,7 +160,7 @@ function LogRow(props: {
     author.kind === "squire" || author.kind === "lead"
       ? (context.squires.find((candidate) => candidate.squire.id === author.squireId) ?? null)
       : null;
-  const name = squireRoomAuthorLabel(author, context.nameOf);
+  const name = squireRoomAuthorLabel(author, context.nameOf, m);
   return (
     <View className="flex-row gap-2.5">
       {entry === null ? (
@@ -219,12 +223,14 @@ function HandoffRow(props: {
   readonly row: Extract<SquireRoomLogRow, { kind: "handoff" }>;
   readonly time: string;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { context, row } = props;
   const [expanded, setExpanded] = useState(false);
   const [fullLineCount, setFullLineCount] = useState(0);
   const from = context.nameOf(row.from);
   const to = row.to.map(context.nameOf).join(", ");
-  const toggle = squireHandoffToggle(fullLineCount, expanded);
+  const toggle = squireHandoffToggle(fullLineCount, expanded, m);
   const text = (
     <>
       <Text className="font-lecturn-bold text-foreground">
@@ -237,7 +243,7 @@ function HandoffRow(props: {
     <View className="gap-0.5 pl-9">
       <Pressable
         accessibilityRole={toggle === null ? undefined : "button"}
-        accessibilityLabel={`${from} to ${to}: ${row.post.body}`}
+        accessibilityLabel={gt("{from} to {to}: {body}", { from, to, body: row.post.body })}
         accessibilityState={toggle === null ? undefined : { expanded }}
         disabled={toggle === null}
         onPress={() => setExpanded(!expanded)}
@@ -273,6 +279,8 @@ function RoutingChip(props: {
   readonly context: SquireRoomLogContext;
   readonly post: SquireRoomPost;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { context, post } = props;
   const canReroute = useAtomValue(
     squireEnvironment.roomReroute.permissionAtom(context.environmentId),
@@ -290,22 +298,24 @@ function RoutingChip(props: {
       environmentId: context.environmentId,
       input: { requestId: uuidv4(), postId: post.id, to },
     });
-    if (result._tag === "Failure") setError("The post could not be rerouted. Try again.");
+    if (result._tag === "Failure") setError(gt("The post could not be rerouted. Try again."));
   };
 
   return (
     <View className="gap-0.5">
       <View className="flex-row items-center gap-2">
         <Text className="min-w-0 shrink font-sans text-xs text-foreground-muted" numberOfLines={1}>
-          {squireRoutingChip(post.routing, context.nameOf)}
+          {squireRoutingChip(post.routing, context.nameOf, m)}
         </Text>
         {targets.length === 0 ? null : (
           <Menu
-            title="Send this post to"
+            title={gt("Send this post to")}
             actions={targets.map((squireId) => ({
               id: squireId,
               title: context.nameOf(squireId),
-              ...(squireId === context.leadId ? { subtitle: "Lead" } : {}),
+              ...(squireId === context.leadId
+                ? { subtitle: gt("Lead", { $context: "the Squire that leads the others" }) }
+                : {}),
             }))}
             onPressAction={({ nativeEvent }) => {
               const to = targets.find((squireId) => squireId === nativeEvent.event);
@@ -314,11 +324,13 @@ function RoutingChip(props: {
           >
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Reroute"
+              accessibilityLabel={gt("Reroute")}
               hitSlop={8}
               className="active:opacity-70"
             >
-              <Text className="font-lecturn-medium text-xs text-foreground-secondary">Reroute</Text>
+              <Text className="font-lecturn-medium text-xs text-foreground-secondary">
+                <T>Reroute</T>
+              </Text>
             </Pressable>
           </Menu>
         )}

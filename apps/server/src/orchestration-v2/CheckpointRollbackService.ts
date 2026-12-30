@@ -24,6 +24,8 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
+import { projectCommandsForLink } from "../workspace/ProjectCommands.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   withCheckpointRestoreReservation,
@@ -351,24 +353,30 @@ export const layer: Layer.Layer<
                 }),
             ),
           );
+      // A person asks for a rollback, so only the thread's link can keep the hooks off.
+      const withHooks = withRepositoryHooksFor(
+        Effect.succeed(projectCommandsForLink(context.thread.linkOrigin)),
+      );
       if (taskFolder !== null && branch != null) {
         // Cleanup can remove any of the folder's checkouts; the linked project folder has none.
-        yield* taskFolders.restore({
-          taskFolder,
-          branch,
-          projectCommands: TaskFolders.projectCommandsForLink(context.thread.linkOrigin),
-          recreate: (checkout) =>
-            admitWorktree(taskFolder.projectRoot).pipe(
-              Effect.andThen(gitWorkflow.pruneWorktrees({ cwd: checkout.repositoryPath })),
-              Effect.andThen(
-                gitWorkflow.createWorktree({
-                  cwd: checkout.repositoryPath,
-                  refName: branch,
-                  path: checkout.worktreePath,
-                }),
+        yield* taskFolders
+          .restore({
+            taskFolder,
+            branch,
+            projectCommands: projectCommandsForLink(context.thread.linkOrigin),
+            recreate: (checkout) =>
+              admitWorktree(taskFolder.projectRoot).pipe(
+                Effect.andThen(gitWorkflow.pruneWorktrees({ cwd: checkout.repositoryPath })),
+                Effect.andThen(
+                  gitWorkflow.createWorktree({
+                    cwd: checkout.repositoryPath,
+                    refName: branch,
+                    path: checkout.worktreePath,
+                  }),
+                ),
               ),
-            ),
-        });
+          })
+          .pipe(withHooks);
       } else if (worktreePath != null && branch != null) {
         // Recreated only where the server would have made it, as turn start does.
         // A failed removal can leave the folder without its checkout; only a file restore moves it.
@@ -391,6 +399,7 @@ export const layer: Layer.Layer<
                   path: worktreePath,
                 }),
               ),
+              withHooks,
             );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
@@ -528,6 +537,7 @@ export const layer: Layer.Layer<
               providerThread,
               target: rollbackTarget,
               providerThreadTurns,
+              runtimePolicy: resolvedRuntimePolicy,
             });
       let keptFiles = 0;
       if (restoreFiles) {

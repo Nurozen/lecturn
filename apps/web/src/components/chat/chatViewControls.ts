@@ -42,6 +42,8 @@ export type ChatViewControl =
   | "fresh-session"
   | "usage-limits"
   | "queued-runs"
+  /** Dismissing an agent's question without an answer; answering it stays allowed. */
+  | "dismiss-question"
   | "contextual"
   | "fork"
   | "edit-from-here"

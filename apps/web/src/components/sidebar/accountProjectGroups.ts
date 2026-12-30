@@ -1,3 +1,4 @@
+import type { MessageResolver } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { accountScopedKey, parseAccountScopedKey } from "@lecturn/client-runtime/relay";
 
@@ -76,10 +77,11 @@ export function snapshotsPerAccount(
 export function namedSnapshotsPerAccount(
   segmentation: SidebarSegmentation | null,
   build: BuildSnapshots,
+  resolve: MessageResolver,
 ): BuildSnapshots {
   if (segmentation === null) return build;
   const perAccount = snapshotsPerAccount(segmentation, build);
-  return (input) => [...nameGroupsByAccount(segmentation, perAccount(input))];
+  return (input) => [...nameGroupsByAccount(segmentation, perAccount(input), resolve)];
 }
 
 /** The account a project page is about, when it was opened from that account's segment. */

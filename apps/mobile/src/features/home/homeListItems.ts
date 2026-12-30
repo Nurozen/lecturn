@@ -1,3 +1,4 @@
+import type { MessageResolver } from "../../i18n/messages";
 import {
   accountForEnvironment,
   accountAttention,
@@ -241,17 +242,20 @@ export type HomeHierarchyV2Item = (
 };
 
 /** Keep each project and saga in one tree; settled history belongs to its owning project. */
-export function buildHomeHierarchyV2Items(input: {
-  readonly accountSections?: AccountSectionContext | undefined;
-  readonly groups: ReadonlyArray<HomeThreadGroup>;
-  readonly items: ReadonlyArray<ThreadListV2ListItem>;
-  readonly sagaIndex?: ReadonlyArray<SagaProjectIndexEntry>;
-  readonly displayStates: ReadonlyMap<string, HomeGroupDisplayState>;
-  readonly searching?: boolean;
-  readonly selectedThreadKey?: string | null;
-  /** Lecturn: the Squires section, placed above the project tree in each account section. */
-  readonly squires?: ReadonlyArray<HomeSquireItem>;
-}): HomeHierarchyV2Item[] {
+export function buildHomeHierarchyV2Items(
+  input: {
+    readonly accountSections?: AccountSectionContext | undefined;
+    readonly groups: ReadonlyArray<HomeThreadGroup>;
+    readonly items: ReadonlyArray<ThreadListV2ListItem>;
+    readonly sagaIndex?: ReadonlyArray<SagaProjectIndexEntry>;
+    readonly displayStates: ReadonlyMap<string, HomeGroupDisplayState>;
+    readonly searching?: boolean;
+    readonly selectedThreadKey?: string | null;
+    /** Lecturn: the Squires section, placed above the project tree in each account section. */
+    readonly squires?: ReadonlyArray<HomeSquireItem>;
+  },
+  resolve: MessageResolver,
+): HomeHierarchyV2Item[] {
   if (input.accountSections) {
     const context = input.accountSections;
     const sections = [...context.accounts, null].flatMap((account): HomeHierarchyV2Item[] => {
@@ -274,18 +278,27 @@ export function buildHomeHierarchyV2Items(input: {
         (item) => accountForEnvironment(context, item.environmentId) === accountId,
       );
       if (!account && groups.length === 0 && items.length === 0 && squires.length === 0) return [];
-      const header = makeAccountHeader(account, groups, input.displayStates, input.searching);
+      const header = makeAccountHeader(
+        account,
+        groups,
+        input.displayStates,
+        resolve,
+        input.searching,
+      );
       return [
         header,
         ...(header.collapsed
           ? []
-          : buildHomeHierarchyV2Items({
-              ...input,
-              accountSections: undefined,
-              groups,
-              items,
-              squires,
-            })),
+          : buildHomeHierarchyV2Items(
+              {
+                ...input,
+                accountSections: undefined,
+                groups,
+                items,
+                squires,
+              },
+              resolve,
+            )),
       ];
     });
     // Shelf expansion is a device preference; retain its control while rows remain account-scoped.
@@ -404,6 +417,7 @@ function makeAccountHeader(
   account: MobileConnectAccount | null,
   groups: ReadonlyArray<HomeThreadGroup>,
   states: ReadonlyMap<string, HomeGroupDisplayState>,
+  resolve: MessageResolver,
   searching?: boolean,
 ): HomeAccountHeaderListItem {
   const key = `connect-account:${account?.accountId ?? "direct"}`;
@@ -411,7 +425,10 @@ function makeAccountHeader(
     type: "account-header",
     key,
     account,
-    attention: accountAttention(groups.flatMap((group) => group.threads)),
+    attention: accountAttention(
+      groups.flatMap((group) => group.threads),
+      resolve,
+    ),
     collapsed: !searching && !!states.get(key)?.collapsed,
   };
 }

@@ -1,36 +1,44 @@
 import type { StaveOperation, StaveSpaceStatus, StaveStatus } from "@lecturn/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 const OPERATION_LABELS: Record<StaveOperation["kind"], string> = {
-  createSpace: "Create space",
-  registerRepo: "Register repository",
-  removePartialSpace: "Remove partial space",
-  setup: "Set up Stave",
-  addRepo: "Add repository",
-  removeRepo: "Remove repository",
-  syncSpace: "Sync space",
-  retarget: "Retarget repository",
-  archiveSpace: "Archive space",
-  destroySpace: "Destroy space",
-  restoreSpace: "Restore space",
-  memoryAttach: "Attach memory",
-  memoryDetach: "Detach memory",
-  createSaga: "Create saga",
-  sagaAdd: "Add saga member",
-  sagaRemove: "Remove saga member",
-  sagaSync: "Sync saga",
-  sagaArchive: "Archive saga",
-  sagaDestroy: "Destroy saga",
-  lifecycleAction: "Automatic cleanup",
+  createSpace: msg("Create space"),
+  registerRepo: msg("Register repository"),
+  removePartialSpace: msg("Remove partial space"),
+  setup: msg("Set up Stave"),
+  addRepo: msg("Add repository"),
+  removeRepo: msg("Remove repository"),
+  syncSpace: msg("Sync space"),
+  retarget: msg("Retarget repository"),
+  archiveSpace: msg("Archive space"),
+  destroySpace: msg("Destroy space"),
+  restoreSpace: msg("Restore space"),
+  memoryAttach: msg("Attach memory"),
+  memoryDetach: msg("Detach memory"),
+  createSaga: msg("Create saga"),
+  sagaAdd: msg("Add saga member"),
+  sagaRemove: msg("Remove saga member"),
+  sagaSync: msg("Sync saga"),
+  sagaArchive: msg("Archive saga"),
+  sagaDestroy: msg("Destroy saga"),
+  lifecycleAction: msg("Automatic cleanup"),
 };
 
-export function staveOperationLabel(kind: string): string {
-  return Object.hasOwn(OPERATION_LABELS, kind)
-    ? OPERATION_LABELS[kind as StaveOperation["kind"]]
-    : "Additional action";
+export function staveOperationLabel(kind: string, resolve: MessageResolver): string {
+  return resolve(
+    Object.hasOwn(OPERATION_LABELS, kind)
+      ? OPERATION_LABELS[kind as StaveOperation["kind"]]
+      : msg("Additional action"),
+  );
 }
 
-/** Optional probe fields preserve compatibility with older integration servers. */
-export function staveOperationUnavailableReason(
+/**
+ * The operation kind the binary lacks, or null when it is available. Optional probe fields
+ * preserve compatibility with older integration servers.
+ */
+export function staveUnsupportedOperation(
   status: StaveStatus | null | undefined,
   operation: StaveOperation | StaveOperation["kind"],
   lifecycleIsSaga?: boolean,
@@ -62,26 +70,63 @@ export function staveOperationUnavailableReason(
             : "destroySpace"
         : operation.kind;
   if (!status?.features?.unsupportedOperations.includes(kind)) return null;
-  return `${staveOperationLabel(kind)} is unavailable with this Stave binary. Select a compatible binary in Settings → Stave.`;
+  return kind;
 }
 
-export function staveMemoryConfigurationText(wiring: StaveSpaceStatus["memoryWiring"]): string {
+export function staveOperationUnavailableReason(
+  status: StaveStatus | null | undefined,
+  operation: StaveOperation | StaveOperation["kind"],
+  resolve: MessageResolver,
+  lifecycleIsSaga?: boolean,
+): string | null {
+  const kind = staveUnsupportedOperation(status, operation, lifecycleIsSaga);
+  if (kind === null) return null;
+  return resolve(
+    msg(
+      "{operation} is unavailable with this Stave binary. Select a compatible binary in Settings → Stave.",
+      {
+        operation: staveOperationLabel(kind, resolve),
+        $context: "operation is the name of an action, such as Create space",
+      },
+    ),
+  );
+}
+
+export function staveMemoryConfigurationText(
+  wiring: StaveSpaceStatus["memoryWiring"],
+  resolve: MessageResolver,
+): string {
   switch (wiring?.state) {
     case "configured":
-      return "Memory configuration is ready for supported provider sessions. A live connection has not been verified.";
+      return resolve(
+        msg(
+          "Memory configuration is ready for supported provider sessions. A live connection has not been verified.",
+        ),
+      );
     case "absent":
-      return "No active Stave memory configuration is available for this space.";
+      return resolve(msg("No active Stave memory configuration is available for this space."));
     case "unavailable":
       return wiring.code === "missing_config"
-        ? "Stave's memory configuration is missing. Reattach the memory store with Stave to regenerate it."
-        : "Stave's memory configuration could not be loaded. Review the space's memory configuration with Stave.";
+        ? resolve(
+            msg(
+              "Stave's memory configuration is missing. Reattach the memory store with Stave to regenerate it.",
+            ),
+          )
+        : resolve(
+            msg(
+              "Stave's memory configuration could not be loaded. Review the space's memory configuration with Stave.",
+            ),
+          );
     default:
-      return "This server has not reported memory wiring status.";
+      return resolve(msg("This server has not reported memory wiring status."));
   }
 }
 
-export function staveProviderSupportText(row: { supported: boolean; limitation?: string }): string {
-  if (!row.supported) return "Unavailable";
-  if (row.limitation === "external_server_unsupported") return "Local servers only";
-  return row.limitation ? "Supported with limitations" : "Supported";
+export function staveProviderSupportText(
+  row: { supported: boolean; limitation?: string },
+  resolve: MessageResolver,
+): string {
+  if (!row.supported) return resolve(msg("Unavailable"));
+  if (row.limitation === "external_server_unsupported") return resolve(msg("Local servers only"));
+  return row.limitation ? resolve(msg("Supported with limitations")) : resolve(msg("Supported"));
 }

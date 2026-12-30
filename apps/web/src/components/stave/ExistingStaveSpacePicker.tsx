@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import {
   deleteStaveArchive,
   existingStaveSpaceDetail,
@@ -9,9 +10,11 @@ import {
 } from "@lecturn/client-runtime/state/stave-archive";
 import type { EnvironmentId } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { m } from "../../i18n/messages";
 import { addProjectAndOpenThread, openExistingProjectAndThread } from "../../lib/addProject";
 import { webStaveArchiveClient } from "../../lib/staveArchiveClient";
 import { useProjects } from "../../state/entities";
@@ -55,10 +58,11 @@ export function StaveWizardModeToggle(props: {
   readonly mode: StaveWizardMode;
   readonly onChange: (mode: StaveWizardMode) => void;
 }) {
-  const noun = props.kind === "saga" ? "saga" : "space";
+  const gt = useGT();
+  const saga = props.kind === "saga";
   return (
     <ToggleGroup
-      aria-label={`New or existing ${noun}`}
+      aria-label={saga ? gt("New or existing saga") : gt("New or existing space")}
       variant="segmented"
       className="mt-1"
       value={[props.mode]}
@@ -67,8 +71,8 @@ export function StaveWizardModeToggle(props: {
         if (value === "new" || value === "existing") props.onChange(value);
       }}
     >
-      <Toggle value="new">New {noun}</Toggle>
-      <Toggle value="existing">Existing {noun}</Toggle>
+      <Toggle value="new">{saga ? gt("New saga") : gt("New space")}</Toggle>
+      <Toggle value="existing">{saga ? gt("Existing saga") : gt("Existing space")}</Toggle>
     </ToggleGroup>
   );
 }
@@ -93,13 +97,14 @@ type PickerTask =
 const EMPTY: ReadonlyArray<never> = [];
 
 const RUNNING_BUTTON: Record<PickerAction, string> = {
-  add: "Adding…",
-  restore: "Restoring…",
-  delete: "Deleting…",
+  add: msg("Adding…"),
+  restore: msg("Restoring…"),
+  delete: msg("Deleting…"),
 };
 
 function describe(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
+  const message = thrownErrorMessage(error, m);
+  return message?.trim() ? message : fallback;
 }
 
 /**
@@ -114,6 +119,8 @@ export function ExistingStaveSpacePicker(props: {
   readonly onBusyChange: (busy: boolean) => void;
 }) {
   const { environmentId, kind, onBusyChange } = props;
+  const gt = useGT();
+  const messages = useMessages();
   const navigate = useNavigate();
   const handleNewThread = useNewThreadHandler();
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
@@ -132,12 +139,17 @@ export function ExistingStaveSpacePicker(props: {
     [environmentId, refreshSpaces],
   );
   const compatibility = useStaveStatus(environmentId);
-  const restoreUnavailable = staveOperationUnavailableReason(compatibility.data, "restoreSpace");
+  const restoreUnavailable = staveOperationUnavailableReason(
+    compatibility.data,
+    "restoreSpace",
+    messages,
+  );
   const deleteUnavailable =
     restoreUnavailable ??
     staveOperationUnavailableReason(
       compatibility.data,
       kind === "saga" ? "sagaDestroy" : "destroySpace",
+      messages,
     );
 
   const [showArchived, setShowArchived] = useState(false);
@@ -175,7 +187,7 @@ export function ExistingStaveSpacePicker(props: {
     setTask({
       status: "running",
       action: "add",
-      label: `Adding ${entry.spaceId}`,
+      label: gt("Adding {space}", { space: entry.spaceId }),
       operationId: null,
     });
     const outcome = await addProjectAndOpenThread({
@@ -194,8 +206,8 @@ export function ExistingStaveSpacePicker(props: {
       setTask({
         status: "failed",
         action: "add",
-        title: `Could not add ${entry.spaceId}`,
-        message: describe(outcome.error, "Adding the project failed."),
+        title: gt("Could not add {space}", { space: entry.spaceId }),
+        message: describe(outcome.error, gt("Adding the project failed.")),
         operationId: null,
       });
   };
@@ -207,6 +219,7 @@ export function ExistingStaveSpacePicker(props: {
     const final = await restoreStaveArchive(
       webStaveArchiveClient(environmentId),
       { row: entry.row, rows },
+      m,
       progress.onState,
     );
     notifyStaveMutation(environmentId);
@@ -215,8 +228,8 @@ export function ExistingStaveSpacePicker(props: {
       setTask({
         status: "failed",
         action: "restore",
-        title: `Could not restore ${entry.spaceId}`,
-        message: final.status === "failed" ? final.message : "The restore did not finish.",
+        title: gt("Could not restore {space}", { space: entry.spaceId }),
+        message: final.status === "failed" ? final.message : gt("The restore did not finish."),
         operationId,
       });
       return;
@@ -225,8 +238,8 @@ export function ExistingStaveSpacePicker(props: {
       setTask({
         status: "failed",
         action: "restore",
-        title: `Restored ${entry.spaceId}, but it has no project`,
-        message: "Add it from the list to open it as a project.",
+        title: gt("Restored {space}, but it has no project", { space: entry.spaceId }),
+        message: gt("Add it from the list to open it as a project."),
         operationId,
       });
       return;
@@ -234,7 +247,7 @@ export function ExistingStaveSpacePicker(props: {
     setTask({
       status: "running",
       action: "restore",
-      label: `Opening ${entry.spaceId}`,
+      label: gt("Opening {space}", { space: entry.spaceId }),
       operationId,
     });
     const outcome = await openExistingProjectAndThread({
@@ -248,8 +261,8 @@ export function ExistingStaveSpacePicker(props: {
       setTask({
         status: "failed",
         action: "restore",
-        title: `Restored ${entry.spaceId}, but opening it failed`,
-        message: describe(outcome.error, "Opening the project failed."),
+        title: gt("Restored {space}, but opening it failed", { space: entry.spaceId }),
+        message: describe(outcome.error, gt("Opening the project failed.")),
         operationId,
       });
       return;
@@ -264,19 +277,20 @@ export function ExistingStaveSpacePicker(props: {
     const final = await deleteStaveArchive(
       webStaveArchiveClient(environmentId),
       entry.row,
+      m,
       progress.onState,
     );
     notifyStaveMutation(environmentId);
     if (final.status === "finished") {
       setTask(null);
-      setNotice(`Deleted ${entry.spaceId}.`);
+      setNotice(gt("Deleted {space}.", { space: entry.spaceId }));
       return;
     }
     setTask({
       status: "failed",
       action: "delete",
-      title: `Could not delete ${entry.spaceId}`,
-      message: final.status === "failed" ? final.message : "The delete did not finish.",
+      title: gt("Could not delete {space}", { space: entry.spaceId }),
+      message: final.status === "failed" ? final.message : gt("The delete did not finish."),
       operationId: progress.lastOperationId(),
     });
   };
@@ -284,7 +298,7 @@ export function ExistingStaveSpacePicker(props: {
   const deleteCopy =
     deleting === null
       ? null
-      : deleteStaveArchiveCopy({ ...deleting, memberOf: deleting.row.memberOf });
+      : deleteStaveArchiveCopy({ ...deleting, memberOf: deleting.row.memberOf }, messages);
 
   return (
     <>
@@ -313,8 +327,9 @@ export function ExistingStaveSpacePicker(props: {
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-muted-foreground">
-                {kind === "saga" ? "Sagas" : "Spaces"} on this environment that are not open as
-                projects.
+                {kind === "saga"
+                  ? gt("Sagas on this environment that are not open as projects.")
+                  : gt("Spaces on this environment that are not open as projects.")}
               </p>
               <Label variant="option" size="sm">
                 <Switch
@@ -322,7 +337,7 @@ export function ExistingStaveSpacePicker(props: {
                   checked={showArchived}
                   onCheckedChange={(checked) => setShowArchived(checked)}
                 />
-                {showArchivedLabel(archivedCount)}
+                {showArchivedLabel(archivedCount, messages)}
               </Label>
             </div>
             {showArchived && (restoreUnavailable ?? deleteUnavailable) !== null ? (
@@ -337,23 +352,25 @@ export function ExistingStaveSpacePicker(props: {
             ) : null}
             {spaces.error !== null ? (
               <Alert variant="error">
-                <AlertTitle>Could not read Stave spaces</AlertTitle>
+                <AlertTitle>
+                  <T>Could not read Stave spaces</T>
+                </AlertTitle>
                 <AlertDescription>
                   <span>{spaces.error}</span>
                   <div>
                     <Button size="xs" variant="outline" onClick={refreshSpaces}>
-                      Retry
+                      <T>Retry</T>
                     </Button>
                   </div>
                 </AlertDescription>
               </Alert>
             ) : spaces.data === null ? (
               <p className="text-xs text-muted-foreground">
-                {spaces.isPending ? "Loading Stave spaces…" : null}
+                {spaces.isPending ? gt("Loading Stave spaces…") : null}
               </p>
             ) : entries.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                {existingStaveSpaceEmptyMessage({ kind, showArchived, archivedCount })}
+                {existingStaveSpaceEmptyMessage({ kind, showArchived, archivedCount }, messages)}
               </p>
             ) : (
               <ul className="flex flex-col gap-2">
@@ -366,11 +383,13 @@ export function ExistingStaveSpacePicker(props: {
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-mono text-sm">{entry.spaceId}</span>
                         <Badge size="sm" variant={entry.archived ? "outline" : "success"}>
-                          {entry.archived ? "Archived" : "Active"}
+                          {entry.archived
+                            ? gt("Archived", { $context: "state of a Stave space" })
+                            : gt("Active", { $context: "state of a Stave space" })}
                         </Badge>
                       </div>
                       <p className="truncate text-xs text-muted-foreground">
-                        {existingStaveSpaceDetail(entry)}
+                        {existingStaveSpaceDetail(entry, messages)}
                       </p>
                     </div>
                     {entry.archived ? (
@@ -384,19 +403,19 @@ export function ExistingStaveSpacePicker(props: {
                             setConfirmingDelete(true);
                           }}
                         >
-                          Delete permanently
+                          <T>Delete permanently</T>
                         </Button>
                         <Button
                           size="xs"
                           disabled={restoreUnavailable !== null}
                           onClick={() => void restore(entry)}
                         >
-                          Restore
+                          {gt("Restore", { $context: "verb, restores an archived Stave space" })}
                         </Button>
                       </div>
                     ) : (
                       <Button size="xs" onClick={() => void add(entry)}>
-                        Add
+                        {gt("Add", { $context: "verb, adds a Stave space as a project" })}
                       </Button>
                     )}
                   </li>
@@ -408,17 +427,19 @@ export function ExistingStaveSpacePicker(props: {
       </DialogPanel>
       <DialogFooter>
         {task?.status === "running" ? (
-          <Button disabled>{RUNNING_BUTTON[task.action]}</Button>
+          <Button disabled>{messages(RUNNING_BUTTON[task.action])}</Button>
         ) : task?.status === "failed" ? (
           <>
             <Button variant="outline" onClick={closeStaveWizard}>
-              Close
+              <T>Close</T>
             </Button>
-            <Button onClick={() => setTask(null)}>Back to list</Button>
+            <Button onClick={() => setTask(null)}>
+              <T>Back to list</T>
+            </Button>
           </>
         ) : (
           <Button variant="outline" onClick={closeStaveWizard}>
-            Cancel
+            <T>Cancel</T>
           </Button>
         )}
       </DialogFooter>
@@ -436,7 +457,9 @@ export function ExistingStaveSpacePicker(props: {
             ))}
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+            <AlertDialogClose render={<Button variant="outline" />}>
+              <T>Cancel</T>
+            </AlertDialogClose>
             <Button
               variant="destructive"
               onClick={() => {
@@ -444,7 +467,7 @@ export function ExistingStaveSpacePicker(props: {
                 if (deleting !== null) void destroy(deleting);
               }}
             >
-              Delete permanently
+              <T>Delete permanently</T>
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>

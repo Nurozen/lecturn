@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@lecturn/client-runtime/state/entities";
 import type { EnvironmentId, ProjectId, SquireGrantInput } from "@lecturn/contracts";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -11,6 +12,7 @@ import { Checkbox } from "../../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../ui/collapsible";
 import { Label } from "../../ui/label";
 import {
+  offeredSquireScopeProjects,
   squireScopeCoveringContainer,
   squireScopeHas,
   squireScopeThreadChecked,
@@ -39,14 +41,21 @@ interface TreeProps {
   readonly onChange: (grants: Grants) => void;
 }
 
-const KIND_LABEL = { staveSaga: "Saga", staveSpace: "Space" } as const;
+const KIND_LABEL = {
+  staveSaga: msg("Saga", { $context: "a Stave saga, a group of spaces" }),
+  staveSpace: msg("Space", { $context: "a Stave space" }),
+} as const;
 
 /** P2 scope: Stave sagas, their spaces, each space's projects, and threads under each project. */
 export function SquireScopeSection(
   props: SetupFieldsProps & { readonly environmentId: EnvironmentId },
 ) {
+  const gt = useGT();
   const { draft, update, disabled, environmentId } = props;
-  const projects = useAtomValue(environmentProjects.environmentProjectsAtom(environmentId));
+  const projects = offeredSquireScopeProjects(
+    useAtomValue(environmentProjects.environmentProjectsAtom(environmentId)),
+    draft.grants,
+  );
   const tree = squireScopeTree(projects);
   const watched = draft.grants.filter((grant) => grant.kind !== "exclusion").length;
   const treeProps: TreeProps = {
@@ -57,11 +66,11 @@ export function SquireScopeSection(
   };
   return (
     <SetupSection
-      title="Watches"
+      title={gt("Watches")}
       description={
         watched === 0
-          ? "Nothing yet. Pick the projects, spaces, or threads it should watch."
-          : "New threads in a checked project, space, or saga are watched automatically."
+          ? gt("Nothing yet. Pick the projects, spaces, or threads it should watch.")
+          : gt("New threads in a checked project, space, or saga are watched automatically.")
       }
     >
       <div className="flex flex-col">
@@ -75,7 +84,9 @@ export function SquireScopeSection(
           />
         ))}
         {projects.length === 0 ? (
-          <p className="text-sm text-muted-foreground">This environment has no projects yet.</p>
+          <p className="text-sm text-muted-foreground">
+            <T>This environment has no projects yet.</T>
+          </p>
         ) : null}
       </div>
     </SetupSection>
@@ -95,6 +106,8 @@ function ScopeNodeRow(
     readonly ancestors: ReadonlyArray<SquireScopeContainer>;
   },
 ) {
+  const gt = useGT();
+  const m = useMessages();
   const { node, depth, ancestors, grants } = props;
   // A container opens on its own when something inside it is picked, so a saved choice shows.
   const [open, setOpen] = useState(() => node.kind !== "project" && hasProjectGrant(node, grants));
@@ -111,7 +124,11 @@ function ScopeNodeRow(
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={`${open ? "Collapse" : "Expand"} ${node.label}`}
+                aria-label={
+                  open
+                    ? gt("Collapse {name}", { name: node.label })
+                    : gt("Expand {name}", { name: node.label })
+                }
               />
             }
           >
@@ -128,7 +145,7 @@ function ScopeNodeRow(
         />
         <span className="min-w-0 truncate">{node.label}</span>
         {node.kind === "project" ? null : (
-          <span className="text-xs text-muted-foreground">{KIND_LABEL[node.kind]}</span>
+          <span className="text-xs text-muted-foreground">{m(KIND_LABEL[node.kind])}</span>
         )}
       </ScopeRow>
       <CollapsiblePanel>
@@ -196,7 +213,7 @@ function ProjectThreads(
         className="py-1 text-xs text-muted-foreground"
         style={{ paddingInlineStart: depth * INDENT_PX + CHEVRON_PX }}
       >
-        No threads.
+        <T>No threads.</T>
       </p>
     );
   }

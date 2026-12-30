@@ -16,6 +16,9 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+import { translatableError } from "../errors/translatable.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   createAtomCommandScheduler,
@@ -24,37 +27,39 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
 
-export function decisionStatusLabel(status: DecisionProcessingStatus): string {
-  if (status.paused) return "Paused for this thread";
+const BLOCKED_LABELS: Readonly<
+  Record<NonNullable<DecisionProcessingStatus["blockedReason"]>, string>
+> = {
+  disabled: msg("Tracking is off"),
+  unfunded: msg("Membership funding required"),
+  "access-expired": msg("Membership access expired"),
+  "allowance-exhausted": msg("Allowance exhausted"),
+  "provider-unsupported": msg("Writer not supported"),
+  "provider-unavailable": msg("Waiting for your agent"),
+  "detector-unavailable": msg("Detection paused. Retry when the service is available"),
+  "provider-foreground": msg("Waiting for your conversation to finish"),
+  "provider-changed": msg("Agent configuration changed"),
+  "host-policy": msg("Waiting for host power policy"),
+  paused: msg("Paused", { $context: "decision tracking status" }),
+  "source-changed": msg("Conversation changed"),
+  budget: msg("Analysis limit reached"),
+  error: msg("Service unavailable"),
+};
+const STATE_LABELS: Readonly<Record<DecisionProcessingStatus["state"], string>> = {
+  idle: msg("Tracking ready"),
+  running: msg("Finding decisions"),
+  waiting: msg("Waiting for your agent"),
+  incomplete: msg("Some conversation remains unprocessed"),
+  failed: msg("Processing needs attention"),
+};
+
+export function decisionStatusLabel(
+  status: DecisionProcessingStatus,
+  resolve: MFunctionType,
+): string {
+  if (status.paused) return resolve(msg("Paused for this thread"));
   const reason = status.blockedReason;
-  if (reason)
-    return (
-      {
-        disabled: "Tracking is off",
-        unfunded: "Membership funding required",
-        "access-expired": "Membership access expired",
-        "allowance-exhausted": "Allowance exhausted",
-        "provider-unsupported": "Writer not supported",
-        "provider-unavailable": "Waiting for your agent",
-        "detector-unavailable": "Detection paused. Retry when the service is available",
-        "provider-foreground": "Waiting for your conversation to finish",
-        "provider-changed": "Agent configuration changed",
-        "host-policy": "Waiting for host power policy",
-        paused: "Paused",
-        "source-changed": "Conversation changed",
-        budget: "Analysis limit reached",
-        error: "Service unavailable",
-      } as const
-    )[reason];
-  return (
-    {
-      idle: "Tracking ready",
-      running: "Finding decisions",
-      waiting: "Waiting for your agent",
-      incomplete: "Some conversation remains unprocessed",
-      failed: "Processing needs attention",
-    } as const
-  )[status.state];
+  return resolve(reason ? BLOCKED_LABELS[reason] : STATE_LABELS[status.state]);
 }
 
 /** Every filter and page participates in the key; no project or environment can share data. */
@@ -76,6 +81,7 @@ export function threadDecisionListKey(
     },
   };
 }
+/** A portable document in the server's English Markdown export format, not screen text. */
 export function decisionToMarkdown(
   decision: ThreadDecision,
   environmentId?: EnvironmentId,
@@ -111,26 +117,27 @@ export function assembleDecisionJsonExport(
   projectId: ProjectId,
   pages: readonly ThreadDecisionExportResult[],
 ): string {
-  if (!pages.length) throw new Error("Decision export has no pages.");
+  if (!pages.length) throw translatableError(msg("Decision export has no pages."));
   const revision = pages[0]!.projectRevision;
   const notes: ThreadDecision[] = [];
   const ids = new Set<string>();
   const cursors = new Set<string>();
   for (const [index, page] of pages.entries()) {
     if (page.format !== "json" || page.schemaVersion !== 1 || page.projectRevision !== revision)
-      throw new Error("Decision export changed while reading. Refresh and try again.");
+      throw translatableError(msg("Decision export changed while reading. Refresh and try again."));
     if ((index === pages.length - 1) !== (page.nextCursor === null))
-      throw new Error("Decision export is incomplete.");
+      throw translatableError(msg("Decision export is incomplete."));
     if (page.nextCursor) {
-      if (cursors.has(page.nextCursor)) throw new Error("Decision export did not advance.");
+      if (cursors.has(page.nextCursor))
+        throw translatableError(msg("Decision export did not advance."));
       cursors.add(page.nextCursor);
     }
     const decoded = decodeDecisionExportPage(page.content);
     if (decoded.projectId !== projectId || decoded.projectRevision !== revision)
-      throw new Error("Decision export scope does not match.");
+      throw translatableError(msg("Decision export scope does not match."));
     for (const note of decoded.decisions) {
       if (note.projectId !== projectId || ids.has(note.id))
-        throw new Error("Decision export contains an invalid or repeated decision.");
+        throw translatableError(msg("Decision export contains an invalid or repeated decision."));
       ids.add(note.id);
       notes.push(note);
     }

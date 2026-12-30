@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { continueSessionLinkLabel } from "@lecturn/client-runtime/external-session-import";
 import type { ScopedProjectRef } from "@lecturn/contracts";
+import { useMessages } from "gt-react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
 import { useServerConfigs } from "~/state/entities";
@@ -13,6 +14,7 @@ import { listImportCapableProviders } from "../ImportSessionPalette.logic";
  * only once the picker opens.
  */
 export function DraftImportSessionLink({ projectRef }: { readonly projectRef: ScopedProjectRef }) {
+  const m = useMessages();
   const serverConfig = useServerConfigs().get(projectRef.environmentId);
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(projectRef.environmentId));
   const driverKinds = listImportCapableProviders({
@@ -27,7 +29,7 @@ export function DraftImportSessionLink({ projectRef }: { readonly projectRef: Sc
         onClick={() => openCommandPalette({ open: "import-session", projectRef })}
         className="cursor-pointer rounded-sm text-muted-foreground/70 text-xs transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        {continueSessionLinkLabel(driverKinds)}
+        {continueSessionLinkLabel(driverKinds, m)}
       </button>
     </div>
   );

@@ -183,7 +183,7 @@ export function PullRequestThreadDialog({
         setCheckoutError({
           target: checkoutTarget,
           message:
-            staveAdmissionErrorMessage(error) ??
+            staveAdmissionErrorMessage(error, m) ??
             thrownErrorMessage(error, m) ??
             gt(
               "Failed to prepare {term, select, mr {merge request} cr {change request} other {pull request}} thread.",

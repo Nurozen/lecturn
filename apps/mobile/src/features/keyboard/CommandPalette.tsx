@@ -54,10 +54,11 @@ import {
   useDelegatedUnderParent,
   useProject,
   useProjects,
+  useSearchableThreadShells,
   useServerConfigs,
   useThreadShell,
-  useVisibleThreadShells,
 } from "../../state/entities";
+import { listedProjects, newThreadTargetProjects } from "../../state/listed-entities";
 import { useThreadSearch } from "../../state/queries";
 import { useSquireEnvironments } from "../../state/squire";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
@@ -70,6 +71,7 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadSearchMatchExcerpt } from "../threads/thread-search-match";
 import { pickTriageEnvironment } from "../triage/triageTarget";
+import { useThreadPageCommands } from "./useThreadPageCommands";
 import { useStartTriage } from "../triage/useStartTriage";
 import { useNewTaskFlow } from "../threads/new-task-flow-provider";
 import { useActiveNewTask } from "../../state/active-new-task";
@@ -281,10 +283,11 @@ export function CommandPalette(props: {
   const selectDetail = useSelectWorkspaceDetail();
   const runCommand = props.onCommand;
   const projects = useProjects();
-  const threads = useVisibleThreadShells();
+  const threads = useSearchableThreadShells();
   const delegatedUnderParent = useDelegatedUnderParent();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useThreadShell(activeThreadRef);
+  const pageCommands = useThreadPageCommands(activeThreadRef?.environmentId ?? null, activeThread);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const environments = useWorkspaceEnvironments();
   const squireStates = useSquireEnvironments(environments);
@@ -434,7 +437,7 @@ export function CommandPalette(props: {
     const activeProject = activeThread
       ? projectByKey.get(scopedProjectKey(activeThread.environmentId, activeThread.projectId))
       : null;
-    if (activeProject) {
+    if (activeProject && newThreadTargetProjects([activeProject]).length > 0) {
       actions.unshift({
         key: "newThread",
         kind: "action",
@@ -462,13 +465,17 @@ export function CommandPalette(props: {
         ["copyThreadReference", gt("Copy PR link or thread"), ["reference", "clipboard"]],
       ] as const;
       actions.push(
-        ...threadActions.map(([command, title, searchTerms]) => ({
-          key: command,
-          kind: "action" as const,
-          title,
-          searchTerms,
-          run: () => runCommand(command),
-        })),
+        ...threadActions
+          .filter(
+            ([command]) => command === "copyThreadReference" || pageCommands.includes(command),
+          )
+          .map(([command, title, searchTerms]) => ({
+            key: command,
+            kind: "action" as const,
+            title,
+            searchTerms,
+            run: () => runCommand(command),
+          })),
       );
       if (canShareWithGuest) {
         actions.push({
@@ -480,7 +487,7 @@ export function CommandPalette(props: {
         });
       }
     }
-    const openProjects = projects.filter((project) => project.archivedAt == null);
+    const openProjects = listedProjects(projects).filter((project) => project.archivedAt == null);
     const projectItems: CommandPaletteItem[] = [
       ...openProjects.filter((project) => project.pinnedAt != null),
       ...openProjects.filter((project) => project.pinnedAt == null),
@@ -564,6 +571,7 @@ export function CommandPalette(props: {
     canTriage,
     canShareWithGuest,
     navigation,
+    pageCommands,
     projects,
     runCommand,
     savedConnectionsById,

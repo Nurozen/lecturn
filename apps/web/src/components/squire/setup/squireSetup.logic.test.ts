@@ -1,4 +1,5 @@
 import {
+  AppId,
   DEFAULT_SQUIRE_BUDGETS,
   DEFAULT_SQUIRE_COMPANION,
   DEFAULT_SQUIRE_PERMISSIONS,
@@ -13,6 +14,7 @@ import {
 } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   squireHasNoSupportedProvider,
   SQUIRE_PALETTE_CHOICES,
@@ -24,6 +26,7 @@ import {
   squireScopeThreadChoices,
   squireScopeToggleContainer,
   squireScopeToggleThread,
+  offeredSquireScopeProjects,
   squireScopeTree,
   squireSetupDraftForCreate,
   squireSetupDraftFromProposal,
@@ -190,27 +193,28 @@ describe("save state", () => {
   });
 
   it("blocks with No supported provider only when support is known and none is supported", () => {
-    expect(squireSetupSaveState(draft, [option(claude, false), option(cursor, false)])).toEqual({
+    expect(squireSetupSaveState(draft, [option(claude, false), option(cursor, false)], m)).toEqual({
       canSave: false,
       reason: "No supported provider",
     });
     expect(squireHasNoSupportedProvider([option(claude, false), option(cursor, false)])).toBe(true);
     expect(squireHasNoSupportedProvider([option(claude, false), option(cursor, null)])).toBe(false);
     expect(squireHasNoSupportedProvider([])).toBe(false);
-    expect(squireSetupSaveState(draft, [option(claude, null), option(cursor, null)])).toEqual({
+    expect(squireSetupSaveState(draft, [option(claude, null), option(cursor, null)], m)).toEqual({
       canSave: true,
     });
-    expect(squireSetupSaveState(draft, [option(claude, true), option(cursor, false)])).toEqual({
+    expect(squireSetupSaveState(draft, [option(claude, true), option(cursor, false)], m)).toEqual({
       canSave: true,
     });
   });
 
   it("refuses an unsupported pick with the server's reason", () => {
     expect(
-      squireSetupSaveState({ ...draft, providerInstanceId: cursor }, [
-        option(claude, true),
-        option(cursor, false),
-      ]),
+      squireSetupSaveState(
+        { ...draft, providerInstanceId: cursor },
+        [option(claude, true), option(cursor, false)],
+        m,
+      ),
     ).toEqual({ canSave: false, reason: "managed MCP configuration" });
   });
 });
@@ -314,6 +318,34 @@ describe("scope tree", () => {
     expect(excluded).toEqual([...space, { kind: "exclusion", targetId: threadA }]);
     expect(squireScopeThreadChecked(excluded, threadA, chain)).toBe(false);
     expect(squireScopeToggleThread(excluded, threadA, chain)).toEqual(space);
+  });
+
+  it("offers no archived Stave space or app project unless it is already watched", () => {
+    const space = (id: string, state: string) => ({
+      id: ProjectId.make(id),
+      title: id,
+      stave: { spaceId: `space-${id}`, isSaga: false, state },
+    });
+    const projects = [
+      space("live", "live"),
+      space("archived", "archived"),
+      {
+        id: ProjectId.make("app"),
+        title: "app",
+        stave: null,
+        appBinding: { appId: AppId.make("com.example.rockets"), workspaceRoot: "/work" },
+      },
+      { id: ProjectId.make("plain"), title: "plain", stave: null },
+    ];
+    const ids = (grants: Parameters<typeof offeredSquireScopeProjects>[1]) =>
+      offeredSquireScopeProjects(projects, grants).map((project) => project.id);
+
+    expect(ids([])).toEqual(["live", "plain"]);
+    expect(ids([{ kind: "staveSpace", targetId: "space-archived" }])).toEqual([
+      "live",
+      "archived",
+      "plain",
+    ]);
   });
 
   it("nests saga, member space, and project once each, with plain projects at the top", () => {
@@ -446,6 +478,6 @@ describe("Lead actions", () => {
       [3, "forward", false],
       [1, "pause", true],
     ]);
-    expect(squireLeadActionText(rows[1]!, () => "Release")).toBe("Paused Release");
+    expect(squireLeadActionText(rows[1]!, () => "Release", m)).toBe("Paused Release");
   });
 });

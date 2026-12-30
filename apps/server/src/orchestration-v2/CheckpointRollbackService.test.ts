@@ -17,6 +17,8 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
+  type AuthMcpClientAccess,
+  RuntimeMode,
 } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -32,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
@@ -206,9 +209,40 @@ it.effect.each([
   // Lecturn: a Stave space gets no worktree back, with or without its files.
   { order: "cleanup-first", restoreFiles: true, refused: true },
   { order: "cleanup-first", restoreFiles: false, refused: true },
-])(
+  // Only a person asks for a rollback, so the thread's mode keeps no hook off, but its link does.
+  ...RuntimeMode.literals.flatMap((runtimeMode) =>
+    ([undefined, "auto", "full-access"] as const).map((link) => ({
+      order: "cleanup-first",
+      restoreFiles: true,
+      runtimeMode,
+      link,
+    })),
+  ),
+] as ReadonlyArray<{
+  readonly order: string;
+  readonly restoreFiles: boolean;
+  readonly unmanaged?: boolean;
+  readonly leavesFolder?: boolean;
+  readonly shared?: boolean;
+  readonly renameFails?: boolean;
+  readonly createFails?: boolean;
+  readonly refused?: boolean;
+  readonly runtimeMode?: RuntimeMode;
+  readonly link?: AuthMcpClientAccess | undefined;
+}>)(
   "locks rollback with %s",
-  ({ order, restoreFiles, unmanaged, leavesFolder, shared, renameFails, createFails, refused }) =>
+  ({
+    order,
+    restoreFiles,
+    unmanaged,
+    leavesFolder,
+    shared,
+    renameFails,
+    createFails,
+    refused,
+    runtimeMode,
+    link,
+  }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -241,6 +275,10 @@ it.effect.each([
           projectId,
           worktreePath,
           branch,
+          runtimeMode,
+          ...(link === undefined
+            ? {}
+            : { linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: link } }),
           deletedAt: null,
           activeProviderThreadId: providerThreadId,
           modelSelection: { instanceId: providerInstanceId, model: "test-model" },
@@ -298,6 +336,8 @@ it.effect.each([
                     path: worktreePath,
                   });
                   calls.push("create");
+                  // A person asked for the rollback, but a fenced link still runs no hooks.
+                  assert.equal(yield* RepositoryHooks, link === "auto" ? "off" : "run");
                   if (createFails) return yield* Effect.die("the branch is gone");
                   yield* fileSystem
                     .makeDirectory(path.join(worktreePath, ".git"), { recursive: true })
@@ -970,6 +1010,7 @@ const seedRollbackHistory = Effect.gen(function* () {
   }
 
   const rollbackCounts: number[] = [];
+  const rollbackCwds: Array<string | null | undefined> = [];
   const restored: CheckpointId[] = [];
   const deletedRefs: CheckpointId[] = [];
   const discardedRepositoryOrdinals: number[] = [];
@@ -1017,11 +1058,14 @@ const seedRollbackHistory = Effect.gen(function* () {
               rollbackThread: (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
                 Effect.gen(function* () {
                   rollbackCounts.push(yield* resolveCodexRollbackTurnCount(input));
+                  rollbackCwds.push(input.runtimePolicy?.cwd);
                   return { providerThread: input.providerThread };
                 }),
             } as never),
         }),
-        Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
+        Layer.mock(RuntimePolicy.RuntimePolicyV2)({
+          resolve: () => Effect.succeed({ cwd: "/rollback-thread" } as never),
+        }),
       ),
     ),
   );
@@ -1046,6 +1090,7 @@ const seedRollbackHistory = Effect.gen(function* () {
     checkpointId,
     rollback,
     rollbackCounts,
+    rollbackCwds,
     restored,
     deletedRefs,
     discardedRepositoryOrdinals,
@@ -1084,6 +1129,7 @@ it.layer(ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMe
         yield* history.rollback(2);
 
         assert.deepEqual(history.rollbackCounts, [4]);
+        assert.deepEqual(history.rollbackCwds, ["/rollback-thread"]);
         assert.deepEqual(history.restored, [checkpointId(2)]);
         assert.sameMembers(history.deletedRefs, [3, 4, 5, 6].map(checkpointId));
         const runs = yield* sql<{ ordinal: number; status: string }>`

@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import { useClerk } from "@clerk/react";
 import {
   ACCOUNT_TINT_PRESETS,
@@ -29,6 +30,8 @@ export function AccountAppearanceDialog({
   readonly profile: ConnectAccountProfile | undefined;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const clerk = useClerk();
   const initial = readAccountAppearance({ lecturn: profile }, profile?.email);
   const [label, setLabel] = useState(initial.label);
@@ -42,7 +45,9 @@ export function AccountAppearanceDialog({
       await saveAccountAppearance(clerk, accountId, { label, preset });
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save the account appearance.");
+      setError(
+        cause instanceof Error ? cause.message : gt("Could not save the account appearance."),
+      );
     }
     setSaving(false);
   }
@@ -55,9 +60,13 @@ export function AccountAppearanceDialog({
     >
       <DialogPopup className="w-full sm:max-w-sm" showCloseButton={!saving}>
         <DialogHeader>
-          <DialogTitle>Account appearance</DialogTitle>
+          <DialogTitle>
+            <T>Account appearance</T>
+          </DialogTitle>
           <DialogDescription>
-            {profile?.email ?? "Connect account"} · Synced across your devices.
+            {profile?.email
+              ? gt("{email} · Synced across your devices.", { email: profile.email })
+              : gt("Connect account · Synced across your devices.")}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -68,7 +77,7 @@ export function AccountAppearanceDialog({
           }}
         >
           <label className="flex flex-col gap-1.5 text-sm">
-            Label
+            <T context="noun, display name">Label</T>
             <Input
               autoFocus
               maxLength={40}
@@ -78,7 +87,9 @@ export function AccountAppearanceDialog({
             />
           </label>
           <fieldset disabled={saving}>
-            <legend className="mb-2 text-sm">Color</legend>
+            <legend className="mb-2 text-sm">
+              <T>Color</T>
+            </legend>
             <div className="grid grid-cols-3 gap-2">
               {ACCOUNT_TINT_PRESETS.map((entry) => (
                 <label
@@ -98,7 +109,7 @@ export function AccountAppearanceDialog({
                     className="size-3 rounded-full"
                     style={{ backgroundColor: accountTintColor(entry.id) }}
                   />
-                  {entry.label}
+                  {m(entry.label)}
                 </label>
               ))}
             </div>
@@ -110,10 +121,10 @@ export function AccountAppearanceDialog({
           ) : null}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
-              Cancel
+              <T>Cancel</T>
             </Button>
             <Button type="submit" disabled={saving || !label.trim()}>
-              {saving ? "Saving…" : "Save"}
+              {saving ? gt("Saving…") : gt("Save")}
             </Button>
           </DialogFooter>
         </form>

@@ -60,8 +60,8 @@ widgets do not have a Lecturn equivalent.
 Lecturn applies the composer permission mode through Pi's blocking tool hook:
 
 - **Supervised** asks before commands, file changes, and extension tools. Read-only tools continue.
-- **Auto-accept edits** allows Pi's edit and write tools, but asks before commands and extension
-  tools.
+- **Auto-accept edits** allows edits by Pi's own edit and write tools inside the workspace. Other
+  edits, commands, and extension tools ask first.
 - **Full access** allows tools without Lecturn approval prompts.
 
 The **Auto** option is not shown for Pi because Pi does not expose an AI approval reviewer.

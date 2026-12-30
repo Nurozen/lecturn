@@ -1,3 +1,4 @@
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -10,11 +11,13 @@ import {
 
 describe("staveAdmissionErrorMessage", () => {
   it("maps each typed admission tag to a readable message", () => {
-    expect(staveAdmissionErrorMessage({ _tag: "StaveWorktreeForbiddenError" })).toMatch(
+    expect(staveAdmissionErrorMessage({ _tag: "StaveWorktreeForbiddenError" }, mFallback)).toMatch(
       /space root/,
     );
-    expect(staveAdmissionErrorMessage({ _tag: "StaveArchivedProjectError" })).toMatch(/archived/);
-    expect(staveAdmissionErrorMessage({ _tag: "StaveSpaceTransitioningError" })).toMatch(
+    expect(staveAdmissionErrorMessage({ _tag: "StaveArchivedProjectError" }, mFallback)).toMatch(
+      /archived/,
+    );
+    expect(staveAdmissionErrorMessage({ _tag: "StaveSpaceTransitioningError" }, mFallback)).toMatch(
       /archived or destroyed/,
     );
   });
@@ -40,10 +43,12 @@ describe("staveAdmissionErrorMessage", () => {
   });
 
   it("returns null for unrelated failures so callers keep their own wording", () => {
-    expect(staveAdmissionErrorMessage({ _tag: "WorktreeError", message: "boom" })).toBeNull();
-    expect(staveAdmissionErrorMessage(new Error("boom"))).toBeNull();
-    expect(staveAdmissionErrorMessage(null)).toBeNull();
-    expect(staveAdmissionErrorMessage("stave_worktree_forbidden")).toBeNull();
+    expect(
+      staveAdmissionErrorMessage({ _tag: "WorktreeError", message: "boom" }, mFallback),
+    ).toBeNull();
+    expect(staveAdmissionErrorMessage(new Error("boom"), mFallback)).toBeNull();
+    expect(staveAdmissionErrorMessage(null, mFallback)).toBeNull();
+    expect(staveAdmissionErrorMessage("stave_worktree_forbidden", mFallback)).toBeNull();
     expect(isStaveAdmissionError(undefined)).toBe(false);
   });
 
@@ -57,54 +62,69 @@ describe("staveAdmissionErrorMessage", () => {
 describe("staveRpcErrorMessage", () => {
   it("maps each StaveUnavailableError reason", () => {
     expect(
-      staveRpcErrorMessage({ _tag: "StaveUnavailableError", reason: "disabled_by_server" }),
+      staveRpcErrorMessage(
+        { _tag: "StaveUnavailableError", reason: "disabled_by_server" },
+        mFallback,
+      ),
     ).toBe("Stave is turned off on this server (LECTURN_STAVE=false).");
     expect(
-      staveRpcErrorMessage({ _tag: "StaveUnavailableError", reason: "disabled_in_settings" }),
+      staveRpcErrorMessage(
+        { _tag: "StaveUnavailableError", reason: "disabled_in_settings" },
+        mFallback,
+      ),
     ).toMatch(/disabled in settings/);
     expect(
-      staveRpcErrorMessage({ _tag: "StaveUnavailableError", reason: "binary_missing" }),
+      staveRpcErrorMessage({ _tag: "StaveUnavailableError", reason: "binary_missing" }, mFallback),
     ).toMatch(/No runnable Stave binary/);
   });
 
   it("falls back to the server message for an unknown unavailable reason", () => {
     expect(
-      staveRpcErrorMessage({ _tag: "StaveUnavailableError", reason: "later", message: "soon" }),
+      staveRpcErrorMessage(
+        { _tag: "StaveUnavailableError", reason: "later", message: "soon" },
+        mFallback,
+      ),
     ).toBe("soon");
   });
 
   it("describes a project that is not a space", () => {
-    expect(staveRpcErrorMessage({ _tag: "StaveNotSpaceError", workspaceRoot: "/x" })).toBe(
-      "This project is not a Stave space (no .stave.yaml at its root).",
-    );
+    expect(
+      staveRpcErrorMessage({ _tag: "StaveNotSpaceError", workspaceRoot: "/x" }, mFallback),
+    ).toBe("This project is not a Stave space (no .stave.yaml at its root).");
   });
 
   it("quotes the verb, code and message of a failed command", () => {
     expect(
-      staveRpcErrorMessage({
-        _tag: "StaveCommandError",
-        verb: "status",
-        code: "git_failed",
-        message: "fatal: not a git repository",
-      }),
+      staveRpcErrorMessage(
+        {
+          _tag: "StaveCommandError",
+          verb: "status",
+          code: "git_failed",
+          message: "fatal: not a git repository",
+        },
+        mFallback,
+      ),
     ).toBe("`stave status` failed (git_failed): fatal: not a git repository");
   });
 
   it("finds the typed error nested under an envelope or cause", () => {
     expect(
-      staveRpcErrorMessage({ error: { _tag: "StaveNotSpaceError", workspaceRoot: "/x" } }),
+      staveRpcErrorMessage(
+        { error: { _tag: "StaveNotSpaceError", workspaceRoot: "/x" } },
+        mFallback,
+      ),
     ).toMatch(/not a Stave space/);
     const wrapped = new Error("request failed", {
       cause: { _tag: "StaveUnavailableError", reason: "binary_missing" },
     });
-    expect(staveRpcErrorMessage(wrapped)).toMatch(/No runnable Stave binary/);
+    expect(staveRpcErrorMessage(wrapped, mFallback)).toMatch(/No runnable Stave binary/);
     expect(isStaveRpcError(wrapped)).toBe(true);
   });
 
   it("returns null for admission refusals and unrelated failures", () => {
-    expect(staveRpcErrorMessage({ _tag: "StaveArchivedProjectError" })).toBeNull();
-    expect(staveRpcErrorMessage(new Error("boom"))).toBeNull();
-    expect(staveRpcErrorMessage(null)).toBeNull();
+    expect(staveRpcErrorMessage({ _tag: "StaveArchivedProjectError" }, mFallback)).toBeNull();
+    expect(staveRpcErrorMessage(new Error("boom"), mFallback)).toBeNull();
+    expect(staveRpcErrorMessage(null, mFallback)).toBeNull();
     expect(isStaveRpcError(undefined)).toBe(false);
   });
 

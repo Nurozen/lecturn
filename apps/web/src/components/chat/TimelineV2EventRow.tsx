@@ -15,12 +15,21 @@ import { EnvironmentSubagentAvatar, SubagentElapsed, V2LifecycleRow } from "./V2
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
-import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
+import {
+  RequestCardsAnswerableContext,
+  TimelineRowCtx,
+  type TimelineRow,
+} from "./timelineRowContext";
+import { useEmbedPresentation } from "~/embed/EmbedPresentationContext";
 import { subagentGroupTiming } from "./TimelineV2EventRow.logic";
 
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
-  const { item, visibility } = row.projectedItem;
+  const { item } = row.projectedItem;
+  const embedded = useEmbedPresentation() !== null;
+  // A view that cannot send the answer says where to give it, as for a request a fork inherited.
+  const visibility =
+    use(RequestCardsAnswerableContext) && !embedded ? row.projectedItem.visibility : "inherited";
   if (item.type === "subagent" && (row.subagents?.length ?? 1) > 1) {
     return <V2SubagentGroup key={row.id} row={row} />;
   }

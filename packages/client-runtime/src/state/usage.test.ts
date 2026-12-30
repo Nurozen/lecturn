@@ -74,7 +74,7 @@ function harness(ids = ["a"], modelFilters: Record<string, UsageModelFilter> = {
       refreshUsageRates: {
         label: "test:rates",
         requiredScopes: () => [],
-        permissionAtom: () => Atom.make(true),
+        permissionAtom: undefined as never,
         run: (
           _registry: AtomRegistry.AtomRegistry,
           { environmentId }: { environmentId: EnvironmentId },

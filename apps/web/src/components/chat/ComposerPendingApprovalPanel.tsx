@@ -1,5 +1,6 @@
+import { msg, useGT, useMessages } from "gt-react";
 import type { ConnectedAppToolApprovalInfo } from "@lecturn/contracts";
-import { appToolApprovalLabel } from "@lecturn/shared/appToolPresentation";
+
 import {
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
@@ -13,7 +14,9 @@ import { cn } from "~/lib/utils";
 import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
 import { appApprovalReasonLine } from "./composerApprovalState";
 
-const NOT_RESUMABLE_DETAIL = "Provider process is gone. Interrupt or restart the run to respond.";
+const NOT_RESUMABLE_DETAIL = msg(
+  "Provider process is gone. Interrupt or restart the run to respond.",
+);
 
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
@@ -26,6 +29,8 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
   pendingCount,
   className,
 }: ComposerPendingApprovalPanelProps) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   if (approval.connectedAppTool) {
     return (
       <ConnectedAppToolApproval
@@ -39,24 +44,24 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
   const Detail = approval.requestKind === "mcp-elicitation" ? "span" : "code";
   const fallbackLabel =
     approval.requestKind === "mcp-elicitation"
-      ? "App access approval"
+      ? gt("App access approval")
       : approval.requestKind === "command"
-        ? "Command approval"
+        ? gt("Command approval")
         : approval.requestKind === "file-read"
-          ? "File read approval"
+          ? gt("File read approval")
           : approval.requestKind === "permission"
-            ? "App permission approval"
-            : "File change approval";
+            ? gt("App permission approval")
+            : gt("File change approval");
   const detailAriaLabel =
     approval.requestKind === "mcp-elicitation"
-      ? "App access request"
+      ? gt("App access request")
       : approval.requestKind === "command"
-        ? "Command"
+        ? gt("Command", { $context: "noun, shell command awaiting approval" })
         : approval.requestKind === "file-read"
-          ? "File to read"
+          ? gt("File to read")
           : approval.requestKind === "permission"
-            ? "Permission request"
-            : "File change";
+            ? gt("Permission request")
+            : gt("File change");
 
   return (
     <span
@@ -70,16 +75,16 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         {approval.fullAccessOverride ? (
           <Popover>
             <PopoverTrigger openOnHover render={<InlineButton tone="muted" />}>
-              {FULL_ACCESS_OVERRIDE_QUESTION}
+              {resolveMessage(FULL_ACCESS_OVERRIDE_QUESTION)}
             </PopoverTrigger>
             <PopoverPopup
               {...composerFloatingLayerProps}
-              aria-label={FULL_ACCESS_OVERRIDE_QUESTION}
+              aria-label={resolveMessage(FULL_ACCESS_OVERRIDE_QUESTION)}
               tooltipStyle
               side="top"
               className="max-w-[min(22rem,calc(100vw-2rem))] whitespace-normal"
             >
-              {fullAccessOverrideExplanation(approval.fullAccessOverride)}
+              {fullAccessOverrideExplanation(approval.fullAccessOverride, resolveMessage)}
             </PopoverPopup>
           </Popover>
         ) : null}
@@ -99,7 +104,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         tabIndex={0}
       >
         {approval.responseCapability === "not_resumable"
-          ? NOT_RESUMABLE_DETAIL
+          ? resolveMessage(NOT_RESUMABLE_DETAIL)
           : approval.detail || fallbackLabel}
       </Detail>
       {approval.reason ? (
@@ -127,7 +132,9 @@ function ConnectedAppToolApproval({
   pendingCount: number;
   className: string | undefined;
 }) {
-  const label = appToolApprovalLabel(tool);
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const label = gt("Approve {tool}", { tool: tool.toolTitle?.trim() || tool.toolName });
   const reason = appApprovalReasonLine(approval);
   const notResumable = approval.responseCapability === "not_resumable";
   const embedded = useEmbedPresentation() !== null;
@@ -159,11 +166,11 @@ function ConnectedAppToolApproval({
           className="block w-0 min-w-full truncate text-2xs text-muted-foreground"
           data-app-approval-detail
         >
-          {NOT_RESUMABLE_DETAIL}
+          {resolveMessage(NOT_RESUMABLE_DETAIL)}
         </span>
       ) : reason ? (
         <span
-          aria-label="Reason"
+          aria-label={gt("Reason")}
           className="w-0 min-w-full font-sans text-xs wrap-break-word text-muted-foreground line-clamp-2"
           data-app-approval-detail
           data-testid="app-approval-reason"

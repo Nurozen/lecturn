@@ -67,7 +67,8 @@ export interface PendingUserInputCardProps {
     customAnswer: string,
   ) => void;
   readonly onSubmit: () => Promise<unknown>;
-  readonly onDismiss: () => Promise<unknown>;
+  /** Null where the thread refuses dismissing a question, as a Squire's home thread does. */
+  readonly onDismiss: (() => Promise<unknown>) | null;
 }
 
 function proseDirectionStyle(text: string, setDirection: TextDirection | undefined) {
@@ -126,6 +127,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const questionCount = props.pendingUserInput.questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
+  const { onDismiss } = props;
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
 
@@ -320,12 +322,12 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         disabled={!props.canOperateThread || responseDisabled || props.answers === null}
         onPress={() => void props.onSubmit()}
       />
-      {props.pendingUserInput.dismissible ? (
+      {props.pendingUserInput.dismissible && onDismiss !== null ? (
         <Button
           label={gt("Dismiss without answering")}
           tone="text"
-          disabled={isResponding}
-          onPress={() => void props.onDismiss()}
+          disabled={isResponding || !props.canOperateThread}
+          onPress={() => void onDismiss()}
         />
       ) : null}
       {!props.canOperateThread ? (

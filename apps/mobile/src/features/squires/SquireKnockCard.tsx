@@ -15,6 +15,7 @@ import {
   type SquireId,
 } from "@lecturn/contracts";
 import { useNavigation } from "@react-navigation/native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { Atom } from "effect/reactivity";
 import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -101,6 +102,8 @@ function SquireKnockCard(props: {
   readonly label: string | null;
   readonly pane: "sidebar" | "screen";
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId } = props;
   const navigation = useNavigation();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -176,7 +179,7 @@ function SquireKnockCard(props: {
     if (result._tag === "Failure") {
       offeredKnocks.add(environmentId);
       setPhase("offer");
-      setError("Couldn't save that. Try again.");
+      setError(gt("Couldn't save that. Try again."));
     }
   };
   const meeting = phase === "meeting";
@@ -185,34 +188,38 @@ function SquireKnockCard(props: {
     <View className={cn("pb-3", props.pane === "sidebar" ? "px-3" : "px-4")}>
       <View className="gap-3 rounded-2xl border border-border bg-card px-3.5 py-3">
         <View className="flex-row items-start gap-3">
-          <SquireIndicator state="waiting" companion={companion} size={44} label="A Squire" />
+          <SquireIndicator state="waiting" companion={companion} size={44} label={gt("A Squire")} />
           <View className="min-w-0 flex-1 gap-0.5">
             {props.label === null ? null : (
               <Text className="font-sans text-2xs text-foreground-muted" numberOfLines={1}>
                 {props.label}
               </Text>
             )}
-            <Text className="font-lecturn-bold text-sm text-foreground">{SQUIRE_KNOCK_TITLE}</Text>
-            <Text className="font-sans text-sm text-foreground-secondary">{SQUIRE_KNOCK_BODY}</Text>
+            <Text className="font-lecturn-bold text-sm text-foreground">
+              {m(SQUIRE_KNOCK_TITLE)}
+            </Text>
+            <Text className="font-sans text-sm text-foreground-secondary">
+              {m(SQUIRE_KNOCK_BODY)}
+            </Text>
           </View>
         </View>
         {phase === "gave-up" ? (
           <View className="flex-row items-center gap-3">
             <Text className="min-w-0 flex-1 font-sans text-sm text-foreground-secondary">
-              Squires are on. Your Lead will appear under Squires shortly.
+              <T>Squires are on. Your Lead will appear under Squires shortly.</T>
             </Text>
-            <KnockTextButton label="OK" onPress={() => setPhase("done")} />
+            <KnockTextButton label={gt("OK")} onPress={() => setPhase("done")} />
           </View>
         ) : (
           <>
             <View className="flex-row flex-wrap gap-2">
               <RequestActionButton
-                label={meeting ? "Waking your Lead…" : "Meet your Lead"}
+                label={meeting ? gt("Waking your Lead…") : gt("Meet your Lead")}
                 disabled={meeting}
                 onPress={() => void write({ squire: { enabled: true } }, "meeting")}
               />
               <RequestActionButton
-                label="Enable"
+                label={gt("Enable")}
                 tone="secondary"
                 disabled={meeting}
                 onPress={() => void write({ squire: { enabled: true } }, "done")}
@@ -220,7 +227,7 @@ function SquireKnockCard(props: {
             </View>
             <View className="flex-row flex-wrap gap-4">
               <KnockTextButton
-                label="Not now"
+                label={gt("Not now")}
                 disabled={meeting}
                 onPress={() =>
                   void write(
@@ -230,7 +237,7 @@ function SquireKnockCard(props: {
                 }
               />
               <KnockTextButton
-                label="Don't show again"
+                label={gt("Don't show again")}
                 disabled={meeting}
                 onPress={() => void write({ squire: { knock: { dismissed: true } } }, "done")}
               />

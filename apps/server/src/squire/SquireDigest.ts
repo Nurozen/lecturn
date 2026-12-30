@@ -18,6 +18,7 @@ import {
   SquireTurnSummary,
   type ThreadId,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -50,7 +51,7 @@ const encodeCardPayload = Schema.encodeSync(Schema.fromJsonString(SquireCardPayl
 
 const line = (text: string, threadId: ThreadId | null, cardId: SquireCardId | null = null) =>
   ({
-    text: text.length <= LINE_CHARS ? text : `${text.slice(0, LINE_CHARS - 1)}…`,
+    text: text.length <= LINE_CHARS ? text : `${cutText(text, LINE_CHARS - 1)}…`,
     threadId,
     cardId,
   }) satisfies SquireDigestLine;

@@ -328,7 +328,7 @@ export function useForkThreadAt(): (input: {
         const error = Cause.squash(result.cause);
         Dialog.alert(
           m(msg("Could not fork thread")),
-          staveAdmissionErrorMessage(error) ??
+          staveAdmissionErrorMessage(error, m) ??
             (error instanceof Error && error.message.trim().length > 0
               ? error.message
               : m(msg("The thread could not be forked."))),

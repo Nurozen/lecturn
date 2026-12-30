@@ -20,6 +20,7 @@ import { act, render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
+  projects: [] as ReadonlyArray<unknown>,
   providerAuthQuery: null as unknown,
   providerAuth: null as ProviderAuthState | null,
   settings: null as unknown as UnifiedSettings,
@@ -132,7 +133,7 @@ vi.mock(import("../../state/session"), async (original) => {
 });
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useProjects: (() => []) as never,
+  useProjects: (() => state.projects) as never,
 }));
 vi.mock(import("./settingsLayout"), async (original) => ({
   ...(await original()),
@@ -418,6 +419,42 @@ describe("EnvironmentProviderSettings routing", () => {
       environmentId,
       input: { instanceId, elicitationId: action.elicitationId },
     });
+  });
+
+  it("imports native sessions into no archived Stave space", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("acpRegistry_antigravity");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          enabled: true,
+          config: { agentId: "antigravity" },
+        },
+      },
+    };
+    const project = { environmentId, workspaceRoot: "/work/space" };
+    state.projects = [
+      { ...project, id: "archived", title: "Archived space", stave: { state: "archived" } },
+      { ...project, id: "live", title: "Live space", stave: { state: "live" } },
+    ];
+    using stack = new DisposableStack();
+    stack.defer(() => {
+      state.projects = [];
+    });
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver: ProviderDriverKind.make("acpRegistry"),
+        nativeSessions: { canList: true, canLoad: true, canResume: true, canDelete: true },
+      },
+    ]);
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+    await userEvent.click(page.getByRole("combobox", { name: "Project for ACP sessions" }));
+    await expect.element(page.getByRole("option", { name: "Live space" })).toBeVisible();
+    expect(page.getByRole("option", { name: "Archived space" }).elements()).toEqual([]);
   });
 
   it("lets a signed-out managed Codex account switch to the existing CLI", async () => {

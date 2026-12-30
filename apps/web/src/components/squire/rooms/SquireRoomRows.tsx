@@ -1,6 +1,7 @@
 import type { SquireSnapshotEntry } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireRoomId, SquireRoomRow } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { useGT } from "gt-react";
 import { memo } from "react";
 
 import { useShownRouteKey } from "../../../hooks/useShownThreadRouteTarget";
@@ -21,6 +22,7 @@ export const SquireRoomRows = memo(function SquireRoomRows(props: {
   readonly rooms: ReadonlyArray<SquireRoomRow>;
   readonly squires: ReadonlyArray<SquireSnapshotEntry>;
 }) {
+  const gt = useGT();
   const { environmentId } = props;
   const seen = useSquireRoomSeen(environmentId);
   const activeKey = useShownRouteKey("/_chat/squires/$environmentId/rooms/$roomId", selectRoomKey);
@@ -47,7 +49,11 @@ export const SquireRoomRows = memo(function SquireRoomRows(props: {
               size="sm"
               isActive={active}
               aria-current={active ? "page" : undefined}
-              aria-label={`Room: ${row.topic}${row.unread ? ", unread" : ""}`}
+              aria-label={
+                row.unread
+                  ? gt("Room: {topic}, unread", { topic: row.topic })
+                  : gt("Room: {topic}", { topic: row.topic })
+              }
               data-testid="squire-sidebar-room"
               data-room-id={row.id}
               render={<button type="button" />}

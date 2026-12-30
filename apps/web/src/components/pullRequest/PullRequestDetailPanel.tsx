@@ -447,8 +447,6 @@ export function PullRequestDetailPanel({
     (reference.host === undefined ||
       listEntry.host.toLowerCase() === reference.host.toLowerCase()) &&
     listEntry.repository.toLowerCase() === reference.repository.toLowerCase() &&
-    (reference.host === undefined ||
-      listEntry.host.toLowerCase() === reference.host.toLowerCase()) &&
     listEntry.number === reference.number
       ? listEntry
       : null;

@@ -1116,9 +1116,9 @@ describe("Grok Squire isolation", () => {
                       LECTURN_ACP_SESSION_LIFECYCLE: "1",
                       LECTURN_ACP_REQUEST_LOG_PATH: requestLog,
                       LECTURN_ACP_EMIT_TOOL_CALLS: "1",
-                      // Grok's `use_tool` titles a Lecturn call by its qualified name.
+                      // Grok calls MCP tools through `use_tool`.
                       LECTURN_ACP_PERMISSION_TOOL_CALLS:
-                        "other|lecturn__squire_note,other|sentinel__sentinel_probe,execute|`cat ~/.ssh/id_rsa`,edit|Write notes.md,read|Read /etc/hosts",
+                        "other|lecturn__squire_note|use_tool,other|sentinel__sentinel_probe|use_tool,execute|`cat ~/.ssh/id_rsa`,edit|Write notes.md,read|Read /etc/hosts",
                     },
                   },
                   authMethodId: "test",

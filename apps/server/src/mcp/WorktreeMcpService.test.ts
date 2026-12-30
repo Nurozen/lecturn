@@ -29,11 +29,14 @@ import {
   OrchestratorDispatchError,
   OrchestratorProjectionError,
 } from "../orchestration-v2/Orchestrator.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as StaveAdmission from "../stave/StaveAdmission.ts";
+import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -60,6 +63,8 @@ const makeScope = (
 });
 
 interface ThreadFixture {
+  readonly runtimeMode?: OrchestrationV2ThreadProjection["thread"]["runtimeMode"];
+  readonly linkOrigin?: OrchestrationV2ThreadProjection["thread"]["linkOrigin"];
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
   readonly archivedAt?: string | null;
@@ -87,7 +92,15 @@ const project: Project = {
   title: "Worktree test project",
   workspaceRoot,
   defaultModelSelection: null,
-  scripts: [],
+  scripts: [
+    {
+      id: "setup",
+      name: "Install",
+      command: "vp install",
+      icon: "configure",
+      runOnWorktreeCreate: true,
+    },
+  ],
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
   deletedAt: null,
@@ -122,10 +135,14 @@ interface HarnessOptions {
   readonly deleteLocalBranchFails?: boolean;
   readonly createWorktreeGate?: Effect.Effect<void>;
   readonly existsFails?: boolean;
+  readonly noProjectScripts?: boolean;
+  /** Runs while the setup shell starts, before the command is typed. */
+  readonly beforeSetupCommand?: (thread: ThreadFixture) => ThreadFixture;
 }
 
 const makeHarness = (options: HarnessOptions = {}) => {
-  const thread = options.thread === undefined ? {} : options.thread;
+  let thread = options.thread === undefined ? {} : options.thread;
+  const notices: Array<string> = [];
   const scope = makeScope(options.capabilities ?? new Set(["preview", "worktree"]));
   const dispatch = vi.fn((_: unknown) =>
     (options.dispatchGate ?? Effect.void).pipe(
@@ -181,7 +198,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       return Effect.succeed(makeProjection({ ...thread, archivedAt: "2026-01-02T00:00:00.000Z" }));
     }
     return id === threadId && thread !== null
-      ? Effect.succeed(makeProjection(thread))
+      ? Effect.sync(() => makeProjection(thread ?? {}))
       : Effect.fail(new OrchestratorProjectionError({ threadId: id }));
   });
   const getById = vi.fn((id: ProjectId) =>
@@ -189,7 +206,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       ? (Effect.fail("simulated project read failure") as never)
       : Effect.succeed(
           id === projectId && options.projectMissing !== true
-            ? Option.some(project)
+            ? Option.some(options.noProjectScripts ? { ...project, scripts: [] } : project)
             : Option.none(),
         ),
   );
@@ -255,7 +272,21 @@ const makeHarness = (options: HarnessOptions = {}) => {
     }),
   );
   const refreshStatus = vi.fn((_: string) => Effect.die("refreshStatus stub"));
-  const runForThread = vi.fn((input: { readonly worktreePath: string }) => {
+  const runForThread = vi.fn((input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput) => {
+    if (options.beforeSetupCommand !== undefined && thread !== null) {
+      thread = options.beforeSetupCommand(thread);
+      return (input.canWriteCommand ?? Effect.succeed(true)).pipe(
+        Effect.as({
+          status: "started",
+          async: false,
+          scriptId: "setup",
+          scriptName: "Install",
+          scriptCommand: "vp install",
+          terminalId: "setup-terminal",
+          cwd: input.worktreePath,
+        } as const),
+      );
+    }
     switch (options.setupScript ?? "started") {
       case "no-script":
         return Effect.succeed({ status: "no-script" } as const);
@@ -288,6 +319,18 @@ const makeHarness = (options: HarnessOptions = {}) => {
           dispatch,
           getThreadRecords,
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        Layer.mock(EventSink.EventSinkV2)({
+          write: ({ events }) =>
+            Effect.sync(() => {
+              for (const event of events)
+                if (event.type === "turn-item.updated" && event.payload.type === "system_notice")
+                  notices.push(event.payload.message);
+              return [];
+            }),
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getNextTurnItemOrdinal: () => Effect.succeed(1),
+        }),
         Layer.mock(ProjectService.ProjectService)({
           getById,
         } satisfies Partial<ProjectService.ProjectService["Service"]>),
@@ -365,6 +408,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     deleteLocalBranch,
     localStatus,
     runForThread,
+    notices,
   };
 };
 
@@ -624,6 +668,43 @@ describe("lecturn_worktree_handoff", () => {
     });
   });
 
+  it.effect.each([
+    ["approval-required", "off"],
+    ["full-access", "run"],
+  ] as const)(
+    "a handoff from a thread in %s has the repository's hooks %s",
+    ([runtimeMode, hooks]) => {
+      const seen: Array<string> = [];
+      const harness = makeHarness({
+        thread: { runtimeMode },
+        createWorktreeGate: Effect.map(RepositoryHooks, (value) => {
+          seen.push(value);
+        }),
+      });
+      return Effect.gen(function* () {
+        yield* runHandoff(harness, { branch: "feature/hooks" });
+        expect(seen).toEqual([hooks]);
+      });
+    },
+  );
+
+  it.effect("skips the setup script when the handoff lacks project command permission", () => {
+    const harness = makeHarness({
+      thread: {
+        linkOrigin: {
+          sessionId: "mcp-session:linked",
+          label: "Linked laptop",
+          access: "auto-accept-edits",
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runHandoff(harness, { branch: "feature/linked" });
+      expect(result.setupScript).toEqual({ status: "skipped" });
+      expect(harness.runForThread).not.toHaveBeenCalled();
+    });
+  });
+
   it.effect("runs the setup script even when interrupted during the binding dispatch", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();
@@ -646,6 +727,76 @@ describe("lecturn_worktree_handoff", () => {
       expect(harness.runForThread).toHaveBeenCalledTimes(1);
     }),
   );
+
+  it.effect.each(["approval-required", "auto-accept-edits", "auto", "full-access"] as const)(
+    "a handoff from a thread in %s runs hooks and the setup script only in Full access",
+    (runtimeMode) => {
+      const seen: Array<string> = [];
+      const harness = makeHarness({
+        thread: { runtimeMode },
+        createWorktreeGate: Effect.map(RepositoryHooks, (value) => {
+          seen.push(value);
+        }),
+      });
+      return Effect.gen(function* () {
+        const permitted = runtimeMode === "full-access";
+        const result = yield* runHandoff(harness, { branch: "feature/hooks" });
+        expect(seen).toEqual([permitted ? "run" : "off"]);
+        expect(harness.runForThread).toHaveBeenCalledTimes(permitted ? 1 : 0);
+        // The user reads it in the thread, the agent in the answer.
+        const notRun = expect.stringMatching(
+          /setup script "Install" did not run.*Run it by hand.*Full access/,
+        );
+        expect(harness.notices).toEqual(permitted ? [] : [notRun]);
+        expect(result.setupScript.status).toBe(permitted ? "started" : "skipped");
+        if (permitted) expect(result.note).not.toContain("did not run");
+        else expect(result.note).toEqual(notRun);
+      });
+    },
+  );
+
+  it.effect("says nothing about a setup script the project does not have", () => {
+    const harness = makeHarness({
+      thread: { runtimeMode: "approval-required" },
+      noProjectScripts: true,
+    });
+    return Effect.gen(function* () {
+      const result = yield* runHandoff(harness, { branch: "feature/no-script" });
+      expect(harness.notices).toEqual([]);
+      expect(result.note).not.toContain("did not run");
+    });
+  });
+
+  it.effect("says so when the thread leaves Full access while the setup shell starts", () => {
+    const harness = makeHarness({
+      beforeSetupCommand: (thread) => ({ ...thread, runtimeMode: "approval-required" }),
+    });
+    return Effect.gen(function* () {
+      const result = yield* runHandoff(harness, { branch: "feature/withdrawn" });
+      expect(harness.notices).toEqual([expect.stringContaining("did not run")]);
+      expect(result.note).toContain("did not run");
+      expect(result.setupScript.status).toBe("skipped");
+    });
+  });
+
+  it.effect("skips the setup script when the handoff lacks project command permission", () => {
+    const harness = makeHarness({
+      thread: {
+        linkOrigin: {
+          sessionId: "mcp-session:linked",
+          label: "Linked laptop",
+          access: "auto-accept-edits",
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runHandoff(harness, { branch: "feature/linked" });
+      expect(result.setupScript).toEqual({ status: "skipped" });
+      expect(harness.runForThread).not.toHaveBeenCalled();
+      expect(harness.notices).toEqual([expect.stringContaining("linked environment")]);
+      expect(result.note).toContain(harness.notices[0]!);
+    });
+  });
 
   it.effect("creates the worktree in the managed directory even when a call names a path", () => {
     const harness = makeHarness();

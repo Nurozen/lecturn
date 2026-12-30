@@ -15,6 +15,7 @@ import type {
 } from "@lecturn/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useMessages } from "gt-react";
 import { useEffect } from "react";
 
 import { useWindowFocused } from "../../../hooks/useWindowFocused";
@@ -76,6 +77,7 @@ export function useSquireChatApprovals(input: {
   /** Onboarding proposals the panel above the chat already shows as cards. */
   readonly shownAbove: ReadonlySet<string>;
 }): SquireChatApprovals {
+  const m = useMessages();
   const { environmentId, squireId, isLead, chatFirst, shownAbove } = input;
   const rows = useAtomValue(chatRowsAtom(JSON.stringify([environmentId, squireId, chatFirst])));
   return {
@@ -84,6 +86,7 @@ export function useSquireChatApprovals(input: {
     entries: squireApprovalEntries(
       shownAbove.size === 0 ? rows : rows.filter((row) => !shownAbove.has(row.id)),
       { squireId, isLead, chatFirst },
+      m,
     ),
   };
 }

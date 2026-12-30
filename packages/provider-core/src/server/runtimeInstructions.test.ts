@@ -26,6 +26,8 @@ describe("buildRuntimeInstructions", () => {
     assert.include(instructions, "link_issue");
     assert.include(instructions, "Skip PRs you only read or review");
     assert.include(instructions, "If linking fails, say so.");
+    // A Stave space lists only some of the pull request tools, so the rule binds each one listed.
+    assert.include(instructions, "Where listed, use the matching pull_request_* tool, not gh");
     assert.notInclude(instructions, "git log -1");
     assert.notInclude(instructions, "work on");
     // Listing linked PRs as an end-of-work check found nothing to add in audited threads.

@@ -1,3 +1,4 @@
+import { T, msg, useGT } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useClerk } from "@clerk/expo";
 import { AuthView } from "@clerk/expo/native-components";
@@ -10,6 +11,7 @@ import { signOutMobileConnectAccount } from "../cloud/mobileAccountSignOut";
 import { useAddConnectAccountGate } from "../cloud/useAddConnectAccountGate";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { AppText } from "../../components/ui/AppText";
+import { m } from "../../i18n/messages";
 
 export function SettingsAddAccountRouteScreen(props: StaticScreenProps<{ accountId?: string }>) {
   const navigation = useNavigation();
@@ -26,6 +28,7 @@ export function SettingsAddAccountAuthContent({
 }: {
   readonly expectedAccountId?: string;
 }) {
+  const gt = useGT();
   const accounts = useConnectAccounts();
   const clerk = useClerk();
   const gate = useAddConnectAccountGate();
@@ -66,7 +69,7 @@ export function SettingsAddAccountAuthContent({
       void signOutMobileConnectAccount(clerk, added.accountId).catch((error) =>
         console.error("Could not reject unexpected account", error),
       );
-      Dialog.alert("Account not added", "Sign in with the account you selected.");
+      Dialog.alert(m(msg("Account not added")), m(msg("Sign in with the account you selected.")));
     }
     navigation.goBack();
   }, [accounts, clerk, expectedAccountId, entry, navigation]);
@@ -77,8 +80,10 @@ export function SettingsAddAccountAuthContent({
           <SafeAreaView edges={["top"]}>
             <View className="border-b border-border px-5 py-3">
               <AppText className="text-center text-sm text-foreground-muted">
-                Can't find your verification email? Be sure to check your spam or junk folder for an
-                email from Lecturn.
+                <T>
+                  Can't find your verification email? Be sure to check your spam or junk folder for
+                  an email from Lecturn.
+                </T>
               </AppText>
             </View>
           </SafeAreaView>
@@ -86,7 +91,7 @@ export function SettingsAddAccountAuthContent({
         </>
       ) : (
         <AppText className="p-5 text-foreground">
-          {gate.reason ?? "Adding an account is unavailable."}
+          {gate.reason ?? gt("Adding an account is unavailable.")}
         </AppText>
       )}
     </View>

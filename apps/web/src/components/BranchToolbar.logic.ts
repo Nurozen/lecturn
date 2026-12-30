@@ -26,7 +26,7 @@ export function toBranchActionErrorMessage(error: unknown): string {
     return error.reason === undefined ? error.detail : `${error.detail} (${error.reason})`;
   }
   return (
-    staveAdmissionErrorMessage(error) ??
+    staveAdmissionErrorMessage(error, m) ??
     thrownErrorMessage(error, m) ??
     m(msg("An error occurred."))
   );

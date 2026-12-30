@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react-native";
 import { useListedThreadShells } from "../../state/entities";
 import { accountAttention } from "./accountSections";
 import { useAtomValue } from "@effect/atom-react";
@@ -40,6 +41,7 @@ export function currentAccountSections(): AccountSectionContext | undefined {
 }
 
 export function useAccountAttention(context: AccountSectionContext | undefined) {
+  const messages = useMessages();
   const threads = useListedThreadShells();
   return useMemo(
     () =>
@@ -52,9 +54,10 @@ export function useAccountAttention(context: AccountSectionContext | undefined) 
                 !thread.archivedAt &&
                 context.owners.get(thread.environmentId) === account.accountId,
             ),
+            messages,
           ),
         ]) ?? [],
       ),
-    [context, threads],
+    [context, threads, messages],
   );
 }

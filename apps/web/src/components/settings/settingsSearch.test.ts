@@ -217,6 +217,23 @@ describe("searchSettings", () => {
     expect(found(true)).toContain("agent-feedback");
   });
 
+  it("does not find workflows in a version without them", () => {
+    const found = searchSettings(
+      "workflow",
+      filterAvailableSettingsSearchItems({
+        hasCloudPublicConfig: true,
+        hasEnvironment: true,
+        hasProviderSettingsEnvironment: true,
+        canManageLocalBackend: true,
+        isWslSettingsRowVisible: true,
+        hasThreadAutoSettlement: true,
+        hasStave: true,
+      }),
+    ).map((item) => item.id);
+    expect(found).not.toContain("workflows-beta");
+    expect(found).not.toContain("workflow-skipped-runs");
+  });
+
   it("offers cloud dictation only where an environment advertises it", () => {
     const base = {
       hasCloudPublicConfig: false,

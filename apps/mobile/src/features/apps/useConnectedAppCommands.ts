@@ -1,35 +1,29 @@
 import { useAtomValue } from "@effect/atom-react";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@lecturn/client-runtime/state/runtime";
 import type { AppStatus, EnvironmentId } from "@lecturn/contracts";
+import { msg } from "gt-react-native";
 import { useState } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { m } from "../../i18n/messages";
 import { appsEnvironment } from "../../state/apps";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 type ConnectedAppAction = "approve" | "deny" | "revoke";
 
 const FAILURE_TITLES: Readonly<Record<ConnectedAppAction, string>> = {
-  approve: "Could not approve app",
-  deny: "Could not deny app",
-  revoke: "Could not revoke app",
+  approve: msg("Could not approve app"),
+  deny: msg("Could not deny app"),
+  revoke: msg("Could not revoke app"),
 };
 
 function failureMessage(error: unknown): string {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "message" in error &&
-    typeof error.message === "string" &&
-    error.message.trim().length > 0
-  ) {
-    return error.message;
-  }
-  return "The environment refused the change.";
+  return errorDisplayMessage(error, m) ?? m(msg("The environment refused the change."));
 }
 
 /**
@@ -52,7 +46,7 @@ export function useConnectedAppCommands(environmentId: EnvironmentId) {
     const result = await execute().finally(() => setBusy(false));
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
-      Dialog.alert(FAILURE_TITLES[action], failureMessage(squashAtomCommandFailure(result)));
+      Dialog.alert(m(FAILURE_TITLES[action]), failureMessage(squashAtomCommandFailure(result)));
     }
     return false;
   };

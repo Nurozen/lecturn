@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef } from "react";
 
@@ -13,10 +14,13 @@ export function ConnectAccountCommandsHost() {
   const signIn = useConnectSignIn();
   const signOut = useConnectSignOut();
   const known = useAtomValue(knownConnectAccountsAtom);
-  const blocked = addAccountBlockedReason({
-    gate: signIn.gate,
-    knownAccountCount: known.accountIds.length,
-  });
+  const blocked = addAccountBlockedReason(
+    {
+      gate: signIn.gate,
+      knownAccountCount: known.accountIds.length,
+    },
+    useMessages(),
+  );
   const latest = useRef({ signIn, signOut });
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- publishes the committed sign-in and sign-out hooks to a ref read by the registered account commands
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 import type {
   StaveMemoryProvider,
@@ -140,10 +141,10 @@ describe("wizard initialization with cached data", () => {
     expect(reopened.repos).toEqual([wizardRepo("web", "none"), wizardRepo("api", "none")]);
     expect(reopened).toEqual(loaded);
     expect(selected.repos[0]).toEqual(wizardRepo("web", "edit", { base: "feature" }));
-    expect(canAdvance({ ...reopened, step: "repos" }, cached).ok).toBe(false);
-    expect(canAdvance({ ...setRepoMode(reopened, "web", "edit"), step: "repos" }, cached).ok).toBe(
-      true,
-    );
+    expect(canAdvance({ ...reopened, step: "repos" }, cached, mFallback).ok).toBe(false);
+    expect(
+      canAdvance({ ...setRepoMode(reopened, "web", "edit"), step: "repos" }, cached, mFallback).ok,
+    ).toBe(true);
   });
 
   it("preselects the requested saga whether its list is cached or arrives later", () => {
@@ -199,29 +200,29 @@ describe("wizard initialization with cached data", () => {
 
 describe("validateSpaceId", () => {
   it("rejects empty and whitespace-only ids", () => {
-    expect(validateSpaceId("", [])).toMatchObject({ ok: false, problem: "empty" });
-    expect(validateSpaceId("   ", [])).toMatchObject({ ok: false, problem: "empty" });
+    expect(validateSpaceId("", [], mFallback)).toMatchObject({ ok: false, problem: "empty" });
+    expect(validateSpaceId("   ", [], mFallback)).toMatchObject({ ok: false, problem: "empty" });
   });
 
   it("rejects ids outside Stave's charset", () => {
-    expect(validateSpaceId("-bad", [])).toMatchObject({ ok: false, problem: "invalid" });
-    expect(validateSpaceId("a b", [])).toMatchObject({ ok: false, problem: "invalid" });
-    expect(validateSpaceId("a/b", [])).toMatchObject({ ok: false, problem: "invalid" });
+    expect(validateSpaceId("-bad", [], mFallback)).toMatchObject({ ok: false, problem: "invalid" });
+    expect(validateSpaceId("a b", [], mFallback)).toMatchObject({ ok: false, problem: "invalid" });
+    expect(validateSpaceId("a/b", [], mFallback)).toMatchObject({ ok: false, problem: "invalid" });
   });
 
   it("trims surrounding whitespace before validating", () => {
-    expect(validateSpaceId("  feature-1  ", [])).toEqual({ ok: true });
-    expect(validateSpaceId("  taken  ", [liveSpace({ id: "taken" })])).toMatchObject({
+    expect(validateSpaceId("  feature-1  ", [], mFallback)).toEqual({ ok: true });
+    expect(validateSpaceId("  taken  ", [liveSpace({ id: "taken" })], mFallback)).toMatchObject({
       problem: "exists",
     });
   });
 
   it("blocks a live space by directory id and by logical id", () => {
     const spaces = [liveSpace({ id: "dir-name", logicalId: "logical-name" })];
-    const byId = validateSpaceId("dir-name", spaces);
+    const byId = validateSpaceId("dir-name", spaces, mFallback);
     expect(byId).toMatchObject({ ok: false, problem: "exists" });
     expect(byId.message).toContain("/work/dir-name");
-    expect(validateSpaceId("logical-name", spaces)).toMatchObject({
+    expect(validateSpaceId("logical-name", spaces, mFallback)).toMatchObject({
       ok: false,
       problem: "exists",
     });
@@ -229,43 +230,62 @@ describe("validateSpaceId", () => {
 
   it("still blocks on a live row whose manifest failed to read", () => {
     const spaces = [liveSpace({ id: "broken", logicalId: null, error: "manifest: parse error" })];
-    expect(validateSpaceId("broken", spaces)).toMatchObject({ ok: false, problem: "exists" });
+    expect(validateSpaceId("broken", spaces, mFallback)).toMatchObject({
+      ok: false,
+      problem: "exists",
+    });
   });
 
   it("only warns when an archived row shares the id", () => {
-    const viaLogicalId = validateSpaceId("ticket-9", [
-      archivedSpace({ archiveBasename: "ticket-9-20260101120000", logicalId: "ticket-9" }),
-    ]);
+    const viaLogicalId = validateSpaceId(
+      "ticket-9",
+      [archivedSpace({ archiveBasename: "ticket-9-20260101120000", logicalId: "ticket-9" })],
+      mFallback,
+    );
     expect(viaLogicalId.ok).toBe(true);
     expect(viaLogicalId.warning).toContain("ticket-9-20260101120000");
 
-    const viaExactBasename = validateSpaceId("legacy", [
-      archivedSpace({ archiveBasename: "legacy" }),
-    ]);
+    const viaExactBasename = validateSpaceId(
+      "legacy",
+      [archivedSpace({ archiveBasename: "legacy" })],
+      mFallback,
+    );
     expect(viaExactBasename.ok).toBe(true);
     expect(viaExactBasename.warning).toContain("legacy");
 
-    const viaTimestampSuffix = validateSpaceId("spike", [
-      archivedSpace({ archiveBasename: "spike-20260907101500" }),
-    ]);
+    const viaTimestampSuffix = validateSpaceId(
+      "spike",
+      [archivedSpace({ archiveBasename: "spike-20260907101500" })],
+      mFallback,
+    );
     expect(viaTimestampSuffix.ok).toBe(true);
     expect(viaTimestampSuffix.warning).toContain("spike-20260907101500");
   });
 
   it("does not warn for archived rows that merely share a prefix", () => {
-    expect(validateSpaceId("spike", [archivedSpace({ archiveBasename: "spike-2026" })])).toEqual({
+    expect(
+      validateSpaceId("spike", [archivedSpace({ archiveBasename: "spike-2026" })], mFallback),
+    ).toEqual({
       ok: true,
     });
     expect(
-      validateSpaceId("spike", [archivedSpace({ archiveBasename: "spike-extra-20260907101500" })]),
+      validateSpaceId(
+        "spike",
+        [archivedSpace({ archiveBasename: "spike-extra-20260907101500" })],
+        mFallback,
+      ),
     ).toEqual({ ok: true });
   });
 
   it("lists every archived match in the warning", () => {
-    const result = validateSpaceId("dup", [
-      archivedSpace({ archiveBasename: "dup-20260101000000" }),
-      archivedSpace({ archiveBasename: "dup-20260202000000" }),
-    ]);
+    const result = validateSpaceId(
+      "dup",
+      [
+        archivedSpace({ archiveBasename: "dup-20260101000000" }),
+        archivedSpace({ archiveBasename: "dup-20260202000000" }),
+      ],
+      mFallback,
+    );
     expect(result.ok).toBe(true);
     expect(result.warning).toContain("dup-20260101000000, dup-20260202000000");
   });
@@ -275,7 +295,7 @@ describe("validateSpaceId", () => {
       archivedSpace({ archiveBasename: "x-20260101000000", logicalId: "x" }),
       liveSpace({ id: "x" }),
     ];
-    expect(validateSpaceId("x", spaces)).toMatchObject({ ok: false, problem: "exists" });
+    expect(validateSpaceId("x", spaces, mFallback)).toMatchObject({ ok: false, problem: "exists" });
   });
 });
 
@@ -283,7 +303,7 @@ describe("validateSpaceKind / resolveSpaceKind", () => {
   it("accepts every chip as-is", () => {
     for (const kindChip of ["ticket", "spike", "audit"] as const) {
       const state = wizardState({ kindChip, customKind: "ignored" });
-      expect(validateSpaceKind(state)).toEqual({ ok: true });
+      expect(validateSpaceKind(state, mFallback)).toEqual({ ok: true });
       expect(resolveSpaceKind(state)).toBe(kindChip);
     }
   });
@@ -295,30 +315,39 @@ describe("validateSpaceKind / resolveSpaceKind", () => {
   });
 
   it("requires a custom kind", () => {
-    expect(validateSpaceKind(wizardState({ kindChip: "custom", customKind: "  " }))).toEqual({
+    expect(
+      validateSpaceKind(wizardState({ kindChip: "custom", customKind: "  " }), mFallback),
+    ).toEqual({
       ok: false,
       message: "Enter a custom kind.",
     });
   });
 
   it("refuses reserved kinds case-insensitively", () => {
-    expect(validateSpaceKind(wizardState({ kindChip: "custom", customKind: "review" })).ok).toBe(
-      false,
+    expect(
+      validateSpaceKind(wizardState({ kindChip: "custom", customKind: "review" }), mFallback).ok,
+    ).toBe(false);
+    const saga = validateSpaceKind(
+      wizardState({ kindChip: "custom", customKind: "Saga" }),
+      mFallback,
     );
-    const saga = validateSpaceKind(wizardState({ kindChip: "custom", customKind: "Saga" }));
     expect(saga.ok).toBe(false);
     expect(saga.message).toContain("reserved");
   });
 
   it("refuses custom kinds outside the id charset", () => {
-    expect(validateSpaceKind(wizardState({ kindChip: "custom", customKind: "-x" })).ok).toBe(false);
-    expect(validateSpaceKind(wizardState({ kindChip: "custom", customKind: "a b" })).ok).toBe(
-      false,
-    );
+    expect(
+      validateSpaceKind(wizardState({ kindChip: "custom", customKind: "-x" }), mFallback).ok,
+    ).toBe(false);
+    expect(
+      validateSpaceKind(wizardState({ kindChip: "custom", customKind: "a b" }), mFallback).ok,
+    ).toBe(false);
   });
 
   it("accepts a well-formed custom kind", () => {
-    expect(validateSpaceKind(wizardState({ kindChip: "custom", customKind: "hotfix" }))).toEqual({
+    expect(
+      validateSpaceKind(wizardState({ kindChip: "custom", customKind: "hotfix" }), mFallback),
+    ).toEqual({
       ok: true,
     });
   });
@@ -400,21 +429,32 @@ describe("register repo form", () => {
   const registry = [repoRow("web")];
 
   it("validates name, charset, uniqueness and url in that order", () => {
-    expect(validateRegisterRepoForm({ name: " ", url: "x", adopt: false }, registry).ok).toBe(
-      false,
-    );
     expect(
-      validateRegisterRepoForm({ name: "bad name", url: "x", adopt: false }, registry).ok,
+      validateRegisterRepoForm({ name: " ", url: "x", adopt: false }, registry, mFallback).ok,
     ).toBe(false);
-    const duplicate = validateRegisterRepoForm({ name: " web ", url: "x", adopt: false }, registry);
+    expect(
+      validateRegisterRepoForm({ name: "bad name", url: "x", adopt: false }, registry, mFallback)
+        .ok,
+    ).toBe(false);
+    const duplicate = validateRegisterRepoForm(
+      { name: " web ", url: "x", adopt: false },
+      registry,
+      mFallback,
+    );
     expect(duplicate.ok).toBe(false);
     expect(duplicate.message).toContain("'web'");
-    expect(validateRegisterRepoForm({ name: "api", url: "  ", adopt: false }, registry)).toEqual({
+    expect(
+      validateRegisterRepoForm({ name: "api", url: "  ", adopt: false }, registry, mFallback),
+    ).toEqual({
       ok: false,
       message: "Enter a clone URL or path.",
     });
     expect(
-      validateRegisterRepoForm({ name: "api", url: "git@x:y.git", adopt: true }, registry),
+      validateRegisterRepoForm(
+        { name: "api", url: "git@x:y.git", adopt: true },
+        registry,
+        mFallback,
+      ),
     ).toEqual({ ok: true });
   });
 
@@ -443,12 +483,14 @@ describe("memory", () => {
         ],
       }),
     ];
-    expect(memorySuggestions(spaces)).toEqual([
+    expect(memorySuggestions(spaces, mFallback)).toEqual([
       { value: ".", label: ". (fresh task store)" },
       { value: "marmot:den-a", label: "marmot:den-a (default in one)" },
       { value: "marmot:den-b", label: "marmot:den-b (notes in two)" },
     ]);
-    expect(memorySuggestions([])).toEqual([{ value: ".", label: ". (fresh task store)" }]);
+    expect(memorySuggestions([], mFallback)).toEqual([
+      { value: ".", label: ". (fresh task store)" },
+    ]);
   });
 
   it("toggleMemorySpec adds, removes and ignores blank specs", () => {
@@ -566,8 +608,12 @@ describe("wizard steps", () => {
 describe("canAdvance", () => {
   it("identity: refuses an invalid id, a bad custom kind, or both spec inputs", () => {
     const context = contextWith({ spaces: [liveSpace({ id: "taken" })] });
-    expect(canAdvance(wizardState({ step: "identity", spaceId: "taken" }), context).ok).toBe(false);
-    expect(canAdvance(wizardState({ step: "identity", spaceId: "" }), context)).toMatchObject({
+    expect(
+      canAdvance(wizardState({ step: "identity", spaceId: "taken" }), context, mFallback).ok,
+    ).toBe(false);
+    expect(
+      canAdvance(wizardState({ step: "identity", spaceId: "" }), context, mFallback),
+    ).toMatchObject({
       ok: false,
       message: "Enter a space id.",
     });
@@ -575,6 +621,7 @@ describe("canAdvance", () => {
       canAdvance(
         wizardState({ step: "identity", spaceId: "ok", kindChip: "custom", customKind: "" }),
         context,
+        mFallback,
       ).ok,
     ).toBe(false);
     expect(
@@ -586,20 +633,29 @@ describe("canAdvance", () => {
           specPath: "/tmp/spec.md",
         }),
         context,
+        mFallback,
       ),
     ).toEqual({ ok: false, message: "Paste a spec or give a path, not both." });
     expect(
-      canAdvance(wizardState({ step: "identity", spaceId: "ok", specText: "# spec" }), context),
+      canAdvance(
+        wizardState({ step: "identity", spaceId: "ok", specText: "# spec" }),
+        context,
+        mFallback,
+      ),
     ).toEqual({ ok: true });
   });
 
   it("repos: needs a selection unless the space is empty", () => {
     const context = contextWith();
     const none = wizardState({ step: "repos", repos: [wizardRepo("web", "none")] });
-    expect(canAdvance(none, context).ok).toBe(false);
-    expect(canAdvance({ ...none, emptySpace: true }, context)).toEqual({ ok: true });
+    expect(canAdvance(none, context, mFallback).ok).toBe(false);
+    expect(canAdvance({ ...none, emptySpace: true }, context, mFallback)).toEqual({ ok: true });
     expect(
-      canAdvance(wizardState({ step: "repos", repos: [wizardRepo("web", "reference")] }), context),
+      canAdvance(
+        wizardState({ step: "repos", repos: [wizardRepo("web", "reference")] }),
+        context,
+        mFallback,
+      ),
     ).toEqual({ ok: true });
   });
 
@@ -609,7 +665,7 @@ describe("canAdvance", () => {
       step: "repos",
       repos: [wizardRepo("web", "edit", { base: "space:-bad" })],
     });
-    expect(canAdvance(bad, context)).toEqual({
+    expect(canAdvance(bad, context, mFallback)).toEqual({
       ok: false,
       message: "'space:-bad' is not a valid space reference.",
     });
@@ -617,28 +673,32 @@ describe("canAdvance", () => {
       step: "repos",
       repos: [wizardRepo("web", "edit", { base: " space:foo " })],
     });
-    expect(canAdvance(good, context)).toEqual({ ok: true });
+    expect(canAdvance(good, context, mFallback)).toEqual({ ok: true });
     const plainRef = wizardState({
       step: "repos",
       repos: [wizardRepo("web", "edit", { base: "release/2026" })],
     });
-    expect(canAdvance(plainRef, context)).toEqual({ ok: true });
+    expect(canAdvance(plainRef, context, mFallback)).toEqual({ ok: true });
   });
 
   it("saga: refuses after members without a saga", () => {
     const context = contextWith();
-    expect(canAdvance(wizardState({ step: "saga", after: ["a"] }), context).ok).toBe(false);
+    expect(canAdvance(wizardState({ step: "saga", after: ["a"] }), context, mFallback).ok).toBe(
+      false,
+    );
     expect(
-      canAdvance(wizardState({ step: "saga", sagaId: "epic", after: ["a"] }), context),
+      canAdvance(wizardState({ step: "saga", sagaId: "epic", after: ["a"] }), context, mFallback),
     ).toEqual({ ok: true });
-    expect(canAdvance(wizardState({ step: "saga" }), context)).toEqual({ ok: true });
+    expect(canAdvance(wizardState({ step: "saga" }), context, mFallback)).toEqual({ ok: true });
   });
 
   it("memory and review always pass; progress never does", () => {
     const context = contextWith();
-    expect(canAdvance(wizardState({ step: "memory" }), context)).toEqual({ ok: true });
-    expect(canAdvance(wizardState({ step: "review" }), context)).toEqual({ ok: true });
-    expect(canAdvance(wizardState({ step: "progress" }), context)).toEqual({ ok: false });
+    expect(canAdvance(wizardState({ step: "memory" }), context, mFallback)).toEqual({ ok: true });
+    expect(canAdvance(wizardState({ step: "review" }), context, mFallback)).toEqual({ ok: true });
+    expect(canAdvance(wizardState({ step: "progress" }), context, mFallback)).toEqual({
+      ok: false,
+    });
   });
 });
 
@@ -649,11 +709,11 @@ describe("canCreateSpace", () => {
 
   it("reports the first failing step gate in step order", () => {
     const state = wizardState({ spaceId: "taken", repos: [wizardRepo("web", "none")] });
-    expect(canCreateSpace(state, context)).toMatchObject({
+    expect(canCreateSpace(state, context, mFallback)).toMatchObject({
       ok: false,
       message: expect.stringContaining("already exists"),
     });
-    expect(canCreateSpace({ ...state, spaceId: "fresh" }, context)).toMatchObject({
+    expect(canCreateSpace({ ...state, spaceId: "fresh" }, context, mFallback)).toMatchObject({
       ok: false,
       message: expect.stringContaining("Pick at least one repo"),
     });
@@ -665,8 +725,8 @@ describe("canCreateSpace", () => {
       repos: [wizardRepo("web", "edit")],
       after: ["a"],
     });
-    expect(canCreateSpace(state, context).ok).toBe(false);
-    expect(canCreateSpace({ ...state, after: [] }, context)).toEqual({ ok: true });
+    expect(canCreateSpace(state, context, mFallback).ok).toBe(false);
+    expect(canCreateSpace({ ...state, after: [] }, context, mFallback)).toEqual({ ok: true });
   });
 
   it("ignores the step the state happens to be on", () => {
@@ -675,7 +735,7 @@ describe("canCreateSpace", () => {
       spaceId: "fresh",
       repos: [wizardRepo("web", "reference")],
     });
-    expect(canCreateSpace(state, context)).toEqual({ ok: true });
+    expect(canCreateSpace(state, context, mFallback)).toEqual({ ok: true });
   });
 });
 
@@ -829,15 +889,22 @@ describe("command descriptions", () => {
 describe("saga wizard", () => {
   it("validateSagaWizard reuses the space id rules", () => {
     const spaces = [liveSpace({ id: "epic" })];
-    expect(validateSagaWizard({ ...createInitialSagaWizardState(), sagaId: "" }, spaces)).toEqual({
+    expect(
+      validateSagaWizard({ ...createInitialSagaWizardState(), sagaId: "" }, spaces, mFallback),
+    ).toEqual({
       ok: false,
       message: "Enter a space id.",
     });
     expect(
-      validateSagaWizard({ ...createInitialSagaWizardState(), sagaId: "epic" }, spaces).ok,
+      validateSagaWizard({ ...createInitialSagaWizardState(), sagaId: "epic" }, spaces, mFallback)
+        .ok,
     ).toBe(false);
     expect(
-      validateSagaWizard({ ...createInitialSagaWizardState(), sagaId: "epic-2" }, spaces),
+      validateSagaWizard(
+        { ...createInitialSagaWizardState(), sagaId: "epic-2" },
+        spaces,
+        mFallback,
+      ),
     ).toEqual({ ok: true });
   });
 

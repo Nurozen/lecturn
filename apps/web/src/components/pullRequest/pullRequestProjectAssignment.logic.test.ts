@@ -1,4 +1,5 @@
 import {
+  AppId,
   PullRequestListInput,
   SourceControlProviderKind,
   type EnvironmentId,
@@ -444,6 +445,21 @@ describe("where a pull request can be acted on", () => {
       connected("env-1", "env-2"),
     );
     expect(pickable.map((entry) => entry.projectId)).toEqual(["a1", "a2"]);
+  });
+
+  it("switches to no app project or archived Stave space on another server", () => {
+    const app = {
+      ...project("app", "env-2", "github.com/acme/app"),
+      appBinding: { appId: AppId.make("com.example.rockets"), workspaceRoot: "/work/rockets" },
+    };
+    const own = project("a1", "env-1", "github.com/acme/app");
+    const copy = project("a2", "env-2", "github.com/acme/app");
+    const ids = (projects: ReadonlyArray<typeof own>) =>
+      resolvePickableEnvironments(on("env-1", "a1"), projects, connected("env-1", "env-2")).map(
+        (entry) => entry.projectId,
+      );
+    expect(ids([own, app, copy])).toEqual(["a1", "a2"]);
+    expect(ids([own, app])).toEqual([]);
   });
 
   it("keeps the panel's own worktree rather than the server's first copy", () => {

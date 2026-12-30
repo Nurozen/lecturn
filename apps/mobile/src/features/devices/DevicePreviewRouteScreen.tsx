@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { SheetCloseButton } from "../../components/ui/SheetHeader";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -106,6 +107,7 @@ export function DevicePreviewScreen({
   const [controlsVisible, setControlsVisible] = useState(true);
   const retryHost = useAtomCommand(deviceEnvironment.list);
   const shutdown = useAtomCommand(deviceEnvironment.shutdown, { reportFailure: false });
+  const canShutDown = useAtomValue(deviceEnvironment.shutdown.permissionAtom(environmentId));
   const streamRef = useRef<DeviceStreamRef>(null);
   const state = useEnvironmentQuery(deviceEnvironment.state({ environmentId, input: {} }));
   const previews = threadDevicePreviews(state.data, threadId);
@@ -245,7 +247,7 @@ export function DevicePreviewScreen({
       id: "shutdown",
       title: shuttingDown ? gt("Shutting down…") : gt("Shut down device"),
       icon: "power",
-      disabled: !preview || shuttingDown,
+      disabled: !preview || shuttingDown || !canShutDown,
       onPress: () => void shutDownDevice(),
     },
   ];

@@ -10,6 +10,7 @@ import * as ReactJsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import * as Messages from "../../i18n/messages";
 import * as Cn from "../../lib/cn";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
@@ -61,6 +62,7 @@ const EVERY_CONTROL: Record<ThreadRouteControl, true> = {
   "usage-limits": true,
   contextual: true,
   "queued-runs": true,
+  "dismiss-question": true,
   "issue-links": true,
   agents: true,
   previews: true,
@@ -125,10 +127,10 @@ describe("thread route controls resolver", () => {
       tracking: [{ kind: "track" as const, squireId: "docs", label: "Track with docs" }],
     };
     expect(
-      threadRouteHeaderActions({ ...input, controls: homeControls, homeSquireId: "release" }),
+      threadRouteHeaderActions({ ...input, controls: homeControls, homeSquireId: "release" }, m),
     ).toEqual([{ kind: "squire-details", label: "Squire details", squireId: "release" }]);
     expect(
-      threadRouteHeaderActions({ ...input, controls: ordinaryControls }).map(
+      threadRouteHeaderActions({ ...input, controls: ordinaryControls }, m).map(
         (action) => action.label,
       ),
     ).toEqual(["Decisions", "Fork thread", "Track with docs"]);
@@ -340,9 +342,11 @@ describe("thread mode label", () => {
     );
     const normal = threadWithDraftSettings(makeThreadShellFixture(), draft);
     expect(plan).toMatchObject({ interactionMode: "plan", runtimeMode: "approval-required" });
-    expect(threadModeLabels(plan)).toEqual(["Plan mode"]);
-    expect(threadModeLabels(normal)).toEqual([]);
-    expect([...threadModeLabels(plan), ...threadModeLabels(normal)]).not.toContain("Chat mode");
+    expect(threadModeLabels(plan, m)).toEqual(["Plan mode"]);
+    expect(threadModeLabels(normal, m)).toEqual([]);
+    expect([...threadModeLabels(plan, m), ...threadModeLabels(normal, m)]).not.toContain(
+      "Chat mode",
+    );
   });
 });
 

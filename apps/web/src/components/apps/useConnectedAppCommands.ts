@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type AtomCommandResult,
@@ -16,11 +18,11 @@ import {
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 const FAILURE_TITLES: Readonly<Record<ConnectedAppAction, string>> = {
-  approve: "Could not approve app",
-  deny: "Could not deny app",
-  revoke: "Could not revoke app",
-  ceiling: "Could not change runtime ceiling",
-  delete: "Could not remove app",
+  approve: msg("Could not approve app"),
+  deny: msg("Could not deny app"),
+  revoke: msg("Could not revoke app"),
+  ceiling: msg("Could not change runtime ceiling"),
+  delete: msg("Could not remove app"),
 };
 
 /**
@@ -58,7 +60,7 @@ export function useConnectedAppCommands(environmentId: EnvironmentId | null) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: FAILURE_TITLES[action],
+          title: m(FAILURE_TITLES[action]),
           description: connectedAppActionError(action, squashAtomCommandFailure(result), options),
         }),
       );

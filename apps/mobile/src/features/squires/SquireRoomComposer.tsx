@@ -5,6 +5,7 @@ import {
   type SquireId,
   type SquireRoomId,
 } from "@lecturn/contracts";
+import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Pressable, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -30,6 +31,8 @@ export function SquireRoomComposer(props: {
   readonly closed: boolean;
   readonly onSent: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, roomId } = props;
   const insets = useSafeAreaInsets();
   const canPost = useAtomValue(squireEnvironment.roomPost.permissionAtom(environmentId));
@@ -64,7 +67,7 @@ export function SquireRoomComposer(props: {
     });
     setSending(false);
     if (result._tag === "Failure") {
-      setError("The post could not be sent. Try again.");
+      setError(gt("The post could not be sent. Try again."));
       return;
     }
     setText("");
@@ -78,12 +81,12 @@ export function SquireRoomComposer(props: {
       style={{ paddingBottom: Math.max(insets.bottom, 10) }}
     >
       {completion === null ? null : (
-        <View accessibilityLabel="Mention suggestions" className="gap-0.5">
+        <View accessibilityLabel={gt("Mention suggestions")} className="gap-0.5">
           {completion.candidates.map((candidate) => (
             <Pressable
               key={candidate.squireId}
               accessibilityRole="button"
-              accessibilityLabel={`Mention ${candidate.name}`}
+              accessibilityLabel={gt("Mention {name}", { name: candidate.name })}
               onPress={() => choose(candidate.name)}
               className="min-h-11 flex-row items-center gap-2 rounded-xl px-3 active:bg-subtle"
             >
@@ -91,7 +94,9 @@ export function SquireRoomComposer(props: {
                 @{candidate.name}
               </Text>
               {candidate.isLead ? (
-                <Text className="font-sans text-xs text-foreground-muted">Lead</Text>
+                <Text className="font-sans text-xs text-foreground-muted">
+                  {gt("Lead", { $context: "the Squire that leads the others" })}
+                </Text>
               ) : null}
             </Pressable>
           ))}
@@ -105,18 +110,18 @@ export function SquireRoomComposer(props: {
       <View className="flex-row items-end gap-2">
         <AppTextInput
           ref={inputRef}
-          accessibilityLabel="Post to room"
+          accessibilityLabel={gt("Post to room")}
           className="max-h-36 min-w-0 flex-1"
           multiline
           value={text}
           maxLength={SQUIRE_MESSAGE_MAX_CHARS}
           editable={!disabled}
-          placeholder={squireRoomComposerPlaceholder(props.closed, canPost)}
+          placeholder={squireRoomComposerPlaceholder(props.closed, canPost, m)}
           onChangeText={setText}
           onSelectionChange={({ nativeEvent }) => setCursor(nativeEvent.selection.start)}
         />
         <RequestActionButton
-          label="Send"
+          label={gt("Send")}
           disabled={disabled || sending || text.trim() === ""}
           onPress={() => void send()}
         />

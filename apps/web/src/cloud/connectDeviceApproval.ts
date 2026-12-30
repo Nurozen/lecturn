@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import {
   AuthAccessReadScope,
   type AuthAccessStreamEvent,
@@ -49,8 +51,8 @@ export function turnOnConnectDeviceApproval(
             toastManager.add(
               stackedThreadToast({
                 type: "error",
-                title: "Approval for new devices is still off",
-                description: "Update Lecturn on that computer, then try again.",
+                title: m(msg("Approval for new devices is still off")),
+                description: m(msg("Update Lecturn on that computer, then try again.")),
               }),
             );
           }

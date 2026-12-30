@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import { DecisionAttributionChip } from "./DecisionAttributionChip";
 import { useNavigate } from "@tanstack/react-router";
 import { canonicalDecisionText } from "@lecturn/shared/decisionEvidence";
@@ -21,7 +22,7 @@ import {
   DialogDescription,
   DialogPanel,
 } from "./ui/dialog";
-import { decisionSourceHighlight } from "./DecisionsPanel.logic";
+import { DECISION_REVIEW_STATE_LABELS, decisionSourceHighlight } from "./DecisionsPanel.logic";
 
 export function DecisionSourceDialog({
   environmentId,
@@ -36,6 +37,8 @@ export function DecisionSourceDialog({
   evidence: DecisionEvidence;
   onClose: () => void;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const navigate = useNavigate();
   const source = useEnvironmentQuery(
     threadDecisionEnvironment.sourceWindow({
@@ -88,31 +91,39 @@ export function DecisionSourceDialog({
     >
       <DialogPopup className="max-w-3xl">
         <DialogHeader>
-          <DialogTitle>Decision evidence</DialogTitle>
+          <DialogTitle>
+            <T>Decision evidence</T>
+          </DialogTitle>
           <DialogDescription>{note.title}</DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="flex items-center gap-2">
             <DecisionAttributionChip attribution={note.attribution} />
-            <span className="text-xs text-muted-foreground">{note.reviewState}</span>
+            <span className="text-xs text-muted-foreground">
+              {resolveMessage(DECISION_REVIEW_STATE_LABELS[note.reviewState])}
+            </span>
           </div>
           <blockquote className="border-l-2 border-primary pl-3 whitespace-pre-wrap text-sm">
             {evidence.quote}
           </blockquote>
-          {source.isPending && !source.data ? <p role="status">Loading source…</p> : null}
+          {source.isPending && !source.data ? (
+            <p role="status">
+              <T>Loading source…</T>
+            </p>
+          ) : null}
           {source.error ? <p role="alert">{source.error}</p> : null}
           {source.data ? (
             <>
               <p className="text-xs text-muted-foreground" role="status">
                 {source.data.outcome === "exact" && exact
-                  ? "Exact source match"
+                  ? gt("Exact source match")
                   : source.data.outcome === "message-only" || source.data.outcome === "exact"
-                    ? "Source message found. The saved text no longer matches exactly."
-                    : "Source unavailable. Your saved evidence is preserved."}
+                    ? gt("Source message found. The saved text no longer matches exactly.")
+                    : gt("Source unavailable. Your saved evidence is preserved.")}
               </p>
               {source.data.outcome !== "unavailable" ? (
                 <Button size="sm" variant="outline" onClick={openThread}>
-                  Open source thread
+                  <T>Open source thread</T>
                 </Button>
               ) : null}
               {source.data.messages.map((message) => {
@@ -120,7 +131,7 @@ export function DecisionSourceDialog({
                 return (
                   <article key={message.id} className="lecturn-panel-tile p-3">
                     <p className="mb-2 text-xs font-medium">
-                      {message.role === "user" ? "You" : "Assistant"}
+                      {message.role === "user" ? gt("You") : gt("Assistant")}
                     </p>
                     <div className="whitespace-pre-wrap break-words text-sm">
                       {highlight ? (

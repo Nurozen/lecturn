@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import type { AppEmbedContext, AppStatus, EnvironmentId } from "@lecturn/contracts";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -64,6 +65,7 @@ interface AppPresentation {
  * statuses, from the embed context of the workspace its actions target.
  */
 export function useAppPresentation(app: AppsSidebarApp): AppPresentation {
+  const resolveMessage = useMessages();
   const target = appTargetWorkspace(app);
   const context: AppEmbedContext | null = useAppEmbedContext(
     app.primary === null && target !== null
@@ -74,7 +76,7 @@ export function useAppPresentation(app: AppsSidebarApp): AppPresentation {
   return {
     name: source?.name ?? app.name,
     iconDataUrl: source?.iconDataUrl ?? null,
-    chip: source === null ? null : appStatusChip(source),
+    chip: source === null ? null : appStatusChip(source, resolveMessage),
     state: source?.state ?? null,
     openUrlTemplate: source?.openUrlTemplate ?? null,
   };

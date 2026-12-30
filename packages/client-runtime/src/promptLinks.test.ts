@@ -1,4 +1,5 @@
 import {
+  AppId,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
@@ -40,6 +41,25 @@ describe("findPromptLinkProjects", () => {
     expect(ids("nurozen", "lecturn")).toEqual(["recent", "older"]);
     expect(ids("me", "lecturn")).toEqual(["fork"]);
     expect(ids("gitlab", "x")).toEqual([]);
+  });
+
+  it("never opens a link in an app project or an archived Stave space", () => {
+    const repositoryIdentity = identity("github.com/nurozen/lecturn");
+    const projects = [
+      {
+        id: "app",
+        repositoryIdentity,
+        appBinding: { appId: AppId.make("com.example.rockets"), workspaceRoot: "/work/rockets" },
+      },
+      { id: "archived", repositoryIdentity, stave: { state: "archived" } },
+      { id: "live", repositoryIdentity, stave: { state: "live" } },
+      { id: "plain", repositoryIdentity },
+    ];
+    expect(
+      findPromptLinkProjects(projects, { owner: "nurozen", name: "lecturn" }).map(
+        (project) => project.id,
+      ),
+    ).toEqual(["live", "plain"]);
   });
 
   it("matches a checkout of the repository's GitCafe mirror", () => {

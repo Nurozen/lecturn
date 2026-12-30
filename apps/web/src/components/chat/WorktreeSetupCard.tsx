@@ -2,6 +2,7 @@ import { T, msg, useGT, useMessages } from "gt-react";
 import { type MessageResolver } from "~/i18n/messages";
 import { type WorktreeSetupSnapshot, type WorktreeSetupStage } from "@lecturn/contracts";
 import { worktreeSetupStageLabel } from "@lecturn/client-runtime/contract-labels";
+import { worktreeSetupScriptNotRun } from "@lecturn/client-runtime/worktree-setup";
 import { formatDuration } from "@lecturn/shared/orchestrationTimingCopy";
 import {
   CheckIcon,
@@ -117,7 +118,9 @@ function headerLabel(snapshot: WorktreeSetupSnapshot, resolve: MessageResolver):
     case "done":
       return snapshot.stages.some((stage) => stage.status === "failed")
         ? resolve(msg("Worktree ready, setup script failed"))
-        : resolve(msg("Worktree ready"));
+        : worktreeSetupScriptNotRun(snapshot)
+          ? resolve(msg("Worktree ready, setup script not run"))
+          : resolve(msg("Worktree ready"));
     case "failed":
       return resolve(msg("Worktree setup failed"));
     case "cancelled":

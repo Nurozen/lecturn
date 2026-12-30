@@ -105,3 +105,23 @@ it("acts at an administrator's ceiling for a client approved above it", () => {
     ).runtimeModeCeiling,
   ).toBe("auto");
 });
+
+it.effect("lists workflow events for outside clients, never for a linked environment", () => {
+  const listedFor = (linked: boolean) =>
+    Effect.sync(McpInvocationContext.hiddenUnlessWorkflowEvents).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("environment-1"),
+        requestNamespace: "client:session-1",
+        thread: undefined,
+        client: { sessionId: "session-1", label: "Box", access: "full-access", linked },
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+        workflows: true,
+      }),
+    );
+
+  return Effect.gen(function* () {
+    expect(yield* listedFor(false)).toBe(true);
+    expect(yield* listedFor(true)).toBe(false);
+  });
+});

@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react-native";
 import * as SecureStore from "expo-secure-store";
 import { useAuth } from "@clerk/expo";
 import {
@@ -17,6 +18,7 @@ import { sessionRelayTokenReader } from "./sessionRelayTokenReader";
 
 /** Native companion: account selection and access status, without purchase links. */
 export function TeamSelector(props: { readonly accountId?: string | null } = {}) {
+  const gt = useGT();
   const auth = useAuth();
   const accounts = useConnectAccounts();
   const userId = props.accountId === undefined ? auth.userId : props.accountId;
@@ -78,9 +80,11 @@ export function TeamSelector(props: { readonly accountId?: string | null } = {})
   const organization = organizations.find((org) => org.organizationId === selected);
   return (
     <View className="gap-2 px-2 py-2">
-      <Text className="text-sm font-medium text-foreground">Connect account</Text>
+      <Text className="text-sm font-medium text-foreground">
+        <T context="the account used for Lecturn Connect">Connect account</T>
+      </Text>
       {[
-        { id: null, name: "Personal" },
+        { id: null, name: gt("Personal", { $context: "personal account, not an organization" }) },
         ...organizations.map((org) => ({ id: org.organizationId, name: org.name })),
       ].map((option) => (
         <Pressable
@@ -105,20 +109,25 @@ export function TeamSelector(props: { readonly accountId?: string | null } = {})
       ))}
       <Text className="text-sm text-foreground-muted">
         {error
-          ? "Could not check team access. Reopen Settings to try again."
+          ? gt("Could not check team access. Reopen Settings to try again.")
           : organization
             ? organization.hasAccess
-              ? `Connect provided by ${organization.name}.`
-              : "Company Connect access is not active. Contact your administrator."
-            : "Using your personal Connect account."}
+              ? gt("Connect provided by {name}.", { name: organization.name })
+              : gt("Company Connect access is not active. Contact your administrator.")
+            : gt("Using your personal Connect account.")}
       </Text>
       {organization && (
         <Text className="text-sm text-foreground-muted">
           {organization.policy.allowedProviders
-            ? `Managed by ${organization.name}: ${organization.policy.allowedProviders.join(", ")}.`
-            : `Managed by ${organization.name}: all providers allowed.`}{" "}
-          Agent activity {organization.policy.publishAgentActivity ? "allowed" : "disabled"}. Your
-          environments remain private.
+            ? gt("Managed by {name}: {providers}.", {
+                name: organization.name,
+                providers: organization.policy.allowedProviders.join(", "),
+              })
+            : gt("Managed by {name}: all providers allowed.", { name: organization.name })}{" "}
+          {organization.policy.publishAgentActivity
+            ? gt("Agent activity allowed.")
+            : gt("Agent activity disabled.")}{" "}
+          <T>Your environments remain private.</T>
         </Text>
       )}
     </View>

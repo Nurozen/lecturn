@@ -1,3 +1,4 @@
+import { m } from "../../i18n/messages";
 import { buildPendingNewTasks } from "../../state/pending-new-tasks-model";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { threadMoveScopes } from "./threadMoveScopes";
@@ -33,6 +34,7 @@ import {
   isThreadListV2ListItem,
 } from "../threads/threadListV2";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
+import { homeHierarchyRowsAreEqual, placeHomeHierarchyRows } from "./homeHierarchyRows";
 import { buildHomeThreadGroups, type HomeThreadGroup } from "./homeThreadList";
 import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 
@@ -189,11 +191,14 @@ describe("threadJumpTarget", () => {
 
   it("numbers only displayed threads across groups, skipping collapsed groups", () => {
     const groups = [makeGroup("collapsed", 3), makeGroup("alpha", 8), makeGroup("beta", 3)];
-    const rows = buildHomeHierarchyV2Items({
-      groups,
-      items: v2Rows(groups),
-      displayStates: displayStates({ collapsed: { collapsed: true, visibleCount: 6 } }),
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items: v2Rows(groups),
+        displayStates: displayStates({ collapsed: { collapsed: true, visibleCount: 6 } }),
+      },
+      m,
+    );
     const items = rows.filter(isThreadListV2ListItem);
     expect(jumpedThread(items, "thread.jump.1")?.projectId).toBe("alpha");
     expect(jumpedThread(items, "thread.jump.8")?.projectId).toBe("alpha");
@@ -205,11 +210,14 @@ describe("threadJumpTarget", () => {
 
   it("ignores missing positions and unrelated commands", () => {
     const groups = [makeGroup("alpha", 1)];
-    const items = buildHomeHierarchyV2Items({
-      groups,
-      items: v2Rows(groups),
-      displayStates: displayStates({}),
-    }).filter(isThreadListV2ListItem);
+    const items = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items: v2Rows(groups),
+        displayStates: displayStates({}),
+      },
+      m,
+    ).filter(isThreadListV2ListItem);
     expect(jumpedThread(items, "thread.jump.1")?.id).toBe("alpha-thread-0");
     expect(threadJumpTarget(items, "thread.jump.2")).toBeNull();
     expect(threadJumpTarget([], "thread.jump.1")).toBeNull();
@@ -268,12 +276,15 @@ describe("saga list layout", () => {
   ];
   it("orders nested headers under the saga and carries member status", () => {
     const groups = [sagaGroup("b"), sagaGroup("saga", true), sagaGroup("a")];
-    const rows = buildHomeHierarchyV2Items({
-      groups,
-      items: v2Rows(groups),
-      displayStates: new Map(),
-      sagaIndex: index,
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items: v2Rows(groups),
+        displayStates: new Map(),
+        sagaIndex: index,
+      },
+      m,
+    );
     const headers = rows.filter((item) => item.type === "header");
     expect(headers.map((item) => [item.group.key, item.depth])).toEqual([
       ["saga", 0],
@@ -290,22 +301,25 @@ describe("saga list layout", () => {
       displayStates: new Map([["saga", { collapsed: true, visibleCount: 6 }]]),
       sagaIndex: index,
     };
-    expect(buildHomeHierarchyV2Items(input).map((item) => item.key)).toEqual([
+    expect(buildHomeHierarchyV2Items(input, m).map((item) => item.key)).toEqual([
       "v2-active-header:saga",
     ]);
-    const searching = buildHomeHierarchyV2Items({ ...input, searching: true });
+    const searching = buildHomeHierarchyV2Items({ ...input, searching: true }, m);
     expect(searching.filter((item) => item.type === "header")).toHaveLength(3);
     expect(searching.filter((item) => item.type === "v2-thread")).toHaveLength(3);
   });
   it("keeps missing parents and disabled nesting flat", () => {
     const groups = [sagaGroup("b"), sagaGroup("a")];
     for (const sagaIndex of [index, []]) {
-      const rows = buildHomeHierarchyV2Items({
-        groups,
-        items: v2Rows(groups),
-        displayStates: new Map(),
-        sagaIndex,
-      });
+      const rows = buildHomeHierarchyV2Items(
+        {
+          groups,
+          items: v2Rows(groups),
+          displayStates: new Map(),
+          sagaIndex,
+        },
+        m,
+      );
       const headers = rows.filter((item) => item.type === "header");
       expect(headers.map((item) => [item.group.key, item.depth])).toEqual([
         ["b", 0],
@@ -328,12 +342,15 @@ describe("saga list layout", () => {
       recentThreads: [...member.threads, cloneThread],
     };
     const groups = [mixed, sagaGroup("saga", true)];
-    const rows = buildHomeHierarchyV2Items({
-      groups,
-      items: v2Rows(groups),
-      sagaIndex: index,
-      displayStates: new Map(),
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items: v2Rows(groups),
+        sagaIndex: index,
+        displayStates: new Map(),
+      },
+      m,
+    );
     const headers = rows.filter((row) => row.type === "header");
     const scopes = threadMoveScopes(groups, index);
     expect(scopes.get(`${environmentId}:a`)).toEqual([`${environmentId}:a`]);
@@ -412,10 +429,13 @@ describe("saga list layout", () => {
         now: Date.parse("2026-09-10T00:00:00Z"),
       });
       const input = { accountSections, groups, sagaIndex: index, displayStates: new Map() };
-      return buildHomeHierarchyV2Items({
-        ...input,
-        items: v2Rows(groups, { queuedThreadKeys: queued }),
-      });
+      return buildHomeHierarchyV2Items(
+        {
+          ...input,
+          items: v2Rows(groups, { queuedThreadKeys: queued }),
+        },
+        m,
+      );
     };
     const rows = render();
     const visible = rows.flatMap((row) => (row.type === "v2-thread" ? [row.item.thread] : []));
@@ -449,11 +469,14 @@ describe("saga list layout", () => {
     });
     const queuedThreadKeys = new Set([`${environmentId}:${thread.id}`]);
     const render = (extra: Partial<Parameters<typeof buildThreadListV2Items>[0]>) =>
-      buildHomeHierarchyV2Items({
-        groups,
-        displayStates: new Map(),
-        items: v2Rows(groups, { queuedThreadKeys, ...extra }),
-      });
+      buildHomeHierarchyV2Items(
+        {
+          groups,
+          displayStates: new Map(),
+          items: v2Rows(groups, { queuedThreadKeys, ...extra }),
+        },
+        m,
+      );
     expect(render({}).filter((row) => row.type === "v2-thread")).toHaveLength(0);
     const expanded = render({ snoozedShelfExpanded: true });
     expect(expanded.find((row) => row.type === "v2-thread")).toMatchObject({
@@ -493,11 +516,14 @@ describe("saga list layout", () => {
       projectGroupingMode: "separate",
       now: Date.parse("2026-09-10T00:00:00Z"),
     });
-    const rows = buildHomeHierarchyV2Items({
-      groups,
-      displayStates: new Map(),
-      items: v2Rows(groups, { queuedThreadKeys, settledLimit: 1 }),
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        groups,
+        displayStates: new Map(),
+        items: v2Rows(groups, { queuedThreadKeys, settledLimit: 1 }),
+      },
+      m,
+    );
     expect(rows.flatMap((row) => (row.type === "v2-thread" ? [row.item.thread.id] : []))).toEqual([
       "settled-11",
     ]);
@@ -510,12 +536,15 @@ describe("saga list layout", () => {
       sagaGroup("saga", true),
       sagaGroup("a"),
     ];
-    const rows = buildHomeHierarchyV2Items({
-      groups,
-      items: v2Rows(groups),
-      sagaIndex: index,
-      displayStates: new Map(),
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items: v2Rows(groups),
+        sagaIndex: index,
+        displayStates: new Map(),
+      },
+      m,
+    );
     const headers = rows.filter((row) => row.type === "header");
     expect(headers.map((row) => [row.group.key, row.depth])).toEqual([
       ["ordinary", 0],
@@ -555,12 +584,15 @@ describe("saga list layout", () => {
       { ...member, threads: [...member.threads, pinned, snoozed, settled] },
     ];
     const items = v2Rows(groups, { snoozedShelfExpanded: true, settledShelfExpanded: true });
-    const rows = buildHomeHierarchyV2Items({
-      groups,
-      items,
-      sagaIndex: index,
-      displayStates: new Map(),
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items,
+        sagaIndex: index,
+        displayStates: new Map(),
+      },
+      m,
+    );
     expect(
       rows.flatMap((row) =>
         row.type === "v2-thread" && row.item.thread.projectId === "a" ? [row.item.thread.id] : [],
@@ -578,22 +610,28 @@ describe("saga list layout", () => {
       "saga",
       "a",
     ]);
-    const expanded = buildHomeHierarchyV2Items({
-      groups,
-      items,
-      sagaIndex: index,
-      displayStates: new Map([["settled:a", { collapsed: false, visibleCount: 6 }]]),
-    });
+    const expanded = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items,
+        sagaIndex: index,
+        displayStates: new Map([["settled:a", { collapsed: false, visibleCount: 6 }]]),
+      },
+      m,
+    );
     expect(
       expanded.find((row) => row.type === "v2-thread" && row.item.thread.id === "settled"),
     ).toMatchObject({ depth: 3, settledBranch: true });
-    const selectedSettled = buildHomeHierarchyV2Items({
-      groups,
-      items,
-      sagaIndex: index,
-      displayStates: new Map(),
-      selectedThreadKey: `${environmentId}:settled`,
-    });
+    const selectedSettled = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items,
+        sagaIndex: index,
+        displayStates: new Map(),
+        selectedThreadKey: `${environmentId}:settled`,
+      },
+      m,
+    );
     expect(
       selectedSettled.some((row) => row.type === "v2-thread" && row.item.thread.id === "settled"),
     ).toBe(true);
@@ -602,25 +640,34 @@ describe("saga list layout", () => {
       ["saga", { collapsed: true, visibleCount: 6 }],
       ["a", { collapsed: true, visibleCount: 6 }],
     ]);
-    const collapsed = buildHomeHierarchyV2Items({ groups, items, sagaIndex: index, displayStates });
+    const collapsed = buildHomeHierarchyV2Items(
+      { groups, items, sagaIndex: index, displayStates },
+      m,
+    );
     expect(collapsed.some((row) => row.type === "v2-thread")).toBe(false);
-    const selected = buildHomeHierarchyV2Items({
-      groups,
-      items,
-      sagaIndex: index,
-      displayStates,
-      selectedThreadKey: `${environmentId}:snoozed`,
-    });
+    const selected = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items,
+        sagaIndex: index,
+        displayStates,
+        selectedThreadKey: `${environmentId}:snoozed`,
+      },
+      m,
+    );
     expect(
       selected.some((row) => row.type === "v2-thread" && row.item.thread.id === "snoozed"),
     ).toBe(true);
-    const searching = buildHomeHierarchyV2Items({
-      groups,
-      items,
-      sagaIndex: index,
-      displayStates,
-      searching: true,
-    });
+    const searching = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items,
+        sagaIndex: index,
+        displayStates,
+        searching: true,
+      },
+      m,
+    );
     expect(searching.filter((row) => row.type === "v2-thread")).toHaveLength(5);
   });
 
@@ -654,7 +701,7 @@ describe("saga list layout", () => {
       },
     };
     const items = buildThreadListV2ListItems({ items: [], pendingTasks: [task] });
-    const rows = buildHomeHierarchyV2Items({ groups: [], items, displayStates: new Map() });
+    const rows = buildHomeHierarchyV2Items({ groups: [], items, displayStates: new Map() }, m);
     expect(rows).toEqual(items);
     expect(rows[0]).toMatchObject({ type: "v2-pending", pendingTask: task });
   });
@@ -676,13 +723,16 @@ describe("saga list layout", () => {
       includeStaveProjects: true,
       sagaIndex: index,
     });
-    const rows = buildHomeHierarchyV2Items({
-      groups,
-      items: v2Rows(groups),
-      sagaIndex: index,
-      displayStates: new Map(),
-      searching: true,
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items: v2Rows(groups),
+        sagaIndex: index,
+        displayStates: new Map(),
+        searching: true,
+      },
+      m,
+    );
     expect(
       rows
         .filter((row) => row.type === "header")
@@ -730,11 +780,14 @@ describe("saga list layout", () => {
       sagaIndex: index,
     });
     const input = { groups, sagaIndex: index, displayStates: new Map() };
-    const rows = buildHomeHierarchyV2Items({
-      ...input,
-      items: v2Rows(groups),
-      searching: true,
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        ...input,
+        items: v2Rows(groups),
+        searching: true,
+      },
+      m,
+    );
     expect(
       rows
         .filter((row) => row.type === "header")
@@ -764,7 +817,7 @@ describe("saga list layout", () => {
       sagaIndex: index,
     });
     const input = { groups, sagaIndex: index, displayStates: new Map() };
-    const rows = buildHomeHierarchyV2Items({ ...input, items: [] });
+    const rows = buildHomeHierarchyV2Items({ ...input, items: [] }, m);
     expect(
       rows
         .filter((row) => row.type === "header")
@@ -798,20 +851,26 @@ describe("account sections", () => {
       },
     ];
     const items = v2Rows(groups);
-    const expanded = buildHomeHierarchyV2Items({
-      groups,
-      items,
-      displayStates: new Map(),
-      accountSections,
-    });
-    const collapsed = buildHomeHierarchyV2Items({
-      groups,
-      items,
-      displayStates: displayStates({
-        "connect-account:user_a": { collapsed: true, visibleCount: 6 },
-      }),
-      accountSections,
-    });
+    const expanded = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items,
+        displayStates: new Map(),
+        accountSections,
+      },
+      m,
+    );
+    const collapsed = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items,
+        displayStates: displayStates({
+          "connect-account:user_a": { collapsed: true, visibleCount: 6 },
+        }),
+        accountSections,
+      },
+      m,
+    );
     expect(collapsed.map((item) => item.type)).toEqual(["account-header", "account-header"]);
     expect(collapsed[0]).toMatchObject({ attention: "2 awaiting approval", collapsed: true });
     expect(expanded.map((item) => item.type)).toEqual([
@@ -827,15 +886,18 @@ describe("account sections", () => {
     const [collapsedWork, collapsedOther] = accountHeaders(collapsed);
     expect(homeListItemsAreEqual(expandedWork!, collapsedWork!)).toBe(false);
     expect(homeListItemsAreEqual(expandedOther!, collapsedOther!)).toBe(true);
-    const searching = buildHomeHierarchyV2Items({
-      groups,
-      items,
-      displayStates: displayStates({
-        "connect-account:user_a": { collapsed: true, visibleCount: 6 },
-      }),
-      accountSections,
-      searching: true,
-    });
+    const searching = buildHomeHierarchyV2Items(
+      {
+        groups,
+        items,
+        displayStates: displayStates({
+          "connect-account:user_a": { collapsed: true, visibleCount: 6 },
+        }),
+        accountSections,
+        searching: true,
+      },
+      m,
+    );
     expect(searching.filter((item) => item.type === "v2-thread")).toHaveLength(2);
   });
   it("keeps the Working shelf, and lists its threads once under their own account", () => {
@@ -870,27 +932,30 @@ describe("account sections", () => {
         workingShelfEnabled: true,
         workingShelfExpanded,
       });
-      return buildHomeHierarchyV2Items({
-        accountSections: twoAccounts,
-        groups: buildHomeThreadGroups({
+      return buildHomeHierarchyV2Items(
+        {
           accountSections: twoAccounts,
-          projects,
-          threads,
-          environmentId: null,
-          searchQuery: "",
-          projectSortOrder: "created_at",
-          threadSortOrder: "created_at",
-          projectGroupingMode: "separate",
-        }),
-        items: buildThreadListV2ListItems({
-          items: layout.items,
-          pendingTasks: [],
-          workingCount: layout.workingCount,
-          workingShelfExpanded,
-          workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
-        }),
-        displayStates: new Map(),
-      });
+          groups: buildHomeThreadGroups({
+            accountSections: twoAccounts,
+            projects,
+            threads,
+            environmentId: null,
+            searchQuery: "",
+            projectSortOrder: "created_at",
+            threadSortOrder: "created_at",
+            projectGroupingMode: "separate",
+          }),
+          items: buildThreadListV2ListItems({
+            items: layout.items,
+            pendingTasks: [],
+            workingCount: layout.workingCount,
+            workingShelfExpanded,
+            workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
+          }),
+          displayStates: new Map(),
+        },
+        m,
+      );
     };
     const collapsed = render(false);
     expect(collapsed.map((row) => row.type)).toEqual([
@@ -912,12 +977,15 @@ describe("account sections", () => {
     ).toEqual(["user_a", "working-0", "user_b", "working-1"]);
   });
   it("keeps expired empty accounts visible with a sign-in state", () => {
-    const layout = buildHomeHierarchyV2Items({
-      groups: [],
-      items: [],
-      displayStates: new Map(),
-      accountSections: { ...accountSections, accounts: [{ ...account, signedIn: false }, other] },
-    });
+    const layout = buildHomeHierarchyV2Items(
+      {
+        groups: [],
+        items: [],
+        displayStates: new Map(),
+        accountSections: { ...accountSections, accounts: [{ ...account, signedIn: false }, other] },
+      },
+      m,
+    );
     expect(layout).toHaveLength(2);
     expect(layout[0]).toMatchObject({ type: "account-header", account: { signedIn: false } });
   });
@@ -1010,12 +1078,15 @@ describe("draft ownership through the mobile hierarchy", () => {
       expect(scopes.get(`${project.environmentId}:${project.id}`)).toEqual([
         `${project.environmentId}:${project.id}`,
       ]);
-    const rows = buildHomeHierarchyV2Items({
-      groups,
-      accountSections,
-      displayStates: new Map(),
-      items: buildThreadListV2ListItems({ items: [], pendingTasks: tasks }),
-    });
+    const rows = buildHomeHierarchyV2Items(
+      {
+        groups,
+        accountSections,
+        displayStates: new Map(),
+        items: buildThreadListV2ListItems({ items: [], pendingTasks: tasks }),
+      },
+      m,
+    );
     const owned = new Map<string | null, string[]>();
     let accountId: string | null = null;
     for (const row of rows) {
@@ -1033,16 +1104,113 @@ describe("draft ownership through the mobile hierarchy", () => {
     ]);
     expect(owned.get(null)).toEqual(["draft-task:new-task:draft-3"]);
     expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
-    const collapsed = buildHomeHierarchyV2Items({
-      groups,
-      accountSections,
-      displayStates: new Map([["connect-account:work-user", { collapsed: true, visibleCount: 6 }]]),
-      items: buildThreadListV2ListItems({ items: [], pendingTasks: tasks }),
-    });
+    const collapsed = buildHomeHierarchyV2Items(
+      {
+        groups,
+        accountSections,
+        displayStates: new Map([
+          ["connect-account:work-user", { collapsed: true, visibleCount: 6 }],
+        ]),
+        items: buildThreadListV2ListItems({ items: [], pendingTasks: tasks }),
+      },
+      m,
+    );
     expect(
       collapsed
         .filter((row) => row.type === "v2-pending")
         .map((row) => row.pendingTask.environmentId),
     ).not.toContain(environments[0]);
+  });
+});
+
+describe("rows the list draws again", () => {
+  const alpha = makeGroup("alpha", 2);
+  const beta = makeGroup("beta", 1);
+  const gamma = makeGroup("gamma", 1);
+  const place = (
+    groups: ReadonlyArray<HomeThreadGroup>,
+    collapsed: ReadonlyArray<string> = [],
+    colors: ReadonlyMap<string, string> = new Map(),
+  ) =>
+    placeHomeHierarchyRows(
+      buildHomeHierarchyV2Items(
+        {
+          groups,
+          items: v2Rows(groups),
+          displayStates: displayStates(
+            Object.fromEntries(
+              collapsed.map((key) => [key, { ...DEFAULT_GROUP_DISPLAY_STATE, collapsed: true }]),
+            ),
+          ),
+        },
+        m,
+      ),
+      colors,
+    );
+  type Rows = ReturnType<typeof place>;
+  const keptRows = (before: Rows, after: Rows) =>
+    after.flatMap((item) => {
+      const previous = before.find((row) => row.key === item.key);
+      return previous === undefined ? [] : [{ previous, item }];
+    });
+  const redrawn = (before: Rows, after: Rows) =>
+    keptRows(before, after)
+      .filter(({ previous, item }) => !homeHierarchyRowsAreEqual(previous, item))
+      .map(({ item }) => item.key);
+
+  const withThread = (group: HomeThreadGroup, patch: Partial<EnvironmentThreadShell>) => {
+    const threads = group.threads.map((thread) => ({ ...thread, ...patch }));
+    return { ...group, threads, recentThreads: threads };
+  };
+  const newest = { createdAt: "2026-06-02T00:00:00.000Z" };
+  it.each([
+    { end: "a thread", type: "v2-thread", last: beta, collapsed: [] },
+    { end: "a folded project", type: "header", last: beta, collapsed: ["beta"] },
+    {
+      end: "a settled shelf",
+      type: "v2-settled-shelf",
+      last: withThread(beta, { settledOverride: "settled" }),
+      collapsed: [],
+    },
+  ])("reopens the account frame that ended with $end, and draws only that row", (scenario) => {
+    const { type, last, collapsed } = scenario;
+    const before = place([alpha, last], collapsed);
+    const after = place([alpha, last, withThread(gamma, newest)], collapsed);
+    const end = before.at(-1)!;
+    expect(end).toMatchObject({ type, placement: { frame: { first: false, last: true } } });
+    expect(after.find((row) => row.key === end.key)).toMatchObject({
+      placement: { frame: { first: false, last: false } },
+    });
+    expect(redrawn(before, after)).toEqual([end.key]);
+    expect(redrawn(after, before)).toEqual([end.key]);
+  });
+
+  it("continues the branch line above a row that arrives", () => {
+    const items = place([alpha]);
+    const before = placeHomeHierarchyRows(items.slice(0, 2), new Map());
+    const after = placeHomeHierarchyRows(items, new Map());
+    expect(before[1]!.placement.guides).toEqual([{ level: 0, continues: false }]);
+    expect(after[1]!.placement.guides).toEqual([{ level: 0, continues: true }]);
+    expect(redrawn(before, after)).toEqual([before[1]!.key]);
+  });
+
+  it("draws a row again when its account color changes", () => {
+    const [header] = place([beta]);
+    const before = place([beta], [], new Map([[header!.key, "#14b8a6"]]));
+    const after = place([beta], [], new Map([[header!.key, "#a78bfa"]]));
+    expect(redrawn(before, after)).toEqual([header!.key]);
+  });
+
+  it("draws no row again when the items are rebuilt unchanged", () => {
+    const before = place([alpha, beta]);
+    const after = place([alpha, beta]);
+    expect(keptRows(before, after)).toHaveLength(before.length);
+    expect(redrawn(before, after)).toEqual([]);
+  });
+
+  it("draws only the folded header again while rows below it leave", () => {
+    const before = place([alpha, beta, gamma]);
+    const after = place([alpha, beta, gamma], ["beta"]);
+    expect(redrawn(before, after)).toEqual(["v2-active-header:beta"]);
   });
 });

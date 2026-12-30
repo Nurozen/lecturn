@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { Checkbox } from "../../ui/checkbox";
 import { Label } from "../../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
@@ -19,12 +20,15 @@ export function SagaStep(props: {
   readonly onChange: (next: StaveSpaceWizardState) => void;
 }) {
   const { state, context, onChange } = props;
+  const gt = useGT();
   const members = sagaMemberOptions(context.sagas, state.sagaId);
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
-        <Label id="stave-wizard-saga-label">Saga</Label>
+        <Label id="stave-wizard-saga-label">
+          {gt("Saga", { $context: "a Stave saga, a group of spaces" })}
+        </Label>
         <Select
           value={state.sagaId ?? NONE}
           onValueChange={(value) => {
@@ -33,11 +37,13 @@ export function SagaStep(props: {
           }}
         >
           <SelectTrigger data-lecturn-hover size="sm" aria-labelledby="stave-wizard-saga-label">
-            <SelectValue>{state.sagaId ?? "None"}</SelectValue>
+            <SelectValue>
+              {state.sagaId ?? gt("None", { $context: "no saga selected" })}
+            </SelectValue>
           </SelectTrigger>
           <SelectPopup alignItemWithTrigger={false}>
             <SelectItem data-lecturn-hover value={NONE}>
-              None
+              {gt("None", { $context: "no saga selected" })}
             </SelectItem>
             {context.sagas.map((row) => {
               const id = sagaIdOf(row);
@@ -50,15 +56,21 @@ export function SagaStep(props: {
           </SelectPopup>
         </Select>
         {context.sagas.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No sagas exist yet.</p>
+          <p className="text-xs text-muted-foreground">
+            <T>No sagas exist yet.</T>
+          </p>
         ) : null}
       </div>
 
       {state.sagaId !== null ? (
         <div className="flex flex-col gap-1.5">
-          <p className="text-sm font-medium">Land after</p>
+          <p className="text-sm font-medium">
+            <T>Land after</T>
+          </p>
           {members.length === 0 ? (
-            <p className="text-xs text-muted-foreground">This saga has no members yet.</p>
+            <p className="text-xs text-muted-foreground">
+              <T>This saga has no members yet.</T>
+            </p>
           ) : (
             <div className="flex flex-col gap-1.5">
               {members.map((member) => (
@@ -74,7 +86,7 @@ export function SagaStep(props: {
             </div>
           )}
           <p className="text-xs text-muted-foreground">
-            Stave infers stacking bases from --after; the review shows what it will do.
+            <T>Stave infers stacking bases from --after; the review shows what it will do.</T>
           </p>
         </div>
       ) : null}

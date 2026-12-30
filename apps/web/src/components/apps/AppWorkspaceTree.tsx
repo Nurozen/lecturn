@@ -1,3 +1,4 @@
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -57,7 +58,7 @@ function StatusDot({ status }: { readonly status: ThreadStatusPill }) {
   return (
     <span
       role="img"
-      aria-label={status.label}
+      aria-label={useMessages()(status.label)}
       className={cn("size-1.5 shrink-0 rounded-full", status.dotClass)}
     />
   );
@@ -79,7 +80,9 @@ export function AppWorkspaceTree({
         data-testid="app-tree-empty"
         className="lecturn-hierarchy-branch flex min-h-9 list-none items-center py-1.5 text-xs leading-snug text-sidebar-muted-foreground"
       >
-        Threads started from {app.name} appear here.
+        <T>
+          Threads started from <Var>{app.name}</Var> appear here.
+        </T>
       </li>
     );
   }
@@ -95,6 +98,7 @@ function AppWorkspaceBranch({
   readonly workspace: AppsSidebarWorkspace;
   readonly context: AppTreeContext;
 }) {
+  const gt = useGT();
   const group = { kind: "workspace", workspaceKey: workspace.key } as const;
   const collapsed = isAppTreeGroupCollapsed(context.collapsedByKey, group);
   const { project } = workspace;
@@ -110,7 +114,11 @@ function AppWorkspaceBranch({
           data-lecturn-hover
           data-testid="sidebar-app-workspace-expand"
           className="flex min-w-0 flex-1 items-center gap-1.5 rounded py-1.5 pl-1 text-left text-xs font-medium text-sidebar-foreground"
-          aria-label={`${collapsed ? "Expand" : "Collapse"} ${project.title}`}
+          aria-label={
+            collapsed
+              ? gt("Expand {project}", { project: project.title })
+              : gt("Collapse {project}", { project: project.title })
+          }
           aria-expanded={!collapsed}
           onClick={() => context.onToggle(group)}
         >
@@ -134,7 +142,7 @@ function AppWorkspaceBranch({
               <button
                 type="button"
                 data-lecturn-hover
-                aria-label={`New thread in ${project.title}`}
+                aria-label={gt("New thread in {project}", { project: project.title })}
                 className="rounded px-1 text-xs text-muted-foreground opacity-0 hover:bg-sidebar-row-hover focus-visible:opacity-100 group-hover/app-workspace:opacity-100"
                 onClick={() =>
                   context.onNewThread(scopeProjectRef(project.environmentId, project.id))
@@ -144,14 +152,14 @@ function AppWorkspaceBranch({
               </button>
             }
           />
-          <TooltipPopup>New thread in {project.title}</TooltipPopup>
+          <TooltipPopup>{gt("New thread in {project}", { project: project.title })}</TooltipPopup>
         </Tooltip>
       </div>
       <SidebarHierarchyPanel open={!collapsed}>
         <ul className="flex flex-col">
           {sections.length === 0 ? (
             <li className="lecturn-hierarchy-branch flex min-h-9 list-none items-center pt-2 text-xs text-sidebar-muted-foreground">
-              No threads yet
+              <T>No threads yet</T>
             </li>
           ) : (
             sections.map((section) => (
@@ -229,6 +237,7 @@ const AppThreadRow = memo(function AppThreadRow({
   readonly actions: AppThreadActions;
   readonly supports: AppThreadSupport;
 }) {
+  const gt = useGT();
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const [draftTitle, setDraftTitle] = useState(thread.title);
@@ -294,7 +303,7 @@ const AppThreadRow = memo(function AppThreadRow({
           <input
             autoFocus
             value={draftTitle}
-            aria-label="Thread title"
+            aria-label={gt("Thread title")}
             onChange={(event) => setDraftTitle(event.target.value)}
             onFocus={(event) => {
               renameSettledRef.current = false;
@@ -317,7 +326,7 @@ const AppThreadRow = memo(function AppThreadRow({
               render={
                 <button
                   type="button"
-                  aria-label={`Actions for ${thread.title}`}
+                  aria-label={gt("Actions for {title}", { title: thread.title })}
                   data-testid="app-thread-row-menu"
                   onClick={(event) => event.stopPropagation()}
                   className={cn(
@@ -338,7 +347,7 @@ const AppThreadRow = memo(function AppThreadRow({
                   actions.startRename(threadRef);
                 })}
               >
-                Rename
+                <T>Rename</T>
               </MenuItem>
               {supports.pinning ? (
                 <MenuItem
@@ -346,7 +355,7 @@ const AppThreadRow = memo(function AppThreadRow({
                     pinned ? actions.unpin(threadRef) : actions.pin(threadRef),
                   )}
                 >
-                  {pinned ? "Unpin" : "Pin"}
+                  {pinned ? gt("Unpin") : gt("Pin")}
                 </MenuItem>
               ) : null}
               {supports.settlement ? (
@@ -355,11 +364,13 @@ const AppThreadRow = memo(function AppThreadRow({
                     settled ? actions.unsettle(threadRef) : actions.settle(threadRef),
                   )}
                 >
-                  {settled ? "Un-settle" : "Settle"}
+                  {settled ? gt("Un-settle") : gt("Settle")}
                 </MenuItem>
               ) : null}
               <MenuSeparator />
-              <MenuItem onClick={menuAction(() => void actions.archive(thread))}>Archive</MenuItem>
+              <MenuItem onClick={menuAction(() => void actions.archive(thread))}>
+                <T>Archive</T>
+              </MenuItem>
             </MenuPopup>
           </Menu>
         ) : null}

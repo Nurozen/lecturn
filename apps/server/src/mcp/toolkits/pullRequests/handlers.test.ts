@@ -6,6 +6,7 @@ import {
   ThreadId,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
   PullRequestOperationError,
+  RuntimeMode,
   type OrchestrationProjectShell,
   type PullRequestActionInput,
   type PullRequestDiffResult,
@@ -39,6 +40,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
+import { RepositoryHooks } from "../../../vcs/RepositoryHooks.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -60,8 +62,10 @@ const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
   app?: McpInvocationContext.McpAppCaller,
+  runtimeModeCeiling?: RuntimeMode,
 ): McpInvocationContext.McpInvocationScope => ({
   ...(app === undefined ? {} : { app }),
+  ...(runtimeModeCeiling === undefined ? {} : { runtimeModeCeiling }),
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
   thread: {
@@ -159,6 +163,8 @@ interface HarnessOptions {
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
   /** Calls as a connected app's thread whose own project is this one. */
   readonly app?: McpInvocationContext.McpAppCaller;
+  /** The broadest mode a managed policy allows here. */
+  readonly runtimeModeCeiling?: RuntimeMode | undefined;
   readonly generate?: (
     input: PullRequestRef,
   ) => Effect.Effect<
@@ -255,6 +261,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
         invocation(
           options.app === undefined ? capabilities : [...capabilities, "app"],
           options.app,
+          options.runtimeModeCeiling,
         ),
       ),
       Effect.provide(layerDependencies),
@@ -1369,6 +1376,45 @@ describe("source control tools", () => {
         { type: "thread.pull-request.link", number: 43, source: "created" },
       ]);
     }),
+  );
+
+  it.effect.each(
+    RuntimeMode.literals.flatMap((runtimeMode) =>
+      [undefined, ...RuntimeMode.literals].map((limit) => ({
+        runtimeMode,
+        limit,
+        hooks:
+          runtimeMode === "full-access" && (limit === undefined || limit === "full-access")
+            ? "run"
+            : "off",
+      })),
+    ),
+  )(
+    "opens a PR from a thread in $runtimeMode under the managed limit $limit with hooks $hooks",
+    ({ runtimeMode, limit, hooks }) =>
+      Effect.gen(function* () {
+        const seen: Array<string> = [];
+        const harness = yield* makeHarness({
+          thread: { ...makeThread([]), runtimeMode },
+          runtimeModeCeiling: limit,
+          git: {
+            createPullRequest: (input) =>
+              Effect.map(RepositoryHooks, (value) => {
+                seen.push(value);
+                return {
+                  status: "created" as const,
+                  url: "https://github.com/nurozen/lecturn/pull/43",
+                  number: 43,
+                  baseBranch: "main",
+                  headBranch: "tools",
+                  title: input.title,
+                };
+              }),
+          },
+        });
+        yield* harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." });
+        expect(seen).toEqual([hooks]);
+      }),
   );
 
   it.effect("replies to and resolves a review thread, and refuses resolving without one", () =>

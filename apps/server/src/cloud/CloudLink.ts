@@ -844,7 +844,6 @@ export class CloudLink extends Context.Service<
     ) => Effect.Effect<boolean, CloudLinkBackgroundError>;
     readonly startManagedTunnelIfOriginConfirmed: (
       localOrigin: string,
-      options?: { readonly requireConfirmedOrigin?: boolean },
     ) => Effect.Effect<
       boolean,
       | CloudLinkEndpointUnavailableError
@@ -1065,10 +1064,9 @@ const make = Effect.gen(function* () {
 
   const startManagedTunnelIfOriginConfirmed = Effect.fn(
     "environment.cloud.startManagedCloudTunnelIfOriginConfirmed",
-  )(function* (localOrigin: string, options?: { readonly requireConfirmedOrigin?: boolean }) {
+  )(function* (localOrigin: string) {
     // Another installation owns this device's relay publication.
     if (deviceRelayPublicationBlocked(secrets)) return false;
-    const requireConfirmedOrigin = options?.requireConfirmedOrigin ?? true;
     const parsedOrigin = yield* Effect.try({
       try: () => parseManagedEndpointLocalOrigin(localOrigin),
       catch: () => new CloudLinkOriginInvalidError({ origin: "local" }),
@@ -1082,18 +1080,17 @@ const make = Effect.gen(function* () {
         if (Option.isNone(runtimeBytes)) return false;
         const config = Option.getOrNull(decodeRuntimeConfig(bytesToString(runtimeBytes.value)));
         if (config === null || config.providerKind !== "cloudflare_tunnel") return false;
-        // Require the relay-confirmed port unless falling back after the relay stayed unreachable.
-        if (requireConfirmedOrigin) {
-          if (Option.isNone(markerBytes)) return false;
-          const marker = Option.getOrNull(decodeConfirmedOrigin(bytesToString(markerBytes.value)));
-          if (
-            marker === null ||
-            !managedEndpointRuntimeConfigsMatch(marker.config, config) ||
-            marker.origin.localHttpHost !== parsedOrigin.origin.localHttpHost ||
-            marker.origin.localHttpPort !== parsedOrigin.origin.localHttpPort
-          ) {
-            return false;
-          }
+        // The tunnel's ingress targets the origin the relay confirmed, and another process can
+        // hold any other port, so only a confirmed match for this config and listener starts it.
+        if (Option.isNone(markerBytes)) return false;
+        const marker = Option.getOrNull(decodeConfirmedOrigin(bytesToString(markerBytes.value)));
+        if (
+          marker === null ||
+          !managedEndpointRuntimeConfigsMatch(marker.config, config) ||
+          marker.origin.localHttpHost !== parsedOrigin.origin.localHttpHost ||
+          marker.origin.localHttpPort !== parsedOrigin.origin.localHttpPort
+        ) {
+          return false;
         }
         const status = yield* endpointRuntime.applyConfig(config);
         if (status.status !== "running") {
@@ -1348,14 +1345,35 @@ const make = Effect.gen(function* () {
     if (registered === "revoked" || registered === "superseded") {
       return { status: registered };
     }
-    yield* secrets.remove(CLOUD_LINK_REVOKED);
+    const configJson = bytesToString(runtimeConfig.value);
+    const cleared = yield* endpointRuntime.withLinkStateLock(
+      Effect.gen(function* () {
+        const [currentCredential, currentConfig] = yield* Effect.all([
+          secrets.get(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
+          secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG),
+        ]);
+        if (
+          Option.isNone(currentCredential) ||
+          bytesToString(currentCredential.value) !== credential ||
+          Option.isNone(currentConfig) ||
+          bytesToString(currentConfig.value) !== configJson
+        ) {
+          return false;
+        }
+        yield* secrets.remove(CLOUD_LINK_REVOKED);
+        return true;
+      }),
+    );
+    if (!cleared) {
+      return { status: "superseded" as const };
+    }
     if (registered.status === "recovery_required") {
       return { status: registered.status, config };
     }
     const endpointRuntimeStatus = yield* activateManagedTunnelWithRetry(
       {
         config,
-        configJson: bytesToString(runtimeConfig.value),
+        configJson,
         origin,
       },
       options?.retryRuntimeFailures === true,

@@ -1,5 +1,9 @@
 import type { ThreadStructure } from "@lecturn/client-runtime/state/shell";
 import {
+  appReferenceContextRecords,
+  appReferenceLabelsFromRecords,
+} from "@lecturn/shared/appReferences";
+import {
   EnvironmentId,
   ChatAttachmentId,
   ComposerContextId,
@@ -469,6 +473,47 @@ describe("useQueuedRunEdit", () => {
           }),
         }),
       }),
+    );
+  });
+
+  it("keeps the reference labels the message has and stores the ones the edit adds", async () => {
+    const { hook } = setup();
+    mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+    const messageId = MessageId.make("message-refs");
+    const text = "rw:c/fins check";
+    const fins = { ref: "rw:c/fins", label: "Fins" };
+    const nose = { ref: "rw:c/nose", label: "Nose" };
+    const messages = [
+      { id: messageId, text, context: { version: 1, records: appReferenceContextRecords([fins]) } },
+    ];
+    await using _screen = await render(view(THREAD_A, "queued", hook, messages));
+    await act(() => requireHook(hook).beginEdit({ runId: RUN, messageId, text, attachments: [] }));
+
+    const saved = await act(() =>
+      requireHook(hook).saveEdit(
+        { ...savedContent("rw:c/nose\n\nrw:c/fins check"), appRefs: [nose] },
+        () => {},
+      ),
+    );
+
+    expect(saved).toBe(true);
+    const [sent] = mocks.editQueuedRun.mock.lastCall as unknown as [
+      {
+        input: {
+          edit: { context: { records: Parameters<typeof appReferenceLabelsFromRecords>[0] } };
+        };
+      },
+    ];
+    expect(appReferenceLabelsFromRecords(sent.input.edit.context.records)).toEqual([fins, nose]);
+  });
+
+  it("reports a refused edit as not saved", async () => {
+    const { hook } = setup();
+    mocks.editQueuedRun.mockResolvedValue({ _tag: "Failure" });
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    await beginChangedEdit(hook);
+    expect(await act(() => requireHook(hook).saveEdit(savedContent("changed"), () => {}))).toBe(
+      false,
     );
   });
 

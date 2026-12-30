@@ -1,4 +1,4 @@
-import { EnvironmentId, type WorkflowRunReference } from "@lecturn/contracts";
+import { EnvironmentId, type WorkflowRunReference, WORKFLOWS_AVAILABLE } from "@lecturn/contracts";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { FileCode2Icon } from "lucide-react";
@@ -274,13 +274,17 @@ export function WorkflowsPage() {
             <WorkflowsEmpty
               title={gt("Workflows are off")}
               description={
-                <T>
-                  Turn them on for this server in{" "}
-                  <Link to="/settings/labs" className="underline underline-offset-2">
-                    Settings → Labs
-                  </Link>
-                  .
-                </T>
+                WORKFLOWS_AVAILABLE ? (
+                  <T>
+                    Turn them on for this server in{" "}
+                    <Link to="/settings/labs" className="underline underline-offset-2">
+                      Settings → Labs
+                    </Link>
+                    .
+                  </T>
+                ) : (
+                  gt("Workflows are not available in this version.")
+                )
               }
             />
           ) : environmentId === null ? (

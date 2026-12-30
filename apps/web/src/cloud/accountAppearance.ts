@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { readAccountAppearance, type AccountAppearance } from "@lecturn/shared/accountTint";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { observeAccountProfiles, type ObservedClerkUser } from "./connectAccounts";
@@ -30,7 +32,8 @@ export async function saveAccountAppearance(
 ): Promise<void> {
   await withActiveAccountForProfile(accountId, async () => {
     const user = usersOf(clerk).find((user) => user.id === accountId);
-    if (!user) throw new Error("That account needs sign-in before its appearance can change.");
+    if (!user)
+      throw new Error(m(msg("That account needs sign-in before its appearance can change.")));
     const metadata = record(user.unsafeMetadata);
     const prefs = readAccountAppearance(
       { lecturn: appearance },
@@ -40,7 +43,7 @@ export async function saveAccountAppearance(
       unsafeMetadata: { ...metadata, lecturn: { ...record(metadata.lecturn), ...prefs } },
     });
     if (updated.id !== accountId)
-      throw new Error("The account changed before its appearance was saved. Try again.");
+      throw new Error(m(msg("The account changed before its appearance was saved. Try again.")));
     observeAccountProfiles(
       appAtomRegistry,
       usersOf(clerk).map((entry) => (entry.id === accountId ? updated : entry)),

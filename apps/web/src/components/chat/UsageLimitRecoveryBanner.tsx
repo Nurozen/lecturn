@@ -36,7 +36,8 @@ type RecoveryProps = {
   timestampFormat: TimestampFormat;
   resetPassed?: boolean;
   displayPassed?: boolean;
-  onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
+  /** Null where the server refuses a recovery change; the banner then only informs. */
+  onChange: ((recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>) | null;
 };
 
 function parseEpochMs(isoDate: string | null): number | null {
@@ -95,9 +96,10 @@ export function usageLimitRecoveryBannerItem(
   const displayPassed = props.displayPassed ?? (displayAtMs !== null && displayAtMs <= Date.now());
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
-  const recoveryActions = canSchedule ? (
-    <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
-  ) : null;
+  const recoveryActions =
+    canSchedule && props.onChange !== null ? (
+      <RecoveryActions key={`${runId}:${resetAt}`} {...props} onChange={props.onChange} />
+    ) : null;
   const resumesUpcoming = resumes && !displayPassed;
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const formattedTime = shownAt
@@ -149,7 +151,13 @@ export function usageLimitRecoveryBannerItem(
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions({
+  runId,
+  resetAt,
+  recovery,
+  snoozedUntil,
+  onChange,
+}: RecoveryProps & { onChange: NonNullable<RecoveryProps["onChange"]> }) {
   const gt = useGT();
   const [pending, setPending] = useState(false);
 

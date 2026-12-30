@@ -7,12 +7,14 @@ import {
   squashAtomCommandFailure,
 } from "@lecturn/client-runtime/state/runtime";
 import {
+  AuthOrchestrationOperateScope,
   projectCloneDisplayName,
   type EnvironmentId,
   type ProjectCloneSnapshot,
   type ProjectId,
 } from "@lecturn/contracts";
 import { projectCloneProgressSummary } from "@lecturn/client-runtime/contract-labels";
+import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef } from "react";
 import { msg } from "gt-react";
 
@@ -25,6 +27,7 @@ import {
   silenceProjectCloneToasts,
   useEnvironmentProjectClones,
 } from "../state/projectClones";
+import { useEnvironmentScope } from "../state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
@@ -80,6 +83,13 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
   const retryClone = useAtomCommand(sourceControlEnvironment.retryProjectClone, {
     reportFailure: false,
   });
+  const canCancel = useAtomValue(
+    sourceControlEnvironment.cancelProjectClone.permissionAtom(environmentId),
+  );
+  const canRetry = useAtomValue(
+    sourceControlEnvironment.retryProjectClone.permissionAtom(environmentId),
+  );
+  const canRemove = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const removeClonedProject = useRemoveClonedProject();
   const toasts = useRef(new Map<ProjectId, TrackedToast>());
 
@@ -98,7 +108,7 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
     const seen = new Set<ProjectId>();
     for (const clone of clones) {
       seen.add(clone.projectId);
-      const key = renderKey(clone);
+      const key = `${renderKey(clone)}:${canCancel}:${canRetry}:${canRemove}`;
       const tracked = toasts.current.get(clone.projectId);
       const sameAttempt = tracked?.startedAt === clone.startedAt;
       const name = projectCloneDisplayName(clone);
@@ -157,14 +167,18 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
           title: m(msg("Cloning {name}", { name })),
           description: projectCloneProgressSummary(clone, m),
           timeout: 0,
-          actionProps: {
-            children: m(msg("Cancel")),
-            onClick: () => {
-              void runCloneAction(m(msg("Failed to cancel clone")), () =>
-                cancelClone({ environmentId, input: { projectId: clone.projectId } }),
-              );
-            },
-          },
+          ...(canCancel
+            ? {
+                actionProps: {
+                  children: m(msg("Cancel")),
+                  onClick: () => {
+                    void runCloneAction(m(msg("Failed to cancel clone")), () =>
+                      cancelClone({ environmentId, input: { projectId: clone.projectId } }),
+                    );
+                  },
+                },
+              }
+            : {}),
           data: { hideCopyButton: true },
         });
         showToast(options);
@@ -200,22 +214,30 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
           ? clone.destinationPath
           : (clone.error ?? m(msg("The clone failed."))),
         timeout: 0,
-        actionProps: {
-          children: m(msg("Retry")),
-          onClick: () => {
-            void runCloneAction(m(msg("Failed to retry clone")), () =>
-              retryClone({ environmentId, input: { projectId: clone.projectId } }),
-            );
-          },
-        },
+        ...(canRetry
+          ? {
+              actionProps: {
+                children: m(msg("Retry")),
+                onClick: () => {
+                  void runCloneAction(m(msg("Failed to retry clone")), () =>
+                    retryClone({ environmentId, input: { projectId: clone.projectId } }),
+                  );
+                },
+              },
+            }
+          : {}),
         data: {
           ...(cancelled ? { hideCopyButton: true } : {}),
-          secondaryActionProps: {
-            children: m(msg("Remove project")),
-            onClick: () => {
-              void removeClonedProject({ environmentId, projectId: clone.projectId });
-            },
-          },
+          ...(canRemove
+            ? {
+                secondaryActionProps: {
+                  children: m(msg("Remove project")),
+                  onClick: () => {
+                    void removeClonedProject({ environmentId, projectId: clone.projectId });
+                  },
+                },
+              }
+            : {}),
         },
       });
       showToast(options);
@@ -227,6 +249,9 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
       toasts.current.delete(projectId);
     }
   }, [
+    canCancel,
+    canRemove,
+    canRetry,
     cancelClone,
     clones,
     environmentId,

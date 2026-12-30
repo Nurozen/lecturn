@@ -41,7 +41,14 @@ vi.mock(import("../state/stave"), async (original) => ({
     }) as never,
 }));
 
+const operable = vi.hoisted(() => ({ ids: new Set<string>() }));
+vi.mock(import("../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentsWithScope: () => operable.ids as never,
+}));
+
 function setup() {
+  operable.ids = new Set([ENVIRONMENT_ID]);
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
   resetStaveWizardForTests();
   const stack = new DisposableStack();
@@ -66,5 +73,16 @@ describe("CommandPalette add-project intent", () => {
     await expect
       .poll(() => readStaveWizardState())
       .toEqual({ status: "open", request: { environmentId: ENVIRONMENT_ID, kind: "space" } });
+  });
+
+  it("offers a viewer no Stave sources", async () => {
+    using _setup = setup();
+    operable.ids = new Set();
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ open: "add-project" });
+
+    await expect.element(page.getByRole("option", { name: /Local folder/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /Stave/ })).not.toBeInTheDocument();
   });
 });

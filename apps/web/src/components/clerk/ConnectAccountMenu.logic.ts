@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import {
   MAX_CONNECT_ACCOUNTS,
   type AddAccountBlockedReason,
@@ -32,38 +34,50 @@ export interface ConnectAccountMenuModel {
 }
 
 export const BLOCKED_REASONS: Record<AddAccountBlockedReason, string> = {
-  "single-session": "This Lecturn Connect service allows one signed-in account at a time.",
-  "unowned-environments":
+  "single-session": msg("This Lecturn Connect service allows one signed-in account at a time."),
+  "unowned-environments": msg(
     "A saved Connect environment has no owner account yet. Remove it in Settings, or wait until its account lists it.",
-  "account-limit": `You can stay signed in to ${MAX_CONNECT_ACCOUNTS} accounts. Sign out of one to add another.`,
+  ),
+  "account-limit": msg(
+    "You can stay signed in to {count, plural, other {{count} accounts}}. Sign out of one to add another.",
+    { count: MAX_CONNECT_ACCOUNTS },
+  ),
 };
 
 /**
  * Why another account cannot be added, or null when one can. The first
  * sign-in on a client adds nothing to a list, so no gate applies to it.
  */
-export function addAccountBlockedReason(input: {
-  readonly gate: AddAccountGate;
-  readonly knownAccountCount: number;
-}): string | null {
+export function addAccountBlockedReason(
+  input: {
+    readonly gate: AddAccountGate;
+    readonly knownAccountCount: number;
+  },
+  resolve: MessageResolver,
+): string | null {
   const { gate } = input;
-  return gate.available || input.knownAccountCount === 0 ? null : BLOCKED_REASONS[gate.reason];
+  return gate.available || input.knownAccountCount === 0
+    ? null
+    : resolve(BLOCKED_REASONS[gate.reason]);
 }
 
-export const UNKNOWN_ACCOUNT_NAME = "Lecturn Connect account";
+export const UNKNOWN_ACCOUNT_NAME = msg("Lecturn Connect account");
 
 export function accountInitials(email: string | undefined): string {
   const letters = (email ?? "").split("@")[0]?.match(/[\p{L}\p{N}]/gu) ?? [];
   return (letters.slice(0, 2).join("") || "?").toUpperCase();
 }
 
-export function buildConnectAccountMenu(input: {
-  readonly knownAccountIds: ReadonlyArray<string>;
-  readonly needsSignIn: ReadonlyArray<string>;
-  readonly activeAccountId: string | null;
-  readonly profiles: ConnectAccountProfiles;
-  readonly gate: AddAccountGate;
-}): ConnectAccountMenuModel {
+export function buildConnectAccountMenu(
+  input: {
+    readonly knownAccountIds: ReadonlyArray<string>;
+    readonly needsSignIn: ReadonlyArray<string>;
+    readonly activeAccountId: string | null;
+    readonly profiles: ConnectAccountProfiles;
+    readonly gate: AddAccountGate;
+  },
+  resolve: MessageResolver,
+): ConnectAccountMenuModel {
   // Clerk's active account can be a moment ahead of the known list.
   const accountIds =
     input.activeAccountId === null || input.knownAccountIds.includes(input.activeAccountId)
@@ -75,7 +89,7 @@ export function buildConnectAccountMenu(input: {
     const needsSignIn = !active && input.needsSignIn.includes(accountId);
     return {
       accountId,
-      name: profile?.label ?? profile?.email ?? UNKNOWN_ACCOUNT_NAME,
+      name: profile?.label ?? profile?.email ?? resolve(UNKNOWN_ACCOUNT_NAME),
       initials: accountInitials(profile?.email),
       imageUrl: profile?.imageUrl ?? null,
       active,
@@ -88,7 +102,7 @@ export function buildConnectAccountMenu(input: {
     rows,
     addAccount: input.gate.available
       ? { enabled: true }
-      : { enabled: false, reason: BLOCKED_REASONS[input.gate.reason] },
+      : { enabled: false, reason: resolve(BLOCKED_REASONS[input.gate.reason]) },
     canSignOutAll: rows.length > 1,
   };
 }
@@ -118,11 +132,14 @@ export interface PendingSignInAgain {
  * can come out of it. Returns the account to sign out again: a new one, while
  * the gate would not have let an account be added.
  */
-export function unexpectedSignInToReject(input: {
-  readonly pending: PendingSignInAgain;
-  readonly knownAccountIds: ReadonlyArray<string>;
-  readonly needsSignIn: ReadonlyArray<string>;
-}): { readonly accountId: string; readonly reason: string } | null {
+export function unexpectedSignInToReject(
+  input: {
+    readonly pending: PendingSignInAgain;
+    readonly knownAccountIds: ReadonlyArray<string>;
+    readonly needsSignIn: ReadonlyArray<string>;
+  },
+  resolve: MessageResolver,
+): { readonly accountId: string; readonly reason: string } | null {
   const { pending } = input;
   if (pending.gate.available) {
     return null;
@@ -135,5 +152,5 @@ export function unexpectedSignInToReject(input: {
   );
   return accountId === undefined
     ? null
-    : { accountId, reason: BLOCKED_REASONS[pending.gate.reason] };
+    : { accountId, reason: resolve(BLOCKED_REASONS[pending.gate.reason]) };
 }

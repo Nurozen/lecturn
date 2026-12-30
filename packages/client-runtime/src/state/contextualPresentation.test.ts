@@ -1,3 +1,4 @@
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 import {
   contextualCollectionPresentation,
@@ -49,10 +50,13 @@ it("only retires approvals superseded by confirmed funding for the same feature 
 });
 describe("Contextual collection explanations", () => {
   it("explains unavailable funding instead of attributing the pause to the user", () => {
-    const status = contextualCollectionPresentation({
-      capture: paused,
-      funding: { state: "unavailable", reason: "unavailable", eligible: false },
-    });
+    const status = contextualCollectionPresentation(
+      {
+        capture: paused,
+        funding: { state: "unavailable", reason: "unavailable", eligible: false },
+      },
+      mFallback,
+    );
     expect(status.canStart).toBe(false);
     expect(status.message).toContain("could not be verified");
     expect(status.message).toContain("refresh status");
@@ -60,85 +64,109 @@ describe("Contextual collection explanations", () => {
   });
   it("does not trust cached eligible funding after a query failure", () => {
     expect(
-      contextualCollectionPresentation({ capture: paused, funding: active, fundingFailed: true })
-        .canStart,
+      contextualCollectionPresentation(
+        { capture: paused, funding: active, fundingFailed: true },
+        mFallback,
+      ).canStart,
     ).toBe(false);
     expect(
-      contextualCollectionPresentation({ capture: paused, funding: null, fundingFailed: true })
-        .message,
+      contextualCollectionPresentation(
+        { capture: paused, funding: null, fundingFailed: true },
+        mFallback,
+      ).message,
     ).toContain("could not be verified");
   });
   it("distinguishes checking, approval, missing membership and unavailable sources", () => {
-    expect(contextualCollectionPresentation({ capture: paused, funding: null }).message).toContain(
-      "Checking membership",
-    );
     expect(
-      contextualCollectionPresentation({
-        capture: paused,
-        funding: { state: "pending", reason: "not-paid", eligible: false },
-      }).message,
+      contextualCollectionPresentation({ capture: paused, funding: null }, mFallback).message,
+    ).toContain("Checking membership");
+    expect(
+      contextualCollectionPresentation(
+        {
+          capture: paused,
+          funding: { state: "pending", reason: "not-paid", eligible: false },
+        },
+        mFallback,
+      ).message,
     ).toContain("approval");
     expect(
-      contextualCollectionPresentation({
-        capture: paused,
-        funding: { state: "unfunded", reason: "not-paid", eligible: false },
-      }).message,
+      contextualCollectionPresentation(
+        {
+          capture: paused,
+          funding: { state: "unfunded", reason: "not-paid", eligible: false },
+        },
+        mFallback,
+      ).message,
     ).toContain("Link an eligible membership");
     expect(
-      contextualCollectionPresentation({
-        capture: { state: "unavailable", reason: "source-unavailable" },
-        funding: active,
-      }).canStart,
+      contextualCollectionPresentation(
+        {
+          capture: { state: "unavailable", reason: "source-unavailable" },
+          funding: active,
+        },
+        mFallback,
+      ).canStart,
     ).toBe(false);
-    expect(contextualCollectionPresentation({ capture: paused, funding: active }).canStart).toBe(
-      true,
-    );
+    expect(
+      contextualCollectionPresentation({ capture: paused, funding: active }, mFallback).canStart,
+    ).toBe(true);
   });
   it("keeps pausing a running collector available during a funding outage", () => {
     expect(
-      contextualCollectionPresentation({
-        capture: { state: "running", reason: "ready" },
-        funding: null,
-        fundingFailed: true,
-      }).canStart,
+      contextualCollectionPresentation(
+        {
+          capture: { state: "running", reason: "ready" },
+          funding: null,
+          fundingFailed: true,
+        },
+        mFallback,
+      ).canStart,
     ).toBe(true);
   });
 });
 describe("Contextual recorded outcomes", () => {
   it("distinguishes unavailable, user skip and no useful evidence without inventing legacy causes", () => {
-    expect(contextualPreparationOutcome({ state: "skipped", skipReason: "unavailable" })).toContain(
-      "was unavailable",
-    );
     expect(
-      contextualPreparationOutcome({ state: "skipped", skipReason: "user-requested" }),
+      contextualPreparationOutcome({ state: "skipped", skipReason: "unavailable" }, mFallback),
+    ).toContain("was unavailable");
+    expect(
+      contextualPreparationOutcome({ state: "skipped", skipReason: "user-requested" }, mFallback),
     ).toContain("at your request");
-    expect(contextualPreparationOutcome({ state: "no-useful-context" })).toContain(
+    expect(contextualPreparationOutcome({ state: "no-useful-context" }, mFallback)).toContain(
       "No useful context found",
     );
-    expect(contextualPreparationOutcome({ state: "skipped" })).toContain("reason was not recorded");
-    expect(contextualPreparationOutcome({ state: "prepared" })).toBeNull();
+    expect(contextualPreparationOutcome({ state: "skipped" }, mFallback)).toContain(
+      "reason was not recorded",
+    );
+    expect(contextualPreparationOutcome({ state: "prepared" }, mFallback)).toBeNull();
     expect(
-      contextualStateLabel({
-        enabled: false,
-        effective: false,
-        reason: "off",
-        slackAvailable: false,
-        decisionsAvailable: false,
-        collectionState: "paused",
-      }),
+      contextualStateLabel(
+        {
+          enabled: false,
+          effective: false,
+          reason: "off",
+          slackAvailable: false,
+          decisionsAvailable: false,
+          collectionState: "paused",
+        },
+        mFallback,
+      ),
     ).toBe("Off for this thread");
   });
 });
 
 it("keeps routine empty results out of the transcript without hiding actionable outcomes", () => {
-  expect(contextualTranscriptOutcome({ state: "no-useful-context" })).toBeNull();
-  expect(contextualTranscriptOutcome({ state: "already-supplied" })).toBeNull();
+  expect(contextualTranscriptOutcome({ state: "no-useful-context" }, mFallback)).toBeNull();
+  expect(contextualTranscriptOutcome({ state: "already-supplied" }, mFallback)).toBeNull();
   expect(
-    contextualTranscriptOutcome({ state: "skipped", skipReason: "evaluation-incomplete" }),
+    contextualTranscriptOutcome(
+      { state: "skipped", skipReason: "evaluation-incomplete" },
+      mFallback,
+    ),
   ).toBe(
     "Contextual could not finish checking this context within the message’s limit. Your message was sent without it.",
   );
-  expect(contextualTranscriptOutcome({ state: "skipped", skipReason: "unavailable" })).toContain(
-    "unavailable",
-  );
+  expect(
+    contextualTranscriptOutcome({ state: "skipped", skipReason: "unavailable" }, mFallback),
+  ).toContain("unavailable");
 });

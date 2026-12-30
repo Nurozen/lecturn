@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  AppId,
   EnvironmentId,
   ProjectId,
   SourceControlProviderKind,
@@ -436,6 +437,33 @@ describe("pullRequestProjectChoices", () => {
     ]);
     expect(choices((environmentId) => environmentId === desktop)).toEqual([
       { id: "main", environmentId: desktop, title: "lecturn" },
+    ]);
+  });
+
+  it("leaves out projects the lists hide, but keeps the one already chosen", () => {
+    const rocket = {
+      ...project("rocket", laptop),
+      title: "rocket",
+      repositoryIdentity: null,
+      appBinding: { appId: AppId.make("com.example.rocket"), workspaceRoot: "/work/rocket" },
+    };
+    const space = {
+      ...project("space", laptop),
+      title: "space",
+      repositoryIdentity: null,
+      stave: { state: "archived" },
+    };
+    const titles = (scope: { projectId?: string; projectEnvironmentId?: string }) =>
+      pullRequestProjectChoices([rocket, space, project("main", laptop)], {
+        environmentId: null,
+        controls: { ...DEFAULT_PR_LIST_CONTROLS, ...scope },
+        environmentLabels: new Map([[laptop, "laptop"]]),
+        servesPullRequests: () => true,
+      }).map(({ title }) => title);
+    expect(titles({})).toEqual(["lecturn"]);
+    expect(titles({ projectId: "rocket", projectEnvironmentId: laptop })).toEqual([
+      "lecturn",
+      "rocket",
     ]);
   });
 

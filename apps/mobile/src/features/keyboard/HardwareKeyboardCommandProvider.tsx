@@ -36,6 +36,8 @@ import {
   subscribeToHardwareKeyboardCommandRegistrations,
   type HardwareKeyboardCommand,
 } from "./hardwareKeyboardCommands";
+import { isThreadPageCommand, withThreadPageCommands } from "./threadPageCommands";
+import { useThreadPageCommands } from "./useThreadPageCommands";
 import { selectWorkspaceDetail } from "../layout/workspace/workspace-detail-selection";
 
 const EMPTY_COPY_FEEDBACK: GitActionProgress = {
@@ -73,6 +75,7 @@ export function HardwareKeyboardCommandProvider({
   }, []);
   const activeThreadRef = useMemo(() => parseActiveThreadPath(pathname), [pathname]);
   const activeThread = useThreadShell(activeThreadRef);
+  const pageCommands = useThreadPageCommands(activeThreadRef?.environmentId ?? null, activeThread);
   const activeProjectRef = useMemo(
     () =>
       activeThread === null
@@ -134,7 +137,10 @@ export function HardwareKeyboardCommandProvider({
     getHardwareKeyboardCommandRegistrationVersion,
   );
   const enabledCommands = useMemo(() => {
-    const commands = new Set<HardwareKeyboardCommand>(getRegisteredHardwareKeyboardCommands());
+    const commands = withThreadPageCommands(
+      getRegisteredHardwareKeyboardCommands(),
+      activeThreadRef === null ? [] : pageCommands,
+    );
     commands.add("newTask");
     commands.add("commandPalette");
     if (pathname !== "/" && !pathname.startsWith("/threads/")) {
@@ -144,14 +150,11 @@ export function HardwareKeyboardCommandProvider({
     }
     if (pathname !== "/" || navigation.canGoBack()) commands.add("back");
     if (activeThreadRef !== null) {
-      commands.add("files");
-      commands.add("terminal");
-      commands.add("review");
       if (pathname.split("/")[4] !== "terminal") commands.add("copyThreadReference");
     }
     return [...commands];
     // oxlint-disable-next-line react/memo-dependencies -- registrationVersion invalidates the snapshot of the external keyboard-command registry.
-  }, [activeThreadRef, pathname, registrationVersion, navigation]);
+  }, [activeThreadRef, pageCommands, pathname, registrationVersion, navigation]);
 
   const onCommand = useCallback(
     (command: HardwareKeyboardCommand) => {
@@ -159,6 +162,7 @@ export function HardwareKeyboardCommandProvider({
         setPaletteOpen(true);
         return;
       }
+      if (isThreadPageCommand(command) && !pageCommands.includes(command)) return;
       if (dispatchHardwareKeyboardCommand(command)) return;
 
       if (command === "copyThreadReference") {
@@ -211,7 +215,7 @@ export function HardwareKeyboardCommandProvider({
         navigation.navigate("ThreadReview", thread);
       }
     },
-    [copyTarget, navigation, pathname, showCopyFeedback],
+    [copyTarget, navigation, pageCommands, pathname, showCopyFeedback],
   );
 
   const palette = useMemo(

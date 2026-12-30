@@ -15,6 +15,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type * as GitWorkflow from "../../git/GitWorkflowService.ts";
+import { RepositoryHooks } from "../../vcs/RepositoryHooks.ts";
 import {
   applyForkDeltas,
   isDefaultForkTitle,
@@ -306,6 +307,26 @@ describe("provisionForkWorktree", () => {
           return { worktree: { path: "/worktrees/new", refName: input.newRefName ?? "x" } };
         }),
     }) as unknown as GitWorkflow.GitWorkflowService["Service"];
+
+  // Only a person forks into a new worktree, so no thread's mode is asked for.
+  it.effect("starts the repository's hooks, as for any worktree a person makes", () =>
+    Effect.gen(function* () {
+      const hooks: Array<string> = [];
+      yield* provisionForkWorktree({
+        git: {
+          ...fakeGit([], false),
+          createWorktree: () =>
+            Effect.map(RepositoryHooks, (answer) => {
+              hooks.push(answer);
+              return { worktree: { path: "/worktrees/new", refName: "x" } };
+            }),
+        } as unknown as GitWorkflow.GitWorkflowService["Service"],
+        prepareWorktree: { projectCwd: "/repo", baseBranch: "main" },
+        mintId: () => "deadbeef",
+      });
+      assert.deepEqual(hooks, ["run"]);
+    }),
+  );
 
   it.effect("creates a temporary branch from the local base", () =>
     Effect.gen(function* () {

@@ -228,9 +228,14 @@ export function makeEmbedGuest(options: EmbedGuestOptions): EmbedGuest {
           jsonrpc: "2.0",
           id: message.id,
           error: initialized
-            ? { code: METHOD_NOT_FOUND, message: `Unknown method ${message.method}.` }
+            ? {
+                code: METHOD_NOT_FOUND,
+                // oxlint-disable-next-line lecturn/no-untranslated-copy -- JSON-RPC error read by the host app
+                message: `Unknown method ${message.method}.`,
+              }
             : {
                 code: EMBED_NOT_INITIALIZED_ERROR_CODE,
+                // oxlint-disable-next-line lecturn/no-untranslated-copy -- JSON-RPC error read by the host app
                 message: "The embed view has not finished initializing.",
               },
         });

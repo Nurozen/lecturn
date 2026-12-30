@@ -13,7 +13,7 @@ import {
 } from "@lecturn/contracts";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
-import { listedProjects } from "../../state/listed-entities";
+import { listedProjects, newThreadTargetProjects } from "../../state/listed-entities";
 import type { HomeProjectScope } from "../home/homeThreadList";
 
 type ProjectRef = { readonly environmentId: string; readonly projectId: string };
@@ -252,14 +252,16 @@ export function newTaskDestination(options: {
     projects.find(
       (project) => project.environmentId === ref.environmentId && project.id === ref.projectId,
     );
+  // Lecturn: neither names an archived Stave space, which takes no new threads.
+  const targets = newThreadTargetProjects(options.projects);
   // A remembered project that was archived since opens the picker; the current one still wins.
   // A remembered app workspace or archived space is not a default for a new task either.
   const last = find(listedProjects(options.projects), options.lastProject);
   const project =
     options.useLastProject === false
       ? undefined
-      : (find(options.projects, options.currentProject) ??
-        find(options.projects, options.filteredProject) ??
+      : (find(targets, options.currentProject) ??
+        find(targets, options.filteredProject) ??
         (last?.archivedAt == null ? last : undefined));
   return project
     ? {

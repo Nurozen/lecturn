@@ -1,3 +1,4 @@
+import { msg } from "gt-react-native";
 import {
   squireProposalCardText,
   squireProposalPaletteLabel,
@@ -7,6 +8,8 @@ import {
   type SquireKnownPayload,
 } from "@lecturn/client-runtime/state/squire";
 import type { SquireCard, SquireCardRow, SquireGrantInput } from "@lecturn/contracts";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 // Helpers web and mobile read alike live in client-runtime; this file keeps mobile's own
 // shapes: a one-string row line, and names resolved from the row.
@@ -28,12 +31,17 @@ export {
 export function squireRowTargetName(
   row: Pick<SquireCardRow, "kind" | "targetThreadId" | "proposalProvider" | "overlapProviders">,
   names: { readonly threadTitle: string | null; readonly projectTitle: string | null },
+  resolve: MessageResolver,
 ): string | null {
-  return squireTargetName(row, {
-    threadTitle: names.threadTitle ?? "Thread",
-    projectTitle: names.projectTitle,
-    overlapThreads: row.overlapProviders?.length ?? null,
-  });
+  return squireTargetName(
+    row,
+    {
+      threadTitle: names.threadTitle ?? resolve(msg("Thread")),
+      projectTitle: names.projectTitle,
+      overlapThreads: row.overlapProviders?.length ?? null,
+    },
+    resolve,
+  );
 }
 
 /**
@@ -57,12 +65,15 @@ export function squireRowMetaText(input: {
 /** The checks to look at when the failing job's log could not be read. */
 export function squireCiUnavailableText(
   ciLog: NonNullable<SquireCard["evidence"]["ciLog"]>,
+  resolve: MessageResolver,
 ): string | null {
   if (ciLog.status !== "unavailable") return null;
   const jobs = ciLog.jobs.map((job) => job.name).filter((name) => name.trim() !== "");
   return jobs.length === 0
-    ? "The failing job's log could not be read."
-    : `The failing job's log could not be read; see ${jobs.join(", ")}.`;
+    ? resolve(msg("The failing job's log could not be read."))
+    : resolve(
+        msg("The failing job's log could not be read; see {jobs}.", { jobs: jobs.join(", ") }),
+      );
 }
 
 // ── Lead items ────────────────────────────────────────────────
@@ -73,17 +84,19 @@ type ProposalPayload = Extract<SquireKnownPayload, { readonly type: "squire-prop
 export function squireProposalScopeLabels(
   grants: ReadonlyArray<SquireGrantInput>,
   projectName: (projectId: string) => string | null,
+  resolve: MessageResolver,
 ): ReadonlyArray<string> {
-  return squireScopeLabels(grants, { project: projectName, thread: () => null });
+  return squireScopeLabels(grants, { project: projectName, thread: () => null }, resolve);
 }
 
 /** What a Squire proposal card reads: name, scope, palette, permissions, and brief. */
 export function squireProposalText(
   proposal: Pick<ProposalPayload, "name" | "brief" | "grants" | "permissions" | "companion">,
   projectName: (projectId: string) => string | null,
+  resolve: MessageResolver,
 ) {
   return {
-    ...squireProposalCardText(proposal, { project: projectName, thread: () => null }),
-    palette: squireProposalPaletteLabel(proposal.companion.palette),
+    ...squireProposalCardText(proposal, { project: projectName, thread: () => null }, resolve),
+    palette: squireProposalPaletteLabel(proposal.companion.palette, resolve),
   };
 }

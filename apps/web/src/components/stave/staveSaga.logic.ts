@@ -1,4 +1,7 @@
 import type { StaveSagaMemberStatus, StaveSpaceListRow } from "@lecturn/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 export function staveSagaMemberBadges(member: StaveSagaMemberStatus): readonly string[] {
   return [
@@ -10,6 +13,21 @@ export function staveSagaMemberBadges(member: StaveSagaMemberStatus): readonly s
       ? ["merged"]
       : []),
   ];
+}
+
+const MEMBER_BADGE_LABELS: Record<string, string> = {
+  live: msg("live", { $context: "state of a Stave space" }),
+  archived: msg("archived", { $context: "state of a Stave space" }),
+  missing: msg("missing", { $context: "state of a Stave space" }),
+  corrupt: msg("corrupt", { $context: "state of a Stave space" }),
+  unknown: msg("unknown", { $context: "state of a Stave space" }),
+  dirty: msg("dirty", { $context: "a Stave space with uncommitted changes" }),
+  merged: msg("merged", { $context: "a Stave space whose branches are merged" }),
+};
+
+/** The words for a member state or a `staveSagaMemberBadges` badge. */
+export function staveSagaBadgeLabel(badge: string, resolve: MessageResolver): string {
+  return Object.hasOwn(MEMBER_BADGE_LABELS, badge) ? resolve(MEMBER_BADGE_LABELS[badge]!) : badge;
 }
 
 /** Ambiguous or unreadable registry rows are never mutation targets. */

@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId } from "@lecturn/contracts";
+import { AppId, EnvironmentId, ProjectId } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { findScopedProject } from "./pullRequestList.logic";
@@ -43,6 +43,21 @@ describe("pull request project filter choices", () => {
     ]);
     expect(choices[1]?.workspaceRoot).toBe("/work/main");
     expect(choices[1]?.faviconPath).toBe("main/favicon.png");
+  });
+
+  it("offers no archived Stave space or app project unless it is selected", () => {
+    const archived = { ...project("archived", cups, null), stave: { state: "archived" } };
+    const app = {
+      ...project("app"),
+      appBinding: { appId: AppId.make("com.example.rockets"), workspaceRoot: "/work/rockets" },
+    };
+    const ids = (selected?: typeof archived) =>
+      pullRequestFilterProjects([app, archived, project("main")], labels, selected).map(
+        (choice) => choice.id,
+      );
+
+    expect(ids()).toEqual(["main"]);
+    expect(ids(archived).toSorted()).toEqual(["archived", "main"]);
   });
 
   it("keeps a saved worktree selection as the repository's only choice", () => {

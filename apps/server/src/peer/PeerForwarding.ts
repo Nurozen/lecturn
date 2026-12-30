@@ -99,9 +99,9 @@ const appCallerRefused =
 export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefined) =>
   environmentId === scope.environmentId ? undefined : environmentId;
 
-// Older peers reject beforePosition during parameter validation.
+// Older peers reject beforePosition during parameter validation; up to 0.0.52 in the schema's words.
 const BEFORE_POSITION_REFUSAL =
-  /^Invalid parameters for tool 'lecturn_thread_read': Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: /;
+  /^Invalid parameters for tool 'lecturn_thread_read': (?:Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: |Expected no excess property\s+at \["beforePosition"\])/;
 export const refusesBeforePosition = (failure: {
   readonly code: string;
   readonly message: string;

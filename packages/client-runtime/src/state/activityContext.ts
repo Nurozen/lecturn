@@ -3,6 +3,9 @@
 import type { PullRequestWatch } from "@lecturn/contracts";
 import type * as DateTime from "effect/DateTime";
 
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+
 import type { EnvironmentThreadShell } from "./models.ts";
 
 /** Plan step progress, when a caller has it (V2 shells do not carry it). */
@@ -50,21 +53,30 @@ function latestCurrentTurnResponse(
 /** Report evidence of progress/blocking; elapsed time alone never means stuck. */
 export function describeThreadActivity(
   thread: ActivityThreadContext,
+  resolve: MFunctionType,
   messages: readonly ActivityMessage[] = [],
 ): string {
   const latest = latestCurrentTurnResponse(thread, messages);
   const runtime = thread.runtime;
   const blocker = thread.hasPendingApprovals
-    ? "Waiting for your approval."
+    ? resolve(msg("Waiting for your approval."))
     : thread.hasPendingUserInput
-      ? "Waiting for your answer."
+      ? resolve(msg("Waiting for your answer."))
       : runtime?.status === "failed"
-        ? `Agent error: ${runtime.lastError ?? "Open the thread for details."}`
+        ? runtime.lastError == null
+          ? resolve(msg("Agent error: Open the thread for details."))
+          : resolve(msg("Agent error: {error}", { error: runtime.lastError }))
         : runtime?.status === "interrupted"
-          ? "Agent interrupted."
+          ? resolve(msg("Agent interrupted."))
           : null;
   const plan = thread.planProgress
-    ? `Current step: ${thread.planProgress.step} (${thread.planProgress.completedSteps}/${thread.planProgress.totalSteps} complete)`
+    ? resolve(
+        msg("Current step: {step} ({completed}/{total} complete)", {
+          step: thread.planProgress.step,
+          completed: thread.planProgress.completedSteps,
+          total: thread.planProgress.totalSteps,
+        }),
+      )
     : null;
   const progress = latest?.text.trim().replace(/\s+/g, " ").slice(0, 650);
   const observedAtMs =
@@ -77,12 +89,12 @@ export function describeThreadActivity(
     blocker,
     plan,
     progress
-      ? `Latest response: ${progress}`
+      ? resolve(msg("Latest response: {response}", { response: progress }))
       : !plan
-        ? `Task: ${thread.title}. No progress update yet.`
+        ? resolve(msg("Task: {title}. No progress update yet.", { title: thread.title }))
         : null,
     observedAtMs !== null && Number.isFinite(observedAtMs)
-      ? `Last update ${new Date(observedAtMs).toLocaleString()}`
+      ? resolve(msg("Last update {time}", { time: new Date(observedAtMs).toLocaleString() }))
       : null,
   ]
     .filter(Boolean)
@@ -175,6 +187,8 @@ export function watchManagerActivityState(
   }
 }
 
+/* oxlint-disable lecturn/no-untranslated-copy -- The desktop activity preload is sandboxed and has no catalogs. */
+/** English labels for the desktop activity window; web and mobile show `activityStateLabel`. */
 export const activityVisualPresentation = {
   active: { label: "In progress", color: "#e6bc63", glyph: "◌" },
   attention: { label: "Needs attention", color: "#f0b34d", glyph: "!" },
@@ -183,6 +197,24 @@ export const activityVisualPresentation = {
   idle: { label: "Idle", color: "#a6adb6", glyph: "•" },
   offline: { label: "Offline", color: "#a6adb6", glyph: "⊘" },
 } as const satisfies Record<ActivityVisualState, { label: string; color: string; glyph: string }>;
+/* oxlint-enable lecturn/no-untranslated-copy */
+
+export function activityStateLabel(state: ActivityVisualState, resolve: MFunctionType): string {
+  switch (state) {
+    case "active":
+      return resolve(msg("In progress", { $context: "activity status" }));
+    case "attention":
+      return resolve(msg("Needs attention"));
+    case "failed":
+      return resolve(msg("Failed", { $context: "activity status" }));
+    case "complete":
+      return resolve(msg("Complete", { $context: "activity status" }));
+    case "idle":
+      return resolve(msg("Idle", { $context: "activity status" }));
+    case "offline":
+      return resolve(msg("Offline", { $context: "activity status" }));
+  }
+}
 
 const lightActivityColors = {
   active: "#8a5b16",
@@ -206,18 +238,20 @@ export function activityVisualColor(
 /** Short evidence-based copy: never infer that silence means a blocked agent. */
 export function threadActivityExcerpt(
   thread: ActivityThreadContext,
+  resolve: MFunctionType,
   messages: readonly ActivityMessage[] = [],
 ): string {
-  if (thread.hasPendingApprovals) return "Waiting for your approval";
-  if (thread.hasPendingUserInput) return "Waiting for your answer";
+  if (thread.hasPendingApprovals) return resolve(msg("Waiting for your approval"));
+  if (thread.hasPendingUserInput) return resolve(msg("Waiting for your answer"));
   const runtime = thread.runtime;
-  if (runtime?.status === "failed") return (runtime.lastError ?? "Agent error").slice(0, 180);
+  if (runtime?.status === "failed")
+    return (runtime.lastError ?? resolve(msg("Agent error"))).slice(0, 180);
   const latest = latestCurrentTurnResponse(thread, messages);
   const value =
     latest?.text ??
     thread.planProgress?.step ??
     (runtime?.status === "interrupted" || runtime?.status === "cancelled"
-      ? "Stopped"
-      : "No task update yet");
+      ? resolve(msg("Stopped", { $context: "agent status" }))
+      : resolve(msg("No task update yet")));
   return value.replace(/\s+/g, " ").trim().slice(0, 180);
 }

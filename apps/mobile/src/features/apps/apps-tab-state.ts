@@ -20,6 +20,8 @@ import type {
   EnvironmentId,
 } from "@lecturn/contracts";
 
+import { msg } from "gt-react-native";
+import type { MessageResolver } from "../../i18n/messages";
 import type { HomeAppWorkspaceHeaderListItem, HomeGroupDisplayState } from "../home/homeListItems";
 import {
   buildThreadListV2Items,
@@ -44,18 +46,37 @@ const STATUS_TONE = {
 
 export function appStatusPresentation(
   app: Pick<AppStatus, "state" | "live">,
+  resolve: MessageResolver,
 ): AppStatusPresentation {
   const phase = appStatusPhase(app);
-  return { label: APP_STATUS_LABEL[phase], tone: STATUS_TONE[phase] };
+  return { label: resolve(APP_STATUS_LABEL[phase]), tone: STATUS_TONE[phase] };
 }
 
 /** The pairing row's line under the app name, as Settings > Connected apps words it on web. */
-export const APP_PAIRING_DESCRIPTION: Readonly<Record<AppPairingKind, string>> = {
-  new: "Wants to connect",
-  changed: "Asks to run a different command",
-  renew: "Asks for a new credential",
-  repair: "Asks to pair again",
-};
+export function appPairingDescription(
+  kind: AppPairingKind,
+  machine: string | null,
+  resolve: MessageResolver,
+): string {
+  switch (kind) {
+    case "new":
+      return machine
+        ? resolve(msg("Wants to connect on {machine}", { machine }))
+        : resolve(msg("Wants to connect"));
+    case "changed":
+      return machine
+        ? resolve(msg("Asks to run a different command on {machine}", { machine }))
+        : resolve(msg("Asks to run a different command"));
+    case "renew":
+      return machine
+        ? resolve(msg("Asks for a new credential on {machine}", { machine }))
+        : resolve(msg("Asks for a new credential"));
+    case "repair":
+      return machine
+        ? resolve(msg("Asks to pair again on {machine}", { machine }))
+        : resolve(msg("Asks to pair again"));
+  }
+}
 
 /**
  * The pushed app screen's title: the name its card shows. Null until an environment reports the
@@ -180,30 +201,37 @@ export interface AppClosedBannerState {
  * "closed" would mislead. It offers no way to open the app: the app runs on the server's machine,
  * never on the phone.
  */
-export function appClosedBannerState(input: {
-  readonly context: AppEmbedContext | null;
-  readonly binding: AppBinding | undefined;
-}): AppClosedBannerState | null {
+export function appClosedBannerState(
+  input: {
+    readonly context: AppEmbedContext | null;
+    readonly binding: AppBinding | undefined;
+  },
+  resolve: MessageResolver,
+): AppClosedBannerState | null {
   const { context } = input;
   if (context === null || input.binding === undefined) return null;
   if (context.state !== "granted" || context.live !== null) return null;
-  return { title: `${context.name} closed: live tools unavailable` };
+  return { title: resolve(msg("{name} closed: live tools unavailable", { name: context.name })) };
 }
 
 const STATUS_SUBTITLE: Partial<Record<ThreadListV2Status, string>> = {
-  working: "Working",
-  approval: "Needs approval",
-  input: "Needs input",
-  waiting: "Waiting",
-  failed: "Failed",
-  limited: "Usage limit reached",
+  working: msg("Working", { $context: "thread status" }),
+  approval: msg("Needs approval"),
+  input: msg("Needs input"),
+  waiting: msg("Waiting", { $context: "thread status" }),
+  failed: msg("Failed", { $context: "thread status" }),
+  limited: msg("Usage limit reached"),
 };
 
 /** The app's own subtitle, otherwise what the thread is doing; an idle thread has none. */
-export function appThreadSubtitle(thread: EnvironmentThreadShell): string | null {
+export function appThreadSubtitle(
+  thread: EnvironmentThreadShell,
+  resolve: MessageResolver,
+): string | null {
   const subtitle = thread.source.appSubtitle?.trim();
   if (subtitle) return subtitle;
-  return STATUS_SUBTITLE[resolveThreadListV2Status(thread)] ?? null;
+  const status = STATUS_SUBTITLE[resolveThreadListV2Status(thread)];
+  return status === undefined ? null : resolve(status);
 }
 
 export interface AppCardHeaderItem {
@@ -272,13 +300,16 @@ export const appSettledShelfKey = (workspaceKey: string) => `settled:${workspace
  * collapsed. Searching filters threads by title (an app whose name matches keeps them all) and
  * opens every collapsed group.
  */
-export function buildAppsTabItems(input: {
-  readonly cards: ReadonlyArray<AppCard>;
-  readonly displayStates: ReadonlyMap<string, HomeGroupDisplayState>;
-  readonly searchQuery: string;
-  readonly now: string;
-  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
-}): ReadonlyArray<AppsTabItem> {
+export function buildAppsTabItems(
+  input: {
+    readonly cards: ReadonlyArray<AppCard>;
+    readonly displayStates: ReadonlyMap<string, HomeGroupDisplayState>;
+    readonly searchQuery: string;
+    readonly now: string;
+    readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+  },
+  resolve: MessageResolver,
+): ReadonlyArray<AppsTabItem> {
   const query = input.searchQuery.trim().toLocaleLowerCase();
   const searching = query.length > 0;
   const collapsed = (key: string) => !searching && input.displayStates.get(key)?.collapsed === true;
@@ -332,7 +363,7 @@ export function buildAppsTabItems(input: {
       items.push({
         type: "app-empty",
         key: `empty:${card.appId}`,
-        message: `Threads started from ${card.name} appear here.`,
+        message: resolve(msg("Threads started from {name} appear here.", { name: card.name })),
         depth: 1,
       });
       continue;
@@ -405,7 +436,7 @@ export function buildAppsTabItems(input: {
         items.push({
           type: "app-empty",
           key: `empty:${workspace.key}`,
-          message: "No threads yet",
+          message: resolve(msg("No threads yet")),
           depth: 2,
         });
       }

@@ -39,6 +39,8 @@ export interface PendingRevert {
   readonly turnCount: number;
   readonly messageId: MessageId;
   readonly routeThreadKey: string;
+  /** Files are reverted only once the server has named what that deletes. */
+  readonly preview: "loading" | "ready" | "failed";
   /** Untracked files "Revert files too" would permanently delete. */
   readonly removedPaths: ReadonlyArray<string>;
   readonly keptPaths?: ReadonlyArray<string> | undefined;
@@ -135,6 +137,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
           checkpoint: pendingCheckpoint,
           taskFolder: taskFolderQuery.data?.taskFolder,
         });
+  const canRevertFiles = revertFileRestore !== null && pendingRevert?.preview === "ready";
 
   const onRevertToTurnCount = async (
     turnCount: number,
@@ -182,17 +185,18 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       return;
     }
     if (restoreFiles === undefined) {
-      setPendingRevert({
-        turnCount,
-        messageId,
-        routeThreadKey,
-        removedPaths: [],
-        removedTruncated: false,
-      });
       // Reverting files runs `git clean`, permanently deleting untracked files the checkpoint
       // cannot restore, so they must be named before "Revert files too". The server answers for
       // every folder the rollback restores, also when the thread's own snapshot is missing.
       const checkpoint = findRevertCheckpoint(serverProjection, turnCount);
+      setPendingRevert({
+        turnCount,
+        messageId,
+        routeThreadKey,
+        preview: checkpoint === undefined ? "failed" : "loading",
+        removedPaths: [],
+        removedTruncated: false,
+      });
       if (checkpoint === undefined) return;
       const preview = await previewCheckpointRevert({
         environmentId,
@@ -202,14 +206,21 @@ export function useTimelineRewind(input: TimelineRewindInput) {
           checkpointId: checkpoint.id,
         },
       });
-      if (preview._tag !== "Success") return;
-      const { keptPaths, removedPaths, truncated } = preview.value;
+      const answer =
+        preview._tag === "Success"
+          ? {
+              preview: "ready" as const,
+              removedPaths: preview.value.removedPaths,
+              keptPaths: preview.value.keptPaths,
+              removedTruncated: preview.value.truncated,
+            }
+          : { preview: "failed" as const };
       setPendingRevert((current) =>
         current !== null &&
         current.turnCount === turnCount &&
         current.messageId === messageId &&
         current.routeThreadKey === routeThreadKey
-          ? { ...current, removedPaths, keptPaths, removedTruncated: truncated }
+          ? { ...current, ...answer }
           : current,
       );
       return;
@@ -310,6 +321,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     setPendingRevert,
     revertFilesAvailable,
     revertFileRestore,
+    canRevertFiles,
     onRevertToTurnCount,
     onForkFromMessageStable,
     onForkFromRunStable,

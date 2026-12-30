@@ -83,7 +83,7 @@ import {
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useSelectedThreadDetailState } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
-import { useThreadShell, useThreadShells, useProjects } from "../../state/entities";
+import { useListedProjects, useThreadShell, useThreadShells } from "../../state/entities";
 import { useForkThread } from "../home/useThreadListActions";
 import { GitActionProgressOverlay } from "./GitActionProgressOverlay";
 import { resolveThreadForkAvailability } from "./thread-fork-menu";
@@ -246,9 +246,12 @@ function ThreadUnavailableScreen(props: {
 /** A thread that can't load opens a new task in its environment instead of a dead end. */
 function UnavailableThreadDraftRedirect(props: { readonly environmentId: EnvironmentId }) {
   const navigation = useNavigation();
-  const projects = useProjects();
+  const projects = useListedProjects();
   const openDraft = useEffectEvent(() => {
-    const project = projects.find((candidate) => candidate.environmentId === props.environmentId);
+    const project = projects.find(
+      (candidate) =>
+        candidate.environmentId === props.environmentId && candidate.archivedAt == null,
+    );
     navigation.dispatch(
       StackActions.replace("Thread", {
         draft: project
@@ -1013,14 +1016,17 @@ function ThreadRouteContent(
     });
   };
   // Lecturn: one list for both platforms, so the allowlist and Squire tracking gate each once.
-  const headerActions = threadRouteHeaderActions({
-    controls,
-    decisionsSupported:
-      serverConfig?.environment.capabilities.threadDecisions === true && selectedThread !== null,
-    forkSupported,
-    homeSquireId: homeSquireTarget.squireId,
-    tracking: squireTracking.actions,
-  });
+  const headerActions = threadRouteHeaderActions(
+    {
+      controls,
+      decisionsSupported:
+        serverConfig?.environment.capabilities.threadDecisions === true && selectedThread !== null,
+      forkSupported,
+      homeSquireId: homeSquireTarget.squireId,
+      tracking: squireTracking.actions,
+    },
+    m,
+  );
   const runHeaderAction = (action: (typeof headerActions)[number]) => {
     if (action.kind === "fork") {
       void handleForkCurrentThread();
@@ -1267,7 +1273,7 @@ function ThreadRouteContent(
             )
           }
           controls={controls}
-          composerPlaceholder={squireComposerPlaceholder(homeSquire) ?? undefined}
+          composerPlaceholder={squireComposerPlaceholder(homeSquire, m) ?? undefined}
           canOperateThread={canOperateThread}
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
           selectedThreadDetailRef={selectedThreadDetailRef}
@@ -1301,8 +1307,11 @@ function ThreadRouteContent(
               ? {
                   snapshot: worktreeSetup,
                   turnStarted: setupTurnStartedAt !== null,
-                  onCancel: handleCancelWorktreeSetup,
-                  onWorkLocally: setupMessage && selectedThreadProject ? handleWorkLocally : null,
+                  onCancel: canOperateThread ? handleCancelWorktreeSetup : null,
+                  onWorkLocally:
+                    canOperateThread && setupMessage && selectedThreadProject
+                      ? handleWorkLocally
+                      : null,
                 }
               : null
           }

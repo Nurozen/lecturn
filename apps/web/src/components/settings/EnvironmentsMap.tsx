@@ -48,6 +48,7 @@ import {
   useState,
 } from "react";
 
+import { connectFailuresText, connectMachineAccountsAtom } from "~/cloud/connectMachineAccounts";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "~/env";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
@@ -245,6 +246,7 @@ function useConnectMachines() {
   const gt = useGT();
   const m = useMessages();
   const discovery = useRelayEnvironmentDiscovery();
+  const { failures } = useAtomValue(connectMachineAccountsAtom);
   const refresh = useAtomCommand(relayEnvironmentDiscovery.refresh, { reportFailure: false });
   const discoverIfUnasked = useEffectEvent(() => {
     if (hasCloudPublicConfig() && !discovery.listed && !discovery.refreshing) void refresh();
@@ -259,7 +261,8 @@ function useConnectMachines() {
     ? null
     : discovery.offline && !discovery.listed
       ? gt("You appear to be offline.")
-      : thrownErrorMessage(Option.getOrNull(discovery.error), m);
+      : (connectFailuresText(failures, m) ??
+        thrownErrorMessage(Option.getOrNull(discovery.error), m));
   return {
     machines,
     problem: message === null ? null : { message, retry: () => void refresh() },
@@ -1375,6 +1378,7 @@ const FleetScene = memo(function FleetScene({
   const focus = linkDrag === null ? (hover ?? selection) : null;
   const lit = focus === null ? null : fleetNeighborhood(graph, stacks, focus);
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+  const connectAccounts = useAtomValue(connectMachineAccountsAtom).labelByEnvironmentId;
   const environmentById = new Map(
     environments.map((environment) => [
       fleetEnvironmentNodeId(environment.environmentId),
@@ -2108,17 +2112,29 @@ const FleetScene = memo(function FleetScene({
           );
         }
         if (node.kind === "connect") {
-          const status = `${gt("Not added")} · ${connectAvailabilityText(node.availability, gt)}`;
+          const account = connectAccounts.get(node.environmentId);
+          const availability = connectAvailabilityText(node.availability, gt);
+          const status = [account, gt("Not added"), availability]
+            .filter((part) => part !== undefined)
+            .join(" · ");
           return (
             <button
               key={node.id}
               {...focusProps(
                 target,
                 rect,
-                gt("{label}, on your Lecturn Connect account, not added to this app. {status}", {
-                  label: node.label,
-                  status: connectAvailabilityText(node.availability, gt),
-                }),
+                account === undefined
+                  ? gt(
+                      "{label}, on your Lecturn Connect account, not added to this app. {status}",
+                      {
+                        label: node.label,
+                        status: availability,
+                      },
+                    )
+                  : gt(
+                      "{label}, on your Lecturn Connect account {account}, not added to this app. {status}",
+                      { label: node.label, account, status: availability },
+                    ),
               )}
               className={cn(
                 nodeClass(node.id),

@@ -310,7 +310,7 @@ export function buildThreadActionMenuItems(
         ]
       : []),
     ...(state.squireTrack && !state.squireTrack.isSquireThread
-      ? buildSquireTrackMenuItems(state.squireTrack.menu)
+      ? buildSquireTrackMenuItems(state.squireTrack.menu, resolve)
       : []),
     {
       id: "copy",

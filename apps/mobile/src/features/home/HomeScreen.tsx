@@ -1,8 +1,11 @@
 import { useThreadShells } from "../../state/entities";
 import { threadMoveScopes } from "./threadMoveScopes";
 import { HierarchyRow } from "./HierarchyRow";
-import { accountSectionFrames } from "./accountSectionFrames";
-import { buildSidebarHierarchy } from "../threads/sidebar-hierarchy";
+import {
+  homeHierarchyRowsAreEqual,
+  placeHomeHierarchyRows,
+  type PlacedHomeHierarchyItem,
+} from "./homeHierarchyRows";
 import { HIERARCHY_LAYOUT_TRANSITION } from "./hierarchyMotion";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { AccountSurfaceColorContext } from "../../lib/accountTintContext";
@@ -107,18 +110,13 @@ import {
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
-import {
-  isThreadListV2ListItem,
-  threadListV2ListItemsAreEqual,
-  type ThreadListV2ListItem,
-} from "../threads/threadListV2";
+import { isThreadListV2ListItem, type ThreadListV2ListItem } from "../threads/threadListV2";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
   buildHomeHierarchyV2Items,
   type HomeHierarchyV2Item,
   DEFAULT_GROUP_DISPLAY_STATE,
-  homeListItemsAreEqual,
   nextGroupDisplayState,
   type HomeGroupDisplayAction,
   type HomeGroupDisplayState,
@@ -206,28 +204,6 @@ const HIERARCHY_THREAD_SORT_ORDER = "updated_at";
 // swipe-row-activation), so render further ahead: a fast fling then reaches
 // rows that are already built instead of rows still being rebuilt.
 const THREAD_LIST_V2_DRAW_DISTANCE = 1_000;
-
-function hierarchyItemsAreEqual(previous: HomeHierarchyV2Item, item: HomeHierarchyV2Item): boolean {
-  if (previous.depth !== item.depth) return false;
-  if (isThreadListV2ListItem(previous) && isThreadListV2ListItem(item)) {
-    if (previous.type === "v2-settled-shelf" && item.type === "v2-settled-shelf") {
-      if (previous.groupKey !== item.groupKey) return false;
-    }
-    if (previous.settledBranch !== item.settledBranch) return false;
-    return threadListV2ListItemsAreEqual(previous, item);
-  }
-  if (
-    (previous.type === "header" || previous.type === "account-header") &&
-    (item.type === "header" || item.type === "account-header")
-  ) {
-    return homeListItemsAreEqual(previous, item);
-  }
-  // Lecturn: Squires-section rows compare by structure; their state is read per row.
-  if (isHomeSquireItem(previous) && isHomeSquireItem(item)) {
-    return homeListItemsAreEqual(previous, item);
-  }
-  return false;
-}
 
 function withPersistedCollapsedGroups(
   states: ReadonlyMap<string, HomeGroupDisplayState>,
@@ -632,15 +608,18 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedEnvironmentId: props.selectedEnvironmentId,
     searching: hasSearchQuery,
   });
-  const threadListV2Items = buildHomeHierarchyV2Items({
-    accountSections,
-    groups: projectGroups,
-    items: flatThreadListV2Items,
-    sagaIndex,
-    displayStates: accountDisplayStates,
-    searching: hasSearchQuery,
-    squires: squireItems,
-  });
+  const threadListV2Items = buildHomeHierarchyV2Items(
+    {
+      accountSections,
+      groups: projectGroups,
+      items: flatThreadListV2Items,
+      sagaIndex,
+      displayStates: accountDisplayStates,
+      searching: hasSearchQuery,
+      squires: squireItems,
+    },
+    m,
+  );
   // Jump shortcuts walk the rendered thread rows in order; hierarchy headers
   // and collapsed groups contribute none.
   const shortcutItems = threadListV2Items.filter(
@@ -836,11 +815,12 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
   };
-  const accountRowColors = useAccountRowColors(threadListV2Items);
-  const hierarchyGuides = buildSidebarHierarchy(threadListV2Items);
-  const sectionFrames = accountSectionFrames(threadListV2Items);
-  const renderV2Item = (props: { readonly item: HomeHierarchyV2Item; readonly index: number }) => (
-    <AccountSurfaceColorContext.Provider value={accountRowColors.get(props.item.key)}>
+  const placedItems = placeHomeHierarchyRows(
+    threadListV2Items,
+    useAccountRowColors(threadListV2Items),
+  );
+  const renderV2Item = (props: { readonly item: PlacedHomeHierarchyItem }) => (
+    <AccountSurfaceColorContext.Provider value={props.item.placement.surfaceColor}>
       <HierarchyRow
         depth={props.item.depth ?? 0}
         settled={
@@ -848,8 +828,8 @@ export function HomeScreen(props: HomeScreenProps) {
           props.item.type !== "v2-settled-shelf" &&
           Boolean(props.item.settledBranch)
         }
-        frame={sectionFrames.get(props.item.key)}
-        guides={hierarchyGuides.get(props.item.key)}
+        frame={props.item.placement.frame}
+        guides={props.item.placement.guides}
       >
         {renderV2Row(props)}
       </HierarchyRow>
@@ -1052,11 +1032,11 @@ export function HomeScreen(props: HomeScreenProps) {
                   itemLayoutAnimation={HIERARCHY_LAYOUT_TRANSITION}
                   viewabilityConfig={THREAD_ACTIVITY_VIEWABILITY_CONFIG}
                   renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
-                  data={threadListV2Items}
+                  data={placedItems}
                   renderItem={renderV2Item}
                   keyExtractor={v2KeyExtractor}
                   getItemType={(item) => item.type}
-                  itemsAreEqual={hierarchyItemsAreEqual}
+                  itemsAreEqual={homeHierarchyRowsAreEqual}
                   estimatedItemSize={ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT}
                   drawDistance={THREAD_LIST_V2_DRAW_DISTANCE}
                   recycleItems

@@ -173,7 +173,7 @@ export function BranchToolbarBranchSelector({
       ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
       : null;
   const activeProject = useProject(activeProjectRef);
-  const staveContext = describeStaveWorkspace(activeProject);
+  const staveContext = describeStaveWorkspace(activeProject, messages);
 
   const activeThreadId = serverThread?.id ?? (draftThread ? threadId : undefined);
   const activeThreadBranch = isStaveProject(activeProject)

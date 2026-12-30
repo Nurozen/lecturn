@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import {
   accountScopedKey,
   bucketByAccount,
@@ -214,7 +216,11 @@ export function inOriginalProjectOrder<Project, Group>(
  */
 export function nameGroupsByAccount<
   Group extends { readonly projectKey: string; readonly displayName: string },
->(segmentation: SidebarSegmentation | null, groups: ReadonlyArray<Group>): ReadonlyArray<Group> {
+>(
+  segmentation: SidebarSegmentation | null,
+  groups: ReadonlyArray<Group>,
+  resolve: MessageResolver,
+): ReadonlyArray<Group> {
   if (segmentation === null) return groups;
   const shared = new Set(
     groups
@@ -226,7 +232,12 @@ export function nameGroupsByAccount<
     if (accountId === null || !shared.has(group.displayName)) return group;
     const label =
       segmentation.accountLabels.get(accountId) ??
-      `account ${segmentation.knownAccountIds.indexOf(accountId) + 1}`;
+      resolve(
+        msg("account {number}", {
+          number: segmentation.knownAccountIds.indexOf(accountId) + 1,
+          $context: "stands in for the name of a Connect account",
+        }),
+      );
     return { ...group, displayName: `${group.displayName} (${label})` };
   });
 }

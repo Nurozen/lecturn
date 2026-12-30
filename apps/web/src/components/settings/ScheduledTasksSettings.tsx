@@ -103,6 +103,7 @@ import {
   webhookDeliveryLabel,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
+  offersScheduledTaskProject,
   scheduleFromDraft,
   scheduleLabel,
   scheduledTaskDefaultModel,
@@ -1515,11 +1516,11 @@ function ScheduledTaskEditorForm({
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
         },
   );
-  // Pinned first. The chosen project stays listed after it is archived.
+  // Pinned first. The chosen project stays listed after it is archived or hidden.
   const projects = scopedProjects
     .filter(
       (project) =>
-        project.archivedAt == null ||
+        offersScheduledTaskProject(project) ||
         project.id === draft.projectId ||
         project.id === task?.projectId,
     )
@@ -1622,7 +1623,7 @@ function ScheduledTaskEditorForm({
       reportFailure(gt("Invalid filter"), parsedFilters.error);
       return;
     }
-    const schedule = scheduleFromDraft(draft);
+    const schedule = scheduleFromDraft(draft, liveTask);
     if (schedule === null) {
       for (const error of scheduleDraftErrors(draft)) reportFailure(error.title, error.description);
       return;

@@ -24,6 +24,7 @@ it("keeps a typed URL until opening it succeeds", async () => {
   const controls: DeviceControls = {
     detail: null,
     pending: false,
+    canOperate: true,
     error: null,
     act: run,
     disabled: false,

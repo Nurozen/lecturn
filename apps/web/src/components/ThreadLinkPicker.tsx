@@ -6,6 +6,8 @@ import { useState } from "react";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useThreadSearch } from "~/state/queries";
 
+import { withoutArchivedStaveProjectThreads } from "./stave/listedProjects.logic";
+import { useListedProjects } from "./stave/useListedProjects";
 import { threadLinkMatcher } from "./ThreadLinkPicker.logic";
 import { Command, CommandInput, CommandItem, CommandList } from "./ui/command";
 
@@ -24,7 +26,8 @@ export function ThreadLinkPicker({
   onSelect: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
-  const threads = useVisibleThreadShells();
+  const { archivedProjectKeys } = useListedProjects();
+  const threads = withoutArchivedStaveProjectThreads(useVisibleThreadShells(), archivedProjectKeys);
   const projects = useProjects();
   const [query, setQuery] = useState("");
   // Mounts older settled threads matching the query, which shells may leave out.

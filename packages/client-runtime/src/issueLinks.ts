@@ -1,6 +1,7 @@
 import type { ExecutionEnvironmentCapabilities } from "@lecturn/contracts";
 
 import { sourceControlClients } from "./sourceControlClients.ts";
+import { isHiddenInProjectsMode } from "./state/appProjects.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
 import {
   IssueTrackerKind,
@@ -17,8 +18,20 @@ import {
 
 type LinkProject = Pick<
   EnvironmentProject,
-  "id" | "environmentId" | "repositoryIdentity" | "appBinding"
+  "id" | "environmentId" | "repositoryIdentity" | "appBinding" | "stave"
 >;
+
+/** The preferred project, else one the user's lists show; an archived space only when alone. */
+function preferFirst<Candidate extends { readonly project: LinkProject }>(
+  candidates: ReadonlyArray<Candidate>,
+  preferredProjectId: string | undefined,
+): Candidate | undefined {
+  return (
+    candidates.find((candidate) => candidate.project.id === preferredProjectId) ??
+    candidates.find((candidate) => !isHiddenInProjectsMode(candidate.project)) ??
+    candidates[0]
+  );
+}
 
 /** Lecturn: whether a project's threads show issues. A connected app's project has none. */
 export function projectShowsIssues(
@@ -124,13 +137,14 @@ function resolveStandaloneIssueLink<Project extends LinkProject>(
       ? [{ project, binding }]
       : [];
   });
-  const preferFirst = (candidates: typeof onTracker) =>
-    candidates.find((candidate) => candidate.project.id === preferredProjectId) ?? candidates[0];
   const scope = link.scope.toLowerCase();
   const boundScope = (candidate: (typeof onTracker)[number]) =>
     issueTrackerBindingScopes(candidate.binding).find((key) => key.toLowerCase() === scope);
-  const own = preferFirst(onTracker.filter((candidate) => boundScope(candidate) !== undefined));
-  const lender = own ?? preferFirst(onTracker);
+  const own = preferFirst(
+    onTracker.filter((candidate) => boundScope(candidate) !== undefined),
+    preferredProjectId,
+  );
+  const lender = own ?? preferFirst(onTracker, preferredProjectId);
   if (lender === undefined) return null;
   return {
     project: lender.project,
@@ -182,13 +196,17 @@ export function resolveIssueLinkTarget<Project extends LinkProject>(input: {
   );
   const onAuthority = onHost.filter((candidate) => candidate.binding.host === authority);
   const bound = onAuthority.length > 0 ? onAuthority : onHost;
-  const preferFirst = (candidates: typeof bound) =>
-    candidates.find((candidate) => candidate.project.id === input.preferredProjectId) ??
-    candidates[0];
+  const preferred = input.preferredProjectId;
   const own =
-    preferFirst(bound.filter((candidate) => candidate.binding.scope === link.scope)) ??
-    preferFirst(bound.filter((candidate) => candidate.binding.scope === link.scopeAlias));
-  const lender = own ?? preferFirst(bound);
+    preferFirst(
+      bound.filter((candidate) => candidate.binding.scope === link.scope),
+      preferred,
+    ) ??
+    preferFirst(
+      bound.filter((candidate) => candidate.binding.scope === link.scopeAlias),
+      preferred,
+    );
+  const lender = own ?? preferFirst(bound, preferred);
   if (lender === undefined) return null;
   return {
     project: lender.project,

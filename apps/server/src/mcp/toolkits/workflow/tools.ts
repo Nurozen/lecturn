@@ -73,6 +73,6 @@ const WorkflowTool = Tool.make("lecturn_workflow", {
   .annotate(Tool.Destructive, true)
   // Outside clients and the CLI drive workflows. An agent in a thread reaches them through the
   // CLI, so the tool costs no thread any context.
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessWorkflowEvents);
 
 export const WorkflowToolkit = Toolkit.make(WorkflowTool);

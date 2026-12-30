@@ -65,12 +65,35 @@ it.effect("tells each thread transition once, with its lineage", () =>
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const feeder = yield* OrchestrationMilestones.OrchestrationMilestones;
     const hub = yield* MilestoneHub.MilestoneHub;
+    const projectId = ProjectId.make("project:milestones");
+    const createdAt = "1970-01-01T00:00:00.000Z";
+    yield* (yield* ProjectStore.ProjectStoreV2).apply({
+      sequence: 0,
+      eventId: EventId.make("create-milestones-project"),
+      aggregateKind: "project",
+      aggregateId: projectId,
+      occurredAt: createdAt,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      type: "project.created",
+      payload: {
+        projectId,
+        title: "Milestones",
+        workspaceRoot: "/work/milestones",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt,
+        updatedAt: createdAt,
+      },
+    });
     const parentThreadId = ThreadId.make("thread:milestone-parent");
     yield* orchestrator.dispatch({
       type: "thread.create",
       commandId: CommandId.make("create-milestone-parent"),
       threadId: parentThreadId,
-      projectId: ProjectId.make("project:milestones"),
+      projectId,
       title: "Parent",
       modelSelection,
       runtimeMode: "full-access",
@@ -115,7 +138,7 @@ it.effect("tells each thread transition once, with its lineage", () =>
       type: "thread.create",
       commandId: CommandId.make("create-milestone-step"),
       threadId: stepThreadId,
-      projectId: ProjectId.make("project:milestones"),
+      projectId,
       title: "Triage",
       modelSelection,
       runtimeMode: "full-access",

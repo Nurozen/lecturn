@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { ChevronRightIcon, CircleCheckIcon, XIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 
@@ -23,6 +24,7 @@ export function AppToolWorkRow({
   toggle,
   ...rowProps
 }: AppToolWorkRowProps) {
+  const gt = useGT();
   const ariaExpanded = toggle?.["aria-expanded"];
   const expanded = ariaExpanded === true || ariaExpanded === "true";
   const outcome = rowProps["data-app-tool-outcome"];
@@ -78,7 +80,7 @@ export function AppToolWorkRow({
           {outcome === "succeeded" ? (
             <CircleCheckIcon
               role="img"
-              aria-label="Tool call succeeded"
+              aria-label={gt("Tool call succeeded")}
               data-testid="app-tool-row-status"
               data-status="success"
               className="size-4 shrink-0 text-success-foreground"

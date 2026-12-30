@@ -38,7 +38,12 @@ import {
 } from "@lecturn/shared/projectSettings";
 import { resolveProjectScripts } from "@lecturn/shared/projectScripts";
 import { parseLecturnProjectFile } from "@lecturn/shared/lecturnProjectFile";
-import { resolveRuntimeMode } from "../../delegatedTaskModes.ts";
+import { projectCommandsForAgent } from "../../../workspace/ProjectCommands.ts";
+import {
+  providerOptionDescriptors,
+  refuseAgentModePick,
+  resolveRuntimeMode,
+} from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
@@ -347,6 +352,16 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
               (candidate) => candidate.instanceId === instanceId,
             );
+            // Checked with the same provider snapshot that validates the options below.
+            yield* refuseAgentModePick({
+              callerRuntimeMode: context.limits.runtimeMode,
+              picked: requestedSelection.options,
+              descriptors: providerOptionDescriptors(provider),
+              held:
+                caller?.modelSelection.instanceId === instanceId
+                  ? caller.modelSelection.options
+                  : undefined,
+            });
             if (provider === undefined) return requestedSelection;
             yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
             const options = yield* OrchestrationMcp.validateModelOptions(
@@ -413,9 +428,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           strategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
         ) {
           if (replaying || strategy?.type !== "worktree") return strategy;
+          const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
           return yield* ThreadLaunch.ThreadLaunchService.pipe(
             Effect.flatMap((launches) =>
-              launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+              launches.checkWorktreeBase({
+                projectId,
+                workspaceStrategy: strategy,
+                projectCommands: projectCommandsForAgent(
+                  linkOrigin,
+                  // Without a calling thread the new thread's own mode counts, not yet settled here.
+                  caller ?? { runtimeMode: "approval-required", interactionMode },
+                  managedPolicy?.limits?.maxRuntimeMode,
+                ),
+              }),
             ),
             Effect.as(strategy),
             // Nobody asked for the worktree, and a Stave space runs its threads in its root.

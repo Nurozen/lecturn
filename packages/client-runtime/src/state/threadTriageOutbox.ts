@@ -10,6 +10,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { Atom, type AtomRegistry } from "effect/reactivity";
@@ -35,6 +36,9 @@ const isTransient = (cause: Cause.Cause<unknown>) =>
       (Cause.isFailReason(reason) &&
         (isUnavailable(reason.error) || isRpcClientError(reason.error))),
   );
+
+/** Resends after 2, 4, 8 and 16 seconds; a change still unsent then waits for the next reconnect. */
+const REPLAY_RETRY = { schedule: Schedule.exponential("2 seconds"), times: 4 } as const;
 
 /**
  * What the user acted on: the thread's work and every triage decision with its time. A rename,
@@ -122,10 +126,12 @@ export function createThreadTriageOutbox<R, E, SendError>(input: {
         ).pipe(provideAtomRuntime(registry, input.runtime), Effect.ignore);
 
   // The live shell is the server's state: it wins over a change made against an older one.
+  // Returns whether a change is still queued because sending it failed in transit.
   const replay = Effect.fn("ThreadTriageOutbox.replay")(function* (
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
   ) {
+    let unsent = false;
     for (const entry of yield* read(registry)) {
       if (entry.environmentId !== environmentId) continue;
       // Read again: this or another tab may have cancelled or replaced it while an earlier
@@ -141,17 +147,24 @@ export function createThreadTriageOutbox<R, E, SendError>(input: {
         input.apply(thread, entry.action, DateTime.nowUnsafe()) !== thread
       ) {
         const sent = yield* Effect.exit(input.send(registry, entry));
-        if (Exit.isFailure(sent) && isTransient(sent.cause)) continue;
+        if (Exit.isFailure(sent) && isTransient(sent.cause)) {
+          unsent = true;
+          continue;
+        }
       }
       yield* forget(registry, entry.commandId);
     }
+    return unsent;
   });
   // Rebuilt on each shell status, which stops a replay when the shell is no longer synchronized
   // and so keeps one replay per environment. Any other status only loads what is stored.
   const syncAtom = Atom.family((environmentId: EnvironmentId) =>
     input.runtime.atom((get) =>
       get(input.shellStatusAtom(environmentId)) === "live"
-        ? replay(get.registry, environmentId)
+        ? replay(get.registry, environmentId).pipe(
+            Effect.repeat({ ...REPLAY_RETRY, while: (unsent) => unsent }),
+            Effect.asVoid,
+          )
         : Effect.asVoid(read(get.registry)),
     ),
   );

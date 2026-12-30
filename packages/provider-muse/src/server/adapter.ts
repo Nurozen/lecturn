@@ -108,6 +108,23 @@ const MUSE_PROVIDER = ProviderDriverKind.make("muse");
 const isOpenSessionError = Schema.is(ProviderAdapter.ProviderAdapterOpenSessionError);
 const isProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
 
+/** Whether Muse itself refused a command, by the kinds its SDK documents as admitting nothing. */
+function isNotAdmitted(cause: unknown): boolean {
+  if (!(cause instanceof MspError)) return false;
+  switch (cause.kind) {
+    case "commandRejected":
+    case "inputTooLarge":
+      return true;
+    // The SDK's own retry trusts these two only together with their code.
+    case "overloaded":
+      return cause.code === -32001;
+    case "backpressured":
+      return cause.code === -32031;
+    default:
+      return false;
+  }
+}
+
 const MuseProviderCapabilitiesV2 = {
   runtimePolicy: { enforcement: "native" },
   sessions: {
@@ -317,6 +334,18 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       driver: MUSE_PROVIDER,
       detail,
       ...(payload === undefined ? {} : { payload }),
+    });
+  const steerError = (
+    input: ProviderAdapter.ProviderAdapterV2SteerInput,
+    cause: unknown,
+    notDelivered?: boolean,
+  ) =>
+    new ProviderAdapter.ProviderAdapterSteerRunError({
+      driver: MUSE_PROVIDER,
+      providerThreadId: input.providerThread.id,
+      providerTurnId: input.providerTurnId,
+      ...(notDelivered === undefined ? {} : { notDelivered }),
+      cause,
     });
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: options.instanceId,
@@ -2382,24 +2411,21 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             )
               return yield* protocolError("This Muse turn cannot be steered");
             const parts = yield* prompt(args.message);
-            const result = yield* request("turn/steer", {
-              expectedTurnId: turn.nativeId,
-              input: parts,
-            }).pipe(Effect.flatMap((value) => decode(MuseTurnStartResult, value)));
-            if (result.turnId !== turn.nativeId)
-              return yield* protocolError("Muse steering targeted a different turn");
+            yield* request("turn/steer", { expectedTurnId: turn.nativeId, input: parts }).pipe(
+              Effect.flatMap((value) => decode(MuseTurnStartResult, value)),
+              Effect.filterOrFail(
+                (result) => result.turnId === turn.nativeId,
+                () => protocolError("Muse steering targeted a different turn"),
+              ),
+              // These are protocol errors too, but Muse may have taken the message.
+              Effect.mapError((cause) => steerError(args, cause, isNotAdmitted(cause.payload))),
+            );
           },
           (effect, args) =>
             effect.pipe(
               commands.withPermits(1),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: MUSE_PROVIDER,
-                    providerThreadId: args.providerThread.id,
-                    providerTurnId: args.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterSteerRunError" ? cause : steerError(args, cause),
               ),
             ),
         ),

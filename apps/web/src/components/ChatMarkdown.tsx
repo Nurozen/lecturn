@@ -153,6 +153,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
+import { useRightPanelAllowed } from "../lib/rightPanelAllowed";
 import { rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
 import { useOpenIssueLink } from "../lib/openIssueLink";
 import { issueTrackerEnvironment } from "../state/issueTrackers";
@@ -653,8 +654,13 @@ function useChatMarkdownState(
   });
   const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
   const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
-  const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
+  // An embed's token can send messages, but not start programs or link pull requests.
+  const canOperateHost =
+    useEnvironmentScope(environmentId, AuthOrchestrationOperateScope) && !isEmbedLocation();
+  const panelAllowed = useRightPanelAllowed();
+  // Previews open in the right panel.
+  const canOperatePreview =
+    useEnvironmentScope(environmentId, AuthPreviewOperateScope) && panelAllowed;
   const isClientHost = useAtomValue(clientHostEnvironmentAtom(environmentId));
   const remoteOpen = useRemoteOpenResolution(environmentId);
   const canUseShellActions =
@@ -676,9 +682,10 @@ function useChatMarkdownState(
       httpBaseUrl:
         environmentId === null ? undefined : readPreparedConnection(environmentId)?.httpBaseUrl,
       createAssetUrl,
-      onOpenFile: threadRef
-        ? (path) => useRightPanelStore.getState().openFile(threadRef, path)
-        : undefined,
+      onOpenFile:
+        threadRef && panelAllowed
+          ? (path) => useRightPanelStore.getState().openFile(threadRef, path)
+          : undefined,
     }).then(
       (preview) => {
         if (preview && mediaRequestId.current === requestId) {
@@ -821,7 +828,12 @@ function useChatMarkdownState(
   };
   const updateThreadPullRequestLink = async (href: string, linked: boolean) => {
     if (threadRef === undefined || (!linked && linkedThreadPullRequestFor(href) === null)) return;
-    if (!readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)) return;
+    // Read again: the grant can go while the native menu is open.
+    if (
+      !canOperateHost ||
+      !readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
+    )
+      return;
     await pullRequestLinking.changeLink(threadRef, href, linked);
   };
   const openExternalLinkInPreview = (url: string) => {
@@ -1031,7 +1043,7 @@ function useChatMarkdownState(
         }
         isAppBundle={isAppBundle}
         workspaceRelativePath={fileLinkMeta.workspaceRelativePath}
-        panelPath={isAppBundle ? null : panelPath}
+        panelPath={isAppBundle || !panelAllowed ? null : panelPath}
         line={fileLinkMeta.line}
         label={fileLinkLabel(
           {
@@ -1118,6 +1130,7 @@ function useChatMarkdownState(
     openDeferredMarkdownLink,
     openExternalLinkInPreview,
     openMarkdownMedia,
+    panelAllowed,
     projects,
     issueProjects,
     issueTrackers,
@@ -1659,6 +1672,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       workspaceMutationId,
       renderContextReference,
       fileLinkChip,
+      panelAllowed,
       resolvedTheme,
     } = use(ChatMarkdownRendererContext);
     const imageExpand = use(MarkdownLinkContext) ? undefined : expandMedia;
@@ -1704,7 +1718,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   threadId: threadRef.threadId,
                   path: filePath,
                 },
-                onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
+                ...(panelAllowed
+                  ? { onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath) }
+                  : {}),
               }
             : imageSource._tag === "Direct"
               ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }

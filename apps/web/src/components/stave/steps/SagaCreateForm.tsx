@@ -1,8 +1,11 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@lecturn/contracts";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useNavigate } from "@tanstack/react-router";
+import { m } from "../../../i18n/messages";
 import { useNewThreadHandler } from "../../../hooks/useHandleNewThread";
 import { openExistingProjectAndThread } from "../../../lib/addProject";
 import { notifyStaveMutation } from "../../../staveMutation";
@@ -56,6 +59,8 @@ export function SagaCreateForm(props: {
   readonly onBusyChange: (busy: boolean) => void;
 }) {
   const { environmentId, onBusyChange } = props;
+  const gt = useGT();
+  const messages = useMessages();
   const data = useStaveWizardData(environmentId);
   const { context } = data;
   const [state, setState] = useState<StaveSagaWizardState>(() =>
@@ -87,9 +92,7 @@ export function SagaCreateForm(props: {
       handleNewThread,
     }).then((outcome) => {
       if (outcome.status === "failed") {
-        setOpenError(
-          outcome.error instanceof Error ? outcome.error.message : "Opening the saga failed.",
-        );
+        setOpenError(thrownErrorMessage(outcome.error, m) ?? m(msg("Opening the saga failed.")));
       } else closeStaveWizard();
     });
   }, [environmentId, result, navigate, handleNewThread]);
@@ -120,8 +123,8 @@ export function SagaCreateForm(props: {
   } | null>(null);
   const [previewPending, setPreviewPending] = useState(false);
   const currentPreview = preview?.key === payloadKey ? preview : null;
-  const gate = validateSagaWizard(state, context.spaces);
-  const id = validateSpaceId(state.sagaId, context.spaces);
+  const gate = validateSagaWizard(state, context.spaces, messages);
+  const id = validateSpaceId(state.sagaId, context.spaces, messages);
   const idMessage = state.sagaId.length > 0 && !id.ok ? id.message : undefined;
 
   const create = () => {
@@ -134,7 +137,7 @@ export function SagaCreateForm(props: {
           const error = squashAtomCommandFailure(result);
           setPreview({
             key: payloadKey,
-            error: error instanceof Error ? error.message : "Could not preview saga creation.",
+            error: thrownErrorMessage(error, m) ?? gt("Could not preview saga creation."),
           });
         }
         setPreviewPending(false);
@@ -154,10 +157,14 @@ export function SagaCreateForm(props: {
     return (
       <>
         <DialogHeader>
-          <DialogTitle>Existing Stave saga</DialogTitle>
+          <DialogTitle>
+            <T>Existing Stave saga</T>
+          </DialogTitle>
           <DialogDescription>
-            Add a saga that is not a project yet, or restore an archived one; its archived members
-            come back with it.
+            <T>
+              Add a saga that is not a project yet, or restore an archived one; its archived members
+              come back with it.
+            </T>
           </DialogDescription>
           {pickerBusy ? null : <StaveWizardModeToggle kind="saga" mode={mode} onChange={setMode} />}
         </DialogHeader>
@@ -182,9 +189,11 @@ export function SagaCreateForm(props: {
       }}
     >
       <DialogHeader>
-        <DialogTitle>New Stave saga</DialogTitle>
+        <DialogTitle>
+          <T>New Stave saga</T>
+        </DialogTitle>
         <DialogDescription>
-          A saga groups spaces that land in order. Members join it from the space wizard.
+          <T>A saga groups spaces that land in order. Members join it from the space wizard.</T>
         </DialogDescription>
         {operationId === null ? (
           <StaveWizardModeToggle kind="saga" mode={mode} onChange={setMode} />
@@ -200,7 +209,9 @@ export function SagaCreateForm(props: {
             />
             {openError ? (
               <Alert variant="error">
-                <AlertTitle>Could not open saga</AlertTitle>
+                <AlertTitle>
+                  <T>Could not open saga</T>
+                </AlertTitle>
                 <AlertDescription>{openError}</AlertDescription>
               </Alert>
             ) : null}
@@ -209,12 +220,16 @@ export function SagaCreateForm(props: {
           <div className="flex flex-col gap-4">
             {data.error !== null ? (
               <Alert variant="error">
-                <AlertTitle>Could not read the Stave registry</AlertTitle>
+                <AlertTitle>
+                  <T>Could not read the Stave registry</T>
+                </AlertTitle>
                 <AlertDescription>{data.error}</AlertDescription>
               </Alert>
             ) : null}
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="stave-saga-id">Saga id</Label>
+              <Label htmlFor="stave-saga-id">
+                <T>Saga id</T>
+              </Label>
               <Input
                 id="stave-saga-id"
                 autoFocus
@@ -233,30 +248,36 @@ export function SagaCreateForm(props: {
               ) : null}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="stave-saga-title">Title</Label>
+              <Label htmlFor="stave-saga-title">
+                {gt("Title", { $context: "field label, the title of the space or saga" })}
+              </Label>
               <Input
                 id="stave-saga-title"
                 size="sm"
                 value={state.title}
                 placeholder={
-                  state.sagaId.trim().length > 0 ? state.sagaId.trim() : "defaults to id"
+                  state.sagaId.trim().length > 0 ? state.sagaId.trim() : gt("defaults to id")
                 }
                 onChange={(event) => setState({ ...state, title: event.target.value })}
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="stave-saga-spec">Spec</Label>
+              <Label htmlFor="stave-saga-spec">
+                {gt("Spec", { $context: "field label, a specification document" })}
+              </Label>
               <Textarea
                 id="stave-saga-spec"
                 size="sm"
                 rows={4}
                 value={state.specText}
-                placeholder="What the saga delivers as a whole."
+                placeholder={gt("What the saga delivers as a whole.")}
                 onChange={(event) => setState({ ...state, specText: event.target.value })}
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <p className="text-sm font-medium">References</p>
+              <p className="text-sm font-medium">
+                {gt("References", { $context: "repositories a Stave space may read but not edit" })}
+              </p>
               <StaveRepoPicker
                 rows={state.references}
                 registry={context.repos}
@@ -264,8 +285,8 @@ export function SagaCreateForm(props: {
                 empty={
                   <p className="text-xs text-muted-foreground">
                     {data.isPending
-                      ? "Loading registry…"
-                      : "No repos are registered with Stave yet."}
+                      ? gt("Loading registry…")
+                      : gt("No repos are registered with Stave yet.")}
                   </p>
                 }
                 renderRow={(row) => (
@@ -293,9 +314,12 @@ export function SagaCreateForm(props: {
                         font="mono"
                         className="min-w-40 flex-1"
                         value={row.ref}
-                        placeholder="pin to a ref"
+                        placeholder={gt("pin to a ref")}
                         spellCheck={false}
-                        aria-label={`${row.repo} reference`}
+                        aria-label={gt("{repo} reference", {
+                          repo: row.repo,
+                          $context: "git ref a referenced repository is pinned to",
+                        })}
                         onChange={(event) =>
                           setState({
                             ...state,
@@ -314,7 +338,9 @@ export function SagaCreateForm(props: {
             </div>
             {context.memoryAvailable ? (
               <div className="flex flex-col gap-1.5">
-                <p className="text-sm font-medium">Memory</p>
+                <p className="text-sm font-medium">
+                  {gt("Memory", { $context: "agent memory stores of a Stave space" })}
+                </p>
                 <MemoryStep
                   memory={state.memory}
                   context={context}
@@ -328,7 +354,9 @@ export function SagaCreateForm(props: {
         )}
         {operationId === null && currentPreview?.plan ? (
           <div className="mt-4 rounded-lg border p-3">
-            <p className="mb-2 text-sm font-medium">Creation plan</p>
+            <p className="mb-2 text-sm font-medium">
+              <T>Creation plan</T>
+            </p>
             <ol className="list-decimal space-y-1 pl-5 text-xs">
               {currentPreview.plan.map((step) => (
                 <li key={step}>{step}</li>
@@ -347,22 +375,24 @@ export function SagaCreateForm(props: {
               <p className="self-center text-xs text-muted-foreground sm:me-auto">{gate.message}</p>
             ) : null}
             <Button variant="outline" onClick={closeStaveWizard}>
-              Cancel
+              <T>Cancel</T>
             </Button>
             <Button disabled={!gate.ok || previewPending} onClick={create}>
               {previewPending
-                ? "Reading plan…"
+                ? gt("Reading plan…")
                 : currentPreview?.plan
-                  ? "Create saga"
-                  : "Review plan"}
+                  ? gt("Create saga")
+                  : gt("Review plan")}
             </Button>
           </>
         ) : terminal ? (
           <Button variant="outline" onClick={closeStaveWizard}>
-            Close
+            <T>Close</T>
           </Button>
         ) : (
-          <Button disabled>Creating…</Button>
+          <Button disabled>
+            <T>Creating…</T>
+          </Button>
         )}
       </DialogFooter>
     </div>

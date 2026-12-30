@@ -128,7 +128,8 @@ export function PullRequestsColumn({
     const marker = markerRef.current;
     if (!marker) return;
     const observer = new IntersectionObserver(
-      ([entry]) => setCondensed(entry ? !entry.isIntersecting : false),
+      // A busy page delivers several changes at once, oldest first.
+      (entries) => setCondensed(entries.at(-1)?.isIntersecting === false),
       { root: scrollRef.current },
     );
     observer.observe(marker);

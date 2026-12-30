@@ -2,7 +2,7 @@ import { createRef, type RefObject, useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { act, render } from "../../../test/render";
+import { act, render, stubGlobal } from "../../../test/render";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { PullRequestSearchInput } from "./PullRequestListFilters";
 import { PullRequestsColumn } from "./PullRequestsColumn";
@@ -109,6 +109,30 @@ function CondensedSearchColumn({
 }
 
 describe("PullRequestsColumn condensed search", () => {
+  it("condenses when a busy page reports the first layout and the scroll together", async () => {
+    const held: IntersectionObserverEntry[] = [];
+    using _observer = stubGlobal(
+      "IntersectionObserver",
+      class extends IntersectionObserver {
+        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+          super((entries, observer) => {
+            held.push(...entries);
+            if (held.length > 1) callback(held.splice(0), observer);
+          }, options);
+        }
+      },
+    );
+    const scrollRef = createRef<HTMLDivElement>();
+    await using _screen = await render(
+      <CondensedSearchColumn scrollRef={scrollRef} onSubmit={() => {}} />,
+    );
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    scrollRef.current?.scrollTo({ top: 1000 });
+    await expect
+      .element(page.getByRole("searchbox", { name: "Search pull requests" }).nth(1))
+      .toBeInTheDocument();
+  });
+
   it("Escape clears the topbar search before the page's Escape leaves", async () => {
     const onSubmit = vi.fn();
     const scrollRef = createRef<HTMLDivElement>();

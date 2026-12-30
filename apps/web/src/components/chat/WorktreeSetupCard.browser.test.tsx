@@ -76,3 +76,34 @@ it("stops a stage interrupted by the setup ending at the setup's end", async () 
   });
   expect(section.element().textContent).toContain("Check out files2s");
 });
+
+it.each([
+  { detail: "not run, needs Full access", label: "Worktree ready, setup script not run" },
+  { detail: null, label: "Worktree ready" },
+])("a finished setup says $label", async ({ detail, label }) => {
+  const done = snapshot({
+    phase: "done",
+    endedAt: "2026-10-26T12:00:05.000Z",
+    stages: [
+      {
+        id: "setup-script",
+        status: "skipped",
+        startedAt: null,
+        endedAt: null,
+        percent: null,
+        detail,
+        tail: [],
+      },
+    ],
+  });
+  await using screen = await render(
+    <WorktreeSetupCard
+      snapshot={done}
+      embedded
+      onCancel={null}
+      onWorkLocally={null}
+      onOpenTerminal={null}
+    />,
+  );
+  await expect.element(screen.getByText(label, { exact: true })).toBeInTheDocument();
+});

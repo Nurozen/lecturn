@@ -44,11 +44,12 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { projectCommandsForMessage } from "../workspace/ProjectCommands.ts";
 import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
-import type * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
@@ -73,6 +74,7 @@ import {
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
+import { readSetupNotRunNotice, reportProjectScriptNotRun } from "./ProjectScriptNotice.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@lecturn/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -334,6 +336,7 @@ export const layer: Layer.Layer<
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const lecturnHooks = yield* LecturnOrchestrationHooks.resolve;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
@@ -868,7 +871,17 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
+      // Asked again before each piece of the project's code, since a checkout can take minutes.
+      const projectCommandsNow = projectCommandsForMessage({
+        linkOrigin: projection.thread.linkOrigin,
+        threadId: projection.thread.id,
+        message: providerMessage,
+        readThread: (id) => projectionStore.getThreadShell(id),
+        maxRuntimeMode: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
+      });
+      const recreateResult = yield* Effect.result(
+        restoreMissingWorktree(projection.thread, projectCommandsNow),
+      );
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
         yield* settleStartFailure({
@@ -892,20 +905,40 @@ export const layer: Layer.Layer<
           worktreeSetup: Effect.gen(function* () {
             const setupResult = yield* Effect.result(
               Effect.gen(function* () {
+                const setupPermittedNow = projectCommandsNow.pipe(
+                  Effect.tap(
+                    Effect.fnUntraced(function* (reason) {
+                      if (reason === "permitted") return;
+                      yield* reportProjectScriptNotRun({
+                        threadId: projection.thread.id,
+                        trigger: "setup",
+                        reason,
+                        worktreePath,
+                        project,
+                      });
+                    }),
+                  ),
+                  Effect.map((policy) => policy === "permitted"),
+                  Effect.provideService(EventSink.EventSinkV2, eventSink),
+                  Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+                  Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+                );
+                if (!(yield* setupPermittedNow)) return;
                 const setup = yield* setupScripts.runForThread({
                   threadId: projection.thread.id,
                   projectId: project.id,
                   projectCwd: project.workspaceRoot,
                   worktreePath,
                   project,
+                  canWriteCommand: setupPermittedNow,
                   observeCompletion: {},
                 });
                 if (setup.status !== "started" || !setup.completion) return;
                 if (setup.async) {
                   yield* setup.completion.pipe(Effect.forkDetach);
                 } else {
-                  const { exitCode } = yield* setup.completion;
-                  if (exitCode !== 0)
+                  const { exitCode, skipped } = yield* setup.completion;
+                  if (exitCode !== 0 && !skipped)
                     return yield* new WorktreeSetupScriptFailedError({ worktreePath, exitCode });
                 }
               }),
@@ -1165,14 +1198,14 @@ export const layer: Layer.Layer<
         }),
       );
       const slashCommand = isSlashCommandMessage(providerMessage);
-      // Native goal commands go verbatim; handoff history waits a turn.
+      // Slash commands go verbatim; Lecturn's context and handoff history wait a turn.
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       const promptText =
-        forkContextPrefix === undefined || goalCommand
+        forkContextPrefix === undefined || slashCommand
           ? messageText
           : `${forkContextPrefix}\n\n${messageText}`;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
@@ -1223,11 +1256,34 @@ export const layer: Layer.Layer<
                 { subagentRunIds: stoppedRunIds },
               )).subagents,
             });
-      const restartNote = [
+      const setupNotRun = compactionMessageIds().has(run.userMessageId)
+        ? null
+        : yield* readSetupNotRunNotice(projection.thread).pipe(
+            Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+            Effect.orElseSucceed(() => null),
+          );
+      // The agent hears once that its worktree was not set up: with the first prompt after the notice.
+      const setupNotRunTold =
+        setupNotRun === null ||
+        projection.providerTurns.some((turn) => {
+          const turnAttempt = projection.attempts.find(({ id }) => id === turn.runAttemptId);
+          const turnRun = projection.runs.find(({ id }) => id === turnAttempt?.runId);
+          return (
+            isDeliveredProviderTurn(turn) &&
+            turn.startedAt !== null &&
+            DateTime.isGreaterThanOrEqualTo(turn.startedAt, setupNotRun.updatedAt) &&
+            turnRun !== undefined &&
+            !compactionMessageIds().has(turnRun.userMessageId)
+          );
+        });
+      const serverNote = [
         restartCancelledWork.length === 0
           ? ""
           : restartCancelledBackgroundWorkNote(restartCancelledWork),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
+        setupNotRunTold
+          ? ""
+          : `Note from Lecturn: ${setupNotRun.message} Tell the user if your work needs it.`,
       ]
         .filter((part) => part !== "")
         .join("\n\n");
@@ -1380,7 +1436,7 @@ export const layer: Layer.Layer<
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
+              userText: serverNote === "" ? userText : `${serverNote}\n\n${userText}`,
               attachments: providerMessage.attachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
@@ -1578,7 +1634,12 @@ export const layer: Layer.Layer<
               }),
             );
             if (forked._tag === "Success") return forked.success;
-            if (input.willRetry === true) return yield* forked.failure;
+            // Lecturn: a session that could not open says nothing about the source, so no fallback.
+            if (
+              input.willRetry === true ||
+              forked.failure._tag === "ProviderAdapterOpenSessionError"
+            )
+              return yield* loadFromProvider(Effect.fail(forked.failure));
             if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
             // Retries are spent (e.g. the source's native session is gone): start fresh with portable history.
             yield* Effect.logWarning("Starting a native fork in a fresh native session", {
@@ -1805,7 +1866,7 @@ export const layer: Layer.Layer<
           nativeSessionMissesKeptTurns(projection, providerThread, run);
         // Dispatch prepares no import handoff for a session import: its history is in the native session.
         const importedNativeSession =
-          projection.thread.historyOrigin === "v1_import" &&
+          ProjectionStore.hasRunlessHistory(projection.thread) &&
           !projection.providerTurns.some(
             (turn) => turn.providerThreadId === providerThread.id && isDeliveredProviderTurn(turn),
           ) &&
@@ -1875,9 +1936,11 @@ export const layer: Layer.Layer<
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
         // Another client is still writing to the native thread, or the provider may have
         // resumed it without answering. A fresh session would split the conversation.
+        // Lecturn: a session that could not open for this thread left it as it was.
         if (
           resumed._tag === "Failure" &&
           (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
+            resumed.failure._tag === "ProviderAdapterOpenSessionError" ||
             outcomeUnknown(resumed.failure))
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
@@ -2054,7 +2117,7 @@ export const layer: Layer.Layer<
         retryHandoff.handoffs.length > 0 ||
         retryHandoff.attachments.length > 0 ||
         sideChatHandoff !== undefined ||
-        restartNote !== "" ||
+        serverNote !== "" ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (nativeResume && session.resumeTurn === undefined && !carriesPendingContext) {
@@ -2280,7 +2343,7 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          const context = [delivery.context, sideChatContext, serverNote]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

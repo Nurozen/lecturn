@@ -261,8 +261,11 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<PullRequestActivity, PullRequestError>;
     /** Emits when the host reports a change; empty where the host has no event feed. */
     readonly changes: (input: PullRequestRef) => Stream.Stream<void>;
-    /** Whether the project's checkout is on a forge Lecturn reads change requests from. */
-    readonly servesProject: (projectId: ProjectId) => Effect.Effect<boolean>;
+    /**
+     * Whether the project's checkout is on a forge Lecturn reads change requests from. "list" for
+     * a Stave space: its repositories can be listed, but no agent tool input names one of them.
+     */
+    readonly servesProject: (projectId: ProjectId) => Effect.Effect<boolean | "list">;
     /** The project as `servesProject` sees it: identity resolved, its forge refined. */
     readonly addressedProject: (
       projectId: ProjectId,
@@ -1414,7 +1417,9 @@ export const make = Effect.gen(function* () {
   // A failed read keeps the tools: their calls report the failure.
   const servesProject: PullRequestService["Service"]["servesProject"] = (projectId) =>
     listWorkspaceProjects({ projectId }).pipe(
-      Effect.map(({ supported }) => supported.length > 0),
+      Effect.map(({ supported }) =>
+        supported[0]?.project.stave == null ? supported.length > 0 : ("list" as const),
+      ),
       Effect.orElseSucceed(() => true),
     );
 

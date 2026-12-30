@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@lecturn/client-runtime/environment";
@@ -6,14 +7,12 @@ import {
   bulkImportSummary,
   defaultImportSelection,
   externalSessionKey,
-  groupExternalSessionsByFolder,
   importSessionsActionLabel,
   importSessionsSequentially,
   latestImported,
   sessionsInFolder,
   type ExternalSessionFolder,
 } from "@lecturn/client-runtime/external-session-import";
-import { resolveProviderInstanceDisplayName } from "@lecturn/client-runtime/state/provider-instance-display";
 import {
   DEFAULT_RUNTIME_MODE,
   ProjectId,
@@ -21,7 +20,6 @@ import {
   type ExternalSessionSummary,
   type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
-  ProviderInstanceId,
 } from "@lecturn/contracts";
 import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, usePreventRemove } from "@react-navigation/native";
@@ -40,25 +38,21 @@ import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/time";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useProject } from "../../state/entities";
-import { externalSessionsEnvironment } from "../../state/externalSessions";
 import { environmentProjects } from "../../state/projects";
 import { environmentThreadShells } from "../../state/threads";
-import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import {
   collectImportedSessionIds,
   externalSessionMetadataParts,
   externalSessionTitle,
   IMPORT_SESSION_COST_NOTE,
-  IMPORT_SESSION_LIST_LIMIT,
-  IMPORT_SESSION_TRUNCATED_NOTE,
-  mergeExternalSessionResults,
   THREAD_IMPORT_UNAVAILABLE_MESSAGES,
-  type ExternalSessionsInstanceResult,
 } from "../threads/thread-import";
-import { useImportThreadAttempt, useThreadImportAvailability } from "../threads/use-import-thread";
+import { useImportThreadAttempt } from "../threads/use-import-thread";
+import { useExternalSessionListing } from "../threads/useExternalSessionListing";
 import {
   bulkImportFailureDetails,
   folderProviderCountsLabel,
+  importFolders,
 } from "./AddProjectImportScreen.logic";
 import { errorMessage, PrimaryActionButton, useDispatchProjectCreate } from "./AddProjectScreen";
 
@@ -74,93 +68,6 @@ const EMPTY_THREAD_SHELLS = Atom.make<ReadonlyArray<OrchestrationV2ThreadShell>>
 function stringParam(value: string | string[] | undefined): string | null {
   if (Array.isArray(value)) return value[0] ?? null;
   return value ?? null;
-}
-
-/**
- * Lists every import-capable instance's sessions once per screen visit (a
- * Codex list spawns a process server-side), scoped to `cwd` or machine-wide.
- */
-function useExternalSessionListing(environmentId: EnvironmentId | null, cwd: string | null) {
-  const availability = useThreadImportAvailability(environmentId);
-  const listSessions = useAtomQueryRunner(externalSessionsEnvironment.list, {
-    reportFailure: false,
-    reportDefect: false,
-  });
-  const instances = availability.available ? availability.providers : null;
-  // Server config updates hand back fresh provider arrays; only a changed
-  // instance set warrants listing again.
-  const instanceIdsKey = instances?.map((instance) => instance.instanceId).join("\n") ?? "";
-  const instanceIds = useMemo(
-    () =>
-      instanceIdsKey === ""
-        ? []
-        : instanceIdsKey.split("\n").map((instanceId) => ProviderInstanceId.make(instanceId)),
-    [instanceIdsKey],
-  );
-  const providerLabelById = useMemo(
-    () =>
-      new Map<ProviderInstanceId, string>(
-        instances?.map(
-          (instance) =>
-            [instance.instanceId, resolveProviderInstanceDisplayName(instance)] as const,
-        ),
-      ),
-    [instances],
-  );
-  const requestKey =
-    environmentId === null || instanceIds.length === 0
-      ? null
-      : JSON.stringify([environmentId, cwd, instanceIds]);
-  const [loaded, setLoaded] = useState<{
-    readonly key: string;
-    readonly merged: ReturnType<typeof mergeExternalSessionResults>;
-  } | null>(null);
-
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- lists provider sessions from the server for the request key and drops superseded replies
-  useEffect(() => {
-    if (requestKey === null || environmentId === null) return;
-    let cancelled = false;
-    void Promise.all(
-      instanceIds.map(async (providerInstanceId): Promise<ExternalSessionsInstanceResult> => {
-        return (async (): Promise<ExternalSessionsInstanceResult> => {
-          const result = await listSessions({
-            environmentId,
-            input: {
-              providerInstanceId,
-              ...(cwd === null ? {} : { cwd }),
-              limit: IMPORT_SESSION_LIST_LIMIT,
-            },
-          });
-          return result._tag === "Success"
-            ? { providerInstanceId, ok: true, ...result.value }
-            : { providerInstanceId, ok: false };
-        })().catch((): ExternalSessionsInstanceResult => ({ providerInstanceId, ok: false }));
-      }),
-    ).then((results) => {
-      if (!cancelled) {
-        setLoaded({ key: requestKey, merged: mergeExternalSessionResults(results) });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [cwd, environmentId, instanceIds, listSessions, requestKey]);
-
-  const merged = loaded !== null && loaded.key === requestKey ? loaded.merged : null;
-  const notes = useMemo(
-    (): ReadonlyArray<string> =>
-      merged === null
-        ? []
-        : [
-            ...merged.failedInstanceIds.map(
-              (instanceId) =>
-                `Could not load sessions from ${providerLabelById.get(instanceId) ?? instanceId}.`,
-            ),
-            ...(merged.truncated ? [IMPORT_SESSION_TRUNCATED_NOTE] : []),
-          ],
-    [merged, providerLabelById],
-  );
-  return { availability, merged, notes, providerLabelById };
 }
 
 function Notes(props: { readonly notes: ReadonlyArray<string> }) {
@@ -280,7 +187,7 @@ const FolderRow = memo(function FolderRow(props: {
           {folder.project !== null ? (
             <View className="rounded-full bg-subtle px-2 py-0.5">
               <Text className="text-2xs font-lecturn-medium text-foreground-muted">
-                Already a project
+                <T>Already a project</T>
               </Text>
             </View>
           ) : null}
@@ -314,6 +221,8 @@ const FolderRow = memo(function FolderRow(props: {
 export function AddProjectImportFoldersScreen(props: {
   readonly environmentId?: string | string[];
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const environmentId = stringParam(props.environmentId) as EnvironmentId | null;
@@ -335,15 +244,15 @@ export function AddProjectImportFoldersScreen(props: {
     (): ReadonlyArray<FolderRowModel> =>
       merged === null
         ? []
-        : groupExternalSessionsByFolder({ sessions: merged.sessions, projects }).map((folder) => ({
+        : importFolders(merged.sessions, projects).map((folder) => ({
             key: folder.cwd,
             folder,
             metadata: [
               folderProviderCountsLabel(folder.providerCounts, providerLabelById),
-              relativeTime(folder.latestUpdatedAt),
+              relativeTime(folder.latestUpdatedAt, undefined, m),
             ].join(" · "),
           })),
-    [merged, projects, providerLabelById],
+    [m, merged, projects, providerLabelById],
   );
 
   const selectFolder = useCallback(
@@ -400,15 +309,15 @@ export function AddProjectImportFoldersScreen(props: {
 
   if (rows.length === 0) {
     return (
-      <ImportPage title="Choose folder">
+      <ImportPage title={gt("Choose folder")}>
         <ListState
           loading={availability.available && merged === null}
           message={
             !availability.available
-              ? THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason]
+              ? m(THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason])
               : merged === null
-                ? "Loading sessions…"
-                : "No sessions found."
+                ? gt("Loading sessions…")
+                : gt("No sessions found.")
           }
           notes={notes}
         />
@@ -417,7 +326,7 @@ export function AddProjectImportFoldersScreen(props: {
   }
 
   return (
-    <ImportPage title="Choose folder">
+    <ImportPage title={gt("Choose folder")}>
       <LegendList
         renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
         alwaysBounceVertical={false}
@@ -502,11 +411,12 @@ function SelectionControls(props: {
   readonly onSelectAll: () => void;
   readonly onSelectNone: () => void;
 }) {
+  const gt = useGT();
   return (
     <View className="flex-row justify-end gap-4 px-1 pb-2">
       {[
-        { label: "Select all", onPress: props.onSelectAll },
-        { label: "Select none", onPress: props.onSelectNone },
+        { label: gt("Select all"), onPress: props.onSelectAll },
+        { label: gt("Select none"), onPress: props.onSelectNone },
       ].map((control) => (
         <Pressable
           accessibilityRole="button"
@@ -532,6 +442,8 @@ export function AddProjectImportSessionsScreen(props: {
   readonly projectId?: string | string[];
   readonly cwd?: string | string[];
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const importThread = useImportThreadAttempt();
@@ -566,19 +478,22 @@ export function AddProjectImportSessionsScreen(props: {
       sessions?.map((session) => ({
         key: externalSessionKey(session),
         session,
-        title: externalSessionTitle(session),
-        metadata: externalSessionMetadataParts({
-          providerLabel:
-            providerLabelById.get(session.providerInstanceId) ?? String(session.driverKind),
-          origin: session.origin,
-          updatedLabel: relativeTime(session.updatedAt),
-          sizeBytes: session.sizeBytes,
-          imported: importedSessionIds.has(session.sessionId),
-          gitBranch: session.gitBranch ?? null,
-          folder: null,
-        }).join(" · "),
+        title: externalSessionTitle(session, m),
+        metadata: externalSessionMetadataParts(
+          {
+            providerLabel:
+              providerLabelById.get(session.providerInstanceId) ?? String(session.driverKind),
+            origin: session.origin,
+            updatedLabel: relativeTime(session.updatedAt, undefined, m),
+            sizeBytes: session.sizeBytes,
+            imported: importedSessionIds.has(session.sessionId),
+            gitBranch: session.gitBranch ?? null,
+            folder: null,
+          },
+          m,
+        ).join(" · "),
       })) ?? [],
-    [importedSessionIds, providerLabelById, sessions],
+    [importedSessionIds, m, providerLabelById, sessions],
   );
 
   // Null until the user changes it, so the recent-and-not-imported default
@@ -639,30 +554,33 @@ export function AddProjectImportSessionsScreen(props: {
     setChosenKeys(selectedKeys);
     setProgress({ position: 1, total: selectedSessions.length });
     await (async () => {
-      const result = await importSessionsSequentially({
-        sessions: selectedSessions,
-        importSession: async (session) => {
-          const attempt = await importThread({
-            session,
-            project,
-            worktreePath: null,
-            branch: null,
-            runtimeMode: DEFAULT_RUNTIME_MODE,
-          });
-          return attempt.ok
-            ? attempt
-            : { ok: false, message: attempt.message ?? "The session could not be imported." };
+      const result = await importSessionsSequentially(
+        {
+          sessions: selectedSessions,
+          importSession: async (session) => {
+            const attempt = await importThread({
+              session,
+              project,
+              worktreePath: null,
+              branch: null,
+              runtimeMode: DEFAULT_RUNTIME_MODE,
+            });
+            return attempt.ok
+              ? attempt
+              : { ok: false, message: attempt.message ?? gt("The session could not be imported.") };
+          },
+          onProgress: setProgress,
         },
-        onProgress: setProgress,
-      });
+        m,
+      );
       if (result.failed.length > 0) {
-        const summary = bulkImportSummary(result);
+        const summary = bulkImportSummary(result, m);
         Dialog.alert(
           summary.title,
           bulkImportFailureDetails(
             summary.description,
             result.failed.map((failure) => ({
-              title: externalSessionTitle(failure.session),
+              title: externalSessionTitle(failure.session, m),
               message: failure.message,
             })),
           ),
@@ -689,7 +607,7 @@ export function AddProjectImportSessionsScreen(props: {
       importingRef.current = false;
       setProgress(null);
     });
-  }, [importThread, project, selectedKeys, selectedSessions]);
+  }, [gt, importThread, m, project, selectedKeys, selectedSessions]);
 
   const renderRow = useCallback(
     ({ item, index }: { readonly item: SessionRowModel; readonly index: number }) => (
@@ -707,15 +625,15 @@ export function AddProjectImportSessionsScreen(props: {
 
   if (rows.length === 0) {
     return (
-      <ImportPage title="Import sessions" importing={importing}>
+      <ImportPage title={gt("Import sessions")} importing={importing}>
         <ListState
           loading={availability.available && merged === null}
           message={
             !availability.available
-              ? THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason]
+              ? m(THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason])
               : merged === null
-                ? "Loading sessions…"
-                : "No sessions found."
+                ? gt("Loading sessions…")
+                : gt("No sessions found.")
           }
           notes={notes}
         />
@@ -724,7 +642,7 @@ export function AddProjectImportSessionsScreen(props: {
   }
 
   return (
-    <ImportPage title="Import sessions" importing={importing}>
+    <ImportPage title={gt("Import sessions")} importing={importing}>
       <LegendList
         renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
         alwaysBounceVertical={false}
@@ -742,7 +660,7 @@ export function AddProjectImportSessionsScreen(props: {
             onSelectNone={selectNone}
           />
         }
-        ListFooterComponent={<Notes notes={[IMPORT_SESSION_COST_NOTE, ...notes]} />}
+        ListFooterComponent={<Notes notes={[m(IMPORT_SESSION_COST_NOTE), ...notes]} />}
         renderItem={renderRow}
         showsVerticalScrollIndicator={false}
       />
@@ -752,14 +670,16 @@ export function AddProjectImportSessionsScreen(props: {
       >
         {progress !== null ? (
           <Text className="text-center text-sm text-foreground-muted">
-            {bulkImportProgressLabel(progress)}
+            {bulkImportProgressLabel(progress, m)}
           </Text>
         ) : project === null ? (
-          <Text className="text-center text-sm text-foreground-muted">Adding project…</Text>
+          <Text className="text-center text-sm text-foreground-muted">
+            <T>Adding project…</T>
+          </Text>
         ) : null}
         <PrimaryActionButton
           disabled={importing || project === null || selectedSessions.length === 0}
-          label={importSessionsActionLabel(selectedSessions.length)}
+          label={importSessionsActionLabel(selectedSessions.length, m)}
           loading={importing}
           onPress={() => void runImport()}
         />

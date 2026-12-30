@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 // Stubbed before any module loads, so the marks bind to this storage.
@@ -187,12 +188,14 @@ describe("signOutDialogCopy", () => {
   };
 
   it("names the account only once more than one is known", () => {
-    expect(signOutDialogCopy({ ...input, knownAccountCount: 1, unpublishes: true }).title).toBe(
+    expect(signOutDialogCopy({ ...input, knownAccountCount: 1, unpublishes: true }, m).title).toBe(
       "Sign out of Lecturn?",
     );
-    expect(signOutDialogCopy(input).title).toBe("Sign out a@example.com?");
-    expect(signOutDialogCopy(input).description).toContain("stays published");
-    expect(signOutDialogCopy({ ...input, targets: "all" }).title).toBe("Sign out of all accounts?");
+    expect(signOutDialogCopy(input, m).title).toBe("Sign out a@example.com?");
+    expect(signOutDialogCopy(input, m).description).toContain("stays published");
+    expect(signOutDialogCopy({ ...input, targets: "all" }, m).title).toBe(
+      "Sign out of all accounts?",
+    );
   });
 });
 

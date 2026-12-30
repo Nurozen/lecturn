@@ -1,3 +1,4 @@
+import { T, msg, useGT, useMessages } from "gt-react-native";
 import { AccountTintScope } from "../../lib/AccountTintScope";
 import { PullRequestWatchAccountGuard } from "./PullRequestWatchAccountGuard";
 import { ArcaneBackdrop } from "../../components/ArcaneBackdrop";
@@ -20,6 +21,7 @@ import {
   runActivityState,
   watchActivityStates,
   watchManagerActivityState,
+  activityStateLabel,
   activityVisualPresentation,
   describeThreadActivity,
   threadActivityExcerpt,
@@ -32,9 +34,15 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  type PullRequestCheck,
+  type PullRequestState,
+  type PullRequestWatch,
+  type PullRequestWatchAuthorization,
+  type PullRequestWatchObservation,
   type PullRequestWatchCommandInput,
   type ThreadId,
 } from "@lecturn/contracts";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import * as Cause from "effect/Cause";
 import { useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -49,6 +57,7 @@ import {
   useProjects,
   useEnvironmentServerConfig,
 } from "../../state/entities";
+import { listedThreadShells } from "../../state/listed-entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { pullRequestWatchEnvironment } from "../../state/pull-request-watch";
 import { environmentSession } from "../../state/session";
@@ -56,6 +65,50 @@ import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
 import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
+
+const PULL_REQUEST_STATE_LABELS: Readonly<Record<PullRequestState, string>> = {
+  open: msg("open", { $context: "pull request state" }),
+  closed: msg("closed", { $context: "pull request state" }),
+  merged: msg("merged", { $context: "pull request state" }),
+};
+const CI_LABELS: Readonly<Record<PullRequestWatchObservation["checksState"], string>> = {
+  passing: msg("CI passing"),
+  failing: msg("CI failing"),
+  pending: msg("CI pending"),
+  none: msg("CI none", { $context: "no CI checks exist" }),
+  unknown: msg("CI unknown"),
+};
+const REQUIRED_CHECKS_LABELS: Readonly<Record<PullRequestWatchObservation["checksState"], string>> =
+  {
+    passing: msg("Required checks: passing"),
+    failing: msg("Required checks: failing"),
+    pending: msg("Required checks: pending"),
+    none: msg("Required checks: none"),
+    unknown: msg("Required checks: unknown"),
+  };
+const CHECK_STATUS_LABELS: Readonly<Record<PullRequestCheck["status"], string>> = {
+  pending: msg("pending", { $context: "CI check status" }),
+  "action-required": msg("action required", { $context: "CI check status" }),
+  success: msg("success", { $context: "CI check status" }),
+  failure: msg("failure", { $context: "CI check status" }),
+  skipped: msg("skipped", { $context: "CI check status" }),
+  neutral: msg("neutral", { $context: "CI check status" }),
+  cancelled: msg("cancelled", { $context: "CI check status" }),
+};
+const MANAGER_STATUS_LABELS: Readonly<Record<PullRequestWatch["managerStatus"], string>> = {
+  working: msg("working", { $context: "status of the thread that manages a pull request" }),
+  monitoring: msg("monitoring", { $context: "status of the thread that manages a pull request" }),
+  idle: msg("idle", { $context: "status of the thread that manages a pull request" }),
+  offline: msg("offline", { $context: "status of the thread that manages a pull request" }),
+  unassigned: msg("unassigned", { $context: "status of the thread that manages a pull request" }),
+};
+const AUTOMATIC_MERGE_LABELS: Readonly<Record<PullRequestWatchAuthorization["status"], string>> = {
+  waiting: msg("Automatic merge: waiting"),
+  armed: msg("Automatic merge: armed"),
+  merged: msg("Automatic merge: merged"),
+  "needs-authorization": msg("Automatic merge: needs authorization"),
+  blocked: msg("Automatic merge: blocked"),
+};
 
 function Action(props: {
   readonly label: string;
@@ -164,12 +217,17 @@ function ManagerChoice(props: {
   disabled: boolean;
   onPress: () => void;
 }) {
+  const gt = useGT();
   const thread = useThreadShell({ environmentId: props.environmentId, threadId: props.threadId });
   if (!thread) return null;
   return (
     <Action
       label={thread.title}
-      accessibilityLabel={`${props.selected ? "Managing: " : "Assign manager: "}${thread.title}`}
+      accessibilityLabel={
+        props.selected
+          ? gt("Managing: {title}", { title: thread.title })
+          : gt("Assign manager: {title}", { title: thread.title })
+      }
       icon={props.selected ? "checkmark.circle" : "text.bubble"}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -181,6 +239,7 @@ function ManagerChoice(props: {
 export function PullRequestWatchRouteScreen({
   route,
 }: StaticScreenProps<{ environmentId: string; watchId: string; accountId?: string }>) {
+  const gt = useGT();
   const content = (
     <View className="flex-1 bg-screen">
       <ArcaneBackdrop />
@@ -192,7 +251,7 @@ export function PullRequestWatchRouteScreen({
     </View>
   );
   return (
-    <NativeHeaderPage title="Pull request watch">
+    <NativeHeaderPage title={gt("Pull request watch")}>
       <PullRequestWatchAccountGuard
         environmentId={route.params.environmentId}
         accountId={route.params.accountId}
@@ -212,6 +271,8 @@ function PullRequestWatchControls({
   readonly environmentId: EnvironmentId;
   readonly watchId: string;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { themeAppearance } = useAppearancePreferences();
   const navigation = useNavigation();
   const openThread = useOpenThreadOverPage();
@@ -252,7 +313,7 @@ function PullRequestWatchControls({
   const [mergeQueuedTo, setMergeQueuedTo] = useState<string | null>(null);
   const observation = watch?.observation;
   const eligibleManagers = watch
-    ? threads.filter(
+    ? listedThreadShells(projects, threads).filter(
         (thread) =>
           !thread.archivedAt &&
           isRepositoryWatchManagerEligible({ projects, sagaIndex, environmentId, thread, watch }),
@@ -273,9 +334,7 @@ function PullRequestWatchControls({
       });
       if (result._tag === "Failure") {
         const failure = Cause.squash(result.cause);
-        setError(
-          failure instanceof Error ? failure.message : "Could not update the pull request watch.",
-        );
+        setError(thrownErrorMessage(failure, m) ?? gt("Could not update the pull request watch."));
       }
     })().finally(() => {
       busyRef.current = false;
@@ -305,7 +364,9 @@ function PullRequestWatchControls({
           const failure = Cause.squash(assignment.cause);
           throw failure instanceof Error
             ? failure
-            : new Error("Could not assign the managing thread. Merge instructions were not sent.");
+            : new Error(
+                gt("Could not assign the managing thread. Merge instructions were not sent."),
+              );
         }
       }
       const metadata = makeQueuedMessageMetadata();
@@ -321,9 +382,7 @@ function PullRequestWatchControls({
       setMergeQueuedTo(recipient.title);
     })()
       .catch((failure: unknown) => {
-        setError(
-          failure instanceof Error ? failure.message : "Could not queue merge instructions.",
-        );
+        setError(thrownErrorMessage(failure, m) ?? gt("Could not queue merge instructions."));
       })
       .finally(() => {
         busyRef.current = false;
@@ -352,9 +411,8 @@ function PullRequestWatchControls({
     })()
       .catch((failure: unknown) => {
         setError(
-          failure instanceof Error
-            ? failure.message
-            : "Could not save the message. Your text is still here.",
+          thrownErrorMessage(failure, m) ??
+            gt("Could not save the message. Your text is still here."),
         );
       })
       .finally(() => {
@@ -419,9 +477,12 @@ function PullRequestWatchControls({
       {!connected || !authenticated ? (
         <View className="gap-3">
           <Text className="text-foreground">
-            Connect to this environment to view current pull request state and controls.
+            <T>Connect to this environment to view current pull request state and controls.</T>
           </Text>
-          <Action label="Open connections" onPress={() => navigation.navigate("Connections")} />
+          <Action
+            label={gt("Open connections")}
+            onPress={() => navigation.navigate("Connections")}
+          />
         </View>
       ) : null}
       {query.error || error ? (
@@ -431,7 +492,9 @@ function PullRequestWatchControls({
       ) : null}
       {connected && authenticated && !watch ? (
         <Text className="text-foreground-muted">
-          {query.isPending ? "Loading pull request…" : "This pull request watch is unavailable."}
+          {query.isPending
+            ? gt("Loading pull request…")
+            : gt("This pull request watch is unavailable.")}
         </Text>
       ) : null}
       {watch ? (
@@ -449,13 +512,17 @@ function PullRequestWatchControls({
               #{watch.reference.number} · {watch.reference.repository}
             </Text>
             <Text className="text-foreground">
-              {observation?.title ?? "Waiting for the first observation"}
+              {observation?.title ?? gt("Waiting for the first observation")}
             </Text>
             <View className="flex-row flex-wrap items-center gap-2">
               <StatusCue
                 icon={PullRequestGlyph.pullRequest}
-                label="Pull request"
-                value={observation?.state ?? "Unknown"}
+                label={gt("Pull request")}
+                value={
+                  observation
+                    ? m(PULL_REQUEST_STATE_LABELS[observation.state])
+                    : gt("Unknown", { $context: "pull request state is not known yet" })
+                }
               />
               <StatusCue
                 icon={
@@ -468,7 +535,7 @@ function PullRequestWatchControls({
                         : "ellipsis.circle"
                 }
                 label="CI"
-                value={`CI ${observation?.checksState ?? "unknown"}`}
+                value={m(CI_LABELS[observation?.checksState ?? "unknown"])}
                 tone={
                   observation?.checksState === "passing"
                     ? "good"
@@ -481,8 +548,12 @@ function PullRequestWatchControls({
               />
               <StatusCue
                 icon={watch.watching ? "eye" : "stop.fill"}
-                label="Watch"
-                value={watch.watching ? "Watching" : "Paused"}
+                label={gt("Watch", { $context: "noun, whether Lecturn watches this pull request" })}
+                value={
+                  watch.watching
+                    ? gt("Watching", { $context: "pull request watch state" })
+                    : gt("Paused", { $context: "pull request watch state" })
+                }
               />
             </View>
             <WatchCheckSegments checks={observation?.checks ?? []} />
@@ -506,11 +577,11 @@ function PullRequestWatchControls({
                   />
                 ) : null}
                 <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-                  {managerProject?.title ?? "Managing thread"}
+                  {managerProject?.title ?? gt("Managing thread")}
                 </Text>
                 <ProviderIcon provider={managerProvider?.driver} size={18} />
                 <Text
-                  accessibilityLabel={activityVisualPresentation[managerVisualState].label}
+                  accessibilityLabel={activityStateLabel(managerVisualState, m)}
                   style={{
                     color: activityVisualColor(managerVisualState, themeAppearance),
                     fontSize: 18,
@@ -521,7 +592,7 @@ function PullRequestWatchControls({
               </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Open managing thread: ${manager.title}`}
+                accessibilityLabel={gt("Open managing thread: {title}", { title: manager.title })}
                 onPress={() => openThread({ environmentId, threadId: manager.id })}
               >
                 <Text className="font-lecturn-medium text-foreground" numberOfLines={2}>
@@ -529,7 +600,7 @@ function PullRequestWatchControls({
                 </Text>
               </Pressable>
               <Text className="text-sm text-foreground-muted" numberOfLines={3}>
-                {threadActivityExcerpt(manager, managerDetail?.projection.messages)}
+                {threadActivityExcerpt(manager, m, managerDetail?.projection.messages)}
               </Text>
             </WatchActivityFrame>
           ) : null}
@@ -542,7 +613,7 @@ function PullRequestWatchControls({
                   tintColorClassName="accent-primary"
                 />
                 <Text accessibilityRole="header" className="font-lecturn-medium text-foreground">
-                  Steer
+                  {gt("Steer", { $context: "verb, heading above instructions for the agent" })}
                 </Text>
                 <Text
                   className="min-w-0 flex-1 text-right text-xs text-foreground-muted"
@@ -552,11 +623,11 @@ function PullRequestWatchControls({
                 </Text>
               </View>
               <Text className="text-foreground-muted">
-                {describeThreadActivity(manager, managerDetail?.projection.messages)}
+                {describeThreadActivity(manager, m, managerDetail?.projection.messages)}
               </Text>
               <TextInput
-                accessibilityLabel="Instructions for managing thread"
-                placeholder="What should the agent do next?"
+                accessibilityLabel={gt("Instructions for managing thread")}
+                placeholder={gt("What should the agent do next?")}
                 multiline
                 value={steer}
                 onChangeText={(value) => {
@@ -567,8 +638,8 @@ function PullRequestWatchControls({
                 className="min-h-24 rounded-2xl border border-border bg-glass-surface p-3 text-foreground"
               />
               <Action
-                label="Send"
-                accessibilityLabel={`Queue instructions for ${manager.title}`}
+                label={gt("Send")}
+                accessibilityLabel={gt("Queue instructions for {title}", { title: manager.title })}
                 icon="arrow.up"
                 disabled={!canOperate || busy || !steer.trim()}
                 onPress={() => {
@@ -582,7 +653,9 @@ function PullRequestWatchControls({
                     size={16}
                     tintColorClassName="accent-primary"
                   />
-                  <Text className="text-sm text-foreground-muted">Instructions queued</Text>
+                  <Text className="text-sm text-foreground-muted">
+                    <T>Instructions queued</T>
+                  </Text>
                 </View>
               ) : null}
             </GlassCard>
@@ -594,13 +667,15 @@ function PullRequestWatchControls({
           ) : null}
           {!canOperate ? (
             <Text className="text-foreground-muted">
-              This connection needs permission to operate the environment before changing the watch
-              or sending instructions.
+              <T>
+                This connection needs permission to operate the environment before changing the
+                watch or sending instructions.
+              </T>
             </Text>
           ) : null}
           <View className="flex-row flex-wrap gap-2">
             <Action
-              label="Refresh"
+              label={gt("Refresh")}
               icon="arrow.clockwise"
               disabled={!canOperate || busy}
               onPress={() => {
@@ -608,9 +683,9 @@ function PullRequestWatchControls({
               }}
             />
             <Action
-              label={watch.watching ? "Pause" : "Resume"}
+              label={watch.watching ? gt("Pause") : gt("Resume")}
               icon={watch.watching ? "stop.fill" : "eye"}
-              accessibilityLabel={watch.watching ? "Pause watching" : "Resume watching"}
+              accessibilityLabel={watch.watching ? gt("Pause watching") : gt("Resume watching")}
               disabled={!canOperate || busy}
               onPress={() => {
                 void command({ action: watch.watching ? "pause" : "resume" });
@@ -620,7 +695,7 @@ function PullRequestWatchControls({
               <Action
                 label="PR"
                 icon="safari"
-                accessibilityLabel="Open pull request"
+                accessibilityLabel={gt("Open pull request")}
                 onPress={() => {
                   void tryOpenExternalUrl(observation.url, "pull-request");
                 }}
@@ -628,19 +703,22 @@ function PullRequestWatchControls({
             ) : null}
           </View>
           <Disclosure
-            label="CI jobs"
+            label={gt("CI jobs")}
             icon="server.rack"
-            summary={`${observation?.checks.filter((check) => check.status === "success").length ?? 0}/${observation?.checks.length ?? 0} passed`}
+            summary={gt("{passed}/{total} passed", {
+              passed: observation?.checks.filter((check) => check.status === "success").length ?? 0,
+              total: observation?.checks.length ?? 0,
+            })}
           >
             <Text className="text-xs text-foreground-muted">
-              Required checks: {observation?.requiredChecks ?? "unknown"}
+              {m(REQUIRED_CHECKS_LABELS[observation?.requiredChecks ?? "unknown"])}
             </Text>
             {observation?.checks.length ? (
               observation.checks.map((check) => (
                 <Pressable
                   key={`${check.name}:${check.url ?? check.description ?? ""}`}
                   accessibilityRole={check.url ? "link" : "text"}
-                  accessibilityLabel={`${check.name}: ${check.status}${check.description ? `. ${check.description}` : ""}`}
+                  accessibilityLabel={`${check.name}: ${m(CHECK_STATUS_LABELS[check.status])}${check.description ? `. ${check.description}` : ""}`}
                   disabled={!check.url}
                   onPress={() => {
                     if (check.url) void tryOpenExternalUrl(check.url, "pull-request");
@@ -668,7 +746,9 @@ function PullRequestWatchControls({
                       <Text className="text-xs text-foreground-muted">{check.description}</Text>
                     ) : null}
                   </View>
-                  <Text className="text-xs text-foreground-muted">{check.status}</Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {m(CHECK_STATUS_LABELS[check.status])}
+                  </Text>
                   {check.url ? (
                     <SymbolView
                       name="arrow.up.right"
@@ -679,11 +759,13 @@ function PullRequestWatchControls({
                 </Pressable>
               ))
             ) : (
-              <Text className="text-foreground-muted">No checks reported yet.</Text>
+              <Text className="text-foreground-muted">
+                <T>No checks reported yet.</T>
+              </Text>
             )}
           </Disclosure>
           <Action
-            label="Merge when ready"
+            label={gt("Merge when ready")}
             icon="arrow.triangle.branch"
             disabled={
               !canOperate ||
@@ -696,31 +778,33 @@ function PullRequestWatchControls({
           />
           <Text className="text-foreground-muted" accessibilityLiveRegion="polite">
             {mergeQueuedTo
-              ? `Queued for ${mergeQueuedTo}`
+              ? gt("Queued for {title}", { title: mergeQueuedTo })
               : recipient
-                ? `Send to ${recipient.title}`
-                : "Choose a managing thread below"}
+                ? gt("Send to {title}", { title: recipient.title })
+                : gt("Choose a managing thread below")}
           </Text>
           {watch.authorization ? (
             <>
               {legacyAuthorization ? (
                 <Text className="text-foreground-muted">
-                  Revoke automatic merging before handing off.
+                  <T>Revoke automatic merging before handing off.</T>
                 </Text>
               ) : null}
               <Action
-                label="Revoke automatic merge"
+                label={gt("Revoke automatic merge")}
                 disabled={!canOperate || busy}
                 onPress={() => void command({ action: "revoke-merge" })}
               />
             </>
           ) : null}
           <Disclosure
-            label="Manager"
+            label={gt("Manager", { $context: "the thread that manages this pull request" })}
             icon="person.crop.circle"
-            summary={manager?.title ?? "Choose thread"}
+            summary={manager?.title ?? gt("Choose thread")}
           >
-            <Text className="text-xs text-foreground-muted">{watch.managerStatus}</Text>
+            <Text className="text-xs text-foreground-muted">
+              {m(MANAGER_STATUS_LABELS[watch.managerStatus])}
+            </Text>
             {eligibleManagers.map(({ id: threadId }) => (
               <ManagerChoice
                 key={threadId}
@@ -734,19 +818,21 @@ function PullRequestWatchControls({
               />
             ))}
             {eligibleManagers.length === 0 ? (
-              <Text className="text-foreground-muted">No eligible threads in this workspace.</Text>
+              <Text className="text-foreground-muted">
+                <T>No eligible threads in this workspace.</T>
+              </Text>
             ) : null}
             {watch.managerThreadId ? (
               <View className="flex-row flex-wrap gap-2">
                 <Action
-                  label="Open thread"
+                  label={gt("Open thread")}
                   icon="text.bubble"
                   onPress={() => openThread({ environmentId, threadId: watch.managerThreadId! })}
                 />
                 <Action
-                  label="Unassign"
+                  label={gt("Unassign")}
                   icon="xmark"
-                  accessibilityLabel="Unassign manager"
+                  accessibilityLabel={gt("Unassign manager")}
                   disabled={!canOperate || busy}
                   onPress={() => {
                     void command({ action: "set-manager", managerThreadId: null });
@@ -755,24 +841,24 @@ function PullRequestWatchControls({
               </View>
             ) : null}
           </Disclosure>
-          <Disclosure label="Details" icon="info.circle" summary={observation?.baseBranch}>
+          <Disclosure label={gt("Details")} icon="info.circle" summary={observation?.baseBranch}>
             {observation ? (
               <Text className="text-xs text-foreground-muted">
-                Observed {new Date(observation.observedAt).toLocaleString()}
+                {gt("Observed {time}", { time: new Date(observation.observedAt).toLocaleString() })}
               </Text>
             ) : null}
             {watch.authorization ? (
               <Text className="text-xs text-foreground-muted">
-                Automatic merge: {watch.authorization.status}
+                {m(AUTOMATIC_MERGE_LABELS[watch.authorization.status])}
               </Text>
             ) : null}
             {manager ? (
               <Text className="text-foreground-muted">
-                {describeThreadActivity(manager, managerDetail?.projection.messages)}
+                {describeThreadActivity(manager, m, managerDetail?.projection.messages)}
               </Text>
             ) : null}
             <Text className="text-xs text-foreground-muted">
-              Merge when ready sends instructions to the thread named above.
+              <T>Merge when ready sends instructions to the thread named above.</T>
             </Text>
           </Disclosure>
         </>

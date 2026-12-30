@@ -287,6 +287,7 @@ it.effect(
         client: fullAccess,
         capabilities: new Set(["orchestration" as const]),
         issuedAt: 0,
+        workflows: true,
       };
       const thread = {
         threadId: ThreadId.make("thread:triage"),
@@ -329,6 +330,8 @@ it.effect(
           [
             { ...scope, client: undefined, thread },
             { ...scope, thread },
+            // Lecturn: while workflows are off, no client is offered the tool either.
+            { ...scope, workflows: false },
           ],
           (invocation) => answer(invocation).pipe(Effect.flip),
         );
@@ -350,6 +353,7 @@ it.effect(
         ),
       );
       expect(result.refusals).toEqual([
+        "Tool 'lecturn_workflow' not found",
         "Tool 'lecturn_workflow' not found",
         "Tool 'lecturn_workflow' not found",
       ]);

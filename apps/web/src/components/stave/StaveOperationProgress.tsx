@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@lecturn/contracts";
+import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { staveOperations } from "../../state/staveOperations";
 import { Button } from "../ui/button";
@@ -14,11 +15,13 @@ export function StaveOperationProgress(props: {
   spaceId?: string;
   compact?: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const state = useAtomValue(staveOperations.stateAtom(props.operationId));
   const [confirming, setConfirming] = useState(false);
   const [removed, setRemoved] = useState(false);
   const availability =
-    props.spaceId === undefined ? null : removePartialSpaceAvailability(state, props.spaceId);
+    props.spaceId === undefined ? null : removePartialSpaceAvailability(state, props.spaceId, m);
   const removal =
     availability?.kind === "available" ? { ...availability.operation, force: false } : null;
   const partial = partialSpaceFromError(state.error, props.spaceId ?? "");
@@ -33,7 +36,7 @@ export function StaveOperationProgress(props: {
             disabled={removal === null || removed}
             onClick={() => setConfirming(true)}
           >
-            {removed ? "Partial space removed" : "Remove partial space"}
+            {removed ? gt("Partial space removed") : gt("Remove partial space")}
           </Button>
           {availability.kind === "unavailable" ? (
             <p className="text-xs text-muted-foreground">{availability.hint}</p>
@@ -44,7 +47,7 @@ export function StaveOperationProgress(props: {
         <StaveConfirmDialog
           environmentId={props.environmentId}
           operation={removal}
-          title="Remove partial space"
+          title={gt("Remove partial space")}
           membershipWorkspaceRoot={partial?.spacePath}
           onClose={() => setConfirming(false)}
           onFinished={() => setRemoved(true)}

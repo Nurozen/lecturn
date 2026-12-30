@@ -140,7 +140,12 @@ describe("webhook route", () => {
       });
       const send = (token: string) =>
         Effect.promise(() =>
-          handler(post(`/api/hooks/wf-inbound.push/${token}?a=1`, "hello", { "X-Delivery": "d1" })),
+          handler(
+            post(`/api/hooks/wf-inbound.push/${token}?a=1`, "hello", {
+              "X-Delivery": "d1",
+              Authorization: "Bearer made-up",
+            }),
+          ),
         );
       const accepted = yield* send("tok");
       expect(accepted.status).toBe(202);
@@ -154,6 +159,7 @@ describe("webhook route", () => {
         hookId: "wf-inbound.push",
         request: { method: "POST", query: "a=1", body: "hello", headers: { "x-delivery": "d1" } },
       });
+      expect(workflowDeliveries[0]?.request.headers).not.toHaveProperty("authorization");
       yield* Effect.promise(dispose);
     }),
   );

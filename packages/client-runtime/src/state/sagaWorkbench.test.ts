@@ -6,6 +6,7 @@ import {
   SourceControlProviderKind,
   type StaveSagaStatus,
 } from "@lecturn/contracts";
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentProject } from "./models.ts";
 import { buildProjectGroups } from "./projectGrouping.ts";
@@ -183,7 +184,7 @@ describe("workflow view consistency", () => {
     };
     expect(countSagaWorkbenchStages(snapshot(stale)).completed).toBe(0);
     expect(countSagaWorkbenchStages(snapshot(stale)).accept).toBe(1);
-    expect(sagaWorkbenchSummaryFallback(stale)).toContain("changed since acceptance");
+    expect(sagaWorkbenchSummaryFallback(stale, mFallback)).toContain("changed since acceptance");
   });
   it("keeps completed outcomes and unavailable members outside active stages", () => {
     const data = snapshot({ ...workflow("a"), stage: "accept", completedAt: createdAt }, null);

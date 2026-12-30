@@ -123,6 +123,53 @@ describe("writeTextToClipboard", () => {
     expect(selection.addRange).toHaveBeenCalledWith(range);
   });
 
+  it.each([
+    { name: "the clipboard API rejects", clipboard: true },
+    { name: "there is no clipboard API", clipboard: false },
+  ])("reports a required HTML copy the desktop cannot write when $name", async ({ clipboard }) => {
+    const reject = vi.fn().mockRejectedValue(new Error("Write permission denied"));
+    const input = {
+      value: "",
+      style: {},
+      setAttribute: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      focus: vi.fn(),
+      select: vi.fn(),
+      setSelectionRange: vi.fn(),
+      remove: vi.fn(),
+    };
+    vi.stubGlobal("window", { desktopBridge: {} });
+    vi.stubGlobal(
+      "navigator",
+      clipboard ? { clipboard: { write: reject, writeText: reject } } : {},
+    );
+    vi.stubGlobal(
+      "ClipboardItem",
+      class {
+        constructor(readonly data: Record<string, Blob>) {}
+      },
+    );
+    // Copies the selected text, but never fires the copy event that would carry the HTML.
+    vi.stubGlobal("document", {
+      activeElement: null,
+      getSelection: () => null,
+      createElement: () => input,
+      body: { appendChild: vi.fn() },
+      execCommand: () => true,
+    });
+    await expect(
+      writeTextToClipboard(
+        "<table></table>",
+        undefined,
+        { "text/html": "<table></table>" },
+        { requireHtml: true },
+      ),
+    ).rejects.toMatchObject({
+      _tag: clipboard ? "ClipboardWriteError" : "ClipboardApiUnavailableError",
+    });
+  });
+
   it("does not report copied when both desktop clipboard paths reject", async () => {
     const cause = new Error("Write permission denied");
     const input = {

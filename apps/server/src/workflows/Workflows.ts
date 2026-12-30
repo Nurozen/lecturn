@@ -6,6 +6,7 @@ import {
   applyWorkflowRunsUpdate,
   type WorkflowRunsSnapshot,
   type WorkflowRunsUpdate,
+  WORKFLOWS_AVAILABLE,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
@@ -240,8 +241,9 @@ export const wholeLists = (updates: Stream.Stream<WorkflowRunsUpdate>) =>
     ),
   );
 
-export const OFF =
-  'Workflows are off on this server. Turn them on in its Settings → Labs → Workflows, or without a desktop, set "workflowsEnabled": true in userdata/settings.json in its Lecturn home (~/.lecturn by default).';
+export const OFF = WORKFLOWS_AVAILABLE
+  ? 'Workflows are off on this server. Turn them on in its Settings → Labs → Workflows, or without a desktop, set "workflowsEnabled": true in userdata/settings.json in its Lecturn home (~/.lecturn by default).'
+  : "Workflows are not available in this version of Lecturn.";
 
 const refuseOff = Effect.fn("Workflows.off")(function* () {
   return yield* new WorkflowInputError({ problem: OFF });

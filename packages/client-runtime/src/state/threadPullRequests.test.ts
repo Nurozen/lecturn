@@ -5,6 +5,7 @@ import {
   ThreadId,
   type PullRequestWatch,
 } from "@lecturn/contracts";
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 import {
   resolveThreadPullRequestRef,
@@ -107,7 +108,7 @@ describe("thread pull request links", () => {
   });
   it("keeps terminal and stopped PR links in the thread without resuming their watch", () => {
     const stopped = watch(31, { watching: false });
-    expect(threadPullRequestLinks(select([stopped]))[0]?.watch?.watching).toBe(false);
+    expect(threadPullRequestLinks(select([stopped]), mFallback)[0]?.watch?.watching).toBe(false);
   });
   it("deduplicates transient Git state against authoritative watches without losing different repositories with equal numbers", () => {
     const first = watch(31);
@@ -117,7 +118,7 @@ describe("thread pull request links", () => {
       observation: { ...first.observation!, url: "https://github.com/acme/other/pull/31" },
     });
     expect(
-      threadPullRequestLinks([first, second], {
+      threadPullRequestLinks([first, second], mFallback, {
         url: "https://github.com/ACME/app/pull/31/",
         number: 31,
         state: "closed",
@@ -129,9 +130,9 @@ describe("thread pull request links", () => {
   });
   it("does not invent a provider URL before observation but preserves the verified Git link", () => {
     const pending = watch(31, { observation: null });
-    expect(threadPullRequestLinks([pending])).toEqual([]);
+    expect(threadPullRequestLinks([pending], mFallback)).toEqual([]);
     expect(
-      threadPullRequestLinks([pending], {
+      threadPullRequestLinks([pending], mFallback, {
         url: "https://github.com/acme/app/pull/31",
         number: 31,
         state: "open",

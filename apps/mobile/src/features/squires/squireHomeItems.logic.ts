@@ -8,6 +8,8 @@ import {
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireId, SquireRoomId, SquireRoomRow } from "@lecturn/contracts";
 
+import { msg } from "gt-react-native";
+import type { MessageResolver } from "../../i18n/messages";
 import { squireRoomPortraits, squireRoomSeenAt } from "./squireRooms.logic";
 
 export interface HomeSquireLeadListItem {
@@ -230,15 +232,19 @@ export function squireHomeLeadTrailing(
 export function squireHomeRowStatusLine(
   entry: Pick<SquireSnapshotEntry, "squire" | "openDecisionCount" | "held">,
   indicator: SquireIndicatorState,
+  resolve: MessageResolver,
 ): string | null {
   const lifecycle = entry.squire.lifecycle;
   if (lifecycle === "ready" || lifecycle === "unknown") return null;
-  return squireStateLine({
-    squire: entry.squire,
-    indicator,
-    openDecisionCount: entry.openDecisionCount,
-    heldCount: entry.held.length,
-  });
+  return squireStateLine(
+    {
+      squire: entry.squire,
+      indicator,
+      openDecisionCount: entry.openDecisionCount,
+      heldCount: entry.held.length,
+    },
+    resolve,
+  );
 }
 
 /** Read aloud, since the row's state is otherwise only a mark. */
@@ -246,15 +252,18 @@ export function squireHomeRowLabel(
   name: string,
   state: SquireHomeRowTrailing,
   indicator: Pick<SquireIndicatorState, "state">,
+  resolve: MessageResolver,
 ): string {
   switch (state) {
     case "needs-you":
-      return `${name}, needs you`;
+      return resolve(msg("{name}, needs you", { name }));
     case "working":
-      return `${name}, working`;
+      return resolve(msg("{name}, working", { name }));
     case "unread":
-      return `${name}, new messages`;
+      return resolve(msg("{name}, new messages", { name }));
     case "none":
-      return indicator.state === "needs_provider" ? `${name}, needs a provider` : name;
+      return indicator.state === "needs_provider"
+        ? resolve(msg("{name}, needs a provider", { name }))
+        : name;
   }
 }

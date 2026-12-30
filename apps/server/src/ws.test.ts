@@ -53,6 +53,7 @@ import {
   type WorkflowStep,
   AuthTerminalOperateScope,
   mcpClientScopes,
+  RuntimeMode,
 } from "@lecturn/contracts";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@lecturn/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
@@ -64,6 +65,7 @@ import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -72,6 +74,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { Headers, HttpRouter, HttpServer } from "effect/http";
 import * as Context from "effect/Context";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { RepositoryHooks } from "./vcs/RepositoryHooks.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as Ws from "./ws.ts";
@@ -2877,7 +2880,11 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const browser = yield* ServerBrowser.ServerBrowser;
-      const requested = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+      const removals: string[] = [];
+      const requested = Effect.fnUntraced(function* (
+        scopes: ReadonlyArray<AuthEnvironmentScope>,
+        others: ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string }> = [],
+      ) {
         const seen: TaskFolders.ProjectCommandsNow[] = [];
         const exits = yield* Queue.unbounded<string>();
         const services = Layer.mergeAll(
@@ -2887,12 +2894,22 @@ it.effect(
               Effect.sync(() => seen.push(options.projectCommands)).pipe(
                 Effect.as({ worktree: { path: "/repo-worktrees/feature", refName: "feature" } }),
               ),
+            find: () =>
+              Effect.succeed({
+                root: "/repo-worktrees",
+                projectId: ProjectId.make("project:worktrees"),
+                projectRoot: "/repo",
+                anchor: "/",
+                projectPath: "/repo-worktrees/feature",
+                projectIsWorktree: true,
+                repositories: [],
+              }),
             removeIfTaskFolder: (input) =>
               Effect.sync(() => seen.push(input.projectCommands)).pipe(Effect.as(true)),
           }),
           // Lecturn: a worktree goes only while no other thread or project uses it.
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
-            getThreadWorktreePaths: () => Effect.succeed([]),
+            getThreadWorktreePaths: () => Effect.succeed(others),
           }),
           Layer.mock(ProjectStore.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
           Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
@@ -2945,7 +2962,7 @@ it.effect(
           payload: { cwd: "/repo", path: "/repo-worktrees/feature" },
           headers: Headers.empty,
         });
-        assert.equal(yield* Queue.take(exits), "Success");
+        removals.push(yield* Queue.take(exits));
         return seen;
       }, Effect.scoped);
 
@@ -2961,6 +2978,18 @@ it.effect(
         "permitted",
         "permitted",
       ]);
+      assert.deepEqual(removals, ["Success", "Success", "Success"]);
+
+      // Lecturn: removing the project folder of a task folder removes all of it, so a thread in
+      // another of its checkouts keeps the whole folder.
+      assert.deepEqual(
+        yield* requested(
+          [AuthSourceControlWriteScope, AuthOrchestrationOperateScope],
+          [{ threadId: ThreadId.make("thread:beside"), worktreePath: "/repo-worktrees/api" }],
+        ),
+        ["permitted"],
+      );
+      assert.equal(removals.at(-1), "Failure");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -3852,6 +3881,9 @@ const worktreeTags = [
   WS_METHODS.vcsCreateWorktree,
   WS_METHODS.gitPreparePullRequestThread,
   WS_METHODS.workspaceAddTaskFolderRepository,
+  WS_METHODS.gitRunStackedAction,
+  WS_METHODS.vcsPull,
+  WS_METHODS.vcsCreateRef,
 ] as const;
 const worktreeRpcs = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
@@ -4155,32 +4187,138 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
+const layerWorktreeRpcServices = Layer.mergeAll(
+  layerUnusedConfigRpcServices,
+  Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+  Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+  Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+  Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+  Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+  Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+  Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+  Layer.mock(ServerEnvironment.ServerEnvironment)({
+    getEnvironmentId: Effect.succeed(ownEnvironmentId),
+  }),
+  Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+);
+
+it.effect.each(RuntimeMode.literals)(
+  "a person's Git work from the app starts the repository's hooks beside a thread in %s",
+  (runtimeMode) =>
+    Effect.gen(function* () {
+      const project = { id: ProjectId.make("project-hooks"), workspaceRoot: "/repo", stave: null };
+      const started: Array<string> = [];
+      const record = (name: string) => () =>
+        RepositoryHooks.pipe(
+          Effect.tap((hooks) => Effect.sync(() => started.push(`${name}: hooks ${hooks}`))),
+          Effect.andThen(Effect.die("recorded")),
+        );
+      const services = Layer.mergeAll(
+        layerWorktreeRpcServices,
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (id) =>
+            Effect.succeed({ id, projectId: project.id, runtimeMode } as never),
+        }),
+        Layer.mock(ProjectService.ProjectService)({
+          getShell: () => Effect.succeedSome(project as never),
+        }),
+        Layer.mock(StaveProjectShells)({
+          list: Effect.succeed([]),
+          getActiveByWorkspaceRoot: () => Effect.succeedSome(project as never),
+        }),
+        Layer.mock(StaveAdmission.StaveAdmission)({ check: () => Effect.void }),
+        Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
+          refreshStatus: () => Effect.die("unused"),
+        }),
+        Layer.mock(TaskFolders.TaskFolders)({
+          addRepository: record("task folder repository"),
+          createForProjectFolder: () => Effect.succeed(null),
+        }),
+        Layer.mock(GitWorkflowService.GitWorkflowService)({
+          createWorktree: record("worktree"),
+          preparePullRequestThread: record("pull request worktree"),
+          runStackedAction: record("commit and push"),
+          pullCurrentBranch: record("pull"),
+          createRef: record("branch"),
+        }),
+      );
+      const scopes = [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
+      const client = yield* RpcTest.makeClient(worktreeRpcs).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("hooks-test"),
+              subject: "hooks-test",
+              method: "browser-session-cookie",
+              scopes,
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+        ),
+      );
+      const threadId = ThreadId.make("thread-hooks");
+      const cwd = project.workspaceRoot;
+      for (const request of [
+        Effect.exit(client[WS_METHODS.vcsCreateWorktree]({ cwd, refName: "main", path: null })),
+        Effect.exit(
+          client[WS_METHODS.gitPreparePullRequestThread]({
+            cwd,
+            reference: "7",
+            mode: "worktree",
+            threadId,
+          }),
+        ),
+        Effect.exit(
+          client[WS_METHODS.workspaceAddTaskFolderRepository]({ threadId, repositoryPath: "/web" }),
+        ),
+        Effect.exit(
+          Stream.runDrain(
+            client[WS_METHODS.gitRunStackedAction]({
+              actionId: "action",
+              cwd,
+              action: "commit_push",
+              threadId,
+            }),
+          ),
+        ),
+        Effect.exit(client[WS_METHODS.vcsPull]({ cwd })),
+        Effect.exit(client[WS_METHODS.vcsCreateRef]({ cwd, refName: "next" })),
+      ])
+        yield* request;
+      assert.deepEqual(started, [
+        "worktree: hooks run",
+        "pull request worktree: hooks run",
+        "task folder repository: hooks run",
+        "commit and push: hooks run",
+        "pull: hooks run",
+        "branch: hooks run",
+      ]);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
 it.effect("adds no worktree to a Stave space over any RPC that makes one (Lecturn)", () =>
   Effect.gen(function* () {
     const root = "/spaces/shop";
+    const lostThread = ThreadId.make("thread-lost");
     const shell = { id: ProjectId.make("project-space"), workspaceRoot: root, stave: null };
     const made: Array<string> = [];
     const make = (name: string) => () =>
       Effect.sync(() => made.push(name)).pipe(Effect.andThen(Effect.die("made in a space")));
     const services = Layer.mergeAll(
-      layerUnusedConfigRpcServices,
-      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
-      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
-      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
-      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({
-        getEnvironmentId: Effect.succeed(ownEnvironmentId),
-      }),
-      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      layerWorktreeRpcServices,
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: (threadId) =>
-          Effect.succeed({ id: threadId, projectId: shell.id } as never),
+          Effect.succeed({
+            id: threadId,
+            projectId: threadId === lostThread ? "project-lost" : shell.id,
+          } as never),
       }),
       Layer.mock(ProjectService.ProjectService)({
-        getShell: () => Effect.succeedSome(shell as never),
+        getShell: (id) =>
+          Effect.succeed(id === shell.id ? Option.some(shell as never) : Option.none()),
       }),
       Layer.mock(StaveProjectShells)({
         list: Effect.succeed([]),
@@ -4245,6 +4383,12 @@ it.effect("adds no worktree to a Stave space over any RPC that makes one (Lectur
       refused.map((error) => "detail" in error && error.detail),
       Array.from({ length: 3 }, () => StaveAdmission.STAVE_WORKTREE_FORBIDDEN_MESSAGE),
     );
+    // Without its project nobody can say whether the thread is a space's.
+    const lost = yield* client[WS_METHODS.workspaceAddTaskFolderRepository]({
+      threadId: lostThread,
+      repositoryPath: "/repos/web",
+    }).pipe(Effect.flip);
+    assert.equal(lost.message, "The thread's project was not found.");
     assert.deepEqual(made, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

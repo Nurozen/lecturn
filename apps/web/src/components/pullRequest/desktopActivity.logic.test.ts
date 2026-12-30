@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/models";
 import type { SquireSnapshotEntry } from "@lecturn/client-runtime/state/squire";
@@ -74,10 +75,13 @@ const snapshot: PullRequestWatchSnapshot = {
 
 describe("desktop activity routing", () => {
   it("keeps identical watch IDs on separate environments distinct and rejects mixed identities", () => {
-    const rows = watchActivityRows([
-      [EnvironmentId.make("one"), snapshot],
-      [EnvironmentId.make("two"), snapshot],
-    ]);
+    const rows = watchActivityRows(
+      [
+        [EnvironmentId.make("one"), snapshot],
+        [EnvironmentId.make("two"), snapshot],
+      ],
+      m,
+    );
     expect(rows[0]!.id).not.toBe(rows[1]!.id);
     const row = rows[0]!;
     const action = {
@@ -95,7 +99,7 @@ describe("desktop activity routing", () => {
     expect(resolveActivityAction({ ...action, threadId: "injected-thread" }, rows)).toBeNull();
   });
   it("does not route merge until an open head has been observed or unsupported steer actions", () => {
-    const rows = watchActivityRows([[EnvironmentId.make("one"), snapshot]]);
+    const rows = watchActivityRows([[EnvironmentId.make("one"), snapshot]], m);
     const row = rows[0]!;
     const action = {
       rowId: row.id,
@@ -228,9 +232,10 @@ describe("hierarchical PR scopes", () => {
 
 it("publishes each environment's configured default merge policy", () => {
   expect(
-    watchActivityRows([
-      [EnvironmentId.make("one"), { ...snapshot, defaultMergeMode: "revision-only" }],
-    ])[0]?.defaultMergeMode,
+    watchActivityRows(
+      [[EnvironmentId.make("one"), { ...snapshot, defaultMergeMode: "revision-only" }]],
+      m,
+    )[0]?.defaultMergeMode,
   ).toBe("revision-only");
 });
 
@@ -276,6 +281,7 @@ it("shows actual active conversations and approval state while excluding idle, a
       },
     ],
     new Set([local]),
+    m,
   );
   expect(rows.map((row) => [row.threadId, row.status])).toEqual([
     ["monitor", "Working · background tasks"],
@@ -285,13 +291,14 @@ it("shows actual active conversations and approval state while excluding idle, a
 });
 
 it("bounds retained activity history without hiding the total", () => {
-  const row = watchActivityRows([[EnvironmentId.make("one"), snapshot]])[0]!;
+  const row = watchActivityRows([[EnvironmentId.make("one"), snapshot]], m)[0]!;
   const output = boundedActivitySnapshot(
     Array.from({ length: 250 }, (_, index) => ({
       ...row,
       id: `row-${index}`,
       detail: "x".repeat(10000),
     })),
+    m,
   );
   expect(output.rows.length).toBeLessThanOrEqual(200);
   expect(output.rows.length).toBeGreaterThan(0);
@@ -304,10 +311,10 @@ it("removes stopped watches from native activity and its count without deleting 
     ...snapshot,
     watches: snapshot.watches.map((watch) => ({ ...watch, watching: false })),
   };
-  expect(watchActivityRows([[EnvironmentId.make("one"), stopped]])).toEqual([]);
+  expect(watchActivityRows([[EnvironmentId.make("one"), stopped]], m)).toEqual([]);
   expect(stopped.watches).toHaveLength(1);
-  const rows = watchActivityRows([[EnvironmentId.make("one"), snapshot]]);
-  expect(boundedActivitySnapshot(rows).summary).toBe("1 activity item");
+  const rows = watchActivityRows([[EnvironmentId.make("one"), snapshot]], m);
+  expect(boundedActivitySnapshot(rows, m).summary).toBe("1 activity item");
 });
 
 it("always retains the three latest interacted threads, including idle and offline, without counting background updates", () => {
@@ -334,6 +341,7 @@ it("always retains the three latest interacted threads, including idle and offli
       { ...makeThread("archived", "2026-09-14T05:00:00Z"), archivedAt: "2026-09-14T06:00:00Z" },
     ],
     new Set([local]),
+    m,
     { "local:viewed": "2026-09-14T04:00:00Z" },
   );
   expect(rows.map((row) => row.threadId)).toEqual(["viewed", "offline", "new"]);
@@ -343,9 +351,10 @@ it("always retains the three latest interacted threads, including idle and offli
 describe("native watch activity state", () => {
   const environmentId = EnvironmentId.make("one");
   const watchRow = (patch: Partial<(typeof snapshot)["watches"][number]>) => ({
-    ...watchActivityRows([
-      [environmentId, { ...snapshot, watches: [{ ...snapshot.watches[0]!, ...patch }] }],
-    ])[0]!,
+    ...watchActivityRows(
+      [[environmentId, { ...snapshot, watches: [{ ...snapshot.watches[0]!, ...patch }] }]],
+      m,
+    )[0]!,
     // Display text is translated, so no state may come from it.
     status: "Übersetzt",
   });
@@ -379,7 +388,7 @@ describe("native watch activity state", () => {
       ...activityStatus("action-failed", "Fehlgeschlagen"),
       mergeStatus: "Branch is protected",
     };
-    expect(contextualActivityRows([failed], [], [], [])[0]!.excerpt).toBe("Branch is protected");
+    expect(contextualActivityRows([failed], [], [], [], m)[0]!.excerpt).toBe("Branch is protected");
   });
   it("prioritizes managing thread input over running checks", () => {
     const manager = {
@@ -433,12 +442,12 @@ describe("settled conversation visibility", () => {
         latestUserMessageAt: "2026-09-14T04:00:00Z",
       }),
     ];
-    const rows = threadActivityRows(threads, connected, {
+    const rows = threadActivityRows(threads, connected, m, {
       "local:settled": "2026-09-14T05:00:00Z",
     });
     expect(rows.map((row) => row.threadId)).toEqual(["offline", "second", "older"]);
     expect(rows.every((row) => row.recent)).toBe(true);
-    expect(boundedActivitySnapshot(rows).summary).toBe("3 activity items");
+    expect(boundedActivitySnapshot(rows, m).summary).toBe("3 activity items");
   });
 
   it.each([
@@ -453,16 +462,17 @@ describe("settled conversation visibility", () => {
       threadActivityRows(
         [makeThread("settled", { ...activity, settledOverride: "settled" })],
         connected,
+        m,
       ),
     ).toEqual([]);
   });
 
   it("removes settled rows and stale actions, retains PR watches, and restores explicitly unsettled rows", () => {
     const thread = makeThread("recent", { latestUserMessageAt: "2026-09-14T04:00:00Z" });
-    const before = threadActivityRows([thread], connected);
+    const before = threadActivityRows([thread], connected, m);
     const row = before[0]!;
     const settledThread = { ...thread, settledOverride: "settled" as const };
-    const settled = threadActivityRows([settledThread], connected);
+    const settled = threadActivityRows([settledThread], connected, m);
     const watched = {
       ...snapshot,
       watches: snapshot.watches.map((watch) => ({
@@ -471,9 +481,9 @@ describe("settled conversation visibility", () => {
         threadIds: [thread.id],
       })),
     };
-    const watches = watchActivityRows([[local, watched]], [settledThread]);
+    const watches = watchActivityRows([[local, watched]], m, [settledThread]);
     const after = [...settled, ...watches];
-    expect(boundedActivitySnapshot(after).summary).toBe("1 activity item");
+    expect(boundedActivitySnapshot(after, m).summary).toBe("1 activity item");
     expect(after).toEqual(watches);
     expect(
       resolveActivityAction(
@@ -488,19 +498,22 @@ describe("settled conversation visibility", () => {
         after,
       ),
     ).toBeNull();
-    expect(threadActivityRows([{ ...thread, settledOverride: "active" }], connected)).toEqual(
+    expect(threadActivityRows([{ ...thread, settledOverride: "active" }], connected, m)).toEqual(
       before,
     );
-    expect(boundedActivitySnapshot(settled)).toEqual({ summary: "0 activity items", rows: [] });
+    expect(boundedActivitySnapshot(settled, m)).toEqual({ summary: "0 activity items", rows: [] });
   });
 });
 
 describe("desktop activity account ownership", () => {
   it("marks only catalog-owned rows and clears a previous owner's mark after sign-out", () => {
-    const rows = watchActivityRows([
-      [EnvironmentId.make("one"), snapshot],
-      [EnvironmentId.make("two"), snapshot],
-    ]);
+    const rows = watchActivityRows(
+      [
+        [EnvironmentId.make("one"), snapshot],
+        [EnvironmentId.make("two"), snapshot],
+      ],
+      m,
+    );
     const marks = new Map([["one", { accountId: "user_a", label: "Work", color: "#5599aa" }]]);
     const marked = withActivityAccountMarks(rows, marks);
     expect(marked[0]).toMatchObject({
@@ -661,7 +674,7 @@ describe("Squire notch rows", () => {
   const items = [cardRow("card-1", "open"), cardRow("held-1", "held", "rule-1")];
 
   it("publishes an open card with its accept, dismiss, and open buttons", () => {
-    const [card] = squireActivityRows([squireSource(items)], [], 1_000);
+    const [card] = squireActivityRows([squireSource(items)], [], 1_000, m);
     expect(card).toMatchObject({
       id: squireActivityRowId(squireEnv, SquireCardId.make("card-1")),
       environmentId: "env",
@@ -678,7 +691,7 @@ describe("Squire notch rows", () => {
   });
 
   it("publishes a held action with what remains of its hold, its rule label, and Undo", () => {
-    const rows = squireActivityRows([squireSource(items)], [], 11_000);
+    const rows = squireActivityRows([squireSource(items)], [], 11_000, m);
     const held = rows.find((row) => row.squire?.cardId === "held-1")!;
     expect(held.squire!.holdRemainingMs).toBe(50_000);
     expect(held.detail).toContain("Auto by rule: Release may auto-send rerun checks steers");
@@ -686,7 +699,7 @@ describe("Squire notch rows", () => {
   });
 
   it("offers ask-first after an Undo, as its own row", () => {
-    const rows = squireActivityRows([squireSource([])], [undoOffer], 1_000);
+    const rows = squireActivityRows([squireSource([])], [undoOffer], 1_000, m);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       id: squireOfferRowId(squireEnv, SquireCardId.make("held-1")),
@@ -702,7 +715,7 @@ describe("Squire notch rows", () => {
 
 describe("Squire notch hold pairing", () => {
   const items = [cardRow("card-1", "open"), cardRow("held-1", "held", "rule-1")];
-  const rows = squireActivityRows([squireSource(items, "card-1")], [], 11_000);
+  const rows = squireActivityRows([squireSource(items, "card-1")], [], 11_000, m);
 
   it("shows a hold beside its open card as one card, not a second row", () => {
     expect(rows).toHaveLength(1);
@@ -729,7 +742,7 @@ describe("Squire notch hold pairing", () => {
   });
 
   it("keeps a hold whose open card is not in the queue as its own row", () => {
-    const lone = squireActivityRows([squireSource([items[1]!], "card-1")], [], 11_000);
+    const lone = squireActivityRows([squireSource([items[1]!], "card-1")], [], 11_000, m);
     expect(lone.map((row) => row.squire?.cardId)).toEqual(["held-1"]);
   });
 
@@ -752,11 +765,16 @@ describe("Squire notch hold pairing", () => {
         results: [{ cardId: SquireCardId.make("held-1"), status: "dismissed", error: null }],
       },
     }));
-    await runSquireActivityAction(press, target!, {
-      act,
-      createRule: async () => ({ ok: true, value: {} }),
-      open: async () => undefined,
-    });
+    await runSquireActivityAction(
+      press,
+      target!,
+      {
+        act,
+        createRule: async () => ({ ok: true, value: {} }),
+        open: async () => undefined,
+      },
+      m,
+    );
     expect(act).toHaveBeenCalledWith(squireEnv, { cardIds: ["held-1"], action: "undo" });
     // Accept on the same card still acts on the open card.
     expect(
@@ -783,6 +801,7 @@ describe("Squire notch hold pairing", () => {
       ],
       [],
       1_000,
+      m,
     );
     expect(row!.excerpt).toBe("2 threads · billing-service");
   });
@@ -790,7 +809,7 @@ describe("Squire notch hold pairing", () => {
 
 describe("Squire notch actions", () => {
   const items = [cardRow("card-1", "open"), cardRow("held-1", "held")];
-  const rows = squireActivityRows([squireSource(items)], [undoOffer], 1_000);
+  const rows = squireActivityRows([squireSource(items)], [undoOffer], 1_000, m);
   const press = (row: (typeof rows)[number], kind: SquireActivityAction["kind"]) =>
     ({
       rowId: row.id,
@@ -832,6 +851,7 @@ describe("Squire notch actions", () => {
           results: [{ cardId: SquireCardId.make("card-1"), status: "resolved", error: null }],
         },
       })),
+      m,
     );
     expect(accepted.result).toEqual({ requestId: "request-1", ok: true });
     const refused = await runSquireActivityAction(
@@ -849,6 +869,7 @@ describe("Squire notch actions", () => {
           ],
         },
       })),
+      m,
     );
     // An outdated card is not a failure: the notch shows it as info.
     expect(refused.result).toEqual({
@@ -888,6 +909,7 @@ describe("Squire notch actions", () => {
       press(card, "squire-accept"),
       target,
       deps(async () => ({ ok: false, error: "Release is paused. Resume it to act on cards." })),
+      m,
     );
     expect(transport.result).toEqual({
       requestId: "request-1",
@@ -900,6 +922,7 @@ describe("Squire notch actions", () => {
       deps(async () => {
         throw new Error("Environment disconnected.");
       }),
+      m,
     );
     expect(thrown.result).toMatchObject({ ok: false, error: "Environment disconnected." });
   });
@@ -921,6 +944,7 @@ describe("Squire notch actions", () => {
           ],
         },
       })),
+      m,
     );
     expect(undone.offer?.offer).toEqual(undoOffer.offer);
     const created: unknown[] = [];
@@ -934,6 +958,7 @@ describe("Squire notch actions", () => {
           return { ok: true, value: {} };
         },
       ),
+      m,
     );
     expect(saved).toMatchObject({ result: { ok: true }, settledOffer: "held-1" });
     expect(saved.result.error).toBeUndefined();
@@ -965,10 +990,11 @@ describe("Squire notch actions", () => {
             ],
           },
         })),
+        m,
       );
     const accepted = await accept([squireSource(items)]);
     expect(accepted.offer).toMatchObject({ card: { id: "card-1" }, offer: { effect: "allow" } });
-    expect(squireActivityRows([squireSource([])], [accepted.offer!], 1_000)[0]).toMatchObject({
+    expect(squireActivityRows([squireSource([])], [accepted.offer!], 1_000, m)[0]).toMatchObject({
       title: "Always allow this",
       status: "Rule offer",
       statusKind: "rule-offer",
@@ -988,7 +1014,7 @@ describe("Squire notch rows from the Lead's combined queue", () => {
   });
   const fyi = decodeCardRow({ ...cardRow("fyi-1", "open"), kind: "fyi", steerKind: null });
   const source = squireSource([cardRow("card-1", "open"), fyi, leadRaised]);
-  const rows = squireActivityRows([source], [], 1_000);
+  const rows = squireActivityRows([source], [], 1_000, m);
 
   it("keeps queue order across Squires, names each raiser, and skips FYI", () => {
     expect(rows.map((row) => [row.squire?.cardId, row.subtitle, row.status])).toEqual([
@@ -1021,6 +1047,7 @@ describe("Squire notch rows from the Lead's combined queue", () => {
         ],
         [],
         1_000,
+        m,
       )[0]!.actions.map((action) => [action.id, action.label]);
     expect(overlap("target")).toEqual([
       ["squire-open", "Review"],
@@ -1058,7 +1085,7 @@ describe("Squire notch rows from the Lead's combined queue", () => {
   });
 
   it("disables only the pressed row", () => {
-    const [pressed, other] = squireActivityOverlay(rows, new Set([rows[0]!.id]));
+    const [pressed, other] = squireActivityOverlay(rows, new Set([rows[0]!.id]), m);
     expect(pressed!.status).toBe("Updating…");
     expect(pressed!.actions.every((action) => action.disabled)).toBe(true);
     expect(other).toBe(rows[1]);

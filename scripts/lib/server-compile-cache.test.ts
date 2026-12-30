@@ -117,6 +117,65 @@ it.each([
   }
 });
 
+it("leaves small shared chunks out of the prepared cache", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const root = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-cache-small-")),
+  );
+  try {
+    const dist = NodePath.join(root, "app.asar/apps/server/dist");
+    const cli = NodePath.join(dist, "binCli-fixture.mjs");
+    const helper = JSON.stringify(new URL("./server-compile-cache.ts", import.meta.url).href);
+    const padding = `/* ${"x".repeat(32 * 1024)} */`;
+    NodeFS.mkdirSync(dist, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dist, "small-fixture.mjs"), "export const small = 1;");
+    NodeFS.writeFileSync(
+      NodePath.join(dist, "large-fixture.mjs"),
+      `export const large = 2; ${padding}`,
+    );
+    NodeFS.writeFileSync(
+      cli,
+      `export { small } from "./small-fixture.mjs"; export { large } from "./large-fixture.mjs";`,
+    );
+    NodeFS.writeFileSync(NodePath.join(dist, "server-fixture.mjs"), "export const answer = 43;");
+    const run = (code: string) => {
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          NODE_DEBUG_NATIVE: "COMPILE_CACHE",
+          NODE_COMPILE_CACHE: undefined,
+          NODE_DISABLE_COMPILE_CACHE: undefined,
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stderr;
+    };
+    run(
+      `import {generatePreparedServerCache} from ${helper}; await generatePreparedServerCache(${JSON.stringify(root)});`,
+    );
+    const prepared = NodePath.join(root, "server-compile-cache");
+    const manifest = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(prepared, "manifest.json"), "utf8"),
+    );
+    expect(
+      manifest.entries.map((entry: { module: string }) => NodePath.basename(entry.module)).sort(),
+    ).toEqual(["binCli-fixture.mjs", "large-fixture.mjs", "server-fixture.mjs"]);
+    expect(NodeFS.readdirSync(prepared)).toHaveLength(4);
+
+    const launch = () =>
+      run(
+        `import {enablePreparedServerCache} from ${helper}; import {pathToFileURL} from "node:url"; if (!enablePreparedServerCache(${JSON.stringify(cli)}, ${JSON.stringify(NodePath.join(root, "user"))}) || !globalThis[Symbol.for("lecturn.preparedServerCache")]) throw Error("cache not seeded"); const m = await import(pathToFileURL(${JSON.stringify(cli)}).href); if (m.small !== 1 || m.large !== 2) throw Error("wrong exports");`,
+      );
+    const first = launch();
+    expect(first).toMatch(/large-fixture\.mjs was accepted/);
+    expect(first).not.toMatch(/small-fixture\.mjs was accepted/);
+    expect(launch()).toMatch(/small-fixture\.mjs was accepted/);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("rejects ambiguous bundled server entries before importing them", async () => {
   const { spawnSync } = await import("node:child_process");
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lecturn-cache-ambiguous-"));

@@ -10,6 +10,8 @@ import type {
   StaveSpaceListRow,
 } from "@lecturn/contracts";
 import { isValidStaveSpaceId } from "@lecturn/shared/stave";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 /**
  * Pure state and rules of the "New Stave space" wizard. The dialog and its
@@ -21,12 +23,12 @@ import { isValidStaveSpaceId } from "@lecturn/shared/stave";
 export type StaveWizardStep = "identity" | "repos" | "memory" | "saga" | "review" | "progress";
 
 export const STAVE_WIZARD_STEP_LABELS: Record<StaveWizardStep, string> = {
-  identity: "Identity",
-  repos: "Repos",
-  memory: "Memory",
-  saga: "Saga",
-  review: "Review",
-  progress: "Progress",
+  identity: msg("Identity", { $context: "wizard step" }),
+  repos: msg("Repos"),
+  memory: msg("Memory", { $context: "wizard step, what the agent remembers" }),
+  saga: msg("Saga", { $context: "wizard step, a group of Stave spaces" }),
+  review: msg("Review", { $context: "wizard step" }),
+  progress: msg("Progress"),
 };
 
 /** Kind chips offered by the wizard; Stave reserves `review` and `saga`. */
@@ -157,16 +159,19 @@ function archivedRowMatches(row: StaveSpaceListRow, id: string): boolean {
 export function validateSpaceId(
   raw: string,
   spaces: ReadonlyArray<StaveSpaceListRow>,
+  resolve: MFunctionType,
 ): StaveSpaceIdValidation {
   const id = raw.trim();
   if (id.length === 0) {
-    return { ok: false, problem: "empty", message: "Enter a space id." };
+    return { ok: false, problem: "empty", message: resolve(msg("Enter a space id.")) };
   }
   if (!isValidStaveSpaceId(id)) {
     return {
       ok: false,
       problem: "invalid",
-      message: "Use letters, digits, '.', '_' or '-', starting with a letter or digit.",
+      message: resolve(
+        msg("Use letters, digits, '.', '_' or '-', starting with a letter or digit."),
+      ),
     };
   }
   const live = spaces.find((row) => !row.archived && (row.id === id || row.logicalId === id));
@@ -174,7 +179,9 @@ export function validateSpaceId(
     return {
       ok: false,
       problem: "exists",
-      message: `A space '${live.id}' already exists at ${live.path}.`,
+      message: resolve(
+        msg("A space ''{id}'' already exists at {path}.", { id: live.id, path: live.path }),
+      ),
     };
   }
   const archived = spaces.filter((row) => row.archived && archivedRowMatches(row, id));
@@ -182,7 +189,11 @@ export function validateSpaceId(
     const names = archived.map((row) => row.archiveBasename ?? row.id).join(", ");
     return {
       ok: true,
-      warning: `An archived space shares this id (${names}); restoring it later may be ambiguous.`,
+      warning: resolve(
+        msg("An archived space shares this id ({names}); restoring it later may be ambiguous.", {
+          names,
+        }),
+      ),
     };
   }
   return { ok: true };
@@ -198,17 +209,20 @@ export function resolveSpaceKind(state: StaveSpaceWizardState): string {
   return state.kindChip === "custom" ? state.customKind.trim() : state.kindChip;
 }
 
-export function validateSpaceKind(state: StaveSpaceWizardState): StaveSpaceKindValidation {
+export function validateSpaceKind(
+  state: StaveSpaceWizardState,
+  resolve: MFunctionType,
+): StaveSpaceKindValidation {
   const kind = resolveSpaceKind(state);
   if (state.kindChip !== "custom") return { ok: true };
   if (kind.length === 0) {
-    return { ok: false, message: "Enter a custom kind." };
+    return { ok: false, message: resolve(msg("Enter a custom kind.")) };
   }
   if (RESERVED_STAVE_SPACE_KINDS.includes(kind.toLowerCase())) {
-    return { ok: false, message: `'${kind}' is reserved by Stave.` };
+    return { ok: false, message: resolve(msg("''{kind}'' is reserved by Stave.", { kind })) };
   }
   if (!isValidStaveSpaceId(kind)) {
-    return { ok: false, message: "Kinds use the same charset as ids." };
+    return { ok: false, message: resolve(msg("Kinds use the same charset as ids.")) };
   }
   return { ok: true };
 }
@@ -291,17 +305,18 @@ export function spaceBaseOptions(
 export function validateRegisterRepoForm(
   form: StaveRegisterRepoForm,
   registry: ReadonlyArray<StaveRepoRow>,
+  resolve: MFunctionType,
 ): { readonly ok: boolean; readonly message?: string } {
   const name = form.name.trim();
   const url = form.url.trim();
-  if (name.length === 0) return { ok: false, message: "Enter a repo name." };
+  if (name.length === 0) return { ok: false, message: resolve(msg("Enter a repo name.")) };
   if (!isValidStaveSpaceId(name)) {
-    return { ok: false, message: "Repo names use letters, digits, '.', '_' or '-'." };
+    return { ok: false, message: resolve(msg("Repo names use letters, digits, '.', '_' or '-'.")) };
   }
   if (registry.some((entry) => entry.name === name)) {
-    return { ok: false, message: `'${name}' is already registered.` };
+    return { ok: false, message: resolve(msg("''{name}'' is already registered.", { name })) };
   }
-  if (url.length === 0) return { ok: false, message: "Enter a clone URL or path." };
+  if (url.length === 0) return { ok: false, message: resolve(msg("Enter a clone URL or path.")) };
   return { ok: true };
 }
 
@@ -323,6 +338,7 @@ const FRESH_MEMORY_SPEC = ".";
 /** `.` (a fresh task store) followed by every den the listed spaces attach, as `provider:id`. */
 export function memorySuggestions(
   spaces: ReadonlyArray<StaveSpaceListRow>,
+  resolve: MFunctionType,
 ): ReadonlyArray<StaveMemorySuggestion> {
   const seen = new Set<string>();
   const dens: Array<StaveMemorySuggestion> = [];
@@ -331,10 +347,19 @@ export function memorySuggestions(
       const value = `${memory.provider}:${memory.id}`;
       if (seen.has(value)) continue;
       seen.add(value);
-      dens.push({ value, label: `${value} (${memory.name} in ${row.logicalId ?? row.id})` });
+      dens.push({
+        value,
+        label: resolve(
+          msg("{value} ({name} in {space})", {
+            value,
+            name: memory.name,
+            space: row.logicalId ?? row.id,
+          }),
+        ),
+      });
     }
   }
-  return [{ value: FRESH_MEMORY_SPEC, label: ". (fresh task store)" }, ...dens];
+  return [{ value: FRESH_MEMORY_SPEC, label: resolve(msg(". (fresh task store)")) }, ...dens];
 }
 
 /** Adds `spec` to the list or removes it when already present; blank specs are ignored. */
@@ -457,18 +482,19 @@ export interface StaveStepGate {
 export function canAdvance(
   state: StaveSpaceWizardState,
   context: StaveWizardContext,
+  resolve: MFunctionType,
 ): StaveStepGate {
   switch (state.step) {
     case "identity": {
-      const id = validateSpaceId(state.spaceId, context.spaces);
+      const id = validateSpaceId(state.spaceId, context.spaces, resolve);
       if (!id.ok)
         return { ok: false, ...(id.message === undefined ? {} : { message: id.message }) };
-      const kind = validateSpaceKind(state);
+      const kind = validateSpaceKind(state, resolve);
       if (!kind.ok) {
         return { ok: false, ...(kind.message === undefined ? {} : { message: kind.message }) };
       }
       if (state.specText.trim().length > 0 && state.specPath.trim().length > 0) {
-        return { ok: false, message: "Paste a spec or give a path, not both." };
+        return { ok: false, message: resolve(msg("Paste a spec or give a path, not both.")) };
       }
       return { ok: true };
     }
@@ -477,7 +503,9 @@ export function canAdvance(
       if (selectedRepoRows(state).length === 0) {
         return {
           ok: false,
-          message: "Pick at least one repo to edit or reference, or choose an empty space.",
+          message: resolve(
+            msg("Pick at least one repo to edit or reference, or choose an empty space."),
+          ),
         };
       }
       const badBase = state.repos.find(
@@ -487,7 +515,12 @@ export function canAdvance(
           !isValidStaveSpaceId(row.base.trim().slice("space:".length)),
       );
       if (badBase) {
-        return { ok: false, message: `'${badBase.base}' is not a valid space reference.` };
+        return {
+          ok: false,
+          message: resolve(
+            msg("''{base}'' is not a valid space reference.", { base: badBase.base }),
+          ),
+        };
       }
       return { ok: true };
     }
@@ -495,7 +528,10 @@ export function canAdvance(
       return { ok: true };
     case "saga":
       if (state.after.length > 0 && state.sagaId === null) {
-        return { ok: false, message: "Pick a saga before choosing members to land after." };
+        return {
+          ok: false,
+          message: resolve(msg("Pick a saga before choosing members to land after.")),
+        };
       }
       return { ok: true };
     case "review":
@@ -512,10 +548,11 @@ export function canAdvance(
 export function canCreateSpace(
   state: StaveSpaceWizardState,
   context: StaveWizardContext,
+  resolve: MFunctionType,
 ): StaveStepGate {
   for (const step of wizardSteps(context)) {
     if (step === "review" || step === "progress") break;
-    const gate = canAdvance(updateWizardState(state, { step }), context);
+    const gate = canAdvance(updateWizardState(state, { step }), context, resolve);
     if (!gate.ok) return gate;
   }
   return { ok: true };
@@ -636,8 +673,9 @@ export function createInitialSagaWizardState(
 export function validateSagaWizard(
   state: StaveSagaWizardState,
   spaces: ReadonlyArray<StaveSpaceListRow>,
+  resolve: MFunctionType,
 ): StaveStepGate {
-  const id = validateSpaceId(state.sagaId, spaces);
+  const id = validateSpaceId(state.sagaId, spaces, resolve);
   if (id.ok) return { ok: true };
   return { ok: false, ...(id.message === undefined ? {} : { message: id.message }) };
 }

@@ -1,6 +1,13 @@
+import { T, msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { DecisionRelationSuggestions } from "../contextual/DecisionRelationSuggestions";
 import { DecisionGroupPanel } from "../contextual/DecisionGroupPanel";
+import {
+  DECISION_ATTRIBUTION_LABELS,
+  DECISION_LIFECYCLE_LABELS,
+  DECISION_REVIEW_STATE_LABELS,
+  MESSAGE_ROLE_LABELS,
+} from "../contextual/contextualLabels";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
@@ -28,6 +35,22 @@ import { environmentSession } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
+
+const SOURCE_AVAILABILITY_LABELS: Readonly<Record<DecisionEvidence["availability"], string>> = {
+  available: msg("available", { $context: "source of a saved decision" }),
+  "message-missing": msg("message missing", { $context: "source of a saved decision" }),
+  "thread-deleted": msg("thread deleted", { $context: "source of a saved decision" }),
+  "thread-archived": msg("thread archived", { $context: "source of a saved decision" }),
+  changed: msg("changed", { $context: "source of a saved decision" }),
+};
+const REPLACEMENT_LABELS: Readonly<
+  Record<ThreadDecision["relationships"][number]["state"], string>
+> = {
+  proposed: msg("Replacement proposed"),
+  accepted: msg("Replacement accepted"),
+  rejected: msg("Replacement rejected"),
+  undone: msg("Replacement undone"),
+};
 
 export type DecisionsRouteParams = { environmentId: string; projectId: string; threadId?: string };
 function Button({
@@ -61,6 +84,8 @@ export function DecisionsRouteScreen({ route }: StaticScreenProps<DecisionsRoute
   );
 }
 function DecisionsScreen(params: DecisionsRouteParams) {
+  const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const environmentId = EnvironmentId.make(params.environmentId);
   const projectId = ProjectId.make(params.projectId);
@@ -116,7 +141,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
         },
       });
       if (result._tag !== "Success")
-        Dialog.alert("Could not update decision", "Refresh the list and try again.");
+        Dialog.alert(gt("Could not update decision"), gt("Refresh the list and try again."));
     })().finally(() => {
       setBusy(false);
     });
@@ -140,8 +165,8 @@ function DecisionsScreen(params: DecisionsRouteParams) {
         });
         if (result._tag !== "Success") {
           Dialog.alert(
-            "Export changed",
-            "Refresh and export again so the file contains one consistent version.",
+            gt("Export changed"),
+            gt("Refresh and export again so the file contains one consistent version."),
           );
           return;
         }
@@ -149,7 +174,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
         next = result.value.nextCursor ?? undefined;
       } while (next);
       await Share.share({
-        title: "Decisions",
+        title: gt("Decisions", { $context: "screen title, recorded project decisions" }),
         message:
           format === "json"
             ? assembleDecisionJsonExport(projectId, pages)
@@ -160,57 +185,70 @@ function DecisionsScreen(params: DecisionsRouteParams) {
     });
   };
   return (
-    <NativeHeaderPage title="Decisions">
+    <NativeHeaderPage
+      title={gt("Decisions", { $context: "screen title, recorded project decisions" })}
+    >
       <View className="flex-1 bg-screen">
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{ padding: 16, gap: 14 }}
         >
-          <Text className="text-2xl font-lecturn-bold text-foreground">Decisions</Text>
+          <Text className="text-2xl font-lecturn-bold text-foreground">
+            {gt("Decisions", { $context: "screen title, recorded project decisions" })}
+          </Text>
           {!supported ? (
             <Text className="text-foreground-muted">
-              This environment does not support Decisions yet.
+              <T>This environment does not support Decisions yet.</T>
             </Text>
           ) : (
             <>
               <Text className="text-foreground-muted">
-                {status.data ? decisionStatusLabel(status.data.processing) : "Loading status"}.
-                Saved decisions remain available to read and share.
+                {status.data
+                  ? gt("{status}. Saved decisions remain available to read and share.", {
+                      status: decisionStatusLabel(status.data.processing, m),
+                    })
+                  : gt("Loading status. Saved decisions remain available to read and share.")}
               </Text>
               {contextualSupported ? (
                 <View className="flex-row flex-wrap gap-2">
                   {(["all", "user-directed", "user-accepted", "agent-chosen"] as const).map(
-                    (value) => (
-                      <Pressable
-                        key={value}
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked: attribution === value }}
-                        accessibilityLabel={value.replaceAll("-", " ")}
-                        className={
-                          attribution === value
-                            ? "min-h-11 justify-center rounded-full bg-primary px-3"
-                            : "min-h-11 justify-center rounded-full border border-border px-3"
-                        }
-                        onPress={() => {
-                          setAttribution(value);
-                          setCursor(undefined);
-                        }}
-                      >
-                        <Text
+                    (value) => {
+                      const label =
+                        value === "all"
+                          ? gt("all", { $context: "filter, decisions made by anyone" })
+                          : m(DECISION_ATTRIBUTION_LABELS[value]);
+                      return (
+                        <Pressable
+                          key={value}
+                          accessibilityRole="radio"
+                          accessibilityState={{ checked: attribution === value }}
+                          accessibilityLabel={label}
                           className={
-                            attribution === value ? "text-primary-foreground" : "text-foreground"
+                            attribution === value
+                              ? "min-h-11 justify-center rounded-full bg-primary px-3"
+                              : "min-h-11 justify-center rounded-full border border-border px-3"
                           }
+                          onPress={() => {
+                            setAttribution(value);
+                            setCursor(undefined);
+                          }}
                         >
-                          {value.replaceAll("-", " ")}
-                        </Text>
-                      </Pressable>
-                    ),
+                          <Text
+                            className={
+                              attribution === value ? "text-primary-foreground" : "text-foreground"
+                            }
+                          >
+                            {label}
+                          </Text>
+                        </Pressable>
+                      );
+                    },
                   )}
                 </View>
               ) : null}
               <TextInput
-                accessibilityLabel="Search decisions"
-                placeholder="Search decisions"
+                accessibilityLabel={gt("Search decisions")}
+                placeholder={gt("Search decisions")}
                 maxLength={500}
                 value={search}
                 onChangeText={(value) => {
@@ -221,32 +259,34 @@ function DecisionsScreen(params: DecisionsRouteParams) {
               />
               <View className="flex-row flex-wrap gap-2">
                 <Button
-                  label={showAll ? "Show current decisions" : "Include dismissed and superseded"}
+                  label={
+                    showAll ? gt("Show current decisions") : gt("Include dismissed and superseded")
+                  }
                   onPress={() => {
                     setShowAll(!showAll);
                     setCursor(undefined);
                   }}
                 />
                 <Button
-                  label="Refresh"
+                  label={gt("Refresh")}
                   onPress={() => {
                     list.refresh();
                     status.refresh();
                   }}
                 />
                 <Button
-                  label="Share Markdown"
+                  label={gt("Share Markdown")}
                   disabled={busy || !list.data}
                   onPress={() => void exportAll("markdown")}
                 />
                 <Button
-                  label="Share JSON"
+                  label={gt("Share JSON")}
                   disabled={busy || !list.data}
                   onPress={() => void exportAll("json")}
                 />
                 {threadId ? (
                   <Button
-                    label="All project decisions"
+                    label={gt("All project decisions")}
                     onPress={() => navigation.navigate("Decisions", { environmentId, projectId })}
                   />
                 ) : null}
@@ -257,12 +297,16 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                 </Text>
               ) : null}
               {list.isPending ? (
-                <Text className="text-foreground-muted">Loading decisions…</Text>
+                <Text className="text-foreground-muted">
+                  <T>Loading decisions…</T>
+                </Text>
               ) : null}
               {!list.isPending && list.data?.decisions.length === 0 ? (
                 <Text className="text-foreground-muted">
-                  No matching decisions. Configure tracking and history scans in Lecturn on your
-                  computer.
+                  <T>
+                    No matching decisions. Configure tracking and history scans in Lecturn on your
+                    computer.
+                  </T>
                 </Text>
               ) : null}
               {list.data?.decisions.map((note) => (
@@ -271,15 +315,22 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                     {note.title}
                   </Text>
                   <Text className="text-foreground-muted">
-                    {note.reviewState} · {note.lifecycle}
-                    {note.userEdited ? " · edited" : ""}
+                    {[
+                      m(DECISION_REVIEW_STATE_LABELS[note.reviewState]),
+                      m(DECISION_LIFECYCLE_LABELS[note.lifecycle]),
+                      ...(note.userEdited
+                        ? [gt("edited", { $context: "the user edited a saved decision" })]
+                        : []),
+                    ].join(" · ")}
                   </Text>
                   <View className="self-start rounded-full border border-border px-3 py-1">
                     <Text
-                      accessibilityLabel={`Decision attribution: ${note.attribution.replaceAll("-", " ")}`}
+                      accessibilityLabel={gt("Decision attribution: {attribution}", {
+                        attribution: m(DECISION_ATTRIBUTION_LABELS[note.attribution]),
+                      })}
                       className="text-foreground"
                     >
-                      {note.attribution.replaceAll("-", " ")}
+                      {m(DECISION_ATTRIBUTION_LABELS[note.attribution])}
                     </Text>
                   </View>
                   <Text className="text-foreground" selectable>
@@ -292,18 +343,18 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                   ) : null}
                   {note.comment ? (
                     <Text className="text-foreground" selectable>
-                      Comment: {note.comment}
+                      {gt("Comment: {comment}", { comment: note.comment })}
                     </Text>
                   ) : null}
                   <Text className="text-foreground-muted">
-                    {note.threadTitle ?? "Deleted thread"} ·{" "}
+                    {note.threadTitle ?? gt("Deleted thread")} ·{" "}
                     {new Date(note.occurredAt).toLocaleString()}
                   </Text>
                   {note.evidence.map((evidence) => (
                     <Pressable
                       key={evidence.id}
                       accessibilityRole="button"
-                      accessibilityLabel={`View source: ${evidence.quote}`}
+                      accessibilityLabel={gt("View source: {quote}", { quote: evidence.quote })}
                       onPress={() => setSource({ note, evidence })}
                       className="min-h-11 border-l-2 border-primary pl-3 py-2"
                     >
@@ -311,13 +362,15 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                         {evidence.quote}
                       </Text>
                       <Text className="text-foreground-muted">
-                        View source · {evidence.availability}
+                        {gt("View source · {availability}", {
+                          availability: m(SOURCE_AVAILABILITY_LABELS[evidence.availability]),
+                        })}
                       </Text>
                     </Pressable>
                   ))}
                   <View className="flex-row flex-wrap gap-2">
                     <Button
-                      label="Copy decision"
+                      label={gt("Copy decision")}
                       onPress={() =>
                         void tryCopyTextWithHaptic(decisionToMarkdown(note, environmentId))
                       }
@@ -325,7 +378,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                     {canOperate ? (
                       <>
                         <Button
-                          label={note.reviewState === "confirmed" ? "Unconfirm" : "Confirm"}
+                          label={note.reviewState === "confirmed" ? gt("Unconfirm") : gt("Confirm")}
                           disabled={busy}
                           onPress={() =>
                             void review(
@@ -335,7 +388,7 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                           }
                         />
                         <Button
-                          label={note.reviewState === "dismissed" ? "Restore" : "Dismiss"}
+                          label={note.reviewState === "dismissed" ? gt("Restore") : gt("Dismiss")}
                           disabled={busy}
                           onPress={() =>
                             void review(
@@ -365,18 +418,24 @@ function DecisionsScreen(params: DecisionsRouteParams) {
                   ) : null}
                   {note.relationships.length ? (
                     <Text className="text-foreground-muted">
-                      {note.relationships
-                        .map((relation) => `Replacement ${relation.state}`)
-                        .join(" · ")}
-                      . Review replacements on your computer.
+                      {gt("{states}. Review replacements on your computer.", {
+                        states: note.relationships
+                          .map((relation) => m(REPLACEMENT_LABELS[relation.state]))
+                          .join(" · "),
+                      })}
                     </Text>
                   ) : null}
                 </View>
               ))}
               <View className="flex-row gap-2">
-                {cursor ? <Button label="First page" onPress={() => setCursor(undefined)} /> : null}
+                {cursor ? (
+                  <Button label={gt("First page")} onPress={() => setCursor(undefined)} />
+                ) : null}
                 {list.data?.nextCursor ? (
-                  <Button label="Next page" onPress={() => setCursor(list.data!.nextCursor!)} />
+                  <Button
+                    label={gt("Next page")}
+                    onPress={() => setCursor(list.data!.nextCursor!)}
+                  />
                 ) : null}
               </View>
             </>
@@ -408,6 +467,8 @@ function DecisionSourceModal({
   evidence: DecisionEvidence;
   onClose: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const openThread = useOpenThreadOverPage();
   const source = useEnvironmentQuery(
     decisions.sourceWindow({
@@ -419,10 +480,10 @@ function DecisionSourceModal({
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <View className="flex-1 bg-screen p-4">
-        <Button label="Close source" onPress={onClose} />
+        <Button label={gt("Close source")} onPress={onClose} />
         {result && result.outcome !== "unavailable" ? (
           <Button
-            label="Open conversation"
+            label={gt("Open conversation")}
             onPress={() => {
               onClose();
               openThread({ environmentId, threadId: evidence.threadId });
@@ -430,15 +491,17 @@ function DecisionSourceModal({
           />
         ) : null}
         <ScrollView contentContainerStyle={{ gap: 12, paddingVertical: 16 }}>
-          <Text className="text-xl font-lecturn-bold text-foreground">Decision source</Text>
+          <Text className="text-xl font-lecturn-bold text-foreground">
+            <T>Decision source</T>
+          </Text>
           <Text className="text-foreground-muted">
             {result?.outcome === "exact"
-              ? "Exact passage"
+              ? gt("Exact passage")
               : result?.outcome === "message-only"
-                ? "The source changed; the saved quote is shown below."
+                ? gt("The source changed; the saved quote is shown below.")
                 : result?.outcome === "unavailable"
-                  ? "The source is unavailable. Your saved evidence is retained."
-                  : "Loading source…"}
+                  ? gt("The source is unavailable. Your saved evidence is retained.")
+                  : gt("Loading source…")}
           </Text>
           <Text selectable className="text-foreground">
             {evidence.quote}
@@ -446,7 +509,7 @@ function DecisionSourceModal({
           {source.error ? <Text className="text-danger-foreground">{source.error}</Text> : null}
           {result?.messages.map((message) => (
             <View key={message.id} className="gap-2 border-t border-border py-3">
-              <Text className="text-foreground-muted">{message.role}</Text>
+              <Text className="text-foreground-muted">{m(MESSAGE_ROLE_LABELS[message.role])}</Text>
               <Text selectable className="text-foreground">
                 {message.id === result.messageId &&
                 result.outcome === "exact" &&

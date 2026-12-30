@@ -7,6 +7,7 @@ import {
 } from "@lecturn/contracts";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
+import { projectsForProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { connectionErrorText, connectionStatusTitle } from "@lecturn/client-runtime/connection";
 import {
   errorDisplayMessage,
@@ -1335,7 +1336,9 @@ function ProviderInstanceRow({
   const secretSources = useSecretSources(environmentId);
   const acpProjects =
     mode === "editor" && liveProvider?.driver === "acpRegistry"
-      ? allProjects.filter((project) => project.environmentId === environmentId)
+      ? projectsForProjectsMode(allProjects).filter(
+          (project) => project.environmentId === environmentId,
+        )
       : undefined;
   const instance = explicitInstance ?? { driver };
   const driverOption = providerClients.get(driver);

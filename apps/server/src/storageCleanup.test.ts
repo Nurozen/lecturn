@@ -805,6 +805,12 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
 });
 
 describe("checkpoint ref cleanup", () => {
+  // Both ship off; a test about something else switches the new deletions on.
+  const eraseOld = { LECTURN_ERASE_OLD_DELETED_THREADS: "1" };
+  const eraseNew = { LECTURN_ERASE_NEW_DELETED_THREADS: "1" };
+  const databaseWith = (settings: Record<string, string>) =>
+    Layer.merge(Sqlite.layerMemory, ConfigProvider.layer(ConfigProvider.fromUnknown(settings)));
+
   it.live("prunes refs owned by deleted threads after their worktree is removed", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -833,7 +839,7 @@ describe("checkpoint ref cleanup", () => {
         // A deleted thread's capture index goes with its refs; a live thread keeps its own.
         expect(yield* fs.exists(captureIndexOf(deleted.at(-1)!))).toBe(false);
         expect(yield* fs.exists(captureIndexOf(active.at(-1)!))).toBe(true);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -841,48 +847,45 @@ describe("checkpoint ref cleanup", () => {
   const justBeforeUpdate = "2026-03-04T05:06:06.999Z";
   const withUpdate = "2026-03-04T05:06:07.000Z";
 
-  it.live("keeps checkpoints of threads deleted before the update that cleans them", () =>
+  it.live.each([
+    { settings: {}, kept: ["old", "old-imported", "new"], name: "neither setting" },
+    { settings: eraseOld, kept: ["new"], name: "only the old deletions" },
+    { settings: eraseNew, kept: ["old", "old-imported"], name: "only the new deletions" },
+    { settings: { ...eraseOld, ...eraseNew }, kept: [], name: "both settings" },
+    {
+      settings: {
+        LECTURN_ERASE_OLD_DELETED_THREADS: "0",
+        LECTURN_ERASE_NEW_DELETED_THREADS: "false",
+      },
+      kept: ["old", "old-imported", "new"],
+      name: "both settings off by value",
+    },
+  ])("cleans checkpoints of deleted threads as the owner's settings say: $name", (row) =>
     runCleanupTest(
       Effect.gen(function* () {
         const { service, sql, addThread, listRefs } = yield* checkpointCleanupFixture();
         yield* sql`UPDATE effect_sql_migrations SET created_at = '2026-03-04 05:06:07'
           WHERE migration_id = ${DELETED_THREAD_ERASURE_MIGRATION_ID}`;
-        const kept = [
-          ...(yield* addThread("old", { deleted: beforeUpdate })),
-          ...(yield* addThread("old-imported", { deleted: justBeforeUpdate, legacyOnly: true })),
-        ];
-        yield* addThread("new", { deleted: withUpdate });
+        const refs: Record<string, ReadonlyArray<string>> = {
+          old: yield* addThread("old", { deleted: beforeUpdate }),
+          "old-imported": yield* addThread("old-imported", {
+            deleted: justBeforeUpdate,
+            legacyOnly: true,
+          }),
+          new: yield* addThread("new", { deleted: withUpdate }),
+        };
+        const kept = [...(yield* addThread("active")), ...row.kept.flatMap((id) => refs[id]!)];
         yield* service.runNow;
         expect(yield* listRefs()).toEqual(kept.sort());
-        // With no record of the update there is no way to tell old from new.
+        // With no record of the update, old and new cannot be told apart: only both settings erase.
         const unknown = yield* addThread("unknown", { deleted: true });
         yield* sql`DELETE FROM effect_sql_migrations
           WHERE migration_id = ${DELETED_THREAD_ERASURE_MIGRATION_ID}`;
         yield* service.runNow;
-        expect(yield* listRefs()).toEqual([...kept, ...unknown].sort());
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
-    ),
-  );
-
-  it.live("cleans checkpoints of old and new deletions when the owner asks for it", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, addThread, listRefs } = yield* checkpointCleanupFixture();
-        yield* addThread("old", { deleted: beforeUpdate });
-        yield* addThread("new", { deleted: true });
-        const active = yield* addThread("active");
-        yield* service.runNow;
-        expect(yield* listRefs()).toEqual(active.sort());
-      }).pipe(
-        Effect.provide(
-          Layer.merge(
-            Sqlite.layerMemory,
-            ConfigProvider.layer(
-              ConfigProvider.fromUnknown({ LECTURN_ERASE_OLD_DELETED_THREADS: "1" }),
-            ),
-          ),
-        ),
-      ),
+        expect(yield* listRefs()).toEqual(
+          [...kept, ...(row.name === "both settings" ? [] : unknown)].sort(),
+        );
+      }).pipe(Effect.provide(databaseWith(row.settings))),
     ),
   );
 
@@ -898,7 +901,7 @@ describe("checkpoint ref cleanup", () => {
         const active = yield* addThread("active");
         yield* service.runNow;
         expect(yield* listRefs()).toEqual(active.sort());
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -914,7 +917,7 @@ describe("checkpoint ref cleanup", () => {
         yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = 'deleted' WHERE thread_id = 'child'`;
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -939,7 +942,7 @@ describe("checkpoint ref cleanup", () => {
         yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'`;
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -958,7 +961,7 @@ describe("checkpoint ref cleanup", () => {
         yield* service.runNow;
         expect(yield* listRefs()).toEqual(retained.sort());
         yield* command(repo, ["show-ref", "--verify", "refs/heads/main"]);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -992,7 +995,30 @@ describe("checkpoint ref cleanup", () => {
           ]);
           expect(stdout.trim().split("\n").sort()).toEqual(kept);
         }
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
+    ),
+  );
+
+  it.live("starts no repository hook for Lecturn's own checkpoint refs", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, addThread, listRefs, command } =
+          yield* checkpointCleanupFixture();
+        yield* addThread("hooked-checkpoints", { deleted: true });
+        const hook = `${repo}/.git/hooks/reference-transaction`;
+        yield* fs.makeDirectory(`${repo}/.git/hooks`, { recursive: true });
+        yield* fs.writeFileString(hook, `#!/bin/sh\ncat >> '${repo}/.git/hook-ran'\n`);
+        yield* fs.chmod(hook, 0o755);
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([]);
+        const ran = yield* fs
+          .readFileString(`${repo}/.git/hook-ran`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        expect(ran).not.toContain("refs/lecturn/");
+        // The hook itself works.
+        yield* command(repo, ["update-ref", "refs/heads/by-hand", "HEAD"]);
+        expect(yield* fs.readFileString(`${repo}/.git/hook-ran`)).toContain("by-hand");
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 
@@ -1013,7 +1039,7 @@ describe("checkpoint ref cleanup", () => {
         });
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
     ),
   );
 });
@@ -1191,6 +1217,29 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
         projectCommands: "permitted",
       });
       const root = taskFolder.root;
+      setTaskFolders(taskFolders);
+      setThreads([
+        shell({ branch: "task", worktreePath: root }),
+        shell({
+          id: ThreadId.make("thread-recent-checkout"),
+          branch: "task",
+          worktreePath: `${root}/dist/api`,
+          lineage: {
+            rootThreadId: ThreadId.make("thread-recent-checkout"),
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+          createdAt: at(-DAY_MS),
+          updatedAt: at(-DAY_MS),
+        }),
+      ]);
+      const shared = yield* service.runNow;
+      expect(shared.entries.find((entry) => entry.path === root)).toMatchObject({
+        outcome: "kept",
+        reason: "Shared by 2 threads",
+      });
+      expect(yield* fs.exists(`${root}/dist/api/tracked.txt`)).toBe(true);
+
       // A nested worktree's uncommitted work must survive its thread's cleanup.
       yield* fs.writeFileString(`${root}/dist/api/tracked.txt`, "uncommitted\n");
       setTaskFolders(taskFolders);
@@ -1999,8 +2048,8 @@ describe("deleted thread worktrees", () => {
       ...overrides,
     });
 
-  it.effect.each(["no subagents", "native subagent"] as const)(
-    "removes a deleted thread's worktree with %s",
+  it.effect.each(["no subagents", "native subagent", "a live thread in a subdirectory"] as const)(
+    "cleans up a deleted thread's worktree with %s",
     (scenario) =>
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
@@ -2011,14 +2060,30 @@ describe("deleted thread worktrees", () => {
         });
         const owner = parent(fixture.worktree);
         fixture.setDeletedThreads([owner]);
-        fixture.setThreads(scenario === "native subagent" ? [subagent(owner)] : []);
+        const shared = scenario === "a live thread in a subdirectory";
+        if (shared) {
+          const checkoutPath = `${fixture.worktree}/packages/app`;
+          yield* fixture.fs.makeDirectory(checkoutPath, { recursive: true });
+          yield* fixture.fs.writeFileString(`${checkoutPath}/app.txt`, "app\n");
+          yield* fixture.command(fixture.worktree, ["add", "packages/app"]);
+          yield* fixture.command(fixture.worktree, ["commit", "-m", "add app"]);
+          const id = ThreadId.make("subdirectory-thread");
+          fixture.setThreads([
+            shell({
+              id,
+              worktreePath: checkoutPath,
+              lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+            }),
+          ]);
+        } else {
+          fixture.setThreads(scenario === "native subagent" ? [subagent(owner)] : []);
+        }
         const report = yield* fixture.service.runNow;
-        expect(report.entries[0]).toMatchObject({
-          threadId: owner.id,
-          outcome: "removed",
-          reason: "Thread was deleted",
+        expect(report.entries.find((entry) => entry.threadId === owner.id)).toMatchObject({
+          outcome: shared ? "kept" : "removed",
+          reason: shared ? "Shared by 2 threads" : "Thread was deleted",
         });
-        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(shared);
       }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
@@ -4014,12 +4079,20 @@ describe("storage cleanup reports and local file policies", () => {
           yield* command(repo, ["push", "origin", "main:trunk"]);
           yield* command(repo, ["update-ref", "-d", "refs/remotes/origin/trunk"]);
           expect((yield* command(repo, ["for-each-ref", "refs/remotes/origin"])).stdout).toBe("");
+          // The fetch of the default branch and the removal of the worktree would start these.
+          const ran = `${remote}/hook-ran`;
+          for (const event of ["reference-transaction", "post-index-change"]) {
+            const hook = `${repo}/.git/hooks/${event}`;
+            yield* fs.writeFileString(hook, `#!/bin/sh\necho ${event} >> '${ran}'\n`);
+            yield* fs.chmod(hook, 0o755);
+          }
 
           const report = yield* service.runNow;
           expect(report.entries[0]).toMatchObject({
             outcome: "removed",
             reason: "No commits beyond the default branch",
           });
+          expect(yield* fs.exists(ran)).toBe(false);
           expect(yield* fs.exists(worktree)).toBe(false);
         }),
       ),

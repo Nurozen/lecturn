@@ -1,5 +1,6 @@
 import { scopeProjectRef, scopeThreadRef } from "@lecturn/client-runtime/environment";
 import { UnknownUnionMember, type EnvironmentId, type ThreadId } from "@lecturn/contracts";
+import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -59,6 +60,7 @@ function UserInputAnswer(props: {
   readonly disabled: boolean;
   readonly onAnswer: (answer: SquireAnswer) => Promise<boolean>;
 }) {
+  const gt = useGT();
   const thread = useQuietThreadShell(scopeThreadRef(props.environmentId, props.threadId));
   const project = useProject(
     thread === null ? null : scopeProjectRef(props.environmentId, thread.projectId),
@@ -89,8 +91,8 @@ function UserInputAnswer(props: {
         // Question attachments bind to the selected thread, so the card takes text only.
         renderCustomAnswer={(question, draft) => (
           <TextInput
-            accessibilityLabel={`Other answer for ${question.header}`}
-            placeholder="Other answer"
+            accessibilityLabel={gt("Other answer for {header}", { header: question.header })}
+            placeholder={gt("Other answer")}
             value={draft?.customAnswer ?? ""}
             editable={!props.disabled}
             onChangeText={(value) =>
@@ -108,7 +110,7 @@ function UserInputAnswer(props: {
         )}
       />
       <RequestActionButton
-        label="Submit answers"
+        label={gt("Submit answers")}
         size="large"
         tone={answer === null ? "secondary" : "primary"}
         disabled={props.disabled || answer === null}

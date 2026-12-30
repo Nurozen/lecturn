@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import { cn } from "~/lib/utils";
 
 /**
@@ -13,7 +14,9 @@ export function ProviderUpdateOutput({
 }) {
   return (
     <details className={cn("min-w-0 text-xs text-muted-foreground", className)}>
-      <summary className="cursor-pointer select-none hover:text-foreground">Show output</summary>
+      <summary className="cursor-pointer select-none hover:text-foreground">
+        <T>Show output</T>
+      </summary>
       <ProviderUpdateOutputText output={output} className="mt-1" />
     </details>
   );

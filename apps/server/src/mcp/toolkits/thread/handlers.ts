@@ -7,6 +7,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@lecturn/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { modelSelectionCommandType } from "@lecturn/shared/model";
 import { topOfPinnedRunOrderKey } from "@lecturn/shared/pinOrderKey";
@@ -20,11 +21,14 @@ import {
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
+import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
+import { agentSettleCommandId } from "../../../workspace/ProjectCommands.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 function queueEntry(
@@ -238,6 +242,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
+        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+        yield* refuseAgentModePick({
+          callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
+          picked: modelSelection.options,
+          descriptors: providerOptionDescriptors(
+            providers.find((provider) => provider.instanceId === modelSelection.instanceId),
+          ),
+          held:
+            thread.modelSelection.instanceId === modelSelection.instanceId
+              ? thread.modelSelection.options
+              : undefined,
+        });
         const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
         const result = yield* threads
           .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
@@ -404,12 +420,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   lecturn_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
       const { threads, projection, caller } = yield* readThread(input.threadId);
-      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {
+        const random = yield* SecureRandom.SecureRandom;
         return yield* threads
-          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
+          .settleThread({
+            commandId: agentSettleCommandId(caller?.id, yield* random.uuidV4()),
+            threadId: projection.thread.id,
+            byOwnAgent: caller?.id === projection.thread.id,
+          })
           .pipe(Effect.mapError(dispatchFailure));
       }
+      const common = {
+        // Subagent threads settle after their parent is archived, and that counts as the caller's too.
+        commandId:
+          input.action === "archive"
+            ? agentSettleCommandId(caller?.id, yield* (yield* SecureRandom.SecureRandom).uuidV4())
+            : yield* newCommandId(),
+        threadId: projection.thread.id,
+      };
       let command: OrchestrationV2Command;
       switch (input.action) {
         case "snooze":

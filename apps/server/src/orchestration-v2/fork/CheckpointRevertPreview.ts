@@ -114,8 +114,12 @@ export const previewCheckpointRevert = Effect.fn("orchestrationV2.previewCheckpo
         previewError("Failed to inspect the workspace for files a revert would delete.", cause),
       ),
     );
-    const removedPaths = folders.flatMap((folder) => folder.removed);
-    const keptPaths = folders.flatMap((folder) => folder.kept);
+    // A submodule is restored with the repository that holds it and as a folder of its own.
+    const removed = new Set(folders.flatMap((folder) => folder.removed));
+    const removedPaths = [...removed];
+    const keptPaths = [...new Set(folders.flatMap((folder) => folder.kept))].filter(
+      (file) => !removed.has(file),
+    );
     return {
       removedPaths: removedPaths.slice(0, ORCHESTRATION_REVERT_PREVIEW_MAX_PATHS),
       truncated:

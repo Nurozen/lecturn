@@ -2,6 +2,7 @@ import { squireQuestionRecommendation } from "@lecturn/client-runtime/state/squi
 import type { EnvironmentId, MessageId, SquireCard, ThreadId } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   squireOpenInThreadTarget,
   squireQuestionMode,
@@ -81,16 +82,17 @@ describe("question cards", () => {
   });
 
   it("answers in place with the thread's own shape, or sends the user to the thread", () => {
-    expect(squireQuestionMode(questionPayload({ type: "approval", canRespond: true }))).toEqual({
+    expect(squireQuestionMode(questionPayload({ type: "approval", canRespond: true }), m)).toEqual({
       type: "approval",
     });
     expect(
       squireQuestionMode(
         questionPayload({ type: "user-input", questions: [deploy], canRespond: true }),
+        m,
       ),
     ).toEqual({ type: "user-input" });
-    expect(squireQuestionMode(questionPayload(undefined, "secret"))).toEqual({ type: "secret" });
-    expect(squireQuestionMode(questionPayload(undefined))?.type).toBe("in-thread");
+    expect(squireQuestionMode(questionPayload(undefined, "secret"), m)).toEqual({ type: "secret" });
+    expect(squireQuestionMode(questionPayload(undefined), m)?.type).toBe("in-thread");
     expect(
       squireQuestionMode(
         questionPayload({
@@ -98,6 +100,7 @@ describe("question cards", () => {
           questions: [{ ...deploy, options: [] }],
           canRespond: true,
         }),
+        m,
       )?.type,
     ).toBe("in-thread");
   });

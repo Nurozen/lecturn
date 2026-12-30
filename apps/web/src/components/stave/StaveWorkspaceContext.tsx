@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { FolderGit2Icon, ChevronDownIcon } from "lucide-react";
 import { ComposerControl } from "../chat/ComposerControl";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
@@ -8,6 +9,7 @@ export function StaveWorkspaceContext({
 }: {
   context: NonNullable<ReturnType<typeof describeStaveWorkspace>>;
 }) {
+  const gt = useGT();
   return (
     <Popover>
       <PopoverTrigger
@@ -17,22 +19,26 @@ export function StaveWorkspaceContext({
       >
         <FolderGit2Icon className="size-3 shrink-0" />
         <span className="min-w-0 truncate">
-          Repositories · {context.editableRepos.length + context.referenceRepos.length}
+          {gt("Repositories · {count}", {
+            count: context.editableRepos.length + context.referenceRepos.length,
+          })}
         </span>
         <ChevronDownIcon className="size-3 shrink-0 opacity-50" />
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" className="w-80 max-w-[calc(100vw-2rem)]">
-        <PopoverTitle>Thread workspace</PopoverTitle>
+        <PopoverTitle>
+          <T>Thread workspace</T>
+        </PopoverTitle>
         <p className="mt-2 break-all font-mono text-xs">{context.workspaceRoot}</p>
         <p className="mt-2 text-xs text-muted-foreground">
-          Threads start at the space root with access to all of its repositories.
+          <T>Threads start at the space root with access to all of its repositories.</T>
         </p>
         {[
-          { label: "Editable repos", repos: context.editableRepos },
-          { label: "Reference repos", repos: context.referenceRepos },
-        ].map(({ label, repos }) =>
+          { key: "editable", label: gt("Editable repos"), repos: context.editableRepos },
+          { key: "reference", label: gt("Reference repos"), repos: context.referenceRepos },
+        ].map(({ key, label, repos }) =>
           repos.length > 0 ? (
-            <div key={label} className="mt-3">
+            <div key={key} className="mt-3">
               <p className="text-xs font-medium">{label}</p>
               <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
                 {repos.map((repo) => (
@@ -46,8 +52,12 @@ export function StaveWorkspaceContext({
         )}
         <p className="mt-3 border-t pt-3 text-xs text-muted-foreground">
           {context.editableRepos.length > 0
-            ? "Open Space Git to inspect every repo and choose where to commit, push, or change branches. Threads use the whole space."
-            : "Reference repos are available for inspection in Space Git. This space has no editable repos."}
+            ? gt(
+                "Open Space Git to inspect every repo and choose where to commit, push, or change branches. Threads use the whole space.",
+              )
+            : gt(
+                "Reference repos are available for inspection in Space Git. This space has no editable repos.",
+              )}
         </p>
       </PopoverPopup>
     </Popover>

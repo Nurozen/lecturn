@@ -1,6 +1,7 @@
 import { useStaveStatus } from "../../../state/stave";
 import { staveOperationUnavailableReason } from "../staveCompatibility.logic";
 import type { EnvironmentId, StaveRepoRow } from "@lecturn/contracts";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { randomUUID } from "../../../lib/utils";
@@ -31,9 +32,12 @@ import { StaveOperationProgress } from "../StaveOperationProgress";
 import { StaveRepoPicker } from "../StaveRepoPicker";
 
 const REPO_MODES: ReadonlyArray<{ value: StaveWizardRepoMode; label: string }> = [
-  { value: "none", label: "Skip" },
-  { value: "edit", label: "Edit" },
-  { value: "reference", label: "Reference" },
+  { value: "none", label: msg("Skip", { $context: "how a Stave space uses a repository" }) },
+  { value: "edit", label: msg("Edit", { $context: "how a Stave space uses a repository" }) },
+  {
+    value: "reference",
+    label: msg("Reference", { $context: "how a Stave space uses a repository" }),
+  },
 ];
 
 function isRepoMode(value: unknown): value is StaveWizardRepoMode {
@@ -49,6 +53,8 @@ function RepoRow(props: {
   readonly onRef: (ref: string) => void;
 }) {
   const { row, registry, context, onMode, onBase, onRef } = props;
+  const gt = useGT();
+  const m = useMessages();
   const baseOptions = row.mode === "edit" ? spaceBaseOptions(context.spaces, row.repo) : [];
   const selectedBase = baseOptions.find((option) => option.value === row.base.trim()) ?? null;
   const defaultBranch = registry?.defaultBranch;
@@ -59,11 +65,16 @@ function RepoRow(props: {
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{row.repo}</p>
           <p className="truncate text-xs text-muted-foreground">
-            {defaultBranch === undefined ? "default branch unknown" : `default ${defaultBranch}`}
+            {defaultBranch === undefined
+              ? gt("default branch unknown")
+              : gt("default {branch}", {
+                  branch: defaultBranch,
+                  $context: "the default git branch of a repository",
+                })}
           </p>
         </div>
         <ToggleGroup
-          aria-label={`${row.repo} mode`}
+          aria-label={gt("{repo} mode", { repo: row.repo })}
           size="xs-label"
           variant="outline"
           value={[row.mode]}
@@ -74,7 +85,7 @@ function RepoRow(props: {
         >
           {REPO_MODES.map((mode) => (
             <Toggle data-lecturn-hover key={mode.value} value={mode.value}>
-              {mode.label}
+              {m(mode.label)}
             </Toggle>
           ))}
         </ToggleGroup>
@@ -86,9 +97,12 @@ function RepoRow(props: {
             font="mono"
             className="min-w-40 flex-1"
             value={row.base}
-            placeholder={defaultBranch ?? "default branch"}
+            placeholder={defaultBranch ?? gt("default branch")}
             spellCheck={false}
-            aria-label={`${row.repo} base`}
+            aria-label={gt("{repo} base", {
+              repo: row.repo,
+              $context: "git base branch of a repository",
+            })}
             onChange={(event) => onBase(event.target.value)}
           />
           {baseOptions.length > 0 ? (
@@ -102,9 +116,9 @@ function RepoRow(props: {
                 data-lecturn-hover
                 size="sm"
                 className="w-44"
-                aria-label={`Stack ${row.repo} on a space`}
+                aria-label={gt("Stack {repo} on a space", { repo: row.repo })}
               >
-                <SelectValue>{selectedBase?.label ?? "Stack on space…"}</SelectValue>
+                <SelectValue>{selectedBase?.label ?? gt("Stack on space…")}</SelectValue>
               </SelectTrigger>
               <SelectPopup alignItemWithTrigger={false}>
                 {baseOptions.map((option) => (
@@ -122,10 +136,15 @@ function RepoRow(props: {
           font="mono"
           value={row.ref}
           placeholder={
-            defaultBranch === undefined ? "pin to a ref" : `pin to a ref (${defaultBranch})`
+            defaultBranch === undefined
+              ? gt("pin to a ref")
+              : gt("pin to a ref ({branch})", { branch: defaultBranch })
           }
           spellCheck={false}
-          aria-label={`${row.repo} reference`}
+          aria-label={gt("{repo} reference", {
+            repo: row.repo,
+            $context: "git ref a referenced repository is pinned to",
+          })}
           onChange={(event) => onRef(event.target.value)}
         />
       ) : null}
@@ -140,13 +159,15 @@ function RegisterRepoForm(props: {
   readonly onRegistered: () => void;
 }) {
   const { environmentId, registry, onRegistered } = props;
+  const gt = useGT();
+  const m = useMessages();
   const [form, setForm] = useState(EMPTY_REGISTER_REPO_FORM);
   const [operationId, setOperationId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const runOperation = useAtomCommand(staveOperations.run, { reportFailure: false });
-  const gate = validateRegisterRepoForm(form, registry);
+  const gate = validateRegisterRepoForm(form, registry, m);
   const compatibility = useStaveStatus(environmentId);
-  const unavailableReason = staveOperationUnavailableReason(compatibility.data, "registerRepo");
+  const unavailableReason = staveOperationUnavailableReason(compatibility.data, "registerRepo", m);
   const canRegister = gate.ok && !submitting && unavailableReason === null;
 
   const register = async () => {
@@ -168,7 +189,9 @@ function RegisterRepoForm(props: {
 
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-dashed border-border/70 p-2.5">
-      <p className="text-sm font-medium">Register a repo</p>
+      <p className="text-sm font-medium">
+        <T>Register a repo</T>
+      </p>
       {unavailableReason ? (
         <p className="text-xs text-muted-foreground">{unavailableReason}</p>
       ) : null}
@@ -186,9 +209,9 @@ function RegisterRepoForm(props: {
           size="sm"
           className="w-36"
           value={form.name}
-          placeholder="name"
+          placeholder={gt("name", { $context: "placeholder, the name of a repository" })}
           spellCheck={false}
-          aria-label="Repo name"
+          aria-label={gt("Repo name")}
           onChange={(event) => setForm({ ...form, name: event.target.value })}
         />
         <Input
@@ -196,9 +219,11 @@ function RegisterRepoForm(props: {
           font="mono"
           className="min-w-48 flex-1"
           value={form.url}
-          placeholder="git@host:org/repo.git or /path"
+          placeholder={gt("git@host:org/repo.git or /path", {
+            $context: "placeholder; git@host:org/repo.git and /path are typed literally",
+          })}
           spellCheck={false}
-          aria-label="Clone URL or path"
+          aria-label={gt("Clone URL or path")}
           onChange={(event) => setForm({ ...form, url: event.target.value })}
         />
         <Label variant="checkbox">
@@ -207,10 +232,12 @@ function RegisterRepoForm(props: {
             checked={form.adopt}
             onCheckedChange={(checked) => setForm({ ...form, adopt: checked === true })}
           />
-          Adopt existing cache
+          <T>Adopt existing cache</T>
         </Label>
         <Button size="sm" variant="outline" disabled={!canRegister} onClick={() => void register()}>
-          {submitting ? "Registering…" : "Register"}
+          {submitting
+            ? gt("Registering…")
+            : gt("Register", { $context: "verb, registers a repository" })}
         </Button>
       </div>
       {!gate.ok && (form.name.length > 0 || form.url.length > 0) ? (
@@ -242,7 +269,10 @@ export function ReposStep(props: {
           registry={context.repos}
           empty={
             <p className="rounded-lg border border-border/70 bg-muted/35 p-3 text-sm text-muted-foreground">
-              No repos are registered with Stave yet. Register one below, or create an empty space.
+              <T>
+                No repos are registered with Stave yet. Register one below, or create an empty
+                space.
+              </T>
             </p>
           }
           renderRow={(row) => (
@@ -265,14 +295,14 @@ export function ReposStep(props: {
               onChange(updateWizardState(state, { emptySpace: checked === true }))
             }
           />
-          Empty space (no repos)
+          <T>Empty space (no repos)</T>
         </Label>
       </div>
 
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between gap-3">
           <Label htmlFor="stave-wizard-common" variant="option">
-            Include commonly paired references (-c)
+            <T>Include commonly paired references (-c)</T>
           </Label>
           <Switch
             data-lecturn-hover
@@ -284,7 +314,7 @@ export function ReposStep(props: {
         </div>
         <div className="flex items-center justify-between gap-3 ps-4">
           <Label htmlFor="stave-wizard-include-weak" variant="option" tone="muted">
-            Include weak tethers
+            <T>Include weak tethers</T>
           </Label>
           <Switch
             data-lecturn-hover
@@ -299,7 +329,7 @@ export function ReposStep(props: {
         </div>
         <div className="flex items-center justify-between gap-3">
           <Label htmlFor="stave-wizard-no-learn" variant="option">
-            Skip tether learning (--no-learn)
+            <T>Skip tether learning (--no-learn)</T>
           </Label>
           <Switch
             data-lecturn-hover

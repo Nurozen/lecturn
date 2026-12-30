@@ -109,6 +109,7 @@ import {
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { cn, isMacPlatform } from "~/lib/utils";
+import { contextMenuSourceOf } from "../contextMenuSource";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -869,7 +870,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectScopeItems = useOrderWhileOpen(
     [
       { value: "all", label: gt("All projects") },
-      ...nameGroupsByAccount(sidebarSegmentation, scopeGroups).map((project) => ({
+      ...nameGroupsByAccount(sidebarSegmentation, scopeGroups, messages).map((project) => ({
         value: project.projectKey,
         label: project.displayName,
       })),
@@ -2083,7 +2084,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   },
                 ]
               : []),
-            ...(squireTrackMenu ? buildSquireTrackMenuItems(squireTrackMenu.state) : []),
+            ...(squireTrackMenu ? buildSquireTrackMenuItems(squireTrackMenu.state, m) : []),
             { id: "mark-unread", label: gt("Mark unread ({count})", { count }) },
             {
               id: "delete",
@@ -2667,12 +2668,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         member.environmentId,
         squireContainerTarget(member),
       );
-      const items = menu ? buildSquireTrackMenuItems(menu.state) : [];
+      const items = menu ? buildSquireTrackMenuItems(menu.state, m) : [];
       return menu && items.length > 0 ? [{ member, menu, items }] : [];
     });
     if (entries.length === 0 && squireMenus.length === 0) return;
     event.preventDefault();
     const position = { x: event.clientX, y: event.clientY };
+    const source = contextMenuSourceOf(event);
     void (async () => {
       const api = readLocalApi();
       if (!api) return;
@@ -2715,7 +2717,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           index === 0 && entries.length > 0 ? { ...item, separatorBefore: true } : item,
         ),
       ];
-      const clicked = await settlePromise(() => api.contextMenu.show(items, position));
+      const clicked = await settlePromise(() => api.contextMenu.show(items, position, source));
       if (clicked._tag === "Failure" || !clicked.value) return;
       const squireClick = /^squire:(\d+)\|(.+)$/.exec(clicked.value);
       if (squireClick) {

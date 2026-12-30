@@ -19,7 +19,7 @@ import { makeCodexManagedRuntime } from "../CodexManagedRuntime.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { createCodexAdapterV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ProcessRunner from "../../processRunner.ts";
-import { makeCodexStaveMemoryMcpResolver } from "../StaveMemoryMcp.ts";
+import { codexStaveMemoryKey, makeCodexStaveMemoryMcpResolver } from "../StaveMemoryMcp.ts";
 import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
@@ -256,6 +256,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     onUsageLimits: (update) => snapshot.applyUsageLimits(update),
     models,
     resolveRuntime: runtime.resolve,
+    extraMcpServersKey: codexStaveMemoryKey(staveMemoryWiring.resolve),
     resolveExtraMcpServers: makeCodexStaveMemoryMcpResolver({
       resolve: staveMemoryWiring.resolve,
       runner: memoryProcessRunner,

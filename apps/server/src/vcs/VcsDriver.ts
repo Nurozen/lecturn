@@ -133,9 +133,9 @@ export interface VcsCheckpointOps {
     input: VcsRestoreCheckpointInput & { readonly onKept?: VcsRestoreKeptPaths },
   ) => Effect.Effect<boolean, VcsError>;
   /**
-   * Dry run of the destructive half of `restoreCheckpoint`. Lists working-tree
+   * Dry run of the destructive half of `restoreCheckpoint`. Lists untracked
    * files the restore would delete without recreating them, so a caller can
-   * warn before the data is gone.
+   * warn before the data is gone. Files in the index are not named.
    */
   readonly listRestoreDeletions: (
     input: VcsRestoreCheckpointInput,

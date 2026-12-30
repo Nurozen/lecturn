@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { deriveEmbedTurnState } from "@lecturn/client-runtime/embed/guest";
 import { scopeProjectRef, scopeThreadRef } from "@lecturn/client-runtime/environment";
 import {
@@ -80,7 +81,9 @@ function EmbedContinuedNotice({
         );
   return (
     <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-4 py-3 text-sm">
-      <span className="text-muted-foreground">Continued in Lecturn</span>
+      <span className="text-muted-foreground">
+        <T>Continued in Lecturn</T>
+      </span>
       {link === null ? null : (
         <a
           href={link}
@@ -93,7 +96,7 @@ function EmbedContinuedNotice({
             bridge.openLink(link).catch(() => undefined);
           }}
         >
-          Open in Lecturn
+          <T>Open in Lecturn</T>
         </a>
       )}
     </div>
@@ -121,6 +124,7 @@ export function EmbedView({
   readonly panel: EmbedPanel | null;
   readonly switcher: boolean;
 }) {
+  const gt = useGT();
   const projectRef = scopeProjectRef(environmentId, projectId);
   const projectRefs = [projectRef];
   const liveThreads = useThreadShellsForProjectRefs(projectRefs)
@@ -182,7 +186,7 @@ export function EmbedView({
     });
     setCreating(false);
     if (result._tag === "Success") return result.value.threadId;
-    toastManager.add({ type: "error", title: "Couldn't start a new thread" });
+    toastManager.add({ type: "error", title: gt("Couldn't start a new thread") });
     return null;
   };
   const closePanel = () => {
@@ -249,7 +253,9 @@ export function EmbedView({
               )}
             </>
           ) : (
-            <p className="m-auto text-sm text-muted-foreground">No threads in this project yet.</p>
+            <p className="m-auto text-sm text-muted-foreground">
+              <T>No threads in this project yet.</T>
+            </p>
           )}
         </main>
       </ComposerHandleContext>

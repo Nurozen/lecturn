@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@lecturn/contracts";
 import { parseAccountScopedKey } from "@lecturn/client-runtime/relay";
 import { describe, expect, it } from "vite-plus/test";
@@ -81,7 +82,7 @@ describe("snapshotsPerAccount", () => {
     expect(snapshotsPerAccount(null, buildSidebarProjectSnapshots)).toBe(
       buildSidebarProjectSnapshots,
     );
-    expect(namedSnapshotsPerAccount(null, buildSidebarProjectSnapshots)).toBe(
+    expect(namedSnapshotsPerAccount(null, buildSidebarProjectSnapshots, m)).toBe(
       buildSidebarProjectSnapshots,
     );
     expect(projectKeyMapPerAccount(null, buildPhysicalToLogicalProjectKeyMap)).toBe(
@@ -116,7 +117,7 @@ describe("snapshotsPerAccount", () => {
     const bare = names(snapshotsPerAccount(segmentation, buildSidebarProjectSnapshots)(input));
     expect(new Set(bare).size).toBe(2);
     const [homeName, notesName, localName, workName] = names(
-      namedSnapshotsPerAccount(segmentation, buildSidebarProjectSnapshots)(input),
+      namedSnapshotsPerAccount(segmentation, buildSidebarProjectSnapshots, m)(input),
     );
     expect([homeName, workName]).toEqual([`${localName} (grace)`, `${localName} (ada)`]);
     expect(notesName).toBe(bare[1]);
@@ -133,13 +134,17 @@ describe("snapshotsPerAccount", () => {
     const groups = namedSnapshotsPerAccount(
       scopedSegmentation,
       buildSidebarProjectSnapshots,
+      m,
     )(scopedInput);
-    const settingsPicker = buildSettingsProjectGroups({
-      input: scopedInput,
-      accountScope: null,
-      segmentation: scopedSegmentation,
-      segmentAccounts: true,
-    });
+    const settingsPicker = buildSettingsProjectGroups(
+      {
+        input: scopedInput,
+        accountScope: null,
+        segmentation: scopedSegmentation,
+        segmentAccounts: true,
+      },
+      m,
+    );
 
     for (const [preferredProjectRef, accountId, expectedEnvironments] of [
       [{ environmentId: home, projectId: ProjectId.make("lecturn-home") }, "user_home", [home]],
@@ -165,12 +170,15 @@ describe("snapshotsPerAccount", () => {
       const projectKey = target.group.projectKey;
       expect(parseAccountScopedKey(projectKey).accountId).toBe(accountId);
       expect(settingsPicker.some((group) => group.projectKey === projectKey)).toBe(true);
-      const panelGroups = buildSettingsProjectGroups({
-        input: scopedInput,
-        accountScope: { accountId, accountByEnvironmentId: owners, email: null },
-        segmentation: scopedSegmentation,
-        segmentAccounts: false,
-      });
+      const panelGroups = buildSettingsProjectGroups(
+        {
+          input: scopedInput,
+          accountScope: { accountId, accountByEnvironmentId: owners, email: null },
+          segmentation: scopedSegmentation,
+          segmentAccounts: false,
+        },
+        m,
+      );
       const panelGroup = panelGroups.find((group) => group.projectKey === projectKey)!;
       expect(panelGroup.memberProjects.map((project) => project.environmentId)).toEqual(
         expectedEnvironments,

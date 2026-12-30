@@ -1,3 +1,4 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import {
   EnvironmentId,
   isListedThreadLineage,
@@ -20,8 +21,8 @@ import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/model
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
+  sendsWebhookFilters,
   webhookFilterDrafts,
-  webhookFilterDraftsChanged,
   type WebhookFilterDraft,
 } from "@lecturn/client-runtime/scheduled-task-webhook";
 import { scheduleTimeZoneLabel } from "@lecturn/client-runtime/scheduled-task-time-zone";
@@ -240,7 +241,10 @@ export function webhookDeliveryLabel(
   return label ? resolve(label) : delivery.outcome.replaceAll("_", " ");
 }
 
-export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedule | null {
+export function scheduleFromDraft(
+  draft: DraftState,
+  liveTask?: Pick<ScheduledTask, "schedule" | "createdBy"> | null,
+): ScheduledTaskUpsertSchedule | null {
   if (scheduleDraftErrors(draft).length > 0) return null;
   if (draft.scheduleMode === "once") {
     const saved = draft.savedRunAt ? new Date(draft.savedRunAt) : null;
@@ -291,8 +295,8 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
             },
           }
         : { dedupe: {} }),
-      // Only edited filters are sent; the server keeps the stored ones otherwise.
-      ...(webhookFilterDraftsChanged(draft.savedFilters, draft.filters)
+      // The server keeps the stored filters when they are left out.
+      ...(sendsWebhookFilters(draft.savedFilters, draft.filters, liveTask)
         ? { filters: parsedFilters.filters }
         : {}),
     };
@@ -460,18 +464,26 @@ export function scheduledTaskDefaultModel(
   return fallback ? { instanceId: fallback.instanceId, model: fallback.model.slug } : null;
 }
 
+/** Whether the project picker offers a task's project that is not chosen already. */
+export function offersScheduledTaskProject(
+  project: Parameters<typeof isHiddenInProjectsMode>[0] & {
+    readonly archivedAt?: string | null | undefined;
+  },
+): boolean {
+  return project.archivedAt == null && !isHiddenInProjectsMode(project);
+}
+
 /**
- * A new task's project: a pinned open project, then any open one. An archived
+ * A new task's project: a pinned open project, then any open one. An archived or hidden
  * project only when Settings is scoped to it, so that scope can still save.
  */
 export function defaultScheduledTaskProjectId<
-  TProject extends {
+  TProject extends Parameters<typeof offersScheduledTaskProject>[0] & {
     readonly id: ProjectId;
     readonly pinnedAt?: string | null | undefined;
-    readonly archivedAt?: string | null | undefined;
   },
 >(scopedProjects: ReadonlyArray<TProject>, scope: ResolvedSettingsScope): ProjectId | "" {
-  const open = scopedProjects.filter((project) => project.archivedAt == null);
+  const open = scopedProjects.filter(offersScheduledTaskProject);
   const scopedToProject = scope.kind === "project" || scope.kind === "checkout";
   return (
     (

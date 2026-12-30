@@ -607,7 +607,7 @@ it.live.each([{ symlinkedWorktrees: false }, { symlinkedWorktrees: true }])(
         );
         const preview = yield* thread.preview(1);
         assert.deepEqual(preview, {
-          removedPaths: ["new.txt", "../web/new.txt", "api/new.txt"],
+          removedPaths: ["new.txt", "api/new.txt", "../web/new.txt"],
           truncated: false,
           keptPaths: ["../web/run.log"],
         });
@@ -621,12 +621,36 @@ it.live.each([{ symlinkedWorktrees: false }, { symlinkedWorktrees: true }])(
     ),
 );
 
+it.live("the warning names a file in a repository's submodule once (Lecturn)", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { folders, path, read, run, write } = thread;
+      const allow = ["-c", "protocol.file.allow=always"];
+      yield* run(folders.web, ...allow, "submodule", "add", folders.api, "lib");
+      yield* run(folders.web, "commit", "-m", "lib");
+      const inBoth = (name: string) =>
+        Effect.forEach([folders.web, path.join(folders.web, "lib")], (folder) =>
+          write(path.join(folder, name), name),
+        );
+      yield* thread.turn(1, Effect.asVoid(inBoth("a.txt")));
+      yield* thread.turn(2, Effect.asVoid(inBoth("new.txt")));
+      const preview = yield* thread.preview(1);
+      assert.deepEqual(preview, {
+        removedPaths: ["../web/new.txt", "../web/lib/new.txt"],
+        truncated: false,
+      });
+      yield* thread.rewind(1);
+      assert.isNull(yield* read(path.join(folders.web, "lib", "new.txt")));
+    }),
+  ),
+);
+
 it.live("the warning names a linked project folder's repositories (Lecturn)", () =>
   withThread({ projectIsRepository: false }, (thread) =>
     Effect.gen(function* () {
       const { folders, path, read, write } = thread;
       yield* thread.turn(1, write(path.join(folders.api, "a.txt"), "1"));
-      const files = [path.join(folders.web, "new.txt"), path.join(folders.api, "new.txt")];
+      const files = [path.join(folders.api, "new.txt"), path.join(folders.web, "new.txt")];
       yield* thread.turn(
         2,
         Effect.forEach(files, (file) => write(file, "2")),

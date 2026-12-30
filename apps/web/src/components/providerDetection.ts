@@ -1,7 +1,9 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import type { ServerProvider } from "@lecturn/contracts";
 import { formatProviderDriverKindLabel } from "../providerModels";
 
-export function providerDetectionLabel(provider: ServerProvider): string {
+export function providerDetectionLabel(provider: ServerProvider, resolve: MessageResolver): string {
   const name = provider.displayName?.trim() || formatProviderDriverKindLabel(provider.driver);
   if (
     provider.installed &&
@@ -9,38 +11,49 @@ export function providerDetectionLabel(provider: ServerProvider): string {
     provider.discovery?.status !== "detecting" &&
     provider.discovery?.status !== "timed-out"
   ) {
-    return `${name} needs sign-in`;
+    return resolve(msg("{name} needs sign-in", { name }));
   }
   switch (provider.discovery?.status) {
     case "detecting":
       return provider.discovery.phase === "shell"
-        ? "Loading shell environment…"
-        : `Detecting ${name}…`;
+        ? resolve(msg("Loading shell environment…"))
+        : resolve(msg("Detecting {name}…", { name }));
     case "timed-out":
-      return `${name} detection timed out`;
+      return resolve(msg("{name} detection timed out", { name }));
     case "ready":
-      return `${name} detection is ready`;
+      return resolve(msg("{name} detection is ready", { name }));
     default:
-      return `${name} detection failed`;
+      return resolve(msg("{name} detection failed", { name }));
   }
 }
 
 /** Recovery guidance under a failed detection label. */
-export function providerDetectionHint(provider: ServerProvider): string {
+export function providerDetectionHint(provider: ServerProvider, resolve: MessageResolver): string {
   if (
     provider.installed &&
     provider.auth.status === "unauthenticated" &&
     provider.discovery?.status !== "timed-out"
   ) {
-    return "The executable was found. Sign in from provider settings, then refresh its status.";
+    return resolve(
+      msg("The executable was found. Sign in from provider settings, then refresh its status."),
+    );
   }
   return provider.discovery?.status === "timed-out"
-    ? "Detection took too long, which can happen when this machine is busy. Retry, or check the executable path in provider settings."
-    : "Retry detection or configure the executable path in provider settings. Check that the project folder still exists.";
+    ? resolve(
+        msg(
+          "Detection took too long, which can happen when this machine is busy. Retry, or check the executable path in provider settings.",
+        ),
+      )
+    : resolve(
+        msg(
+          "Retry detection or configure the executable path in provider settings. Check that the project folder still exists.",
+        ),
+      );
 }
 
 export function providerDetectionSendBlock(
   provider: ServerProvider | null | undefined,
+  resolve: MessageResolver,
 ): string | null {
   // A cached installed flag does not prove the executable is on the current PATH.
   if (
@@ -48,7 +61,7 @@ export function providerDetectionSendBlock(
     provider?.discovery?.status === "timed-out" ||
     provider?.discovery?.status === "error"
   ) {
-    return providerDetectionLabel(provider);
+    return providerDetectionLabel(provider, resolve);
   }
   return null;
 }

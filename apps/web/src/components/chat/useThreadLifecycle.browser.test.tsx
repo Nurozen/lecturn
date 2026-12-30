@@ -145,6 +145,7 @@ function RestoreBranchHarness(props: {
     environmentId,
     currentRouteThreadKeyRef: props.currentRouteThreadKeyRef,
     canOperateThread: true,
+    threadActionsAllowed: true,
     rightPanelAllowed: props.rightPanelAllowed ?? true,
     clientSettingsHydrated: true,
     activeThreadShell: null,
