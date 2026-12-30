@@ -39,6 +39,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
+import { RepositoryHooks } from "../../../vcs/RepositoryHooks.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -1369,6 +1370,36 @@ describe("source control tools", () => {
         { type: "thread.pull-request.link", number: 43, source: "created" },
       ]);
     }),
+  );
+
+  it.effect.each([
+    ["approval-required", "off"],
+    ["full-access", "run"],
+  ] as const)(
+    "opens a PR from a thread in %s with the repository's hooks %s",
+    ([runtimeMode, hooks]) =>
+      Effect.gen(function* () {
+        const seen: Array<string> = [];
+        const harness = yield* makeHarness({
+          thread: { ...makeThread([]), runtimeMode },
+          git: {
+            createPullRequest: (input) =>
+              Effect.map(RepositoryHooks, (value) => {
+                seen.push(value);
+                return {
+                  status: "created" as const,
+                  url: "https://github.com/nurozen/lecturn/pull/43",
+                  number: 43,
+                  baseBranch: "main",
+                  headBranch: "tools",
+                  title: input.title,
+                };
+              }),
+          },
+        });
+        yield* harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." });
+        expect(seen).toEqual([hooks]);
+      }),
   );
 
   it.effect("replies to and resolves a review thread, and refuses resolving without one", () =>

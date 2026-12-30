@@ -35,6 +35,8 @@ import {
   pullRequestSyncKey,
 } from "../../../pullRequest/pullRequestSyncKey.ts";
 import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
+import { withRepositoryHooksFor } from "../../../vcs/RepositoryHooks.ts";
+import { projectCommandsForAgent } from "../../../workspace/TaskFolders.ts";
 import {
   normalizeThreadPullRequestKey,
   resolveThreadPullRequestChains,
@@ -1076,7 +1078,13 @@ const make = Effect.gen(function* () {
             draft: input.draft,
             private: input.private,
           })
-          .pipe(Effect.mapError(forgeFailure));
+          .pipe(
+            // The push could start hooks the agent wrote in this checkout.
+            withRepositoryHooksFor(
+              Effect.succeed(projectCommandsForAgent(thread.linkOrigin, thread, undefined)),
+            ),
+            Effect.mapError(forgeFailure),
+          );
         if (created.url === undefined) {
           return yield* new PullRequestForgeError({
             detail:

@@ -20,6 +20,11 @@ and modes you choose in a draft keep their permissions.
 An administrator can cap the modes available on a machine with a
 [managed policy](./managed-policy.md#permission-modes); modes above the cap show who manages them.
 
+When an agent below **Full access** opens a pull request with Lecturn's own tool, the repository's
+Git hooks do not run. If the repository has a push hook, Lecturn does not push and says so: push the
+branch with `git push` yourself, then ask the agent again. An agent that runs `git push` in its own
+shell goes through the approvals above, and the hooks run.
+
 Approve or reject requests in the conversation to let the agent continue. Permission modes do
 not prevent the agent from asking questions about the task. Subagent approval requests appear in
 the parent conversation with the subagent's name, so you can respond without switching threads.

@@ -28,6 +28,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as StaveAdmission from "../stave/StaveAdmission.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -197,6 +198,7 @@ const make = Effect.gen(function* () {
       // A thread that cannot be read might be below Full access.
       Effect.orElseSucceed((): TaskFolders.ProjectCommands => "agent-below-full-access"),
     );
+    const withHooksNow = withRepositoryHooksFor(projectCommandsNow);
 
     // A project that tracks repositories moves into a task folder: its own folder, which need
     // not be a repository, and a worktree of each tracked one.
@@ -262,7 +264,7 @@ const make = Effect.gen(function* () {
     if (startFromOrigin && projectIsRepository) {
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
-        .pipe(asOperationFailed(`Unable to fetch the remote base of '${baseRef}'`));
+        .pipe(withHooksNow, asOperationFailed(`Unable to fetch the remote base of '${baseRef}'`));
       if (resolvedRemoteBase !== null) {
         worktreeBaseRef = resolvedRemoteBase.commitSha;
         baseRefName = `refs/remotes/${resolvedRemoteBase.remoteRefName}`;
@@ -317,7 +319,7 @@ const make = Effect.gen(function* () {
                         };
                       }),
                     ),
-          ).pipe(asOperationFailed("Unable to create the worktree")),
+          ).pipe(withHooksNow, asOperationFailed("Unable to create the worktree")),
         );
         const worktreePath = worktree.path;
 
@@ -355,7 +357,7 @@ const make = Effect.gen(function* () {
                   projectCommands: projectCommandsNow,
                   deleteBranch: worktree.refName,
                 }),
-        ).pipe(Effect.ignoreCause({ log: true }));
+        ).pipe(withHooksNow, Effect.ignoreCause({ log: true }));
 
         const recheckAndBind = Effect.gen(function* () {
           // A concurrent UI binding may have landed during git work; do not orphan a second worktree.
@@ -425,16 +427,17 @@ const make = Effect.gen(function* () {
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
         // The saved setup script is the project's code too: below Full access it waits for a person.
-        const setupWaitsForFullAccess =
-          (input.runSetupScript ?? true) &&
-          (yield* projectCommandsNow) === "agent-below-full-access";
-        if ((input.runSetupScript ?? true) && !setupWaitsForFullAccess) {
+        const setupPermission = input.runSetupScript === false ? null : yield* projectCommandsNow;
+        if (setupPermission === "permitted") {
           setupScript = yield* setupScriptRunner
             .runForThread({
               threadId: scope.thread.threadId,
               projectId: projection.thread.projectId,
               projectCwd,
               worktreePath,
+              canWriteCommand: projectCommandsNow.pipe(
+                Effect.map((policy) => policy === "permitted"),
+              ),
               project: {
                 id: project.id,
                 workspaceRoot: project.workspaceRoot,
@@ -469,7 +472,7 @@ const make = Effect.gen(function* () {
               ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn inside the worktree with the conversation preserved. The worktree is not removed automatically when the thread is deleted."
               : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
           }${
-            setupWaitsForFullAccess
+            setupPermission === "agent-below-full-access"
               ? " Project setup scripts do not run for a handoff from a thread below Full access."
               : ""
           }`,

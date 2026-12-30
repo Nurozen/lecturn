@@ -54,6 +54,7 @@ import {
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -664,6 +665,7 @@ const make = Effect.gen(function* () {
       });
     }
     const projectCommandsNow = projectCommandsFor(input, threadId);
+    const withHooksNow = withRepositoryHooksFor(projectCommandsNow);
     yield* Effect.gen(function* () {
       const initialMessage = input.initialMessage;
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
@@ -799,7 +801,7 @@ const make = Effect.gen(function* () {
               refName: input.workspaceStrategy.baseRef,
               remote,
             })
-            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+            .pipe(withHooksNow, Effect.mapError(mapError(input, "provision-worktree", threadId)));
           if (remoteBase !== null) {
             startRef = remoteBase.commitSha;
             baseRefName = `refs/remotes/${remoteBase.remoteRefName}`;
@@ -827,6 +829,7 @@ const make = Effect.gen(function* () {
               .resolvePrimaryRemoteName(project.workspaceRoot)
               .pipe(Effect.orElseSucceed(() => null)));
           const fallback = yield* worktreeFallbackBase(project.workspaceRoot, remoteName).pipe(
+            withHooksNow,
             Effect.orElseSucceed(() => null),
           );
           if (fallback !== null) {
@@ -915,6 +918,7 @@ const make = Effect.gen(function* () {
                   { progress },
                 )
                 .pipe(
+                  withHooksNow,
                   Effect.catchIf(
                     (error) => error.reason === "ref_not_found",
                     (cause) =>
@@ -951,6 +955,7 @@ const make = Effect.gen(function* () {
                     }),
                 })
                 .pipe(
+                  withHooksNow,
                   Effect.map((created) => ({
                     path: created.taskFolder.projectPath,
                     refName: created.branch,
@@ -1116,7 +1121,7 @@ const make = Effect.gen(function* () {
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       // The saved setup script is the project's code too.
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) === "agent-below-full-access"
+        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1124,6 +1129,9 @@ const make = Effect.gen(function* () {
                 projectId: input.projectId,
                 projectCwd: project.workspaceRoot,
                 worktreePath,
+                canWriteCommand: projectCommandsNow.pipe(
+                  Effect.map((policy) => policy === "permitted"),
+                ),
                 ...(tracked
                   ? {
                       observeCompletion: {
@@ -1154,6 +1162,10 @@ const make = Effect.gen(function* () {
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
+            if (completion.skipped) {
+              yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
+              return;
+            }
             yield* setupTracker.stageStatus(
               threadId,
               "setup-script",
@@ -1289,6 +1301,7 @@ const make = Effect.gen(function* () {
               ),
               { excludeThreadId: threadId },
             ).pipe(
+              withHooksNow,
               Effect.provide(worktreeUseContext),
               Effect.andThen(
                 threads

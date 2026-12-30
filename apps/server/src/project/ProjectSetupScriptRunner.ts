@@ -42,6 +42,8 @@ export interface ProjectSetupScriptRunnerResultStarted {
 export interface ProjectSetupScriptCompletion {
   readonly exitCode: number | null;
   readonly durationMs: number;
+  /** The command was no longer allowed when its shell was ready, so it never ran. */
+  readonly skipped?: true;
 }
 
 export interface ProjectSetupScriptOutputLine {
@@ -68,6 +70,8 @@ export interface ProjectSetupScriptRunnerInput {
   readonly projectCwd?: string;
   readonly worktreePath: string;
   readonly trigger?: "setup" | "settle";
+  /** Asked again right before the command is typed; the shell can take a while to start. */
+  readonly canWriteCommand?: Effect.Effect<boolean>;
   readonly project?: {
     readonly id: ProjectId;
     readonly workspaceRoot: string;
@@ -284,13 +288,17 @@ export const make = Effect.gen(function* () {
       let lineBuffer = "";
       let settled = false;
 
-      const settle = (exitCode: number | null) =>
+      const settle = (exitCode: number | null, skipped?: true) =>
         Effect.suspend(() => {
           if (settled) return Effect.void;
           settled = true;
           return Clock.currentTimeMillis.pipe(
             Effect.flatMap((nowMs) =>
-              Deferred.succeed(done, { exitCode, durationMs: nowMs - startedAtMs }),
+              Deferred.succeed(done, {
+                exitCode,
+                durationMs: nowMs - startedAtMs,
+                ...(skipped && { skipped }),
+              }),
             ),
             Effect.asVoid,
           );
@@ -365,9 +373,8 @@ export const make = Effect.gen(function* () {
         lineBuffer = "";
         return handleLine(partial);
       });
-      const abandon = settle(null).pipe(
-        Effect.andThen(Deferred.succeed(promptReturned, undefined)),
-      );
+      const abandon = (skipped?: true) =>
+        settle(null, skipped).pipe(Effect.andThen(Deferred.succeed(promptReturned, undefined)));
       return { completion, unsubscribe, flushPartialLine, abandon };
     },
   );
@@ -577,7 +584,7 @@ export const make = Effect.gen(function* () {
           ),
         );
       if (shell === null) {
-        yield* observed?.abandon ?? Effect.void;
+        yield* observed?.abandon() ?? Effect.void;
         return { completionShell: null, commandLine: null };
       }
       const completionShell = resolveCompletionShell(shell);
@@ -614,15 +621,20 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((shell) =>
         shell === "exited" || commandLine === null
           ? Effect.void
-          : terminalManager.write({
-              threadId: input.threadId,
-              terminalId,
-              // macOS zsh garbles long typed-ahead multiline input; a live line editor takes it as one paste.
-              data: projectScriptTerminalInput(
-                shell === "ready" && completionShell === "posix" && commandLine.includes("\r")
-                  ? `\x1b[200~${commandLine.replaceAll("\r", "\n")}\x1b[201~`
-                  : commandLine,
-              ),
+          : Effect.gen(function* () {
+              if (input.canWriteCommand !== undefined && !(yield* input.canWriteCommand)) {
+                return yield* observed?.abandon(true) ?? Effect.void;
+              }
+              yield* terminalManager.write({
+                threadId: input.threadId,
+                terminalId,
+                // macOS zsh garbles long typed-ahead multiline input; a live line editor takes it as one paste.
+                data: projectScriptTerminalInput(
+                  shell === "ready" && completionShell === "posix" && commandLine.includes("\r")
+                    ? `\x1b[200~${commandLine.replaceAll("\r", "\n")}\x1b[201~`
+                    : commandLine,
+                ),
+              });
             }),
       ),
       Effect.catchCause((cause) =>
@@ -630,7 +642,7 @@ export const make = Effect.gen(function* () {
           ...errorContext,
           terminalId,
           cause,
-        }).pipe(Effect.andThen(observed?.abandon ?? Effect.void)),
+        }).pipe(Effect.andThen(observed?.abandon() ?? Effect.void)),
       ),
       Effect.ensuring(Effect.sync(() => readiness.unsubscribe())),
       Effect.forkIn(serviceScope),
