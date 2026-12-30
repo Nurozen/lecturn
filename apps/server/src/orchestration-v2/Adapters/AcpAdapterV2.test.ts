@@ -2639,7 +2639,7 @@ describe("AcpAdapterV2", () => {
             environment: {
               LECTURN_ACP_EMIT_TOOL_CALLS: "1",
               LECTURN_ACP_PERMISSION_TOOL_CALLS:
-                "other|lecturn__squire_note,execute|`cat ~/.ssh/id_rsa`,edit|Write notes.md,read|Read /etc/hosts,fetch|Fetch https://example.com",
+                "other|lecturn__squire_note|use_tool,execute|`cat ~/.ssh/id_rsa`,edit|Write notes.md,read|Read /etc/hosts,fetch|Fetch https://example.com",
             },
           });
           yield* session.messages;

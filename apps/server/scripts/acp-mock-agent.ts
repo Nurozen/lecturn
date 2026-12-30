@@ -124,13 +124,18 @@ const permissionOptionIds = {
   rejectOnce: copilotProfile ? "reject_once" : "reject-once",
 };
 // Lecturn: per-request `kind|title` pairs, comma separated, for policy tests
-// that mix an app tool call with a native one in one turn.
+// that mix an app tool call with a native one in one turn. A third part
+// `use_tool` sends the title as Grok's call of that MCP tool.
 const permissionToolCalls = (process.env.LECTURN_ACP_PERMISSION_TOOL_CALLS ?? "")
   .split(",")
   .filter((entry) => entry.length > 0)
   .map((entry) => {
-    const [kind, title] = entry.split("|");
-    return { kind: kind as AcpSchema.ToolKind, title: title ?? kind };
+    const [kind, title, via] = entry.split("|");
+    return {
+      kind: kind as AcpSchema.ToolKind,
+      title: title ?? kind ?? "",
+      useTool: via === "use_tool",
+    };
   });
 const sessionId = "mock-session-1";
 
@@ -1835,11 +1840,16 @@ const program = Effect.gen(function* () {
                 title: toolCallOverride?.title ?? `\`${command}\``,
                 kind: toolCallOverride?.kind ?? "execute",
                 status: "pending",
-                rawInput: {
-                  variant: "Bash",
-                  command,
-                  description: index === 0 ? "Read package metadata" : "Read it again",
-                },
+                rawInput: toolCallOverride?.useTool
+                  ? { variant: "UseTool", tool_name: toolCallOverride.title, tool_input: {} }
+                  : {
+                      variant: "Bash",
+                      command,
+                      description: index === 0 ? "Read package metadata" : "Read it again",
+                    },
+                ...(toolCallOverride?.useTool
+                  ? { _meta: { "x.ai/tool": { version: 1, name: "use_tool", kind: "use_tool" } } }
+                  : {}),
                 content: [
                   {
                     type: "content",
