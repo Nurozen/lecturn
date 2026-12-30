@@ -702,8 +702,8 @@ export default function ChatView(props: ChatViewProps) {
   // Lecturn: the server refuses a fork from an embed.
   const forkAllowed = allows("fork") && !embedded && embedPresentation === null;
   const terminalDrawerAllowed = embedPresentation === null && allows("terminal") && !embedded;
-  const canChangeThreadSettings =
-    canOperateThread && embedPresentation === null && allows("thread-actions");
+  const threadActionsAllowed = embedPresentation === null && allows("thread-actions");
+  const canChangeThreadSettings = canOperateThread && threadActionsAllowed;
   const navigate = useEmbedAwareNavigate();
   // Selects primitives: an object here is new on every router store update, which
   // re-renders ChatView on unrelated navigation state changes.
@@ -2938,7 +2938,7 @@ export default function ChatView(props: ChatViewProps) {
     routeThreadKey,
     currentRouteThreadKeyRef,
     canOperateThread,
-    canChangeThreadSettings,
+    threadActionsAllowed,
     clientSettingsHydrated,
     activeThread,
     activeThreadId,

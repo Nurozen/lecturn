@@ -4,6 +4,7 @@ import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./gi
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -17,14 +18,27 @@ import {
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
+import { ProviderInstanceMutation } from "./providerInstance.ts";
+import { requiredScopesForServerSettingsPatch, ServerSettingsPatch } from "./settings.ts";
 
-/** Incremental client enforcement; the server still authorizes every request. */
+/**
+ * Client enforcement; the server still authorizes every request. A command outside this list has
+ * no `permissionAtom`, so a control reads its scope from the session instead.
+ * Left out on purpose: `cloudCreateManualLinkProof` and `cloudApplyManualRelayConfig`, because
+ * 0.0.52 hosts never report `relay:configure`.
+ */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
   [WS_METHODS.providerMcpSignInComplete]: AuthProvidersManageScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
+  [WS_METHODS.previewResize]: AuthPreviewOperateScope,
+  [WS_METHODS.previewAdjust]: AuthPreviewOperateScope,
+  [WS_METHODS.deviceShutdown]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectsWriteFile]: AuthFilesystemWriteScope,
+  // The patch decides; see `requiredScopesForSettingsUpdate`.
+  [WS_METHODS.serverUpdateSettings]: AuthSettingsWriteScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
@@ -139,6 +153,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.peerLinksAnswerRequest]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairClient]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairLink]: AuthAccessWriteScope,
+  // The agent goes on with what the answer gives it.
+  [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
 } as const;
@@ -146,7 +162,22 @@ export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
+const SettingsUpdate = Schema.Struct({
+  patch: ServerSettingsPatch,
+  providerInstanceMutation: Schema.optionalKey(ProviderInstanceMutation),
+});
+// Both sides hold the payload already decoded, so it is checked against the decoded shape.
+const decodeSettingsUpdate = Schema.decodeUnknownSync(Schema.toType(SettingsUpdate));
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
+
+const requiredScopesForSettingsUpdate = (payload: unknown) => {
+  const input = decodeSettingsUpdate(payload);
+  const scopes = requiredScopesForServerSettingsPatch(input.patch);
+  if (input.providerInstanceMutation === undefined) return scopes;
+  return Object.values(input.patch).every((value) => value === undefined)
+    ? [AuthProvidersManageScope]
+    : [...new Set([...scopes, AuthProvidersManageScope])];
+};
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -160,6 +191,9 @@ export function clientRpcRequiredScopes(
     input.config !== undefined
   )
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  if (method === WS_METHODS.serverUpdateSettings && input !== undefined) {
+    return requiredScopesForSettingsUpdate(input);
+  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

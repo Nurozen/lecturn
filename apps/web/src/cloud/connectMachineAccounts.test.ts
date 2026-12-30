@@ -1,7 +1,8 @@
 import * as Option from "effect/Option";
+import { mFallback } from "gt-react";
 import { expect, it } from "vite-plus/test";
 
-import { connectMachineAccounts } from "./connectMachineAccounts";
+import { connectFailuresText, connectMachineAccounts } from "./connectMachineAccounts";
 
 const failure = new Error("Sign in again.");
 const accountStates = new Map([
@@ -33,6 +34,28 @@ it("names the account of each machine and of each failed listing", () => {
     "build-box": "Work",
   });
   expect(accounts.failures).toEqual([{ label: "Work", error: failure }]);
+});
+
+it("keeps the failure of an account whose profile is not cached", () => {
+  const { failures, labelByEnvironmentId } = connectMachineAccounts({
+    knownAccountIds: ["user_home", "user_work"],
+    profiles: new Map([["user_home", { email: "sam@home.test" }]]),
+    accountStates,
+  });
+  expect(failures).toEqual([{ label: undefined, error: failure }]);
+  expect([...labelByEnvironmentId.keys()]).toEqual(["studio"]);
+});
+
+it("says which account failed and why, without the part that is not known", () => {
+  const text = (...failures: Parameters<typeof connectFailuresText>[0]) =>
+    connectFailuresText(failures, mFallback);
+  expect(text()).toBeNull();
+  expect(text({ label: "Work", error: failure })).toBe("Work: Sign in again.");
+  expect(text({ label: undefined, error: failure })).toBe("Sign in again.");
+  expect(text({ label: "Work", error: new Error("") })).toBe("Work: An error occurred.");
+  expect(
+    text({ label: "Work", error: failure }, { label: "home.test", error: new Error("Offline.") }),
+  ).toBe("Work: Sign in again. · home.test: Offline.");
 });
 
 it("names nothing while one account is known", () => {

@@ -48,7 +48,7 @@ import {
   useState,
 } from "react";
 
-import { connectMachineAccountsAtom } from "~/cloud/connectMachineAccounts";
+import { connectFailuresText, connectMachineAccountsAtom } from "~/cloud/connectMachineAccounts";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "~/env";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
@@ -261,11 +261,8 @@ function useConnectMachines() {
     ? null
     : discovery.offline && !discovery.listed
       ? gt("You appear to be offline.")
-      : failures.length > 0
-        ? failures
-            .map(({ label, error }) => `${label}: ${thrownErrorMessage(error, m) ?? ""}`)
-            .join(" · ")
-        : thrownErrorMessage(Option.getOrNull(discovery.error), m);
+      : (connectFailuresText(failures, m) ??
+        thrownErrorMessage(Option.getOrNull(discovery.error), m));
   return {
     machines,
     problem: message === null ? null : { message, retry: () => void refresh() },

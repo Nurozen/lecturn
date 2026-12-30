@@ -75,7 +75,37 @@ export function SecretRequestCard(props: {
       />
     );
   }
-  return <PendingSecretRequestForm environmentId={props.environmentId} item={item} />;
+  return <PendingSecretRequest environmentId={props.environmentId} item={item} />;
+}
+
+function PendingSecretRequest(props: {
+  readonly environmentId: EnvironmentId;
+  readonly item: SecretRequestItem;
+}) {
+  const { item } = props;
+  const canAnswer = useAtomValue(
+    serverEnvironment.answerSecretRequest.permissionAtom(props.environmentId),
+  );
+  if (canAnswer) {
+    return <PendingSecretRequestForm environmentId={props.environmentId} item={item} />;
+  }
+  // Lecturn: a viewer never types a secret the server would then refuse.
+  return (
+    <div
+      data-v2-item-type={item.type}
+      className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
+    >
+      <div className="flex min-w-0 flex-col gap-1">
+        <p className="text-sm font-medium text-foreground">{item.label}</p>
+        {item.reason.trim() ? (
+          <p className="text-sm wrap-anywhere text-muted-foreground">{item.reason}</p>
+        ) : null}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        <T>Only someone who can run agents on this machine can answer it.</T>
+      </p>
+    </div>
+  );
 }
 
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];

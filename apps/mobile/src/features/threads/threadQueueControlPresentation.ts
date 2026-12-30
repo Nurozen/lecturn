@@ -21,6 +21,8 @@ export interface ThreadQueueRowControls {
 export function resolveThreadQueueRowControls(input: {
   /** This connection may change the thread; without it the queue is only read. */
   readonly canOperate: boolean;
+  /** Editing opens a local draft, so only a host's refusal stops it, not a lost connection. */
+  readonly canEditDraft: boolean;
   readonly busy: boolean;
   readonly canPromoteToSteer: boolean;
   readonly canSendNow: boolean;
@@ -39,7 +41,11 @@ export function resolveThreadQueueRowControls(input: {
     // Re-opening the row already in the composer would reload it and throw
     // away whatever has been typed since.
     canEdit:
-      mutationEnabled && !isEditing && input.isGuestMessage !== true && input.editBlocked !== true,
+      input.canEditDraft &&
+      !input.busy &&
+      !isEditing &&
+      input.isGuestMessage !== true &&
+      input.editBlocked !== true,
     canSend: mutationEnabled && (input.canPromoteToSteer || input.canSendNow) && !isEditing,
     dismissAccessibilityLabel: REMOVE_QUEUED_MESSAGE_ACCESSIBILITY_LABEL,
     // Editing and sending keep the original text so quoted citations stay linked.

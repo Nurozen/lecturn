@@ -132,6 +132,8 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
   });
   const registry = AtomRegistry.make();
   yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+  // Unread, the atom would fall back to an unknown session.
+  registry.mount(sessions(ENVIRONMENT_ID));
   registry.set(
     sessions(ENVIRONMENT_ID),
     AsyncResult.success({

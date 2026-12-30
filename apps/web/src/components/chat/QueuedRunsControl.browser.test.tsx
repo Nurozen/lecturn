@@ -26,11 +26,13 @@ const state = vi.hoisted(() => ({
   workflow: null as unknown,
   commandResult: undefined as unknown,
   operate: true,
+  denied: false,
 }));
 
 vi.mock(import("../../state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
   useEnvironmentScope: (() => state.operate) as never,
+  useEnvironmentScopeDenied: (() => state.denied) as never,
 }));
 
 vi.mock(import("@lecturn/client-runtime/state/thread-workflows"), async (importOriginal) => ({
@@ -108,6 +110,7 @@ function setup() {
   state.workflow = null;
   state.commandResult = undefined;
   state.operate = true;
+  state.denied = false;
 }
 
 const baseProps = {
@@ -271,7 +274,17 @@ it("shows a viewer the queue without its actions or shortcuts", async () => {
     await using _screen = await renderQueue({ onEditQueuedRun });
     expect(queueActions()).toEqual(["Send now", "Edit queued message", "Remove queued message"]);
   }
+  // Offline: editing only opens a local draft, while the rest needs the host.
   state.operate = false;
+  {
+    await using _screen = await renderQueue({ onEditQueuedRun, ref: handle });
+    expect(queueActions()).toEqual(["Edit queued message"]);
+    expect(handle.current?.steerNext(false)).toBe(false);
+    expect(handle.current?.editLatest(false)).toBe(true);
+    expect(onEditQueuedRun).toHaveBeenCalledOnce();
+    onEditQueuedRun.mockClear();
+  }
+  state.denied = true;
   await using _screen = await renderQueue({ onEditQueuedRun, ref: handle });
   await expect.element(page.getByText("Then tag it")).toBeVisible();
   expect(queueActions()).toEqual([]);

@@ -4562,6 +4562,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             ),
           rollbackThread: Effect.fn("OpencodeAdapter.rollbackThread")(
             function* (rollbackInput) {
+              yield* requireSessionIsolation(rollbackInput.runtimePolicy);
               const sessionId = nativeThreadId(rollbackInput.providerThread);
               const state = threads.get(sessionId);
               if (state?.activeTurn !== null && state?.activeTurn !== undefined) {
@@ -4610,17 +4611,20 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   return yield* protocolError(
                     "OpenCode did not preserve the requested rewind boundary.",
                   );
+                // Lecturn: the session can have been opened under an older or another policy.
+                const permission = openCodePermissionRules(
+                  rollbackInput.runtimePolicy ?? input.runtimePolicy,
+                  gatedToolPrefix,
+                );
                 yield* sdkCall("session.update", { sessionID: fork.id }, () =>
-                  client.session.update({
-                    sessionID: fork.id,
-                    permission: openCodePermissionRules(input.runtimePolicy, gatedToolPrefix),
-                  }),
+                  client.session.update({ sessionID: fork.id, permission }),
                 );
                 retainedThread = {
                   ...rollbackInput.providerThread,
                   nativeThreadRef: providerRef(fork.id),
                 };
-                registerThread(fork, retainedThread, state?.appThread ?? null);
+                registerThread(fork, retainedThread, state?.appThread ?? null).permission =
+                  permission;
               }
               const snapshot = yield* readSnapshot(retainedThread);
               return {

@@ -16,7 +16,10 @@ import type { MessageResolver } from "../../i18n/messages";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { useProjects } from "../../state/entities";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
-import { toggleSettingsEnvironment } from "./settings-environment-filter.logic";
+import {
+  settingsScopeProjectGroups,
+  toggleSettingsEnvironment,
+} from "./settings-environment-filter.logic";
 
 export type SettingsTarget = EnvironmentPresentation & {
   readonly serverConfig: NonNullable<EnvironmentPresentation["serverConfig"]>;
@@ -139,13 +142,8 @@ export function useSettingsEnvironmentFilter() {
     [availableTargets, selectedIds],
   );
   const selectableProjectGroups = useMemo(
-    () =>
-      projectGroups.filter((group) =>
-        group.members.some((member) =>
-          selectedTargets.some((target) => target.environmentId === member.project.environmentId),
-        ),
-      ),
-    [projectGroups, selectedTargets],
+    () => settingsScopeProjectGroups(projectGroups, selectedTargets, selectedProjectKey),
+    [projectGroups, selectedTargets, selectedProjectKey],
   );
   return useMemo(
     () => ({

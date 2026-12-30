@@ -330,6 +330,7 @@ describe("other threads and host folders", () => {
       "pnpm install\nnetwork https example.com",
     ],
     ["command", "cwd /Users/me/wt", undefined],
+    ["command", "cat <<E\ncwd is here\nE\ncwd /Users/me/wt", "cat <<E\ncwd is here\nE"],
     ["file-change", "write /Users/me/wt/out\nread /Users/me/docs", undefined],
     ["file-change", "update src/a.ts\nwrite /Users/me/wt", "update src/a.ts"],
   ])("shows a %s approval without the host's folders", (requestKind, prompt, shown) => {

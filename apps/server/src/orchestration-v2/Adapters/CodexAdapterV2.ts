@@ -479,6 +479,9 @@ const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequest
 const CODEX_FOLDER_CHANGE_BUSY_MESSAGE =
   "This thread's folder or its memory server changed while the thread or one of its sub-agents still runs work. Wait for the work to finish, or press Stop, then send the message again.";
 
+const CODEX_FOLDER_CHANGE_STOPPING_MESSAGE =
+  "This thread's folder or its memory server changed while Codex still ran a turn that was already stopped. Lecturn asked Codex to stop it again. Send the message again.";
+
 /** Lecturn: what a native thread was loaded with; `servers` names its folder's extra servers. */
 interface CodexThreadFolder {
   readonly cwd: string | null;
@@ -2418,6 +2421,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // missing. Codex ignores a loaded thread's resume config, so this keeps what each loaded
         // thread, sub-agents included, was loaded with, to unload it first when that changes.
         const loadedFolders = new Map<string, CodexThreadFolder>();
+        /** Lecturn: the last turn of each native thread, to stop one that Codex runs on after its end here. */
+        const lastNativeTurns = new Map<string, string>();
         /** Codex loads a sub-agent thread with what its parent is loaded with. */
         const inheritFolder = (nativeThreadId: string, parent: OrchestrationV2ProviderThread) => {
           const folder = loadedFolders.get(parent.nativeThreadRef?.nativeId ?? "");
@@ -2486,12 +2491,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               (yield* turnHasRetainedBackgroundWork(context.nativeTurnId));
           }
           // Codex may still run a turn that an unload settled here after an unconfirmed Stop.
-          for (const id of stale.keys()) {
-            if (busy) break;
+          const stopped: Array<string> = [];
+          for (const id of busy ? [] : stale.keys()) {
             if (!loadedFolders.has(id)) continue;
-            busy = (yield* readCodexThreadHistoryMetadata(client.raw, id)).running;
+            if ((yield* readCodexThreadHistoryMetadata(client.raw, id)).running) stopped.push(id);
           }
-          if (!busy) {
+          if (!busy && stopped.length === 0) {
             for (const staleThread of stale.values())
               yield* runtime.unloadThread!({ providerThread: staleThread });
             return folder;
@@ -2501,10 +2506,25 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             (stay) => stay === undefined || (stay.cwd === folder.cwd && stay.servers === undefined),
           );
           if (onlyAdded) return loaded ?? folder;
+          // The run is over here, so the user has no Stop left for such a turn.
+          for (const threadId of stopped) {
+            const turnId = lastNativeTurns.get(threadId);
+            if (turnId === undefined) continue;
+            yield* client.request("turn/interrupt", { threadId, turnId }).pipe(
+              Effect.timeout("10 seconds"),
+              Effect.catch((cause) =>
+                Effect.logWarning("orchestration-v2.codex-stopped-turn-interrupt-failed", {
+                  nativeThreadId: threadId,
+                  nativeTurnId: turnId,
+                  cause,
+                }),
+              ),
+            );
+          }
           return yield* new ProviderAdapter.ProviderAdapterThreadInUseError({
             driver: CODEX_PROVIDER,
             providerThreadId: providerThread.id,
-            detail: CODEX_FOLDER_CHANGE_BUSY_MESSAGE,
+            detail: busy ? CODEX_FOLDER_CHANGE_BUSY_MESSAGE : CODEX_FOLDER_CHANGE_STOPPING_MESSAGE,
             cause: "The thread is loaded with another folder or other MCP servers.",
           });
         });
@@ -3213,6 +3233,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           });
           beginTurnTokenUsage(context);
           endSessionApprovalsOnModeChange(context);
+          if (nativeThreadId != null) lastNativeTurns.set(nativeThreadId, input.nativeTurnId);
           yield* Ref.update(activeTurns, (current) => {
             const updated = new Map(current);
             updated.set(input.nativeTurnId, context);
@@ -3908,6 +3929,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             };
             beginTurnTokenUsage(activeContext);
             endSessionApprovalsOnModeChange(activeContext);
+            const subagentThreadId = subagent.providerThread.nativeThreadRef?.nativeId;
+            if (subagentThreadId != null) lastNativeTurns.set(subagentThreadId, turn.nativeTurnId);
             yield* Ref.update(activeTurns, (current) => {
               const updated = new Map(current);
               updated.set(turn.nativeTurnId, activeContext);
@@ -6155,6 +6178,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const closing = threadClosings.get(payload.threadId);
             threadClosings.delete(payload.threadId);
             loadedFolders.delete(payload.threadId);
+            lastNativeTurns.delete(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
             const completedAt = yield* DateTime.now;
             for (const context of (yield* Ref.get(settledTurns)).values()) {
@@ -10035,7 +10059,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ...(runtimePolicy === undefined ? {} : { runtimePolicy }),
                   }),
                 });
-                if (runtimePolicy !== undefined) loadedFolders.set(threadId, folder);
+                if (runtimePolicy !== undefined) {
+                  loadedFolders.set(threadId, folder);
+                  folderByNativeThread.set(threadId, runtimePolicy.cwd);
+                }
               }
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(revertCodexThread(client, threadId, numTurns)),

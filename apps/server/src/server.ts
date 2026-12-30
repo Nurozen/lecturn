@@ -1241,7 +1241,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
-    LinkThreadHttp.layer,
+    LinkThreadHttp.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,

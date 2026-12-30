@@ -36,6 +36,7 @@ import { TestClock } from "effect/testing";
 
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -85,6 +86,19 @@ const archived = (sequence: number): OrchestrationV2StoredEvent => ({
   },
 });
 
+const deletedThread = {
+  ...boxShell,
+  id: ThreadId.make("thread:deleted"),
+  deletedAt: DateTime.makeUnsafe(0),
+};
+const forkOf = (id: string, rootThreadId: ThreadId): OrchestrationV2ThreadShell => ({
+  ...boxShell,
+  id: ThreadId.make(id),
+  lineage: { rootThreadId, parentThreadId: rootThreadId, relationshipToParent: "fork" },
+});
+const orphanFork = forkOf("thread:orphan-fork", deletedThread.id);
+const lostFork = forkOf("thread:lost-fork", ThreadId.make("thread:never-stored"));
+
 /**
  * B, serving one thread to its links: `live` feeds the thread's live events, and `closed`
  * completes when B's stream of them is torn down.
@@ -94,7 +108,10 @@ const serveBox = Effect.gen(function* () {
   const closed = yield* Deferred.make<void>();
   const shells = yield* Ref.make(
     new Map<ThreadId, OrchestrationV2ThreadShell>(
-      [boxShell, ...withheldThreads].map((shell) => [shell.id, shell]),
+      [boxShell, deletedThread, orphanFork, lostFork, ...withheldThreads].map((shell) => [
+        shell.id,
+        shell,
+      ]),
     ),
   );
   const projects = Layer.mock(ProjectStore.ProjectStoreV2)({
@@ -107,8 +124,12 @@ const serveBox = Effect.gen(function* () {
       } as unknown as ProjectStore.ProjectRow),
   });
   const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
+    // Like the store: a deleted thread has no shell, though its record stays.
     getThreadShell: (threadId) =>
-      Effect.map(Ref.get(shells), (known) => known.get(threadId) ?? null),
+      Effect.map(Ref.get(shells), (known) => {
+        const shell = known.get(threadId);
+        return shell === undefined || shell.deletedAt !== null ? null : shell;
+      }),
     ensureLegacyTranscript: () => Effect.void,
     getThreadSnapshotWindow: () =>
       Effect.succeed({ snapshotSequence: 7, projection: boxProjection } as never),
@@ -118,11 +139,16 @@ const serveBox = Effect.gen(function* () {
       Effect.succeed({ snapshotSequence: 7, items: [], hasMoreHistory: false, nextCursor: cursor }),
     getTurnItem: () => Effect.succeed({ item: null }),
   });
+  const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    findThread: (threadId) =>
+      Effect.map(Ref.get(shells), (known) => (known.get(threadId) ?? null) as never),
+  });
   const peer = yield* servePeer(box, Layer.empty, LinkThreadHttp.layer).pipe(
     Effect.provide(
       Layer.mergeAll(
         threads,
         projects,
+        projections,
         Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
       ),
     ),
@@ -284,6 +310,28 @@ it.effect("answers for Squire's and connected apps' threads as for missing ones 
       );
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, FetchHttpClient.layer))),
+);
+
+it.effect("serves a fork whose original was deleted, and none whose original is unknown", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox;
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b);
+      const page = (threadId: ThreadId) =>
+        a.relay.historyPage({ ...input, threadId, cursor: "c" }).pipe(Effect.result);
+      expect((yield* page(orphanFork.id))._tag).toBe("Success");
+      expect((yield* page(lostFork.id))._tag).toBe("Failure");
+      expect((yield* page(deletedThread.id))._tag).toBe("Failure");
+
+      const items = yield* a.relay
+        .subscribe({ ...input, threadId: orphanFork.id })
+        .pipe(Stream.toQueue({ capacity: "unbounded" }));
+      expect((yield* Queue.take(items)).kind).toBe("snapshot");
+      yield* TestClock.adjust(Duration.seconds(90));
+      expect(yield* Deferred.isDone(b.closed)).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("ends an open stream once its thread is Squire's or an app's (Lecturn)", () =>

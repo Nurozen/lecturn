@@ -1308,7 +1308,10 @@ function ThreadRouteContent(
                   snapshot: worktreeSetup,
                   turnStarted: setupTurnStartedAt !== null,
                   onCancel: canOperateThread ? handleCancelWorktreeSetup : null,
-                  onWorkLocally: setupMessage && selectedThreadProject ? handleWorkLocally : null,
+                  onWorkLocally:
+                    canOperateThread && setupMessage && selectedThreadProject
+                      ? handleWorkLocally
+                      : null,
                 }
               : null
           }

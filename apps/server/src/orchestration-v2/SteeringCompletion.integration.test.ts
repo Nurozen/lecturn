@@ -1877,11 +1877,332 @@ it.effect.each([
     }),
 );
 
+type UnreadSteerOrder = {
+  /** The adapter said it holds the steer unread, before the provider refused it. */
+  readonly reported: boolean;
+  readonly refusal: "turn over" | "declined";
+  /** Not after the end: a run whose turn is over refuses Stop. */
+  readonly stop: "never" | "before the end" | "after the refusal";
+  readonly end: "completed" | "interrupted" | "failed" | "server restart";
+  /** When the steer's effect learns of the refusal. */
+  readonly refused: "before the end" | "after the end" | "after the sweep";
+  readonly thread?: "archived" | "deleted";
+};
+
+/** What must become of the steer, from the facts alone: the moment of the refusal is not one. */
+const unreadSteerFate = (order: UnreadSteerOrder): "dropped" | "runs" | "held" | "gone" => {
+  if (order.thread === "deleted") return "gone";
+  if (order.thread === "archived") return "dropped";
+  // By then the steer is a queued message, and Stop holds those.
+  if (order.stop === "after the refusal") return "held";
+  if (order.stop === "never") {
+    // A failed run holds its queue for the user; so does one that a restart cut off.
+    return order.end === "failed" || order.end === "server restart" ? "held" : "runs";
+  }
+  // Upstream's rule: a run that ends normally in spite of Stop leaves the steer queued.
+  return order.end === "completed" && !order.reported && order.refusal === "turn over"
+    ? "runs"
+    : "dropped";
+};
+
+const unreadSteerOrders = (
+  [
+    ...[false, true].flatMap((reported) =>
+      (["turn over", "declined"] as const).flatMap((refusal) =>
+        (["never", "before the end"] as const).flatMap((stop) =>
+          (["completed", "interrupted", "failed"] as const).flatMap((end) =>
+            (["before the end", "after the end", "after the sweep"] as const)
+              // The refused effect holds back the capture, and the sweep waits for that; the sweep
+              // of the run's end does nothing for a steer nobody reported.
+              .filter(
+                (refused) => refused !== "after the sweep" || (end !== "completed" && reported),
+              )
+              .map((refused) => ({ reported, refusal, stop, end, refused })),
+          ),
+        ),
+      ),
+    ),
+    ...[false, true].flatMap((reported) => [
+      ...(["turn over", "declined"] as const).map((refusal) => ({
+        reported,
+        refusal,
+        stop: "after the refusal" as const,
+        end: "interrupted" as const,
+        refused: "before the end" as const,
+      })),
+      // The server goes down between the refusal and the end.
+      ...(["never", "before the end"] as const).map((stop) => ({
+        reported,
+        refusal: "turn over" as const,
+        stop,
+        end: "server restart" as const,
+        refused: "before the end" as const,
+      })),
+      ...(["archived", "deleted"] as const).flatMap((thread) =>
+        (["never", "before the end"] as const).map((stop) => ({
+          reported,
+          refusal: "turn over" as const,
+          stop,
+          end: "completed" as const,
+          refused: "after the end" as const,
+          thread,
+        })),
+      ),
+    ]),
+  ] satisfies ReadonlyArray<UnreadSteerOrder>
+).map((order: UnreadSteerOrder) => ({
+  ...order,
+  fate: unreadSteerFate(order),
+}));
+
+it.effect.each(
+  // Vitest cuts long values, so each part of the title is one of its own.
+  unreadSteerOrders.map((order) => ({
+    ...order,
+    unread: order.reported ? "reported unread" : "not reported",
+    thread: order.thread ?? "kept",
+    order,
+  })),
+)(
+  "settles a steer: $unread, $refusal $refused, Stop $stop, run $end, thread $thread: $fate",
+  ({ order }) =>
+    Effect.gen(function* () {
+      const { reported, refusal, stop, end, refused, thread } = order;
+      const steerEntered = yield* Deferred.make<void>();
+      const rejectSteer = yield* Deferred.make<void>();
+      const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `unread-steer-${unreadSteerOrders.indexOf(order)}`,
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        (turn) => {
+          const target = {
+            driver,
+            providerThreadId: turn.providerThread.id,
+            providerTurnId: turn.providerTurnId,
+          };
+          return Deferred.succeed(steerEntered, undefined).pipe(
+            Effect.andThen(Deferred.await(rejectSteer)),
+            Effect.andThen(
+              Effect.fail(
+                refusal === "declined"
+                  ? new ProviderAdapter.ProviderAdapterSteerDeclinedError(target)
+                  : new ProviderAdapter.ProviderAdapterSteerRunError({
+                      ...target,
+                      cause: "turn is over",
+                    }),
+              ),
+            ),
+          );
+        },
+        [],
+        Layer.succeedContext(yield* Layer.build(SqlitePersistence.layerMemory)),
+      );
+      const messageId = MessageId.make("message:steer");
+      const watch = (matches: (event: OrchestrationV2DomainEvent) => boolean) =>
+        Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(matches),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          ),
+        );
+      // Every reaction to what is stored runs, more than once.
+      const settle = Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        for (let round = 0; round < 6; round += 1) {
+          yield* worker.drain();
+          yield* Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
+          // A repeated effect, such as an interrupt of the ended turn, holds back the capture.
+          yield* TestClock.adjust("1 second");
+          yield* orchestrator.recoverDelegatedTasks;
+          yield* orchestrator.resumeQueuedRuns;
+        }
+      });
+      const check = Effect.gen(function* () {
+        yield* settle;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { fate } = order;
+        assert.deepEqual(
+          started.map((input) => input.message.messageId),
+          [MessageId.make("message:first"), ...(fate === "runs" ? [messageId] : [])],
+        );
+        if (fate === "gone") return;
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const runs = projection.runs.filter((run) => run.userMessageId === messageId);
+        const items = projection.turnItems.filter(
+          (item) => item.type === "user_message" && item.messageId === messageId,
+        );
+        const notices = projection.turnItems.filter(
+          (item) => item.type === "system_notice" && item.message?.includes("late steer"),
+        );
+        assert.deepEqual(
+          [
+            runs.map((run) => [run.status, run.queueHeld === true]),
+            items.map((item) => item.status),
+            notices.length,
+          ],
+          fate === "dropped"
+            ? [[], ["cancelled"], 1]
+            : fate === "held"
+              ? [[["queued", true]], ["pending"], 0]
+              : [[["running", false]], ["completed"], 0],
+        );
+      });
+      let threadId = ThreadId.make("unset");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const lock = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("steer"),
+          threadId,
+          messageId,
+          text: "late steer",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: first.runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const delivery = yield* worker.runOnce().pipe(Effect.forkScoped);
+        yield* Deferred.await(steerEntered);
+        if (reported) {
+          const unread = yield* watch(
+            (event) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "user_message" &&
+              event.payload.messageId === messageId &&
+              event.payload.status === "pending",
+          );
+          yield* Queue.offer(events, {
+            type: "steer.updated",
+            driver,
+            threadId,
+            runId: first.runId,
+            messageId,
+            status: "pending",
+          });
+          yield* Fiber.join(unread);
+        }
+        const pressStop = orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("stop"),
+          threadId,
+          runId: first.runId,
+          holdQueue: true,
+        });
+        if (stop === "before the end") yield* pressStop;
+
+        const status = end === "server restart" ? "completed" : end;
+        const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
+        const turnOver = yield* watch(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === status,
+        );
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status, completedAt: yield* DateTime.now },
+        });
+        yield* Fiber.join(turnOver);
+
+        const refuse = Deferred.succeed(rejectSteer, undefined).pipe(
+          Effect.andThen(Fiber.join(delivery)),
+        );
+        if (refused === "before the end") yield* refuse;
+        if (stop === "after the refusal") yield* pressStop;
+
+        if (end === "server restart") return;
+        const runOver = yield* watch(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === first.runId &&
+            event.payload.status === end,
+        );
+        const swept = yield* watch((event) =>
+          stop === "never"
+            ? event.type === "run.created" && event.payload.userMessageId === messageId
+            : event.type === "turn-item.updated" &&
+              event.payload.type === "user_message" &&
+              event.payload.messageId === messageId &&
+              event.payload.status === "cancelled",
+        );
+        const terminal = {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal: first.runOrdinal,
+          threadDisposition: "reusable",
+        } as const;
+        yield* Queue.offer(
+          events,
+          end === "failed"
+            ? {
+                ...terminal,
+                status: end,
+                failureItemOrdinal: 100,
+                failure: {
+                  class: "provider_error",
+                  message: "The provider ended the turn.",
+                  code: null,
+                  retryable: null,
+                },
+              }
+            : { ...terminal, status: end, failure: null },
+        );
+        yield* Fiber.join(runOver);
+        if (thread !== undefined) {
+          yield* orchestrator.dispatch({
+            type: thread === "archived" ? "thread.archive" : "thread.delete",
+            commandId: CommandId.make(thread),
+            threadId,
+          });
+        }
+        if (refused === "after the sweep") {
+          yield* Fiber.join(swept);
+          yield* lock.withLock(threadId, Effect.void);
+        }
+        if (refused !== "before the end") yield* refuse;
+        yield* check;
+      }).pipe(Effect.provide(layer), Effect.scoped);
+      if (end !== "server restart") return;
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        // Startup recovery cancels the run it finds and holds the queue.
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        const now = yield* DateTime.now;
+        yield* (yield* EventSink.EventSinkV2).write({
+          commandId: CommandId.make("command:runtime-reconcile:startup:unread-steer"),
+          events: runs.map((run, index) => ({
+            id: EventId.make(`recovered-run-${index}`),
+            type: "run.updated" as const,
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload:
+              run.status === "queued"
+                ? { ...run, queueHeld: true }
+                : { ...run, status: "cancelled" as const, completedAt: now },
+          })),
+        });
+        yield* check;
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
 it.effect.each([
   { waiting: "a queued message", settle: "fails for good" },
   { waiting: "a queued message", settle: "is cancelled" },
   { waiting: "an unread steer", settle: "fails for good" },
   { waiting: "a queued message", settle: "fails for good after a restart" },
+  { waiting: "a held message from an agent", settle: "fails for good after a restart" },
 ] as const)("starts $waiting when the turn-end capture before it $settle", ({ waiting, settle }) =>
   Effect.gen(function* () {
     const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
@@ -1950,7 +2271,7 @@ it.effect.each([
           waiting === "an unread steer"
             ? { type: "steer_active", targetRunId: first.runId }
             : { type: "queue_after_active" },
-        createdBy: "user",
+        createdBy: waiting === "a held message from an agent" ? "agent" : "user",
         creationSource: "web",
       });
       yield* worker.drain();
@@ -1989,6 +2310,25 @@ it.effect.each([
       yield* Fiber.join(completed);
       // The run's own reaction finds the capture still pending.
       yield* Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
+      if (waiting === "a held message from an agent") {
+        // Recovery holds the queue; a completed run releases what no person reviews.
+        const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (run) => run.userMessageId === messageId,
+        )!;
+        yield* (yield* EventSink.EventSinkV2).write({
+          commandId: CommandId.make("command:runtime-reconcile:startup:held"),
+          events: [
+            {
+              id: EventId.make("held"),
+              type: "run.updated",
+              threadId,
+              runId: queued.id,
+              occurredAt: yield* DateTime.now,
+              payload: { ...queued, queueHeld: true },
+            },
+          ],
+        });
+      }
 
       if (settle !== "fails for good after a restart") yield* settleCapture;
     }).pipe(Effect.provide(layer), Effect.scoped);

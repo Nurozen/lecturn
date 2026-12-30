@@ -5423,6 +5423,66 @@ it.effect.each([false, true])(
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
 );
 
+it.effect("OpenCode rewind gives the fork the thread's own rules, not the session's", () =>
+  Effect.gen(function* () {
+    const events = asyncEventStream();
+    const nativeSessionId = "rewind-policy-source";
+    const updates: Array<{ sessionID: string; permission: unknown }> = [];
+    const removed = {
+      info: { id: "first-user", sessionID: nativeSessionId, role: "user", time: { created: 1 } },
+      parts: [],
+    };
+    const harness = yield* makeOpenCodeRuntimeHarness("rewind-policy", nativeSessionId, {
+      event: {
+        subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+          options.signal?.addEventListener("abort", () => events.close(), { once: true });
+          return { stream: events.stream };
+        },
+      },
+      session: {
+        create: async () => ({ data: { id: nativeSessionId, time: { created: 1, updated: 1 } } }),
+        get: async ({ sessionID }: { sessionID: string }) => ({
+          data: { id: sessionID, time: { created: 1, updated: 2 } },
+        }),
+        messages: async ({ sessionID }: { sessionID: string }) => ({
+          data: sessionID === nativeSessionId ? [removed] : [],
+        }),
+        fork: async () => ({
+          data: { id: "rewind-policy-fork", time: { created: 1, updated: 2 } },
+        }),
+        update: async (update: { sessionID: string; permission: unknown }) => {
+          updates.push(update);
+          return { data: {} };
+        },
+      },
+    });
+    const rollback = (policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+      harness.runtime.rollbackThread({
+        providerThread: harness.providerThread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("rewind-policy-checkpoint"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: [],
+        runtimePolicy: policy,
+      });
+    // The harness opens the session with full access.
+    const own = runtimePolicy("approval-required", { cwd: "/workspace" });
+    yield* rollback(own);
+    assert.deepEqual(updates, [
+      { sessionID: "rewind-policy-fork", permission: openCodePermissionRules(own) },
+    ]);
+
+    // An ordinary session never serves a Squire thread.
+    const refused = yield* rollback(
+      runtimePolicy("full-access", { cwd: "/workspace", squireIsolation: "home" }),
+    ).pipe(Effect.flip);
+    assert.equal(refused._tag, "ProviderAdapterRollbackThreadError");
+    assert.lengthOf(updates, 1);
+  }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+);
+
 it.live.each([true, false])("opens an authenticated OpenCode session (external=%s)", (external) =>
   Effect.gen(function* () {
     const password = external ? "settings-password" : "environment-password";

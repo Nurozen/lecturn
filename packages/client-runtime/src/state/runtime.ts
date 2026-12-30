@@ -1190,6 +1190,9 @@ export function createEnvironmentRpcCommand<
   return {
     ...command,
     requiredScopes: permissions.requiredScopes,
-    permissionAtom: permissions.permissionAtom,
+    // An unlisted method would always read as permitted, so its gate must not compile.
+    permissionAtom: permissions.permissionAtom as TTag extends ClientGuardedRpcTag
+      ? typeof permissions.permissionAtom
+      : never,
   };
 }

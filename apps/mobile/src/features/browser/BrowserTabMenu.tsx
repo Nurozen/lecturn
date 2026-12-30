@@ -71,6 +71,8 @@ export function BrowserTabMenu({
   const resize = useAtomCommand(previewEnvironment.resize, "browser viewport change");
   const close = useAtomCommand(previewEnvironment.close, "browser tab close");
   const canClose = useAtomValue(previewEnvironment.close.permissionAtom(environmentId));
+  // Resizing the viewport takes the same right.
+  const canChange = useAtomValue(previewEnvironment.adjust.permissionAtom(environmentId));
   const gt = useGT();
   const resolveMessage = useMessages();
   const target = { threadId: tab.threadId as PreviewAdjustInput["threadId"], tabId: tab.tabId };
@@ -99,14 +101,7 @@ export function BrowserTabMenu({
   const openOnDevice: MenuAction[] = deviceUrl
     ? [{ id: "open-on-device", title: gt("Open on this device"), image: "iphone" }]
     : [];
-  const actions: MenuAction[] = [
-    ...openOnDevice,
-    ...(onPaste
-      ? [{ id: "paste", title: gt("Paste", { $context: "verb" }), image: "doc.on.clipboard" }]
-      : []),
-    ...(onReleaseControl
-      ? [{ id: "release-control", title: gt("Release control"), image: "hand.raised" }]
-      : []),
+  const changeActions: MenuAction[] = [
     { id: "hard-reload", title: gt("Hard reload"), image: "arrow.clockwise.circle" },
     {
       id: "appearance",
@@ -147,6 +142,16 @@ export function BrowserTabMenu({
         { id: "clear:cache", title: gt("Clear cache"), attributes: { destructive: true } },
       ],
     },
+  ];
+  const actions: MenuAction[] = [
+    ...openOnDevice,
+    ...(onPaste
+      ? [{ id: "paste", title: gt("Paste", { $context: "verb" }), image: "doc.on.clipboard" }]
+      : []),
+    ...(onReleaseControl
+      ? [{ id: "release-control", title: gt("Release control"), image: "hand.raised" }]
+      : []),
+    ...(canChange ? changeActions : []),
     closeAction,
   ];
 

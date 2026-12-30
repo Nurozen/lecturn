@@ -104,6 +104,44 @@ describe("resolveIssueLinkTarget", () => {
     expect(target?.ref.projectId).toBe("p1");
   });
 
+  it("reads an issue through an archived space only when no listed project serves it", () => {
+    const archived = {
+      ...(project("space", "acme/web") as object),
+      stave: { state: "archived" },
+    } as never;
+    const listed = project("p1", "acme/web");
+    const url = "https://github.com/acme/web/issues/7";
+    const servedBy = (projects: ReadonlyArray<never>, preferredProjectId?: string) =>
+      resolveIssueLinkTarget({ url, projects, preferredProjectId })?.ref.projectId;
+    expect(servedBy([archived, listed])).toBe("p1");
+    expect(servedBy([archived, listed], "space")).toBe("space");
+    expect(servedBy([archived])).toBe("space");
+
+    const linear = { tracker: IssueTrackerKind.make("linear"), scope: "WEB" };
+    const linearIssue = resolveIssueLinkTarget({
+      url: "https://linear.app/acme/issue/WEB-17",
+      projects: [archived, listed],
+      trackers: {
+        trackers: [
+          {
+            tracker: IssueTrackerKind.make("linear"),
+            displayName: "Linear",
+            host: "linear.app",
+            scopeNoun: "team",
+            credential: { label: "Personal API key", helpUrl: null },
+            connected: true,
+            account: "sam",
+            detail: null,
+            workspace: "acme",
+            scopes: [],
+          },
+        ],
+        bindings: { [ProjectId.make("space")]: linear, [ProjectId.make("p1")]: linear },
+      },
+    });
+    expect(linearIssue?.ref.projectId).toBe("p1");
+  });
+
   it("reads a Linear link through the project bound to its team, else any bound to Linear", () => {
     const trackers = {
       trackers: [

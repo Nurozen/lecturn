@@ -1,4 +1,6 @@
+import * as Contracts from "@lecturn/contracts";
 import { EnvironmentId, RuntimeRequestId } from "@lecturn/contracts";
+import * as Option from "effect/Option";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { loadStubbedModule, renderStubbed, stubbed } from "../../lib/stubbedModules.test-support";
@@ -7,10 +9,13 @@ import * as ThreadQueueControlPresentation from "./threadQueueControlPresentatio
 
 /** Whether this connection may change threads, which each screen below reads its own way. */
 let canOperate = true;
+/** The host said no; unlike `!canOperate`, never true while it is offline. */
+let denied = false;
 let buttons: Array<{ readonly label: string; readonly disabled?: boolean }> = [];
 let inputs = 0;
 beforeEach(() => {
   canOperate = true;
+  denied = false;
   buttons = [];
   inputs = 0;
 });
@@ -46,7 +51,10 @@ const shared = {
       atom === "permission" ? canOperate : atom === "queue" ? queue : null,
   },
   "../../components/ui/Button": { Button },
-  "../../state/session": { useEnvironmentScope: () => canOperate },
+  "../../state/session": {
+    useEnvironmentScope: () => canOperate,
+    useEnvironmentScopeDenied: () => denied,
+  },
 };
 const environmentId = EnvironmentId.make("mac");
 
@@ -125,6 +133,48 @@ const { DevicePreviewScreen } = loadStubbedModule({
     }),
   },
 });
+const { BrowserTabMenu } = loadStubbedModule({
+  file: "src/features/browser/BrowserTabMenu.tsx",
+  modules: {
+    ...shared,
+    "@lecturn/contracts": Contracts,
+    "@lecturn/shared/previewViewport": { PREVIEW_VIEWPORT_PRESETS: [] },
+    "../../components/ui/Menu": { Menu },
+    "../../state/preview": stubbed({
+      previewEnvironment: stubbed({
+        adjust: { permissionAtom: () => "permission" },
+        close: { permissionAtom: () => "permission" },
+      }),
+    }),
+    "./browserTabs": { browserTabUrl: () => null, loopbackUrlForDevice: () => null },
+  },
+});
+let setupActions: Record<string, unknown> | null = null;
+const { ThreadRouteContent } = loadStubbedModule({
+  file: "src/features/threads/ThreadRouteScreen.tsx",
+  expose: ["ThreadRouteContent"],
+  modules: {
+    ...shared,
+    "../../state/use-thread-selection": stubbed({
+      useThreadSelection: () =>
+        stubbed({
+          selectedThread: stubbed({ environmentId, id: "thread-1" }),
+          selectedThreadCreation: null,
+          selectedThreadProject: stubbed({ workspaceRoot: "/work" }),
+        }),
+    }),
+    "./use-worktree-setup": {
+      useWorktreeSetup: () => ({ visible: { phase: "running" } }),
+    },
+    "effect/Option": Option,
+    "./ThreadScreenHost": stubbed({
+      ThreadScreenBinding: (props: { readonly worktreeSetup: Record<string, unknown> }) => {
+        setupActions = props.worktreeSetup;
+        return null;
+      },
+    }),
+  },
+});
 
 describe("a viewer who may not change the thread", () => {
   it.each([
@@ -179,14 +229,27 @@ describe("a viewer who may not change the thread", () => {
   });
 
   it.each([
-    [true, ["Resume queue", "Send now", "Edit", "Remove"]],
-    [false, []],
-  ])("changes the message queue: %s", (allowed, actions) => {
+    ["an owner", true, false, ["Resume queue", "Send now", "Edit", "Remove"]],
+    ["an owner whose host is offline", false, false, ["Edit"]],
+    ["a viewer", false, true, []],
+  ])("changes the message queue: %s", (_who, allowed, refused, actions) => {
     canOperate = allowed;
+    denied = refused;
     renderStubbed(ThreadQueueSheet, {
       route: { params: { environmentId, threadId: "thread-1" } },
     });
     expect(enabledButtons()).toEqual(actions);
+  });
+
+  it.each([true, false])("cancels a worktree's setup or works locally: %s", (allowed) => {
+    canOperate = allowed;
+    renderStubbed(ThreadRouteContent, {
+      selectedThreadDetailState: stubbed({
+        data: Option.some({ messages: [{ role: "user" }], runs: [], thread: {} }),
+      }),
+    });
+    expect(typeof setupActions?.onCancel === "function").toBe(allowed);
+    expect(typeof setupActions?.onWorkLocally === "function").toBe(allowed);
   });
 
   it.each([true, false])("renames a project: %s", (allowed) => {
@@ -198,6 +261,22 @@ describe("a viewer who may not change the thread", () => {
       connectedTargets: [],
     });
     expect(nameEditable).toBe(allowed);
+  });
+
+  it.each([
+    [true, ["Hard reload", "Appearance", "Zoom (100%)", "Viewport", "Site data", "Close tab"]],
+    [false, ["Close tab"]],
+  ])("changes a streamed browser tab: %s", (allowed, offered) => {
+    canOperate = allowed;
+    renderStubbed(BrowserTabMenu, {
+      environmentId,
+      tab: { threadId: "thread-1", tabId: "tab-1", zoomFactor: 1 },
+      streaming: true,
+      onPaste: undefined,
+      onReleaseControl: undefined,
+    });
+    expect(buttons.map((button) => button.label)).toEqual(offered);
+    expect(enabledButtons().includes("Close tab")).toBe(allowed);
   });
 
   it.each([true, false])("shuts a device down: %s", (allowed) => {

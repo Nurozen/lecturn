@@ -1,3 +1,4 @@
+import { buildProjectGroups } from "@lecturn/client-runtime/state/project-grouping";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -7,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { loadStubbedModule, renderStubbed, stubbed } from "../lib/stubbedModules.test-support";
 import { makeThreadShellFixture } from "../test-fixtures";
+import { settingsScopeProjectGroups } from "../features/settings/settings-environment-filter.logic";
 import * as ListedEntities from "./listed-entities";
 
 const environmentId = EnvironmentId.make("mac");
@@ -71,6 +73,21 @@ describe("projects and threads the lists hide", () => {
     });
     renderStubbed(UnavailableThreadDraftRedirect, { environmentId });
     expect(handed).toMatchObject({ draft: { projectId: "plain" } });
+  });
+
+  it("are not offered as a Settings scope, unless one is already selected", () => {
+    const groups = buildProjectGroups({
+      projects,
+      settings: { sidebarProjectGroupingMode: "separate", sidebarProjectGroupingOverrides: {} },
+    });
+    const offered = (selectedProjectKey: string | null) =>
+      settingsScopeProjectGroups(groups, [{ environmentId }], selectedProjectKey).map(
+        (group) => group.representative.id,
+      );
+    expect(offered(null)).toEqual(["plain"]);
+    const selected = groups.find((group) => group.representative.id === space.id)!;
+    expect(offered(selected.key)).toEqual(expect.arrayContaining(["space", "plain"]));
+    expect(offered(selected.key)).toHaveLength(2);
   });
 
   it("are never the thread a pull request link opens", () => {

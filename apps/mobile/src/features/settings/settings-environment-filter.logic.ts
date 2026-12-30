@@ -1,3 +1,5 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
+import type { ProjectGroup } from "@lecturn/client-runtime/state/project-grouping";
 import type { EnvironmentId } from "@lecturn/contracts";
 
 /**
@@ -16,6 +18,23 @@ export function toggleSettingsEnvironment(
   if (next.has(toggledId)) next.delete(toggledId);
   else next.add(toggledId);
   return ids.every((id) => next.has(id)) ? null : next;
+}
+
+/** The projects the Settings scope menu offers: those on the selected environments that lists show. */
+export function settingsScopeProjectGroups(
+  groups: readonly ProjectGroup[],
+  targets: readonly { readonly environmentId: EnvironmentId }[],
+  selectedProjectKey: string | null,
+): readonly ProjectGroup[] {
+  return groups.filter(
+    (group) =>
+      group.members.some((member) =>
+        targets.some((target) => target.environmentId === member.project.environmentId),
+      ) &&
+      // A hidden project that is already selected stays, so the menu keeps naming it.
+      (group.key === selectedProjectKey ||
+        !group.members.every((member) => isHiddenInProjectsMode(member.project))),
+  );
 }
 
 export function settingsTargetsForProject<T extends { readonly environmentId: EnvironmentId }>(

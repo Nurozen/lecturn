@@ -10777,6 +10777,161 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  // Lecturn: after a restart, a rollback can be the first load of a thread.
+  it.effect("reloads a rolled back thread with the extra servers of its own folder", () =>
+    Effect.gen(function* () {
+      const nativeId = "rolled-back-thread";
+      const nativeTurnId = "rolled-back-turn";
+      const cwd = "/other-project";
+      const config = CodexAdapterV2.CODEX_THREAD_CONFIG;
+      const exchange = (
+        id: number,
+        method: string,
+        params: unknown,
+        reply: { readonly result: unknown } | { readonly error: unknown },
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        { type: "expect_outbound", label: method, frame: { id, method, params } },
+        { type: "emit_inbound", label: method, frame: { id, ...reply } },
+      ];
+      const thread = {
+        result: codexReplayThreadResult({ nativeThreadId: nativeId, forkedFromId: null }),
+      };
+      const read = { threadId: nativeId, server: "weather", uri: MCP_APP_RESOURCE };
+      const servers: Array<unknown> = [];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "rollback-then-mcp-app-reload",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: "opener-thread",
+              nativeTurnId: "unused-turn",
+              prompt: "unused-prompt",
+            }).slice(0, 5),
+            ...exchange(
+              3,
+              "thread/read",
+              { threadId: nativeId, includeTurns: false },
+              {
+                result: {
+                  thread: {
+                    id: nativeId,
+                    historyMode: "paginated",
+                    status: { type: "notLoaded" },
+                  },
+                },
+              },
+            ),
+            ...exchange(
+              4,
+              "thread/resume",
+              { threadId: nativeId, excludeTurns: true, cwd, config },
+              thread,
+            ),
+            ...exchange(
+              5,
+              "thread/turns/list",
+              {
+                threadId: nativeId,
+                cursor: null,
+                limit: 1,
+                sortDirection: "desc",
+                itemsView: "summary",
+              },
+              {
+                result: {
+                  data: [{ id: nativeTurnId, items: [], status: "completed", error: null }],
+                  nextCursor: null,
+                },
+              },
+            ),
+            ...exchange(
+              6,
+              "thread/revert",
+              { threadId: nativeId, beforeTurnId: nativeTurnId },
+              thread,
+            ),
+            {
+              type: "emit_inbound",
+              label: "thread/closed",
+              frame: { method: "thread/closed", params: { threadId: nativeId } },
+            },
+            ...exchange(7, "mcpServer/resource/read", read, {
+              error: { code: -32600, message: `thread not found: ${nativeId}` },
+            }),
+            ...exchange(
+              8,
+              "thread/resume",
+              { threadId: nativeId, excludeTurns: true, config },
+              thread,
+            ),
+            ...exchange(9, "mcpServer/resource/read", read, { result: { contents: [] } }),
+          ],
+        }),
+        undefined,
+        (method, params) =>
+          Effect.sync(() => {
+            if (method !== "thread/resume") return;
+            const sent = params as { readonly config: Record<string, unknown> };
+            servers.push(sent.config["mcp_servers.folder_memory"]);
+          }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          resolveExtraMcpServers: (launch) =>
+            Effect.succeed({ folder_memory: { command: launch.cwd } }),
+        },
+      );
+      const providerThread: OrchestrationV2ProviderThread = {
+        ...harness.providerThread,
+        nativeThreadRef: {
+          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          nativeId,
+          strength: "strong",
+        },
+      };
+      yield* harness.runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("checkpoint-rolled-back"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: [
+          codexReplaySourceTurn({
+            id: "provider-turn-rolled-back",
+            ordinal: 1,
+            nativeId: nativeTurnId,
+            providerThreadId: providerThread.id,
+            now: yield* DateTime.now,
+          }),
+        ],
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd },
+      });
+      yield* harness.runtime.mcpApps!.readResource({
+        providerThread,
+        server: read.server,
+        uri: read.uri,
+      });
+
+      assert.deepEqual(servers, [{ command: cwd }, { command: cwd }]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("captures an MCP app's resource and holds the turn open until it lands", () =>
     Effect.gen(function* () {
       const appCaptured = yield* Deferred.make<OrchestrationV2TurnItem>();
@@ -13287,6 +13442,49 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       result: { thread: { id: nativeThreadId, status: { type: "active" } } },
                     },
                   },
+                  // Lecturn: the run is over here, so the refusal sends the Stop itself.
+                  {
+                    type: "expect_outbound",
+                    label: "turn/interrupt/again",
+                    frame: {
+                      id: 7,
+                      method: "turn/interrupt",
+                      params: { threadId: nativeThreadId, turnId: nativeTurnId },
+                    },
+                  },
+                  {
+                    type: "emit_inbound",
+                    label: "turn/interrupt/again",
+                    frame: { id: 7, result: {} },
+                  },
+                  {
+                    type: "emit_inbound",
+                    label: "thread/closed",
+                    frame: { method: "thread/closed", params: { threadId: nativeThreadId } },
+                  },
+                  {
+                    type: "expect_outbound",
+                    label: "thread/resume",
+                    frame: {
+                      id: 8,
+                      method: "thread/resume",
+                      params: {
+                        threadId: nativeThreadId,
+                        excludeTurns: true,
+                        cwd: "/moved-folder",
+                        model: CODEX_TEST_MODEL_SELECTION.model,
+                        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                      },
+                    },
+                  },
+                  {
+                    type: "emit_inbound",
+                    label: "thread/resume",
+                    frame: {
+                      id: 8,
+                      result: codexReplayThreadResult({ nativeThreadId, forkedFromId: null }),
+                    },
+                  },
                 ] satisfies Array<CodexReplay.CodexAppServerReplayEntry>)
               : ([
                   ...(ending === "Codex completes it after a second Stop fails"
@@ -13391,14 +13589,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       if (ending === "its thread is unloaded") {
         // Codex still runs the turn, and a resume would leave the thread as it was loaded.
-        const moved = yield* harness.runtime
-          .resumeThread({
-            providerThread: harness.providerThread,
-            modelSelection: CODEX_TEST_MODEL_SELECTION,
-            runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: "/moved-folder" },
-          })
-          .pipe(Effect.flip);
-        assert.equal(moved._tag, "ProviderAdapterThreadInUseError");
+        const move = harness.runtime.resumeThread({
+          providerThread: harness.providerThread,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: "/moved-folder" },
+        });
+        const refused = yield* move.pipe(Effect.flip);
+        assert.equal(refused._tag, "ProviderAdapterThreadInUseError");
+        assert.include(refused.message, "asked Codex to stop it again");
+        assert.notInclude(refused.message, "press Stop");
+        // Codex closes the thread, so sending the message again is all the user has to do.
+        yield* TestClock.adjust("1 second");
+        yield* move;
       }
     }).pipe(
       Effect.scoped,

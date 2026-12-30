@@ -136,10 +136,13 @@ const GUEST_TURN_ITEM_TYPES: Record<OrchestrationV2TurnItem["type"], boolean> = 
 function withoutApprovalFolders<Item extends object>(item: Item): Item {
   const prompt = "prompt" in item ? item.prompt : undefined;
   if (typeof prompt !== "string") return item;
-  const isCommand = "requestKind" in item && item.requestKind === "command";
-  const folderLine = isCommand ? /^cwd / : /^(?:read|write) /;
   const lines = prompt.split("\n");
-  const kept = lines.filter((line) => !folderLine.test(line));
+  const isCommand = "requestKind" in item && item.requestKind === "command";
+  // The folder follows the command, before the network line; an earlier "cwd " is the command's own.
+  const folderAt = lines.length - (lines.at(-1)?.startsWith("network ") ? 2 : 1);
+  const kept = lines.filter((line, index) =>
+    isCommand ? index !== folderAt || !line.startsWith("cwd ") : !/^(?:read|write) /.test(line),
+  );
   if (kept.length === lines.length) return item;
   return kept.length === 0 ? withoutFields(item, ["prompt"]) : { ...item, prompt: kept.join("\n") };
 }

@@ -11,6 +11,7 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthOrchestrationReadScope,
@@ -661,11 +662,14 @@ it.effect("requires access management to answer a link request", () =>
   }),
 );
 
-it.effect("requires thread operation to answer a feedback card", () =>
+it.effect.each([
+  ["a feedback card", WS_METHODS.agentFeedbackAnswerRequest] as const,
+  ["a secret request", WS_METHODS.secretsAnswerRequest] as const,
+])("requires thread operation to answer %s", ([, method]) =>
   Effect.gen(function* () {
     const registry = yield* setup;
     registry.set(sessions(env), AsyncResult.success(grant(false)));
-    const answer = createCommandPermissions(runtime, WS_METHODS.agentFeedbackAnswerRequest);
+    const answer = createCommandPermissions(runtime, method);
     expect(registry.get(answer.permissionAtom(env))).toBe(false);
     expect((yield* answer.authorize(registry, env).pipe(Effect.flip)).requiredPermission).toBe(
       AuthOrchestrationOperateScope,
@@ -673,6 +677,46 @@ it.effect("requires thread operation to answer a feedback card", () =>
     registry.set(sessions(env), AsyncResult.success(grant(true)));
     expect(registry.get(answer.permissionAtom(env))).toBe(true);
     yield* answer.authorize(registry, env);
+  }),
+);
+
+it.effect.each([
+  [WS_METHODS.previewResize, AuthPreviewOperateScope],
+  [WS_METHODS.previewAdjust, AuthPreviewOperateScope],
+  [WS_METHODS.deviceShutdown, AuthOrchestrationOperateScope],
+  [WS_METHODS.projectsWriteFile, AuthFilesystemWriteScope],
+  [WS_METHODS.serverUpdateSettings, AuthSettingsWriteScope],
+] as const)("permits %s only once the host grants %s", ([method, scope]) =>
+  Effect.gen(function* () {
+    const registry = yield* setup;
+    registry.set(sessions(env), AsyncResult.success(grant(false)));
+    const command = createCommandPermissions(runtime, method);
+    expect(registry.get(command.permissionAtom(env))).toBe(false);
+    registry.set(
+      sessions(env),
+      AsyncResult.success({ ...grant(false), scopes: [scope], permissions: [scope] }),
+    );
+    expect(registry.get(command.permissionAtom(env))).toBe(true);
+  }),
+);
+
+it.effect("asks for the right a settings change needs, not always the settings one", () =>
+  Effect.gen(function* () {
+    const registry = yield* setup;
+    const update = createCommandPermissions(runtime, WS_METHODS.serverUpdateSettings);
+    registry.set(
+      sessions(env),
+      AsyncResult.success({
+        ...grant(false),
+        scopes: [AuthProvidersManageScope],
+        permissions: [AuthProvidersManageScope],
+      }),
+    );
+    yield* update.authorize(registry, env, { patch: { textGenerators: {} } });
+    const denied = yield* update
+      .authorize(registry, env, { patch: { workflowsEnabled: true } })
+      .pipe(Effect.flip);
+    expect(denied.requiredPermission).toBe(AuthSettingsWriteScope);
   }),
 );
 
