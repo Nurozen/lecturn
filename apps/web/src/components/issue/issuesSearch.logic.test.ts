@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { issuesSearchFromUrl } from "./issuesSearch.logic";
+import type { EnvironmentProject } from "@lecturn/client-runtime/state/models";
+import { EnvironmentId, ProjectId } from "@lecturn/contracts";
+
+import { issueFilterProjects, issueListTargets, issuesSearchFromUrl } from "./issuesSearch.logic";
 
 describe("issuesSearchFromUrl", () => {
   it("replaces a malformed filter instead of letting the raw value through", () => {
@@ -16,5 +19,70 @@ describe("issuesSearchFromUrl", () => {
       label: ["bug", "ui"],
       order: "created",
     });
+    expect(
+      issuesSearchFromUrl({ hideProjects: [["env", "web"], ["env"], "api", ["env", 3]] })
+        .hideProjects,
+    ).toEqual([
+      ["env", "web"],
+      ["env", "3"],
+    ]);
+  });
+
+  it("cuts a long search before an emoji the limit would split", () => {
+    expect(issuesSearchFromUrl({ q: `${"a".repeat(199)}😀 rest` }).q).toBe("a".repeat(199));
+  });
+});
+
+describe("issueListTargets", () => {
+  it("leaves hidden projects out and skips an environment with every project hidden", () => {
+    const laptop = EnvironmentId.make("laptop");
+    const vps = EnvironmentId.make("vps");
+    const projects = [
+      { environmentId: laptop, id: ProjectId.make("web") },
+      { environmentId: laptop, id: ProjectId.make("api") },
+      { environmentId: vps, id: ProjectId.make("docs") },
+    ];
+    const input = { state: "open" } as const;
+    const hidden = [
+      [laptop, ProjectId.make("api")],
+      [laptop, ProjectId.make("removed")],
+      [vps, ProjectId.make("docs")],
+    ] as const;
+    expect(issueListTargets([laptop, vps], projects, hidden, input)).toEqual([
+      { environmentId: laptop, input: { state: "open", excludeProjectIds: ["api"] } },
+    ]);
+    // Before the project list loads, the saved choice still leaves its projects out.
+    expect(issueListTargets([laptop, vps], [], hidden, input)).toEqual([
+      { environmentId: laptop, input: { state: "open", excludeProjectIds: ["api", "removed"] } },
+      { environmentId: vps, input: { state: "open", excludeProjectIds: ["docs"] } },
+    ]);
+    expect(issueListTargets([laptop, vps], projects, undefined, input)).toEqual([
+      { environmentId: laptop, input },
+      { environmentId: vps, input },
+    ]);
+  });
+});
+
+describe("issueFilterProjects", () => {
+  it("keeps every project, scratch ones too, as its own choice", () => {
+    const environmentId = EnvironmentId.make("env");
+    const project = (id: string, isScratch = false) =>
+      ({
+        id: ProjectId.make(id),
+        environmentId,
+        title: "lecturn",
+        workspaceRoot: `/work/${id}`,
+        repositoryIdentity: { canonicalKey: "github.com/Nurozen/lecturn" },
+        isScratch,
+      }) as unknown as EnvironmentProject;
+    const choices = issueFilterProjects(
+      [project("main"), project("worktree"), project("scratch", true)],
+      new Map([[environmentId, "laptop"]]),
+    );
+    expect(choices.map((choice) => [choice.id, choice.title])).toEqual([
+      ["main", "lecturn · laptop · /work/main"],
+      ["scratch", "lecturn · laptop · /work/scratch"],
+      ["worktree", "lecturn · laptop · /work/worktree"],
+    ]);
   });
 });

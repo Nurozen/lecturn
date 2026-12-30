@@ -54,6 +54,7 @@ import {
   filterThreadProjectionForSubject,
   filterThreadStream,
   filterTimelineForSubject,
+  filterTurnDiffForSubject,
   filterTurnItemForSubject,
   filterShellStream,
   filterVcsStatusForSubject,
@@ -962,6 +963,24 @@ describe("threads outside the app's project", () => {
     const whole = { ...shared, text: link(response), context: { version: 1, records: [response] } };
     expect(outsideMessage(whole, own)).toBe(whole);
     expect(hasWithheldMention(whole)).toBe(false);
+  });
+
+  it("are not named by the subagents of a history page or a turn's other repositories", () => {
+    const page = {
+      items: [],
+      subagents: [{ id: "task", prompt: "Check", remoteChild: { label: "VPS" } }],
+    } as never;
+    const diff = { diff: "", repositories: [{ path: "/host/web", diff: "" }] };
+    const embed = formatEmbedSubject(rocketwright, rocketProject);
+    for (const subject of [embed, formatAppSubject(rocketwright)]) {
+      expect(filterTimelineForSubject(subject, own)(page)).toEqual({
+        items: [],
+        subagents: [{ id: "task", prompt: "Check" }],
+      });
+      expect(filterTurnDiffForSubject(subject)(diff)).toEqual({ diff: "" });
+    }
+    expect(filterTimelineForSubject("owner", own)(page)).toBe(page);
+    expect(filterTurnDiffForSubject("owner")(diff)).toBe(diff);
   });
 
   it("stay on the messages the owner's sessions read", () => {

@@ -325,6 +325,22 @@ const make = Effect.gen(function* () {
           prepareWorktree: true,
         })
         .pipe(Effect.mapError((error) => reject(error.message, error, "beforeWorktreeProvision"))),
+    beforeWorkflowUse: (input) =>
+      reader
+        .load(input.workspaceRoot)
+        .pipe(
+          Effect.flatMap((space) =>
+            Option.isSome(space)
+              ? Effect.fail(
+                  reject(
+                    "Workflows are unavailable for Stave spaces.",
+                    undefined,
+                    "beforeWorkflowUse",
+                  ),
+                )
+              : Effect.void,
+          ),
+        ),
     // Restoring checkpoint files would rewrite a space's member checkouts.
     beforeCheckpointRestore: (input) =>
       reader

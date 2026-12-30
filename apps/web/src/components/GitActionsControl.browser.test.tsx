@@ -174,6 +174,7 @@ function control(thread = "thread", cwd = "/repo") {
     <MemoGitActionsControl
       displayMode="toolbar"
       gitCwd={cwd}
+      name="repo"
       activeThreadRef={{
         environmentId: EnvironmentId.make("environment"),
         threadId: ThreadId.make(thread),

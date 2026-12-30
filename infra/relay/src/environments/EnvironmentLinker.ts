@@ -57,6 +57,7 @@ export class EnvironmentLinkProofInvalid extends Schema.TaggedError<EnvironmentL
       "consume_proof_nonce",
       "consume_challenge_nonce",
       "validate_origin",
+      "validate_existing_link",
       "validate_endpoint",
     ]),
     cause: Schema.optional(Schema.Defect()),
@@ -75,6 +76,8 @@ export type EnvironmentLinkError =
   | EnvironmentLinkProofInvalid
   | DpopProofs.DpopProofReplayPersistenceError
   | EnvironmentLinks.EnvironmentLinkUpsertPersistenceError
+  | EnvironmentLinks.EnvironmentLinkLookupPersistenceError
+  | ManagedEndpointProvider.ManagedEndpointDeprovisioningFailed
   | EnvironmentCredentials.EnvironmentCredentialCreatePersistenceError
   | ManagedEndpointProvider.ManagedEndpointProviderError;
 
@@ -305,6 +308,23 @@ const make = Effect.gen(function* () {
       return yield* relinks.withLinkLock(
         verified.environmentId,
         Effect.gen(function* () {
+          // The account bearer alone must not move an active link, its tunnel and its trusted key to
+          // another key. Unlinking first releases the tunnel.
+          const existing = yield* links.getForUser({
+            userId: input.userId,
+            environmentId: verified.environmentId,
+          });
+          if (
+            existing !== null &&
+            existing.environmentPublicKey !== verified.environmentPublicKey
+          ) {
+            return yield* new EnvironmentLinkProofInvalid({
+              userId: input.userId,
+              environmentId: verified.environmentId,
+              reason: "environment_key_mismatch",
+              stage: "validate_existing_link",
+            });
+          }
           if (Option.isSome(teams)) {
             yield* teams.value
               .prepareLink(input.userId, verified.environmentId, input.request)
@@ -340,10 +360,23 @@ const make = Effect.gen(function* () {
               undefined,
               verified.environmentId,
             );
-          // Downgrading a managed link to publish-only must release its tunnel and DNS; nothing
-          // else cleans them up until a full unlink. Best effort: a failure must not block the
-          // link, and an absent allocation counts as deprovisioned, so retrying is cheap.
-          if (!input.request.managedTunnelsEnabled) {
+          // An unlink whose teardown failed leaves its tunnel behind, and provisioning would reuse it
+          // by name. Finish the teardown before any new link, publish-only too: once that link is
+          // active it could turn tunnels on and inherit the old one.
+          if (existing === null) {
+            const key = { userId: input.userId, environmentId: verified.environmentId };
+            const leftover = yield* managedEndpointProvider.prepareDeprovision(key);
+            if (!(yield* managedEndpointProvider.deprovision({ ...key, target: leftover }))) {
+              return yield* new ManagedEndpointProvider.ManagedEndpointDeprovisioningFailed({
+                ...key,
+                stage: "claim-deprovision",
+                cause: "an earlier tunnel for this environment is still being torn down",
+              });
+            }
+          }
+          // An active link going publish-only releases its own tunnel and DNS; best effort, because
+          // a failure must not block the link and an absent allocation counts as deprovisioned.
+          if (existing !== null && !input.request.managedTunnelsEnabled) {
             yield* managedEndpointProvider
               .deprovision({
                 userId: input.userId,
@@ -379,6 +412,8 @@ const make = Effect.gen(function* () {
               stage: "validate_endpoint",
             });
           }
+          // Displace first: `upsert` revokes other accounts' links itself, and `displace` would then
+          // find no link whose tunnel, team seat and Decisions funding it must release.
           yield* relinks.displace({ userId: input.userId, environmentId: verified.environmentId });
           yield* links.upsert({ ...input, proof: verified, endpoint });
           const environmentCredential = yield* credentials.create({

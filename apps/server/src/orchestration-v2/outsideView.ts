@@ -324,9 +324,12 @@ export function outsideThread<Thread extends object>(thread: Thread & ThreadReco
   };
 }
 
-/** A checkpoint scope can fall back to the folder the server runs in. No client reads it. */
+/**
+ * A checkpoint scope can fall back to the folder the server runs in, and can name another
+ * repository on the host. An outside reader uses neither.
+ */
 export const withoutFolder = <Value extends { readonly cwd: string }>(record: Value): Value => ({
-  ...record,
+  ...withoutFields(record, ["label", "repositoryPath"]),
   cwd: WITHHELD,
 });
 
@@ -345,14 +348,22 @@ export const outsideProviderSession = (
 /** The session that held a turn is for the provider; the thread's own is on its provider thread. */
 export const outsideProviderTurn = (
   turn: OrchestrationV2ProviderTurn,
-): OrchestrationV2ProviderTurn => withoutFields(turn, ["nativeThreadRef"]);
+): OrchestrationV2ProviderTurn => withoutFields(turn, ["nativeThreadRef", "promptDropped"]);
 
 /** Clients read how a run's workspace was prepared, not the checkout it was given. */
 export function outsideRun(whole: OrchestrationV2Run): OrchestrationV2Run {
   const run = decidedFields(whole, RUN_FIELDS);
   const { workspacePreparation } = run;
-  if (workspacePreparation?.type !== "existing_worktree") return run;
-  return { ...run, workspacePreparation: { ...workspacePreparation, worktreePath: WITHHELD } };
+  switch (workspacePreparation?.type) {
+    case "existing_worktree":
+      return { ...run, workspacePreparation: { ...workspacePreparation, worktreePath: WITHHELD } };
+    case "worktree":
+      return workspacePreparation.repositories === undefined
+        ? run
+        : { ...run, workspacePreparation: withoutFields(workspacePreparation, ["repositories"]) };
+    default:
+      return run;
+  }
 }
 
 /** Drops the linked machine a task runs on and the workflow's folders on the host. */
@@ -374,6 +385,13 @@ export function outsideProviderThread<
   return nativeMetadata === thread.nativeMetadata ? thread : { ...thread, nativeMetadata };
 }
 
+/** The page where a provider has the owner verify the account. */
+const withoutVerificationUrl = <Value extends object>(record: Value): Value => {
+  const failure = "failure" in record ? record.failure : undefined;
+  if (!Predicate.isObject(failure) || !Object.hasOwn(failure, "verificationUrl")) return record;
+  return { ...record, failure: withoutFields(failure, ["verificationUrl"]) };
+};
+
 /** Null for an item type that `TURN_ITEM_TYPES` withholds or does not name. */
 export function outsideTurnItem<
   Item extends {
@@ -391,6 +409,8 @@ export function outsideTurnItem<
       return String(item.id).startsWith(LINK_ANSWER_ITEM_ID)
         ? { ...withoutFields(item, ["detail"]), summary: linkAnswerText(item.outcome) }
         : withPlainSource(item);
+    case "error":
+      return withoutVerificationUrl(item);
     default:
       return item;
   }

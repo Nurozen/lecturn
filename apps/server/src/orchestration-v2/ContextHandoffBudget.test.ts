@@ -2,6 +2,7 @@ import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAda
 import { assert, describe, it } from "@effect/vitest";
 import {
   ContextHandoffId,
+  MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -27,6 +28,7 @@ import {
 } from "@lecturn/provider-core/server/handoffBudget";
 import { projectContextHandoffForWire } from "./WireProjection.ts";
 import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
+import { deliverMessageId } from "../squire/SquireDelivery.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHandoff = Schema.decodeUnknownSync(OrchestrationV2ContextHandoff);
@@ -164,6 +166,43 @@ describe("handoff budget", () => {
       }),
     );
     assert.equal(historyResponseItems([command!], "Activity")[1]?.type, "message");
+  });
+
+  it("replays a Squire's event batch without a sender note, and an agent's message with one", () => {
+    const item = {
+      id: TurnItemId.make("item:batch"),
+      threadId,
+      runId: RunId.make("run:source"),
+      nodeId: null,
+      providerThreadId: providerThread.id,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "user_message" as const,
+      createdBy: "agent" as const,
+      creationSource: "server" as const,
+      senderThreadId: ThreadId.make("thread:sender"),
+      inputIntent: "turn_start" as const,
+      text: "Two events arrived.",
+      attachments: [],
+    };
+    assert.equal(
+      historicalMessage({ ...item, messageId: deliverMessageId("event", "squire-1-g1-7") })?.text,
+      item.text,
+    );
+    // An agent's message under a lookalike id came through the tools and keeps its note.
+    for (const source of [
+      { messageId: MessageId.make("message:other"), creationSource: "server" as const },
+      { messageId: MessageId.make("message:squire:event:x"), creationSource: "mcp" as const },
+    ]) {
+      assert.include(historicalMessage({ ...item, ...source })?.text, "sent this message, not the");
+    }
   });
 
   it("omits oversized multilingual items whole, preserves original constraints and recent work", () => {

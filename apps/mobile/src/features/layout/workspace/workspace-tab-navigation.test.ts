@@ -134,6 +134,23 @@ describe("opening a workspace tab", () => {
     expect(names(open("ios"))).toEqual(["Home", "Thread"]);
   });
 
+  it("opens the remembered issue beside the issue list", () => {
+    const issue = {
+      environmentId: "env",
+      projectId: "project",
+      tracker: "github",
+      scope: "o/r",
+      issueKey: "7",
+    };
+    const selections = workspaceSelectionsIn(
+      [home, { key: "issue", name: "Issue", params: issue }],
+      {},
+    );
+    const opened = workspaceTabNavigationState({ routes: [home] }, "issues", selections, columns);
+    expect(names(opened)).toEqual(["Home", "Issue"]);
+    expect(opened.routes.at(-1)).toMatchObject({ key: "issue", params: issue });
+  });
+
   it("opens the remembered page beside the list with columns, and the list without", () => {
     const state = { routes: [home, thread] };
     const selections = { threads: thread.params, pullRequests: pullRequest.params };

@@ -28,7 +28,7 @@ import {
   threadDecisionListKey,
   createThreadDecisionEnvironmentAtoms,
 } from "./threadDecisions.ts";
-import { executeAtomQuery } from "./runtime.ts";
+import { executeAtomQuery, runAtomCommand } from "./runtime.ts";
 const environmentId = EnvironmentId.make("env-a"),
   projectId = ProjectId.make("project-a");
 const decodeDecision = Schema.decodeUnknownSync(ThreadDecision);
@@ -235,7 +235,7 @@ it.effect(
         yield* Effect.promise(() => executeAtomQuery(registry, other));
         const otherReads = reads.filter((id) => id === "other").length;
         const result = yield* Effect.promise(() =>
-          atoms.mutate.run(registry, {
+          runAtomCommand(registry, atoms.mutate, {
             environmentId,
             input: {
               operation: "delete",

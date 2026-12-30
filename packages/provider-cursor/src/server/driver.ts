@@ -8,6 +8,7 @@ import {
   type ServerProviderModel,
 } from "@lecturn/contracts";
 import { CursorSettings } from "../settings.ts";
+import type { SDKModel } from "@cursor/sdk";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
@@ -170,11 +171,13 @@ export const CursorDriver: ProviderDriver<
       });
 
     let catalogModels: ReadonlyArray<ServerProviderModel> = [];
+    let catalogSdkModels: ReadonlyArray<SDKModel> = [];
     const orchestrationAdapter = yield* makeCursorAdapterV2({
       resolveStaveMemory: yield* currentStaveMemoryResolver,
       instanceId,
       environment: processEnv,
       getModels: () => catalogModels,
+      getSdkModels: () => catalogSdkModels,
     }).pipe(
       Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
         ...sdkRunner,
@@ -218,6 +221,8 @@ export const CursorDriver: ProviderDriver<
       auth.requireApiKey,
       auth.withAccess,
       () => catalogModels,
+      () => catalogSdkModels,
+      sdkRunner,
     );
 
     const checkProvider = auth.readApiKey.pipe(
@@ -256,6 +261,19 @@ export const CursorDriver: ProviderDriver<
             catalogModels = provider.models;
           }
         }),
+      ),
+      Effect.provideServiceEffect(
+        CursorSdkCatalog.CursorSdkCatalog,
+        Effect.map(CursorSdkCatalog.CursorSdkCatalog, (catalog) =>
+          CursorSdkCatalog.CursorSdkCatalog.of({
+            // Untraced: CursorSdkCatalog.read already spans this call.
+            read: Effect.fnUntraced(function* (apiKey) {
+              const snapshot = yield* catalog.read(apiKey);
+              if (snapshot.models.length > 0) catalogSdkModels = snapshot.models;
+              return snapshot;
+            }),
+          }),
+        ),
       ),
       Effect.provide(CursorSdkCatalog.layer),
       Effect.provideService(CursorSdk.CursorSdk, cursorSdk),

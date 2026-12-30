@@ -1,4 +1,4 @@
-import { isAppId } from "@lecturn/shared/appLinks";
+import { isAppId } from "@lecturn/shared/connectedAppLinks";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
 import { showSidebarMode } from "../components/apps/sidebarMode";

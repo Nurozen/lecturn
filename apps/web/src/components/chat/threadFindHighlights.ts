@@ -1,6 +1,6 @@
 import { findThreadSearchOccurrences } from "@lecturn/shared/threadSearch";
 import { useEffect, useEffectEvent, useRef } from "react";
-import { THREAD_FIND_BLOCK_TAGS } from "@lecturn/shared/threadFindText";
+import { THREAD_FIND_BLOCK_TAGS } from "@lecturn/shared/threadFindBlockTags";
 
 import { observeResize } from "~/lib/observeResize";
 

@@ -26,7 +26,7 @@ type KeyOf<Row> = Row extends unknown ? keyof Row : never;
 
 type ShownTurnItem = Exclude<OrchestrationV2TurnItem, { readonly type: "link_request" }>;
 
-/** A link request names the owner's other machines and their addresses. */
+/** A link request names the owner's other machines; feedback goes out only by the owner's hand. */
 export const TURN_ITEM_TYPES: Record<OrchestrationV2TurnItem["type"], boolean> = {
   notification: true,
   user_message: true,
@@ -51,6 +51,7 @@ export const TURN_ITEM_TYPES: Record<OrchestrationV2TurnItem["type"], boolean> =
   thread_created: true,
   secret_request: true,
   link_request: false,
+  feedback_request: false,
   subagent: true,
   dynamic_tool: true,
 };
@@ -123,6 +124,7 @@ export const THREAD_FIELDS: Record<
   pullRequests: true,
   rollbackFailure: true,
   rollbackRequestId: true,
+  rollbackUnrestored: false,
   runtimeMode: true,
   settledAt: true,
   settledOverride: true,
@@ -133,10 +135,12 @@ export const THREAD_FIELDS: Record<
   tags: true,
   title: true,
   titleRegeneration: true,
+  titleRenamed: false,
   unsettledAt: true,
   updatedAt: true,
   usageLimitResetAt: true,
   visibleItemCount: true,
+  workflowRun: false,
   worktreePath: true,
 };
 
@@ -157,6 +161,7 @@ export const MESSAGE_AND_ITEM_FIELDS: Record<
   completionWake: true,
   context: true,
   contextHandoffId: true,
+  conversationTrace: false,
   createdAt: true,
   createdBy: true,
   creationSource: true,
@@ -170,6 +175,8 @@ export const MESSAGE_AND_ITEM_FIELDS: Record<
   exitCode: true,
   explanation: true,
   failure: true,
+  feedbackStatus: false,
+  fields: false,
   fileName: true,
   files: true,
   filesOmitted: true,
@@ -188,6 +195,7 @@ export const MESSAGE_AND_ITEM_FIELDS: Record<
   level: true,
   linkedSender: false,
   markdown: true,
+  mcpSignIn: false,
   message: true,
   messageId: true,
   modelSwitch: true,
@@ -210,6 +218,7 @@ export const MESSAGE_AND_ITEM_FIELDS: Record<
   phase: true,
   placeholder: true,
   planId: true,
+  preview: false,
   progress: true,
   prompt: true,
   promptOmitted: true,
@@ -277,6 +286,8 @@ export const RUN_FIELDS: Record<keyof OrchestrationV2Run, boolean> = {
   manualContinuationOfRunId: false,
   modelSelection: true,
   ordinal: true,
+  output: false,
+  outputSchema: false,
   providerInstanceId: true,
   providerThreadId: true,
   queueHeld: true,
@@ -360,6 +371,8 @@ export const PROVIDER_SESSION_FIELDS: Record<keyof OrchestrationV2ProviderSessio
   lastError: true,
   model: true,
   providerInstanceId: true,
+  startupPhase: false,
+  startupPhaseThreadId: false,
   status: true,
   updatedAt: true,
 };
@@ -383,6 +396,7 @@ export const PROJECT_FIELDS: Record<KeyOf<OrchestrationProjectShell | Project>, 
   scripts: true,
   stave: true,
   title: true,
+  trackedFolders: false,
   updatedAt: true,
   workspaceRoot: true,
 };
@@ -395,6 +409,7 @@ export const SERVER_CONFIG_FIELDS: Record<keyof ServerConfig, boolean> = {
   directEndpoints: false,
   environment: true,
   environmentThemes: true,
+  featureFlags: false,
   hostname: false,
   issues: true,
   keybindings: true,
@@ -430,6 +445,7 @@ export const SERVER_CONFIG_FIELDS: Record<keyof ServerConfig, boolean> = {
  */
 export const SERVER_SETTINGS_FIELDS: Record<keyof ServerSettings, boolean> = {
   addProjectBaseDirectory: false,
+  agentFeedback: false,
   autoResumeLimitedThreads: true,
   automaticGitFetchInterval: true,
   backgroundActivity: true,
@@ -455,6 +471,7 @@ export const SERVER_SETTINGS_FIELDS: Record<keyof ServerSettings, boolean> = {
   enableAgentBrowserAccess: true,
   enableAgentDeviceAccess: true,
   enableDeviceSupport: true,
+  enablePreviewTunnel: false,
   enableProviderUpdateChecks: true,
   environmentIcon: true,
   fallbackModelSelection: true,
@@ -514,6 +531,8 @@ export const SERVER_SETTINGS_FIELDS: Record<keyof ServerSettings, boolean> = {
   usageModelAliases: false,
   usageModelFilter: false,
   usagePriceOverrides: false,
+  workflowSkippedRunsKept: false,
+  workflowsEnabled: false,
   worktreeCleanup: true,
   worktreeSubmodules: true,
   worktreesDirectory: false,
@@ -554,6 +573,7 @@ export const PROVIDER_FIELDS: Record<keyof ServerProvider, boolean> = {
   loadedCatalogDigest: true,
   message: true,
   models: true,
+  modelsRetained: false,
   nativeSessions: true,
   reportsContextWindow: true,
   runtimePaths: false,
@@ -562,6 +582,7 @@ export const PROVIDER_FIELDS: Record<keyof ServerProvider, boolean> = {
   skills: true,
   slashCommands: true,
   status: true,
+  subProviders: false,
   supportedRuntimeModes: true,
   supportsConversationRollback: true,
   supportsTextGeneration: true,

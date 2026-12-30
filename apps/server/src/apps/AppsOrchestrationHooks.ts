@@ -17,6 +17,7 @@ import {
   LecturnOrchestrationHooks,
   type LecturnRunTerminalNotice,
   type LecturnTurnStartInput,
+  type LecturnWorkflowUseInput,
 } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -90,6 +91,29 @@ const make = Effect.gen(function* () {
       });
     },
   );
+
+  /** The binding alone decides: a revoked app's project is still the app's, not a workflow's. */
+  const refuseWorkflows = Effect.fn("AppsOrchestrationHooks.refuseWorkflows")(function* (
+    input: LecturnWorkflowUseInput,
+  ) {
+    const refusal = (reason: string, cause?: unknown) =>
+      new LecturnHookRejectedError({
+        hook: "beforeWorkflowUse",
+        contribution: CONTRIBUTION,
+        reason,
+        ...(cause === undefined ? {} : { cause }),
+      });
+    const project = yield* projects
+      .get(input.projectId)
+      .pipe(
+        Effect.mapError((cause) =>
+          refusal("Could not read the project to check its app binding.", cause),
+        ),
+      );
+    if (Option.isSome(project) && project.value.appBinding !== undefined) {
+      return yield* refusal("Workflows are unavailable for a connected app's project.");
+    }
+  });
 
   /**
    * A revoked or denied app keeps its project rows, so the binding alone does
@@ -177,6 +201,7 @@ const make = Effect.gen(function* () {
     aroundCommand: <A, E, R>(input: LecturnCommandAdmissionInput, commit: Effect.Effect<A, E, R>) =>
       refuseAppWorkspaceMove(input).pipe(Effect.andThen(commit)),
     beforeTurnStart: hostContextPrefix,
+    beforeWorkflowUse: refuseWorkflows,
     onRunTerminal: reapIdleHeadless,
   };
 });

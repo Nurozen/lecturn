@@ -21,7 +21,12 @@ type DraftThreadRouteState = {
   promotedTo?: ScopedThreadRef | null;
 };
 
-export type ThreadRouteRenderState = "loading" | "ready" | "missing" | "account-gone";
+export type ThreadRouteRenderState =
+  | "loading"
+  | "ready"
+  | "missing"
+  | "account-gone"
+  | "unreachable";
 
 export function isThreadRouteSnapshotAuthoritative(
   status: EnvironmentShellStatus | null | undefined,
@@ -37,12 +42,17 @@ export function resolveThreadRouteRenderState(input: {
   draftThreadExists: boolean;
   /** The thread's environment left with a signed-out Connect account. Only set by a multi-account build. */
   accountGone?: boolean;
+  /** The app has no enabled connection to the thread's environment, so its shell never goes live. */
+  environmentUnreachable?: boolean;
 }): ThreadRouteRenderState {
   if (input.accountGone) {
     return "account-gone";
   }
   if (input.draftThreadExists || (input.serverThreadExists && !input.serverThreadDeleted)) {
     return "ready";
+  }
+  if (input.environmentUnreachable) {
+    return "unreachable";
   }
   if (!input.bootstrapComplete) {
     return "loading";

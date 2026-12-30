@@ -18,6 +18,23 @@ export function isManagedTunnelActive(
   );
 }
 
+/**
+ * Whether reaching `desired` links or relinks the environment, which needs `relay:configure`.
+ * Unlinking and preference changes on the current link only need `relay:write`.
+ */
+export function cloudChangeReplacesLink(
+  linkState: EnvironmentCloudLinkStateResult,
+  relayProviderKind: RelayManagedEndpointProviderKind | undefined,
+  desired: { readonly managedTunnel: boolean; readonly publish: boolean },
+) {
+  return (
+    (desired.managedTunnel || desired.publish) &&
+    (!linkState.linked ||
+      linkState.linkRevoked === true ||
+      isManagedTunnelActive(linkState, relayProviderKind) !== desired.managedTunnel)
+  );
+}
+
 // The URL ends up in commands people paste into a shell, so only plain DNS names pass.
 const TUNNEL_HOSTNAME = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
 
@@ -49,24 +66,17 @@ export type LecturnConnectTurnOn =
 
 /**
  * Settings and the MCP wizard share this, so a Turn on control shows only where linking works.
- * `linkableHere` is the environment's own answer for the desktop app's session (its link state). It
- * is false over SSH: a link made there would point the tunnel at the forwarded port on this computer.
- * `localBrowser` is a browser on the host itself: the server signs link proofs for that address too.
+ * `linkableHere` is the environment's own answer for this session (its link state).
  */
 export function resolveLecturnConnectTurnOn(input: {
-  readonly desktopApp: boolean;
   readonly linkableHere: boolean;
-  readonly localBrowser: boolean;
   readonly cloudConfigured: boolean;
   readonly canReadRelay: boolean;
   readonly canWriteRelay: boolean;
   readonly connectDenial: string | undefined;
 }): LecturnConnectTurnOn {
   if (input.connectDenial !== undefined) return { kind: "policy", reason: input.connectDenial };
-  return (input.desktopApp ? input.linkableHere : input.localBrowser) &&
-    input.cloudConfigured &&
-    input.canReadRelay &&
-    input.canWriteRelay
+  return input.linkableHere && input.cloudConfigured && input.canReadRelay && input.canWriteRelay
     ? { kind: "here" }
     : { kind: "on-host" };
 }

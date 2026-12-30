@@ -1,22 +1,36 @@
 import { RegistryContext } from "@effect/atom-react";
+import { scopeThreadRef } from "@lecturn/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId } from "@lecturn/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
+import { isMacPlatform } from "../../lib/utils";
+import { linkedThreadSurface } from "../../linkedThreadSurface";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { MarkdownThreadLink } from "./MarkdownThreadLink";
+
+const HERE = scopeThreadRef(EnvironmentId.make("environment"), ThreadId.make("here"));
+const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, HERE);
 
 const state = vi.hoisted(() => ({
   reply: null as unknown,
   remote: null as unknown,
   lookups: 0,
+  cached: null as unknown,
+  linked: new Map<string, string>(),
+  connected: [] as Array<string>,
 }));
 vi.mock(import("../../state/entities"), () => ({
   useThreadShell: ((ref: { environmentId: string } | null) =>
-    ref?.environmentId === "remote" ? state.remote : null) as never,
+    ref?.environmentId === "remote"
+      ? state.remote
+      : ref?.environmentId === "saved-vm"
+        ? state.cached
+        : null) as never,
   readThreadShell: () => null,
   useThreadRefs: (enabled = true) =>
     enabled
@@ -26,10 +40,19 @@ vi.mock(import("../../state/entities"), () => ({
     ref?.projectId === "essay-project" ? ({ title: "Essays" } as never) : null,
 }));
 vi.mock(import("../../state/environments"), () => ({
+  // The click rule reads the client setting, whose module asks for these.
+  useEnvironments: (() => []) as never,
+  usePrimaryEnvironment: (() => null) as never,
   useEnvironmentIdentities: () => [
     { environmentId: EnvironmentId.make("environment"), label: "Here" },
     { environmentId: EnvironmentId.make("remote"), label: "Remote" },
+    { environmentId: EnvironmentId.make("saved-vm"), label: "Saved VM" },
   ],
+  useConnectedEnvironmentIds: () => state.connected as never,
+}));
+vi.mock(import("../../state/peerLinks"), () => ({
+  useLinkedEnvironments: ((environmentId: string | null) =>
+    environmentId === null ? new Map() : state.linked) as never,
 }));
 vi.mock(import("../ProjectFavicon"), () => ({
   ProjectFavicon: () => (
@@ -38,6 +61,7 @@ vi.mock(import("../ProjectFavicon"), () => ({
     </span>
   ),
 }));
+vi.mock(import("../ThreadChipHoverCard"), () => ({ ThreadChipHoverCard: () => <span /> }));
 vi.mock(import("../contextChipParts"), () => ({
   UnresolvedChip: ({ label }: { label: string }) => <span>{label}</span>,
 }));
@@ -56,11 +80,20 @@ function setup() {
     AsyncResult.AsyncResult<Record<string, { title: string; projectId: ProjectId | null }>, string>
   >(AsyncResult.initial());
   state.reply = reply;
+  state.linked = new Map();
+  state.cached = null;
+  state.connected = ["environment", "remote"];
+  useRightPanelStore.setState({ byThreadKey: {} });
   state.remote = {
     environmentId: EnvironmentId.make("remote"),
     id: ThreadId.make("older-thread"),
     title: "Remote thread",
     projectId: ProjectId.make("essay-project"),
+    lineage: {
+      rootThreadId: ThreadId.make("older-thread"),
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
   };
   return { reply, registry: AtomRegistry.make() };
 }
@@ -195,4 +228,106 @@ it("asks the server about an unknown thread only in the app", async () => {
     expect(state.lookups > 0).toBe(asks);
     expect(screen.container.querySelectorAll("a")).toHaveLength(asks ? 2 : 0);
   }
+});
+
+it.for([
+  { name: "a machine only this environment links to", linkedId: "linked-vm" },
+  { name: "a saved machine this client is not connected to", linkedId: "saved-vm" },
+])("opens a thread on $name as a read through the link", async ({ linkedId }) => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  state.linked = new Map([[linkedId, "fs-17"]]);
+  const environmentId = EnvironmentId.make("environment");
+  const link = { environmentId: EnvironmentId.make(linkedId), threadId: ThreadId.make("there") };
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink environmentId={environmentId} threadRef={HERE} link={link} label={null} />
+    </RegistryContext>,
+  );
+  const chip = screen.getByRole("button", { name: "Thread, Thread on fs-17" });
+  await chip.click();
+  const surface = linkedThreadSurface({
+    viaEnvironmentId: environmentId,
+    ...link,
+    label: "fs-17",
+    title: null,
+  });
+  expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: surface.id, surfaces: [surface] });
+  await chip.click();
+  expect(panel().surfaces).toHaveLength(1);
+  expect(screen.router?.state.location.pathname).toBe("/");
+  // The modifier reads it on the main screen instead, through the same environment.
+  await chip.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(`/linked/environment/${linkedId}/there`),
+  );
+  expect(panel().surfaces).toHaveLength(1);
+});
+
+it("reads through the link when a disconnected machine's thread is only cached here", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  state.linked = new Map([["saved-vm", "fs-17"]]);
+  state.cached = { id: ThreadId.make("there"), title: "Cached title", projectId: null };
+  const environmentId = EnvironmentId.make("environment");
+  const link = { environmentId: EnvironmentId.make("saved-vm"), threadId: ThreadId.make("there") };
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink environmentId={environmentId} threadRef={HERE} link={link} label={null} />
+    </RegistryContext>,
+  );
+  await screen.getByRole("button", { name: "Thread, Cached title" }).click();
+  expect(panel().surfaces).toEqual([
+    linkedThreadSurface({
+      viaEnvironmentId: environmentId,
+      ...link,
+      label: "fs-17",
+      title: "Cached title",
+    }),
+  ]);
+});
+
+it("opens a linked machine's thread directly once this client is connected to it", async () => {
+  const { registry, reply } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  state.linked = new Map([["saved-vm", "fs-17"]]);
+  state.connected = ["environment", "saved-vm"];
+  registry.set(reply, AsyncResult.success({ there: { title: "Fix the build", projectId: null } }));
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={EnvironmentId.make("environment")}
+        threadRef={HERE}
+        link={{ environmentId: EnvironmentId.make("saved-vm"), threadId: ThreadId.make("there") }}
+        label={null}
+      />
+    </RegistryContext>,
+  );
+  await expect.element(screen.getByText("Fix the build")).toBeVisible();
+  await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
+});
+
+it("offers no read through the link in an embed", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  state.linked = new Map([["linked-vm", "fs-17"]]);
+  const environmentId = EnvironmentId.make("environment");
+  const projectRef = { environmentId, projectId: ProjectId.make("essay-project") };
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <EmbedPresentationContext value={{ projectRef }}>
+        <MarkdownThreadLink
+          environmentId={environmentId}
+          threadRef={HERE}
+          link={{
+            environmentId: EnvironmentId.make("linked-vm"),
+            threadId: ThreadId.make("there"),
+          }}
+          label="Elsewhere"
+        />
+      </EmbedPresentationContext>
+    </RegistryContext>,
+  );
+  await expect.element(screen.getByText("Elsewhere")).toBeVisible();
+  await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
 });

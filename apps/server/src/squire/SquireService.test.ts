@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   ProjectId,
   ProviderInstanceId,
@@ -158,18 +159,18 @@ describe("SquireService", () => {
             createdBy: "user",
             creationSource: "web",
           });
-          const persisted = (status: string) =>
+          const persisted = (reached: (run: OrchestrationV2Run) => boolean) =>
             orchestrator.streamStoredEvents.pipe(
               Stream.filter(
                 (stored: OrchestrationV2StoredEvent) =>
-                  stored.event.type === "run.updated" && stored.event.payload.status === status,
+                  stored.event.type === "run.updated" && reached(stored.event.payload),
               ),
               Stream.runHead,
             );
           yield* worker.drain();
-          yield* persisted("waiting");
+          yield* persisted((run) => run.status === "completed");
           yield* worker.drain();
-          yield* persisted("completed");
+          yield* persisted((run) => run.checkpointId !== null);
           assert.equal(lecturnRefs(projectRoot), "");
           assert.include(lecturnRefs(scratch), "refs/lecturn/");
         }),

@@ -107,6 +107,31 @@ it.layer(TestLayer)("CopilotTextGeneration", (it) => {
     ),
   );
 
+  it.effect("tells the pull request prompt which model made the change and why", () =>
+    withFakeCopilot(
+      { LECTURN_ACP_PROMPT_RESPONSE_TEXT: '{"title":"Fix the login","body":"Fixed."}' },
+      (textGeneration, readRequests) =>
+        Effect.gen(function* () {
+          yield* textGeneration.generatePrContent({
+            cwd: process.cwd(),
+            baseBranch: "main",
+            headBranch: "fix/login",
+            commitSummary: "Fix login",
+            diffSummary: "1 file changed",
+            diffPatch: "+fixed",
+            threadContext: "user: the login redirect is broken",
+            producedBy: [{ model: "gpt-5-mini", harness: "GitHub Copilot" }],
+            modelSelection: { instanceId: INSTANCE, model: "gpt-5-mini" },
+          });
+          const prompt = JSON.stringify(
+            readRequests().filter((entry) => entry.method === "session/prompt"),
+          );
+          expect(prompt).toContain("the login redirect is broken");
+          expect(prompt).toContain("harness GitHub Copilot");
+        }),
+    ),
+  );
+
   it.effect("refuses a title that only echoes the schema's key", () =>
     withFakeCopilot({ LECTURN_ACP_PROMPT_RESPONSE_TEXT: '{"title":"Title"}' }, (textGeneration) =>
       Effect.gen(function* () {

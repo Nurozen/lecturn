@@ -73,6 +73,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import type * as AppCardEnvelope from "./AppCardEnvelope.ts";
 import * as AppToolkitLayer from "./AppToolkit.ts";
 import type * as AppToolApproval from "./appToolApproval.ts";
+import { layerNoTrackedFolders } from "../../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 const threadId = ThreadId.make("thread-app");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -147,6 +148,7 @@ const layerProjection = layerProjectionFor(thread);
  */
 const layerRuntimePolicyFor = (supportedRuntimeModes?: ReadonlyArray<RuntimeMode>) =>
   RuntimePolicy.layerFromProjectStore.pipe(
+    Layer.provide(layerNoTrackedFolders),
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -174,6 +176,7 @@ const layerRuntimePolicyFor = (supportedRuntimeModes?: ReadonlyArray<RuntimeMode
             faviconPath: null,
             projectIcon: null,
             scripts: [],
+            trackedFolders: [],
             createdAt: "2026-10-25T12:00:00.000Z",
             updatedAt: "2026-10-25T12:00:00.000Z",
             deletedAt: null,

@@ -94,9 +94,11 @@ type SavedBackendListRowProps = {
   onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   onRemove: (environment: EnvironmentPresentation) => void;
   onAddRoute: (environment: EnvironmentPresentation) => void;
+  /** The map's details open on a machine's routes; the list keeps them folded. */
+  initialRoutesOpen?: boolean;
 };
 
-function savedBackendStatus(
+export function savedBackendStatus(
   environment: EnvironmentPresentation,
   resolve: MessageResolver = m,
 ): {
@@ -144,10 +146,11 @@ export function SavedBackendListRow({
   onSetEnabled,
   onRemove,
   onAddRoute,
+  initialRoutesOpen = false,
 }: SavedBackendListRowProps) {
   const messages = useMessages();
   const gt = useGT();
-  const [routesOpen, setRoutesOpen] = useState(false);
+  const [routesOpen, setRoutesOpen] = useState(initialRoutesOpen);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const environmentId = environment.environmentId;
@@ -605,6 +608,7 @@ function ConfiguredCloudLinkRow({
     accountMismatchAction,
     unlinkBlocked,
     tunnelLimit,
+    needsRelayConfiguration,
     reconcileCloudState,
     subscriptionRequired,
     checkSubscription,
@@ -636,11 +640,26 @@ function ConfiguredCloudLinkRow({
     cloudLinkState.data === null ||
     cloudLinkState.isPending ||
     isBusy;
+  const configureReason = gt(
+    "This connection needs the relay configuration permission to configure Lecturn Connect.",
+  );
+  const tunnelNeedsConfigure = needsRelayConfiguration({
+    managedTunnel: !managedTunnelActive,
+    publish: publishAgentActivity,
+  });
+  const publishNeedsConfigure = needsRelayConfiguration({
+    managedTunnel: managedTunnelActive,
+    publish: !publishAgentActivity,
+  });
+  const retryNeedsConfigure = needsRelayConfiguration({
+    managedTunnel: managedTunnelActive,
+    publish: publishAgentActivity,
+  });
   // `isSignedIn` is undefined until Clerk loads. Signed out, one row shows a
   // sign-in button instead of its switch; the onboarding dialog that opens after
   // a fresh sign-in offers both linking and publishing.
   const signedOut = isSignedIn === false;
-  // Turning on links from the host only; turning off works from anywhere.
+  // Turning on needs relay configuration permission; turning off works from anywhere.
   const showSwitch = turnOn.kind !== "on-host" || managedTunnelActive;
   const signInButton = (
     <Button size="sm" variant="outline" onClick={openAuthPrompt}>
@@ -816,8 +835,8 @@ function ConfiguredCloudLinkRow({
           ) : !showSwitch ? null : (
             <CloudLinkSwitch
               checked={managedTunnelActive}
-              disabled={switchDisabled}
-              disabledReason={disabledReason}
+              disabled={switchDisabled || tunnelNeedsConfigure}
+              disabledReason={disabledReason ?? (tunnelNeedsConfigure ? configureReason : null)}
               onCheckedChange={(enabled) => void updateManagedTunnel(enabled)}
             />
           )
@@ -832,15 +851,20 @@ function ConfiguredCloudLinkRow({
       cloudLinkState.data?.deviceRelayConflict ? (
         <SettingsRow
           title={gt("Retry relay")}
-          description={gt(
-            "After stopping the relay in the other installation, retry to start this environment’s relay.",
-          )}
+          description={
+            retryNeedsConfigure
+              ? configureReason
+              : gt(
+                  "After stopping the relay in the other installation, retry to start this environment’s relay.",
+                )
+          }
           control={
             <Button
               variant="outline"
               size="sm"
               disabled={
                 !canManageRelay ||
+                retryNeedsConfigure ||
                 !isSignedIn ||
                 cloudLinkState.isPending ||
                 isBusy ||
@@ -933,8 +957,8 @@ function ConfiguredCloudLinkRow({
             <CloudLinkSwitch
               ariaLabel={gt("Publish agent activity to mobile clients")}
               checked={publishAgentActivity}
-              disabled={switchDisabled}
-              disabledReason={disabledReason}
+              disabled={switchDisabled || publishNeedsConfigure}
+              disabledReason={disabledReason ?? (publishNeedsConfigure ? configureReason : null)}
               onCheckedChange={(enabled) => void updatePublishAgentActivity(enabled)}
             />
           }
@@ -1048,10 +1072,21 @@ function EmptyRemoteEnvironments({ cloudEnabled = true }: { readonly cloudEnable
 export function CloudRemoteEnvironmentRows({
   primaryEnvironmentId,
   savedEnvironments,
+  only,
 }: {
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
+  readonly only?: EnvironmentId;
 }) {
+  if (only !== undefined) {
+    return (
+      <CloudEnvironmentConnectRows
+        only={only}
+        primaryEnvironmentId={primaryEnvironmentId}
+        savedEnvironments={savedEnvironments}
+      />
+    );
+  }
   return hasCloudPublicConfig() || hasPhoneConnectAccount() ? (
     <CloudEnvironmentConnectRows
       primaryEnvironmentId={primaryEnvironmentId}

@@ -5,9 +5,13 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { TextGenerationError } from "@lecturn/contracts";
+import { ProviderDriverKind, TextGenerationError } from "@lecturn/contracts";
 import { getModelSelectionStringOptionValue } from "@lecturn/shared/model";
-import { compareSemverVersions } from "@lecturn/shared/semver";
+import {
+  brokenVersionDetail,
+  noCompatibilityPolicy,
+  type ProviderCompatibilityLookup,
+} from "@lecturn/provider-core/server/compatibility";
 import { parseGenericCliVersion } from "@lecturn/provider-core/server/snapshotProbe";
 import type { PiSettings } from "../settings.ts";
 
@@ -15,7 +19,7 @@ import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug 
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
 import * as TextGenerationOperations from "@lecturn/provider-core/server/textGenerationOperations";
 import { isPiThinkingLevel } from "./modelCapabilities.ts";
-import { MINIMUM_PI_VERSION, runPiVersionCommand } from "./status.ts";
+import { runPiVersionCommand } from "./status.ts";
 
 const PI_TIMEOUT_MS = 180_000;
 
@@ -33,6 +37,7 @@ const piTurnErrorDetail = (errorMessage: string | undefined) => {
 export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* (
   piSettings: PiSettings,
   environment: NodeJS.ProcessEnv = process.env,
+  compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -66,11 +71,16 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
           Option.isSome(output) && output.value.code === 0
             ? parseGenericCliVersion(`${output.value.stdout}\n${output.value.stderr}`)
             : null;
-        if (version === null || compareSemverVersions(version, MINIMUM_PI_VERSION) < 0) {
-          return yield* new TextGenerationError({
-            operation,
-            detail: `Pi ${MINIMUM_PI_VERSION} or newer is required for text generation thinking options. Update Pi and try again.`,
-          });
+        const broken =
+          version === null
+            ? "Lecturn could not determine the Pi version. Update Pi and try again."
+            : brokenVersionDetail({
+                name: "Pi",
+                version,
+                advisory: yield* compatibility(ProviderDriverKind.make("pi"), version),
+              });
+        if (broken !== undefined) {
+          return yield* new TextGenerationError({ operation, detail: broken });
         }
       }
 
@@ -156,6 +166,9 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
           }
         }
       });
+      if (turnError !== undefined) {
+        return yield* new TextGenerationError({ operation, detail: turnError });
+      }
       const data = yield* connection.request({ type: "get_last_assistant_text" });
       const text =
         typeof data === "object" &&
@@ -166,7 +179,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
       if (!text) {
         return yield* new TextGenerationError({
           operation,
-          detail: turnError ?? "Pi returned empty output.",
+          detail: "Pi returned empty output.",
         });
       }
       return yield* TextGenerationOperations.decodeJsonReply(request, "Pi", text);

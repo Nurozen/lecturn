@@ -59,7 +59,7 @@ export function ModelRowContent(
           checked: props.selected,
           disabled: props.option.isUnavailable === true || props.option.isHidden === true,
         }}
-        className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+        className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70 android:min-h-[48px]"
         disabled={props.option.isUnavailable || props.option.isHidden}
         onPress={props.onPress}
       >
@@ -123,7 +123,7 @@ export function ModelRowContent(
           }
           accessibilityRole="button"
           accessibilityState={{ disabled: props.hiddenUpdatePending === true }}
-          className="min-h-11 min-w-11 items-center justify-center"
+          className="min-h-[44px] min-w-[44px] items-center justify-center android:min-h-[48px] android:min-w-[48px]"
           disabled={props.hiddenUpdatePending}
           onPress={props.onToggleHidden}
         >
@@ -149,7 +149,7 @@ export function ModelRowContent(
         }
         accessibilityRole="button"
         accessibilityState={{ disabled: !props.favoritesLoaded, selected: props.isFavorite }}
-        className="min-h-11 min-w-11 items-center justify-center"
+        className="min-h-[44px] min-w-[44px] items-center justify-center android:min-h-[48px] android:min-w-[48px]"
         disabled={!props.favoritesLoaded}
         onPress={props.onToggleFavorite}
       >

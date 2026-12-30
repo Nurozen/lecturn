@@ -54,7 +54,6 @@ import { coalesceThreadLiveStream } from "../orchestration-v2/ThreadLiveEventCoa
 import { buildBoundedThreadStreamSnapshot } from "../orchestration-v2/ThreadStream.ts";
 import {
   projectTurnItemForDetail,
-  projectTurnItemForWire,
   threadStreamEventItem,
 } from "../orchestration-v2/WireProjection.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -64,6 +63,7 @@ import {
   guestDomainEvent,
   guestShareView,
   guestThreadModel,
+  guestSubagent,
   guestThreadProjection,
   guestTurnItem,
 } from "./guestView.ts";
@@ -699,10 +699,7 @@ const make = Effect.gen(function* () {
 
   const item = Effect.fn("GuestShareService.item")(function* (session: string, itemId: string) {
     const { item } = yield* threadItem(session, itemId);
-    return {
-      item:
-        item.type === "file_change" ? projectTurnItemForWire(item) : projectTurnItemForDetail(item),
-    };
+    return { item: projectTurnItemForDetail(item) };
   });
 
   const history = Effect.fn("GuestShareService.history")(function* (
@@ -722,7 +719,11 @@ const make = Effect.gen(function* () {
       share.id,
       items.map((row) => row.item),
     );
-    return { ...page, items };
+    return {
+      ...page,
+      items,
+      ...(page.subagents && { subagents: page.subagents.map(guestSubagent) }),
+    };
   });
 
   const commandOutput = Effect.fn("GuestShareService.commandOutput")(function* (

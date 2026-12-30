@@ -60,7 +60,6 @@ fragment LinearIssue on Issue {
   number
   title
   url
-  description
   createdAt
   updatedAt
   completedAt
@@ -96,6 +95,9 @@ query LecturnViewer {
   viewer {
     ...LinearUser
   }
+  organization {
+    urlKey
+  }
   teams(first: 250) {
     nodes {
       id
@@ -124,6 +126,7 @@ query LecturnIssues(
 query LecturnIssue($id: String!, $comments: Int!) {
   issue(id: $id) {
     ...LinearIssue
+    description
     team {
       states(first: 100) {
         nodes {

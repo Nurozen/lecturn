@@ -261,6 +261,8 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
         diffPatch: input.diffPatch,
         policy: input.policy,
         changeRequestTemplate: input.changeRequestTemplate,
+        threadContext: input.threadContext,
+        producedBy: input.producedBy,
       });
 
       const generated = yield* runCopilotJson({

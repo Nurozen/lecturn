@@ -13,7 +13,7 @@ layer("055_OrchestrationV2", (it) => {
     Effect.sync(() => {
       assert.deepStrictEqual(
         migrationEntries.map(([id]) => id),
-        Array.from({ length: 117 }, (_, index) => index + 1),
+        Array.from({ length: 137 }, (_, index) => index + 1),
       );
     }),
   );
@@ -74,6 +74,26 @@ layer("055_OrchestrationV2", (it) => {
         [115, "RepairStaleTitleRegeneration"],
         [116, "IssueTrackerBindings"],
         [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
 
@@ -137,6 +157,26 @@ layer("055_OrchestrationV2", (it) => {
         { migration_id: 115, name: "RepairStaleTitleRegeneration" },
         { migration_id: 116, name: "IssueTrackerBindings" },
         { migration_id: 117, name: "ActiveShellIndexIndexes" },
+        { migration_id: 118, name: "BackgroundRecoveryIndexes" },
+        { migration_id: 119, name: "TurnStartReadIndexes" },
+        { migration_id: 120, name: "DelegatedTaskReadIndexes" },
+        { migration_id: 121, name: "ThreadItemCounts" },
+        { migration_id: 122, name: "IssueTrackerAdditionalScopes" },
+        { migration_id: 123, name: "ProjectionProjectsTrackedFolders" },
+        { migration_id: 124, name: "TaskFolders" },
+        { migration_id: 125, name: "WorktreePathKeyIndex" },
+        { migration_id: 126, name: "DeferredSlashCommandIndex" },
+        { migration_id: 127, name: "AgentFeedback" },
+        { migration_id: 128, name: "IssueTrackerAccounts" },
+        { migration_id: 129, name: "Workflows" },
+        { migration_id: 130, name: "SupersededRunAttemptIndex" },
+        { migration_id: 131, name: "LayoutCommandApprovals" },
+        { migration_id: 132, name: "WorkflowSkippedRuns" },
+        { migration_id: 133, name: "WorkflowRunIndexes" },
+        { migration_id: 134, name: "WorkflowRunTags" },
+        { migration_id: 135, name: "ForkHistoryMembership" },
+        { migration_id: 136, name: "WorkflowMailSender" },
+        { migration_id: 137, name: "WorkflowPools" },
       ]);
 
       const tables = yield* sql<{ readonly name: string }>`

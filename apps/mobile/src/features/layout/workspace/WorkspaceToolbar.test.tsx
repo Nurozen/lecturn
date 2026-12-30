@@ -24,7 +24,7 @@ vi.mock("../../../state/preferences", async () => {
   const Effect = await import("effect/Effect");
   return {
     mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
-    updateMobilePreferencesAtom: Atom.fn(() => Effect.void),
+    saveMobilePreferences: { label: "save", run: () => Effect.void },
   };
 });
 vi.mock("../../../state/active-new-task", () => ({ useActiveNewTask: () => null }));

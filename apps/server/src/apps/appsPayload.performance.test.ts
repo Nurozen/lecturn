@@ -49,6 +49,7 @@ import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexA
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { layerRuntimeNeeds } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -108,6 +109,7 @@ const makeEnvironmentLayer = (name: string) =>
     Layer.provide(McpProviderSessions.layer),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(Layer.mock(CheckpointStore.CheckpointStore)({})),
+    Layer.provide(layerRuntimeNeeds),
     Layer.provideMerge(ProjectEnrichmentService.layer),
     Layer.provide(
       Layer.succeed(WorkspacePaths.WorkspacePaths, {

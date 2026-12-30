@@ -221,7 +221,7 @@ describe("KeepAwake.layer", () => {
       yield* h.setRun(status);
       expect(h.state.held).toBe(1);
       yield* TestClock.adjust("8 hours");
-      expect(h.state).toMatchObject({ held: 1, spawned: ["caffeinate"] });
+      expect(h.state).toMatchObject({ held: 1, spawned: ["sh"] });
     }).pipe(Effect.scoped, Effect.provide(layerDependencies)),
   );
 
@@ -357,18 +357,25 @@ describe("KeepAwake.layer", () => {
 });
 
 describe("KeepAwake.inhibitorCommand", () => {
+  it("runs PowerShell by its System32 path on Windows", () => {
+    expect(
+      KeepAwake.inhibitorCommand("win32", 1, false, { SYSTEMROOT: String.raw`D:\Windows` })
+        ?.command,
+    ).toBe(String.raw`D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`);
+  });
+
   it("blocks only automatic sleep and names Lecturn on Linux", () => {
-    expect(KeepAwake.inhibitorCommand("linux", 42, false)).toEqual({
+    expect(KeepAwake.inhibitorCommand("linux", 42, false, {})).toEqual({
       command: "systemd-inhibit",
       args: [
         "--what=idle",
         "--who=Lecturn",
         "--why=Agents are working",
         "--mode=block",
-        "tail",
-        "--pid=42",
-        "-f",
-        "/dev/null",
+        "sh",
+        "-c",
+        'echo && exec tail --pid="$0" -f /dev/null',
+        "42",
       ],
       stdin: "ignore",
     });
@@ -379,11 +386,11 @@ describe("KeepAwake.inhibitorCommand", () => {
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const server = yield* spawner.spawn(ChildProcess.make("sleep", ["60"]));
-      const { command, args } = KeepAwake.inhibitorCommand(host, Number(server.pid), false)!;
+      const { command, args } = KeepAwake.inhibitorCommand(host, Number(server.pid), false, {})!;
       // CI has no logind, so Linux runs what `systemd-inhibit` would hold its lock for.
       const inhibitor = yield* spawner.spawn(
         host === "linux"
-          ? ChildProcess.make("tail", args.slice(args.indexOf("tail") + 1))
+          ? ChildProcess.make("sh", args.slice(args.indexOf("sh") + 1))
           : ChildProcess.make(command, args),
       );
       expect(yield* inhibitor.isRunning).toBe(true);

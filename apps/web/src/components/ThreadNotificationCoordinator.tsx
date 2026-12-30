@@ -6,6 +6,7 @@ import {
   presentThreadShell,
 } from "@lecturn/client-runtime/state/models";
 import { isListedThread, isShownUnderParent } from "@lecturn/client-runtime/state/threads";
+import { runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import type { AnyRouter } from "@tanstack/react-router";
 import { threadKey } from "@lecturn/client-runtime/state/entities";
 import type {
@@ -504,6 +505,8 @@ export function startThreadNotifications(
       });
     }
     if (hasNotificationSound(nextMode)) {
+      // Electron's default autoplay policy needs no gesture, unlike browsers.
+      if (window.desktopBridge) unlockNotificationAudio();
       document.addEventListener("pointerdown", unlockNotificationAudio);
       document.addEventListener("keydown", unlockNotificationAudio);
       stops.push(() => {
@@ -584,7 +587,7 @@ function startSquireAlerts(
           ),
         ),
       report: (cardId) =>
-        squireEnvironment.notificationAlerted.run(registry, {
+        runAtomCommand(registry, squireEnvironment.notificationAlerted, {
           environmentId,
           input: {
             requestId: randomUUID(),

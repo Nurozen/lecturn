@@ -3,6 +3,8 @@ import { LECTURN_MCP_APP_SERVER } from "@lecturn/shared/toolOutput";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { injectMcpAppDocumentBootstrap } from "@lecturn/shared/mcpApp";
+
 import "~/index.css";
 import showcaseTemplate from "../../../../server/src/squire/showcase/template.html?raw";
 
@@ -10,7 +12,8 @@ import showcaseTemplate from "../../../../server/src/squire/showcase/template.ht
 // and asks on load, right after it is told it left full screen, and whenever
 // it loses focus while inline. It reports each answer to the page with a
 // message the host ignores.
-const APP_HTML = `<!doctype html><button>Open full screen</button><script>
+const APP_HTML =
+  injectMcpAppDocumentBootstrap(`<!doctype html><button>Open full screen</button><script>
 let nextId = 0;
 const pending = new Map();
 const request = (method, params) =>
@@ -51,56 +54,58 @@ void request("ui/initialize", { protocolVersion: "2026-01-26", appCapabilities: 
   parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
   refocusAndAsk("load");
 });
-</script>`;
+</script>`);
 
 // The Squire showcase as published: the shipped template with one data block filled.
-const SHOWCASE_HTML = showcaseTemplate.replace(
-  "{{SQUIRE_SHOWCASE_DATA}}",
-  JSON.stringify({
-    templateVersion: 7,
-    generatedAt: "2026-11-01T12:00:00.000Z",
-    lead: { name: "Mira", still: null },
-    counts: {
-      needsDecision: 1,
-      steers: 0,
-      openQuestions: 0,
-      overlaps: 1,
-      proposals: 0,
-      threadsWatched: 2,
-    },
-    threads: [
-      { id: "t1", title: "Billing retries", project: "api", pr: null },
-      { id: "t2", title: "Ledger export", project: "api", pr: null },
-    ],
-    files: [
-      {
-        key: "p:src/ledger.ts",
-        path: "src/ledger.ts",
-        project: "api",
-        threads: ["t1", "t2"],
-        shared: true,
+const SHOWCASE_HTML = injectMcpAppDocumentBootstrap(
+  showcaseTemplate.replace(
+    "{{SQUIRE_SHOWCASE_DATA}}",
+    JSON.stringify({
+      templateVersion: 7,
+      generatedAt: "2026-11-01T12:00:00.000Z",
+      lead: { name: "Mira", still: null },
+      counts: {
+        needsDecision: 1,
+        steers: 0,
+        openQuestions: 0,
+        overlaps: 1,
+        proposals: 0,
+        threadsWatched: 2,
       },
-    ],
-    edges: [],
-    items: [
-      {
-        id: "card:1",
-        kind: "overlap",
-        title: "Both threads edit src/ledger.ts",
-        outcome: null,
-        why: null,
-        thread: null,
-        squire: "Lead",
-        owner: "Lead",
-        link: null,
-        actions: [],
-      },
-    ],
-  }),
+      threads: [
+        { id: "t1", title: "Billing retries", project: "api", pr: null },
+        { id: "t2", title: "Ledger export", project: "api", pr: null },
+      ],
+      files: [
+        {
+          key: "p:src/ledger.ts",
+          path: "src/ledger.ts",
+          project: "api",
+          threads: ["t1", "t2"],
+          shared: true,
+        },
+      ],
+      edges: [],
+      items: [
+        {
+          id: "card:1",
+          kind: "overlap",
+          title: "Both threads edit src/ledger.ts",
+          outcome: null,
+          why: null,
+          thread: null,
+          squire: "Lead",
+          owner: "Lead",
+          link: null,
+          actions: [],
+        },
+      ],
+    }),
+  ),
 );
 // Asks to close twice when told to, and answers only the first teardown, so
 // the second one is left to finish on the host's timeout.
-const CLOSING_APP_HTML = `<script>
+const CLOSING_APP_HTML = injectMcpAppDocumentBootstrap(`<script>
 let answered = false;
 addEventListener("message", (event) => {
   const message = event.data;
@@ -113,15 +118,55 @@ addEventListener("message", (event) => {
   }
 });
 parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
-</script>`;
+</script>`);
 
-let appHtml = APP_HTML;
+const sizeChanged = (height: number) =>
+  `parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: ${height} } }, "*");`;
+// What the app's frame shows after the app follows a link: another page in the same window.
+// Its nested frame keeps `load`, which stops the app, from firing before its message arrives.
+const REPLACEMENT_URL = `data:text/html,${encodeURIComponent(`<script>${sizeChanged(777)}</script><iframe srcdoc="x"></iframe>`)}`;
+// Served as the server serves an app: the document bootstrap is its first script.
+const NAVIGATING_APP_HTML = injectMcpAppDocumentBootstrap(`<script>
+addEventListener("message", (event) => {
+  if (event.data === "leave") location.href = ${JSON.stringify(REPLACEMENT_URL)};
+  else if (event.data?.id === "init") ${sizeChanged(321)}
+});
+parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params: {} }, "*");
+</script>`);
+
+// What an app asks its host for: a resource, a tool call and a model-context update.
+const HOST_REQUESTS = `
+const ask = (id, method, params) => parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+ask("init", "ui/initialize", {});
+ask(1, "resources/read", { uri: "ui://demo/other" });
+ask(2, "tools/call", { name: "list", arguments: {} });
+ask(3, "ui/update-model-context", { content: [{ type: "text", text: "note" }] });
+${sizeChanged(777)}`;
+const REQUESTING_URL = `data:text/html,${encodeURIComponent(`<script>${HOST_REQUESTS}</script><iframe srcdoc="x"></iframe>`)}`;
+
+const asset = vi.hoisted(() => ({ html: "" }));
+const commands = vi.hoisted(() => ({ labels: [] as Array<string> }));
+const serve = (html: string) => {
+  asset.html = html;
+  commands.labels = [];
+};
+
+vi.mock(import("../../state/use-atom-command"), async (original) => ({
+  ...(await original()),
+  useAtomCommand: ((command: { readonly label: string }) => async () => {
+    commands.labels.push(command.label);
+    return {
+      _tag: "Success",
+      value: { callable: true, readOnly: true, content: [], contents: [] },
+    };
+  }) as never,
+}));
 
 vi.mock(import("../../assets/longLivedAssetUrls"), async (original) => ({
   ...(await original()),
   useLongLivedAssetUrl: (() => ({
     _tag: "Success",
-    url: `data:text/html,${encodeURIComponent(appHtml)}`,
+    url: `data:text/html,${encodeURIComponent(asset.html)}`,
     expiresAt: Date.now() + 60 * 60_000,
   })) as never,
 }));
@@ -133,10 +178,6 @@ vi.mock(import("../../state/queries"), async (original) => ({
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: (() => ({ data: null, error: null })) as never,
-}));
-vi.mock(import("../../state/use-atom-command"), async (original) => ({
-  ...(await original()),
-  useAtomCommand: (() => async () => ({ _tag: "Failure", cause: undefined })) as never,
 }));
 vi.mock(import("../../hooks/useHtmlRenderTheme"), async (original) => ({
   ...(await original()),
@@ -154,7 +195,7 @@ const idlePage = () =>
 function setup() {
   // The host notes the activation the page had when its module loaded; start past it.
   let skew = 5_000;
-  appHtml = APP_HTML;
+  serve(APP_HTML);
   // Advance the host cooldown without manufacturing browser user activation.
   const now = performance.now.bind(performance);
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + skew);
@@ -312,7 +353,7 @@ it("holds a connected app's card to the same tap-only full screen", async () => 
 it("opens the Squire showcase full size from its Expand button, and back to its summary", async () => {
   using fixture = setup();
   const { renderApp, isFullscreen, advance } = fixture;
-  appHtml = SHOWCASE_HTML;
+  serve(SHOWCASE_HTML);
   await using _screen = await renderApp(LECTURN_MCP_APP_SERVER, "squire_publish_showcase");
   const app = page.frameLocator(page.getByTitle(`${LECTURN_MCP_APP_SERVER} app`));
   const cardHeight = () =>
@@ -345,7 +386,7 @@ const nextInitializedFrom = () =>
   });
 
 it("keeps a reopened app when the old document's second teardown finishes late", async () => {
-  appHtml = CLOSING_APP_HTML;
+  serve(CLOSING_APP_HTML);
   const firstInitialized = nextInitializedFrom();
   await using screen = await renderUi(
     <McpAppFrame
@@ -373,4 +414,104 @@ it("keeps a reopened app when the old document's second teardown finishes late",
   await act(() => vi.advanceTimersByTimeAsync(2_000));
   expect(screen.getByRole("button", { name: "Show app" }).query()).toBeNull();
   await expect.element(screen.getByTitle("Demo app")).toBeInTheDocument();
+});
+
+it("ignores a page the app's frame navigated to", async () => {
+  serve(NAVIGATING_APP_HTML);
+  const element = () => (
+    <McpAppFrame
+      environmentId={EnvironmentId.make("environment")}
+      threadId={ThreadId.make("thread")}
+      conversationThreadId={ThreadId.make("thread")}
+      itemId={TurnItemId.make("item")}
+      revision="1"
+      app={{
+        attachmentId: "attachment",
+        server: "Demo",
+        tool: "show",
+        resourceUri: "ui://demo/app",
+      }}
+      onSendMessage={undefined}
+    />
+  );
+  await using screen = await renderUi(element());
+  const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+  const row = frame.parentElement!.parentElement!;
+  // The app resizes only after the host's answer reached it, so the bridge works both ways.
+  await expect.element(row).toHaveStyle({ height: "321px" });
+
+  // A tool update hands the row an equal app in a new object, which re-attaches the host.
+  await screen.rerender(element());
+  frame.contentWindow!.postMessage("leave", "*");
+  await expect
+    .element(screen.getByText("The Demo app left its page and was stopped"))
+    .toBeInTheDocument();
+  expect(row.style.height).toBe("321px");
+});
+
+// A server that predates the document bootstrap serves the app without it.
+it.each([
+  ["the app's own page", `<script>${HOST_REQUESTS}</script>`],
+  [
+    "a page the app navigated to",
+    `<script>location.href = ${JSON.stringify(REQUESTING_URL)};</script>`,
+  ],
+])("gives no bridge to %s when the document bootstrap is missing", async (_page, html) => {
+  serve(html);
+  await using screen = await renderUi(
+    <McpAppFrame
+      environmentId={EnvironmentId.make("environment")}
+      threadId={ThreadId.make("thread")}
+      conversationThreadId={ThreadId.make("thread")}
+      itemId={TurnItemId.make("item")}
+      revision="1"
+      app={{
+        attachmentId: "attachment",
+        server: "Demo",
+        tool: "show",
+        resourceUri: "ui://demo/app",
+      }}
+      onSendMessage={undefined}
+    />,
+  );
+
+  await expect
+    .element(
+      screen.getByText(
+        "The Demo app needs a newer Lecturn server on this environment. Update the server to use it.",
+      ),
+    )
+    .toBeInTheDocument();
+  expect(screen.getByTitle("Demo app").query()).toBeNull();
+  expect(commands.labels).toEqual([]);
+});
+
+it("answers an app whose document carries the bootstrap", async () => {
+  serve(injectMcpAppDocumentBootstrap(`<script>${HOST_REQUESTS}</script>`));
+  await using screen = await renderUi(
+    <McpAppFrame
+      environmentId={EnvironmentId.make("environment")}
+      threadId={ThreadId.make("thread")}
+      conversationThreadId={ThreadId.make("thread")}
+      itemId={TurnItemId.make("item")}
+      revision="1"
+      app={{
+        attachmentId: "attachment",
+        server: "Demo",
+        tool: "show",
+        resourceUri: "ui://demo/app",
+      }}
+      onSendMessage={undefined}
+    />,
+  );
+  const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+  await expect.element(frame.parentElement!.parentElement!).toHaveStyle({ height: "777px" });
+  await vi.waitFor(() =>
+    expect(commands.labels.toSorted()).toEqual([
+      "environment-command:mcp-apps:call-tool",
+      "environment-command:mcp-apps:read-resource",
+      "environment-command:mcp-apps:tool-info",
+      "environment-command:mcp-apps:update-model-context",
+    ]),
+  );
 });

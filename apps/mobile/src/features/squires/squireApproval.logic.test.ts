@@ -183,8 +183,12 @@ describe("answering a question card for a thread that is not selected", () => {
       ...drafts,
       target: togglePendingUserInputOptionSelection(target!, undefined, "release/1.4"),
     };
-    // Unanswered questions hold the answer back, as in the thread.
-    expect(squireUserInputAnswer(questions, drafts)).toBeNull();
+    // As in the thread: an open choice holds the answer back, an optional multi-select does not.
+    expect(squireUserInputAnswer(questions, {})).toBeNull();
+    expect(squireUserInputAnswer([target!, { ...checks!, required: true }], drafts)).toBeNull();
+    expect(squireUserInputAnswer(questions, drafts)).toEqual({
+      answers: { target: "release/1.4", checks: [] },
+    });
     let checksDraft = togglePendingUserInputOptionSelection(checks!, undefined, "Unit");
     checksDraft = togglePendingUserInputOptionSelection(checks!, checksDraft, "Lint");
     drafts = { ...drafts, checks: checksDraft };

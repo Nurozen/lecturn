@@ -1,6 +1,6 @@
 import { linkRemoteDecisionEnvironment } from "../cloud/linkEnvironmentAtoms";
 import { readToken } from "../cloud/accountTokens";
-import { readPreparedConnection } from "../state/session";
+import { readEnvironmentCanConfigureRelay, readPreparedConnection } from "../state/session";
 import { useServerConfigs } from "../state/entities";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { useState } from "react";
@@ -67,7 +67,12 @@ function ConfiguredDecisionsFunding(props: FundingProps) {
           clerkToken,
           relayUrl,
         });
-        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        if (result._tag === "Failure") {
+          // Only a new link needs the relay configuration permission. Without it the funding
+          // request goes on, and a host that is not linked yet says so itself.
+          if (!readEnvironmentCanConfigureRelay(props.environmentId)) return true;
+          throw squashAtomCommandFailure(result);
+        }
         return true;
       }}
     />

@@ -2,7 +2,7 @@ import { isProviderSkillUserInvocable } from "@lecturn/client-runtime/providerSk
 import type { ServerProviderSkill } from "@lecturn/contracts";
 import { assistantCitationLabel } from "@lecturn/shared/assistantCitations";
 import { formatProviderSkillDisplayName } from "@lecturn/shared/inlineSkills";
-import { fileBasename } from "@lecturn/shared/path";
+import { fileDisplayName } from "@lecturn/shared/path";
 import {
   CircleDashedIcon,
   ImageIcon,
@@ -89,7 +89,7 @@ export function CollapsedComposerPromptPreview(props: {
             key={key}
             kind="mention"
             icon={<PierreEntryIcon pathValue={segment.path} kind="file" theme={props.theme} />}
-            label={fileBasename(segment.path)}
+            label={fileDisplayName(segment.path)}
           />
         );
       case "context-reference": {

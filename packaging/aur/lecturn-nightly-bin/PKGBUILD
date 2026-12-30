@@ -45,15 +45,11 @@ options=('!debug' '!strip')
 
 _upstream_version="${pkgver/_nightly./-nightly.}"
 _appimage="Lecturn-${_upstream_version}-x86_64.AppImage"
-_asset="$_appimage"
-source=(
-  "$_appimage::https://github.com/nurozen/lecturn/releases/download/v${_upstream_version}/$_asset"
-  "${pkgname}-${pkgver}-LICENSE::https://raw.githubusercontent.com/nurozen/lecturn/v${_upstream_version}/LICENSE"
-)
-sha256sums=(
-  'c4dea5bba9ed0b51b2f60f2d4a4867e61d62b57c50ea66f2792a73112e054566' # AppImage
-  '935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43' # upstream license
-)
+_asset_x86_64="Lecturn-0.0.34-nightly.20260814.1095-x86_64.AppImage"
+source=("${pkgname}-${pkgver}-LICENSE::https://raw.githubusercontent.com/nurozen/lecturn/v${_upstream_version}/LICENSE")
+sha256sums=('935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43') # upstream license
+source_x86_64=("Lecturn-${_upstream_version}-x86_64.AppImage::https://github.com/nurozen/lecturn/releases/download/v${_upstream_version}/$_asset_x86_64")
+sha256sums_x86_64=('c4dea5bba9ed0b51b2f60f2d4a4867e61d62b57c50ea66f2792a73112e054566')
 
 prepare() {
   chmod +x "$srcdir/$_appimage"

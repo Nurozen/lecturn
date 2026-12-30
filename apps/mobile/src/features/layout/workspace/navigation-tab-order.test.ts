@@ -59,9 +59,9 @@ describe("navigation tab order", () => {
       ]);
       expect(overflowNavigationTabs(undefined, hidden)).toEqual([]);
       expect(selectedNavigationTab(undefined, "usage", false, hidden)).toBe("usage");
+      expect(selectedNavigationTab(undefined, "usage", false, hidden, 2)).toBe("settings");
     }
     expect(selectedNavigationTab(undefined, "threads", true)).toBe("settings");
-    expect(selectedNavigationTab(undefined, "usage", false, [], 2)).toBe("settings");
   });
 
   it("removes hidden sections from navigation and restores their saved positions", () => {

@@ -124,6 +124,7 @@ const GUEST_TURN_ITEM_TYPES: Record<OrchestrationV2TurnItem["type"], boolean> = 
   thread_created: true,
   secret_request: true,
   link_request: false,
+  feedback_request: false,
   subagent: true,
   dynamic_tool: true,
 };
@@ -192,6 +193,9 @@ export function guestTurnItem<
       return guestMessage(shared);
     case "subagent":
       return withoutChildThread(shared);
+    // A guest sees that a file changed, never the text of the change, whatever its status.
+    case "file_change":
+      return withoutFields(shared, ["diffStr", "oldStr", "newStr"]);
     case "fork":
     case "thread_created":
       return withoutTargetThread(shared, sharedThreadId);
@@ -205,7 +209,7 @@ export function guestTurnItem<
 }
 
 /** A subagent record as a guest receives it. */
-function guestSubagent(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
+export function guestSubagent(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
   const shared = withoutChildThread(outsideSubagent(subagent));
   return shared.workflow === undefined
     ? shared
@@ -297,6 +301,9 @@ export function guestDomainEvent(
     case "checkpoint.captured":
     case "checkpoint.rollback-requested":
       return event;
+    // What a workflow's run returned as data is for the workflow.
+    case "run.output-submitted":
+      return null;
     default:
       return withheldEvent(event);
   }

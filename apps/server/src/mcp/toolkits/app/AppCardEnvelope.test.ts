@@ -118,7 +118,7 @@ const withEnvelope = <A, E>(
       Layer.mock(LiveToolClient)({}),
       Layer.mock(AppToolApprovalService)({}),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
-      RuntimePolicy.layer,
+      Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
       ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-app-card-envelope-" }),
     ).pipe(Layer.provideMerge(NodeServices.layer));
     const context = yield* Layer.build(services);

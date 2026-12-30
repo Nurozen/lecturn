@@ -37,7 +37,12 @@ import {
   setPendingConnectionError,
 } from "./use-remote-environment-registry";
 import { useAtomCommand } from "./use-atom-command";
-import { showGitActionResult } from "./use-vcs-action-state";
+import type { ThreadGitSelection } from "./stave-git-target";
+import {
+  noteRepositoryGitAction,
+  showGitActionResult,
+  type GitActionResultNotification,
+} from "./use-vcs-action-state";
 import { useThreadSelection } from "./use-thread-selection";
 import { useSelectedThreadWorktree } from "./use-selected-thread-worktree";
 
@@ -65,7 +70,11 @@ const selectedThreadStatusRevalidation = createVcsStatusRevalidationAtomFamily({
     ),
 });
 
-export function useSelectedThreadGitActions(repoKey?: string) {
+/**
+ * Git actions for the selected thread's own checkout, or for `selection` when given. A tracked
+ * repository keeps the thread as the owner of the work but never writes its branch onto the thread.
+ */
+export function useSelectedThreadGitActions(selection?: ThreadGitSelection) {
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -76,6 +85,12 @@ export function useSelectedThreadGitActions(repoKey?: string) {
   const createWorktree = useAtomCommand(vcsEnvironment.createWorktree, { reportFailure: false });
   const pull = useAtomCommand(vcsEnvironment.pull, { reportFailure: false });
   const { selectedThread, selectedThreadProject } = useThreadSelection();
+  const threadRef = selectedThread
+    ? { environmentId: selectedThread.environmentId, threadId: selectedThread.id }
+    : null;
+  const reportGitActionResult = (result: GitActionResultNotification) => {
+    if (threadRef !== null) showGitActionResult({ ...result, threadRef });
+  };
   const canWriteSourceControl = useEnvironmentScope(
     selectedThread?.environmentId ?? null,
     AuthSourceControlWriteScope,
@@ -85,8 +100,14 @@ export function useSelectedThreadGitActions(repoKey?: string) {
     AuthOrchestrationOperateScope,
   );
   const canChangeThreadBranch = canWriteSourceControl && canOperateThread;
+  // Only the thread's own folder has a branch the thread records, which takes operating the thread.
+  const repository = typeof selection === "object" ? selection : undefined;
+  const followsThreadBranch = repository === undefined;
+  const canCreateFeatureBranch = followsThreadBranch
+    ? canChangeThreadBranch
+    : canWriteSourceControl;
   const { selectedThreadGitCwd, selectedThreadWorktreePath, selectedThreadGitRepository } =
-    useSelectedThreadWorktree(repoKey);
+    useSelectedThreadWorktree(selection);
   const runStackedAction = useAtomCommand(
     vcsActionManager.runStackedAction({
       environmentId: selectedThread?.environmentId ?? null,
@@ -95,9 +116,10 @@ export function useSelectedThreadGitActions(repoKey?: string) {
     { reportFailure: false },
   );
 
-  const selectedThreadGitRootCwd = selectedThreadProject?.stave
-    ? selectedThreadGitCwd
-    : (selectedThreadProject?.workspaceRoot ?? null);
+  const selectedThreadGitRootCwd =
+    repository !== undefined || selectedThreadProject?.stave
+      ? selectedThreadGitCwd
+      : (selectedThreadProject?.workspaceRoot ?? null);
   const branchTarget = {
     environmentId: selectedThread?.environmentId ?? null,
     cwd: selectedThreadGitRootCwd,
@@ -193,13 +215,14 @@ export function useSelectedThreadGitActions(repoKey?: string) {
       !selectedThreadGitCwd ||
       !readEnvironmentScope(selectedThread.environmentId, AuthSourceControlWriteScope) ||
       (options?.changesThreadBranch === true &&
+        followsThreadBranch &&
         !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope))
     ) {
       return null;
     }
 
     if (selectedThreadGitRepository?.mode === "reference") {
-      showGitActionResult({
+      reportGitActionResult({
         type: "error",
         title: m(msg("Read-only repository")),
         description: m(
@@ -215,6 +238,12 @@ export function useSelectedThreadGitActions(repoKey?: string) {
       cwd: selectedThreadGitCwd,
     };
     setPendingConnectionError(null);
+    if (repository !== undefined) {
+      noteRepositoryGitAction({
+        threadRef: { environmentId: selectedThread.environmentId, threadId: selectedThread.id },
+        cwd: selectedThreadGitCwd,
+      });
+    }
     const run = () =>
       execute({
         thread: selectedThread,
@@ -232,7 +261,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
         errorDisplayMessage(error, m) ??
         m(msg("Git action failed."));
       setPendingConnectionError(message);
-      showGitActionResult({
+      reportGitActionResult({
         type: "error",
         title: m(msg("Git action failed")),
         description: message,
@@ -252,7 +281,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
       const error = Cause.squash(result.cause);
       const message = errorDisplayMessage(error, m) ?? m(msg("Failed to refresh branches."));
       setPendingConnectionError(message);
-      showGitActionResult({
+      reportGitActionResult({
         type: "error",
         title: m(msg("Git action failed")),
         description: message,
@@ -276,7 +305,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
     // Git already changed; refresh even if metadata updates fail so the sheet shows the current branch.
     // Stave threads stay on the space root, so their thread metadata is never rewritten.
     const updateResult =
-      input.nextThreadState && !isStaveProject(selectedThreadProject)
+      input.nextThreadState && followsThreadBranch && !isStaveProject(selectedThreadProject)
         ? await updateThreadGitContext(input.thread, input.nextThreadState)
         : AsyncResult.success(undefined);
     branchState.refresh();
@@ -342,10 +371,12 @@ export function useSelectedThreadGitActions(repoKey?: string) {
     readonly baseBranch: string;
     readonly newBranch: string;
   }) => {
+    // A worktree moves the thread, which a repository beside it never does.
+    if (!followsThreadBranch) return null;
     // Stave threads always run in the space root; the server would reject
     // the worktree anyway, so surface the same message without a round trip.
     if (isStaveProject(selectedThreadProject)) {
-      showGitActionResult({
+      reportGitActionResult({
         type: "error",
         title: m(msg("Worktrees unavailable")),
         description: m(STAVE_WORKTREE_UNAVAILABLE_MESSAGE),
@@ -395,7 +426,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
           return result;
         }
         await refreshSelectedThreadGitStatus({ quiet: true, cwd });
-        showGitActionResult({
+        reportGitActionResult({
           type: "success",
           title:
             result.value.status === "skipped_up_to_date"
@@ -442,7 +473,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
         } else {
           await refreshSelectedThreadGitStatus({ quiet: true, cwd });
         }
-        showGitActionResult({
+        reportGitActionResult({
           type: "success",
           title: result.value.toast.title,
           description: result.value.toast.description,
@@ -457,6 +488,7 @@ export function useSelectedThreadGitActions(repoKey?: string) {
   return {
     canWriteSourceControl,
     canChangeThreadBranch,
+    canCreateFeatureBranch,
     refreshSelectedThreadGitStatus,
     refreshSelectedThreadBranches,
     onCheckoutSelectedThreadBranch,

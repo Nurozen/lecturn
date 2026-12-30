@@ -1,3 +1,5 @@
+import * as NodeModule from "node:module";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -15,6 +17,10 @@ import {
   updateReleasePackageVersions,
   updateReleasePackageVersionsCommand,
 } from "./update-release-package-versions.ts";
+
+const { RELEASE_PACKAGE_FILES } = NodeModule.createRequire(import.meta.url)(
+  "../.github/scripts/set-release-version.cjs",
+) as { readonly RELEASE_PACKAGE_FILES: ReadonlyArray<string> };
 
 const ScriptTestLayer = Layer.mergeAll(NodeServices.layer, TestConsole.layer);
 const runCli = Command.runWith(updateReleasePackageVersionsCommand, { version: "0.0.0" });
@@ -59,18 +65,18 @@ const readReleaseVersions = Effect.fn("readReleaseVersions")(function* (rootDir:
 });
 
 it.layer(ScriptTestLayer)("update-release-package-versions", (it) => {
-  it.effect("release workflow finalize job formats and commits every release package", () =>
+  it.effect("release workflow finalize job updates and commits every release package", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const workflow = yield* fs.readFileString(
         path.join(import.meta.dirname, "..", ".github/workflows/release.yml"),
       );
-      const fmtLine = workflow.split("\n").find((line) => line.includes("run: vp fmt ")) ?? "";
       const filesLine = workflow.split("\n").find((line) => line.includes("files=(")) ?? "";
 
+      assert.include(workflow, 'set-release-version.cjs "$RELEASE_VERSION"');
+      assert.sameMembers([...RELEASE_PACKAGE_FILES], [...releasePackageFiles]);
       for (const relativePath of releasePackageFiles) {
-        assert.include(fmtLine.split(" "), relativePath, `vp fmt list misses ${relativePath}`);
         assert.include(
           filesLine.replace(/^.*files=\(|\).*$/g, "").split(" "),
           relativePath,

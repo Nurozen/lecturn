@@ -35,7 +35,7 @@ async function renderSucceededRow(width: number) {
   await page.viewport(width, 800);
   await testScreen.rerender(
     <AppToolWorkRow
-      aria-expanded={false}
+      toggle={{ role: "button", tabIndex: 0, "aria-expanded": false }}
       onClick={() => undefined}
       data-app-tool-outcome="succeeded"
       icon={<span className="size-4" />}

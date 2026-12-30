@@ -110,10 +110,14 @@ final class LecturnSidebarTabBarView: ExpoView, UITabBarDelegate {
     let iconBundle = Bundle(for: Self.self).url(forResource: "LecturnNativeControlIcons", withExtension: "bundle").flatMap(Bundle.init(url:))
     let pullRequestIcon = UIImage(named: "pull-request", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let labels = [
-      "threads": "Chats", "apps": "Apps", "pullRequests": "PRs", "issues": "Issues", "usage": "Usage", "settings": "Settings",
+      "threads": "Chats", "apps": "Apps", "pullRequests": "PRs", "issues": "Issues", "workflows": "Workflows",
+      "usage": "Usage", "settings": "Settings",
     ]
     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
-    let symbols = ["threads": "text.bubble", "apps": "square.grid.2x2", "usage": "chart.bar.xaxis", "settings": "gearshape"]
+    let symbols = [
+      "threads": "text.bubble", "apps": "square.grid.2x2", "workflows": "point.3.connected.trianglepath.dotted",
+      "usage": "chart.bar.xaxis", "settings": "gearshape",
+    ]
     for (tab, label) in labels {
       let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : UIImage(systemName: symbols[tab] ?? "circle")
       let item = UITabBarItem(title: nil, image: tabIcon(icon), tag: 0)

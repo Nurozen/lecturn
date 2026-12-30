@@ -150,6 +150,7 @@ export default defineConfig({
       NodeURL.fileURLToPath(
         new URL("./packages/shared/src/testing/providerEnv.ts", import.meta.url),
       ),
+      NodeURL.fileURLToPath(new URL("./packages/shared/src/testing/gitEnv.ts", import.meta.url)),
     ],
     ...(isRepoRootTestRun
       ? {
@@ -310,6 +311,7 @@ export default defineConfig({
       "lecturn/no-native-title-tooltip": "error",
       // Test files only (the rule checks the filename).
       "lecturn/no-polling-loop-in-tests": "error",
+      "lecturn/no-layout-command-approval-writes": "error",
       "lecturn/no-raw-mcp-registration": "error",
       "lecturn/no-real-time-wait-in-tests": "error",
       "lecturn/no-test-in-loop": "error",
@@ -412,6 +414,16 @@ export default defineConfig({
         // declarations; AppToolkit gates each call by the app grant and runtime mode instead.
         files: ["apps/server/src/mcp/toolkits/app/**"],
         rules: { "lecturn/no-raw-mcp-registration": "off" },
+      },
+      {
+        // The client RPC, the layer that builds it, and the tests that stand in for a person.
+        files: [
+          "apps/server/src/ws.ts",
+          "apps/server/src/server.ts",
+          "apps/server/src/ws.test.ts",
+          "apps/server/src/workspace/TaskFolders.testkit.ts",
+        ],
+        rules: { "lecturn/no-layout-command-approval-writes": "off" },
       },
       {
         files: ["apps/web/src/**"],

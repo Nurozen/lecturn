@@ -11,6 +11,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { createPeerPairingCodeCommand } from "./peerPairingCode.ts";
+import { runAtomCommand } from "./runtime.ts";
 
 const environmentId = EnvironmentId.make("older-host");
 
@@ -44,7 +45,10 @@ describe("createPeerPairingCodeCommand", () => {
       yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
 
       const result = yield* Effect.promise(() =>
-        createPeerPairingCodeCommand(runtime).run(registry, { environmentId, input: "read-only" }),
+        runAtomCommand(registry, createPeerPairingCodeCommand(runtime), {
+          environmentId,
+          input: "read-only",
+        }),
       );
 
       if (!AsyncResult.isFailure(result)) throw new Error("expected the older host to be refused");

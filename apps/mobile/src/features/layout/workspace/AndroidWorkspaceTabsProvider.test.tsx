@@ -16,12 +16,12 @@ vi.mock("../../../state/preferences", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   return {
     mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
-    updateMobilePreferencesAtom: Atom.writable(
-      () => null,
-      (_ctx, patch: unknown) => void harness.saved.push(patch),
-    ),
+    saveMobilePreferences: {},
   };
 });
+vi.mock("../../../state/use-atom-command", () => ({
+  useAtomCommand: () => async (patch: unknown) => void harness.saved.push(patch),
+}));
 vi.mock("../../../state/entities", () => ({
   useThreadShell: () => harness.thread,
   useProject: (ref: unknown) => (ref === null ? null : { appBinding: { appId: "app" } }),

@@ -60,6 +60,8 @@ import {
   LinuxBrowserSecretHostError,
   LinuxPackagedAppMissingError,
   MacPackagedAppMissingError,
+  MAC_APPLE_SPEECH_EXTRA_RESOURCES,
+  stageAppleSpeech,
   stageBrowserSecret,
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
@@ -701,7 +703,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
-  it.effect("declares Calendar access for hosted commands in macOS builds", () =>
+  it.effect("declares Calendar and Apple Events access for hosted commands in macOS builds", () =>
     Effect.gen(function* () {
       for (const version of ["0.1.0", "0.1.1-nightly.20261019.1"]) {
         for (const signed of [false, true]) {
@@ -719,6 +721,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             "NSCalendarsUsageDescription",
             "NSCalendarsFullAccessUsageDescription",
             "NSCalendarsWriteOnlyAccessUsageDescription",
+            "NSAppleEventsUsageDescription",
           ]) {
             assert.isString(mac.extendInfo[key], `${version}, signed=${signed}: ${key}`);
             assert.isNotEmpty(mac.extendInfo[key]);
@@ -771,6 +774,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "!apps/desktop/resources/browser-secret/**/*",
       "!apps/desktop/prod-resources/browser-secret",
       "!apps/desktop/prod-resources/browser-secret/**/*",
+      "!apps/desktop/prod-resources/apple-speech",
+      "!apps/desktop/prod-resources/apple-speech/**/*",
       "!apps/desktop/prod-resources/windows-server",
       "!apps/desktop/prod-resources/windows-server/**/*",
       "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -844,7 +849,25 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.deepStrictEqual(win.asarUnpack, [WINDOWS_NATIVE_ASAR_UNPACK_GLOB]);
       assert.deepStrictEqual(winWithoutWslRuntime.asar, win.asar);
       assert.deepStrictEqual(winWithoutWslRuntime.asarUnpack, win.asarUnpack);
-      assert.deepStrictEqual(mac.extraResources, DESKTOP_EXTRA_RESOURCES);
+      assert.deepStrictEqual(mac.extraResources, [
+        ...DESKTOP_EXTRA_RESOURCES,
+        ...MAC_APPLE_SPEECH_EXTRA_RESOURCES,
+      ]);
+      const macWithoutAppleSpeech = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "1.2.3",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        true,
+        false,
+        false,
+      );
+      assert.deepStrictEqual(macWithoutAppleSpeech.extraResources, DESKTOP_EXTRA_RESOURCES);
       assert.deepStrictEqual(linux.extraResources, [
         ...DESKTOP_EXTRA_RESOURCES,
         ...LINUX_CAPTURE_EXTRA_RESOURCES,
@@ -1712,6 +1735,42 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
   });
 
+  it.effect("builds the Apple Speech helper only with the macOS 26 SDK", () =>
+    Effect.gen(function* () {
+      const stage = (sdk: { readonly exitCode: number; readonly version: string }) =>
+        Effect.gen(function* () {
+          const commands: string[] = [];
+          const result = yield* stageAppleSpeech({
+            repoRoot: "/repo",
+            stageResourcesDir: "/stage/resources",
+            platform: "mac",
+            arch: "arm64",
+            verbose: false,
+          }).pipe(
+            Effect.provideService(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make((command) => {
+                const { command: executable } = command as unknown as { readonly command: string };
+                commands.push(executable);
+                return Effect.succeed(
+                  executable === "xcrun" ? mockProcess(sdk.exitCode, sdk.version) : mockProcess(0),
+                );
+              }),
+            ),
+          );
+          return { ...result, commands };
+        });
+
+      const xcode26 = yield* stage({ exitCode: 0, version: "26.1\n" });
+      const xcode16 = yield* stage({ exitCode: 0, version: "15.5\n" });
+      const withoutXcode = yield* stage({ exitCode: 1, version: "" });
+
+      assert.deepStrictEqual(xcode26, { staged: true, commands: ["xcrun", "node"] });
+      assert.deepStrictEqual(xcode16, { staged: false, commands: ["xcrun"] });
+      assert.deepStrictEqual(withoutXcode, { staged: false, commands: ["xcrun"] });
+    }),
+  );
+
   it.effect("skips the primary native probe for cross-architecture Windows payloads", () => {
     const commands: Array<{
       readonly command: string;
@@ -2129,6 +2188,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
+    assert.match(
+      entitlements,
+      /<key>com\.apple\.security\.automation\.apple-events<\/key>\s*<true\/>/u,
+    );
     assert.match(entitlements, /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\/>/u);
     assert.match(entitlements, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u);
     assert.notInclude(entitlements, "keychain-access-groups");

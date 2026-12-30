@@ -5,6 +5,7 @@ import { useState } from "react";
 import { composerDraftHasUserContent, useComposerDraftStore } from "../../composerDraftStore";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { resolveThreadStatusPill } from "../Sidebar.logic";
+import { draftTerminalLabel } from "./SidebarDraftBlock";
 import {
   buildSegmentEnvironmentFilters,
   buildSidebarSegmentViews,
@@ -60,6 +61,8 @@ type SidebarSegmentsInput<Node> = Omit<SidebarThreadListScope<Node>, "orderedThr
     readonly settledVisibleCount: number;
     readonly settledPageCount: number;
     readonly routeThreadKey: string | null;
+    /** Terminal labels of draft threads: an empty draft with a terminal is listed too. */
+    readonly draftTerminalLabels?: ReadonlyMap<string, string> | undefined;
     readonly unloadedSettledCountOf?: ((ownsEnvironment: OwnsEnvironment) => number) | undefined;
   };
 
@@ -102,6 +105,7 @@ const useAccountSidebarSegments: UseSidebarSegments = <Node extends SegmentSagaN
     snoozedShelfExpanded,
     settledShelfExpanded,
     routeThreadKey,
+    draftTerminalLabels,
     unloadedSettledCountOf,
   } = input;
 
@@ -154,7 +158,9 @@ const useAccountSidebarSegments: UseSidebarSegments = <Node extends SegmentSagaN
         ([draftKey, session]) =>
           session.promotedTo == null &&
           segmentIdOfEnvironment(segmentation, session.environmentId) === NO_ACCOUNT_SEGMENT_ID &&
-          composerDraftHasUserContent(store.draftsByThreadKey[draftKey]),
+          (composerDraftHasUserContent(store.draftsByThreadKey[draftKey]) ||
+            (draftTerminalLabels !== undefined &&
+              draftTerminalLabel(session, draftTerminalLabels) !== null)),
       ),
   );
   const segments =

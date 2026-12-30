@@ -1,4 +1,4 @@
-import { appLinkFromPath, appLinkPathFromUrl } from "./appLinks.ts";
+import { appLinkFromPath, appLinkPathFromUrl } from "./connectedAppLinks.ts";
 import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { parseUrl } from "./url.ts";
 

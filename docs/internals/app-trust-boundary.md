@@ -4,7 +4,7 @@ A connected app is a third-party program on the server's machine. It gets agent 
 projects, offers its tools to those threads, and shows Lecturn's own web UI inside its window (the
 embed). Users approve it once ([Connected apps](../user/connected-apps.md)). The boundary spans
 auth, MCP, orchestration and the clients, so its constraints live here rather than in any one of
-them. Product terms are in the [glossary](./glossary.md#workspace-and-conversation).
+them. Product terms are in the [glossary](./00_glossary.md#workspace-and-conversation).
 
 ## Two subjects and a scope nobody else holds
 

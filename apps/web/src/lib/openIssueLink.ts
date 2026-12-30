@@ -1,4 +1,8 @@
-import type { EnvironmentId, ScopedThreadRef } from "@lecturn/contracts";
+import type {
+  EnvironmentId,
+  IssueTrackerConnectionList,
+  ScopedThreadRef,
+} from "@lecturn/contracts";
 import { resolveIssueLinkTarget } from "@lecturn/client-runtime/issue-links";
 import { useNavigate } from "@tanstack/react-router";
 import type { MouseEvent } from "react";
@@ -32,12 +36,13 @@ export function useOpenIssueLink(
   >,
   targetUrl: string,
   targetEnvironmentId?: EnvironmentId,
+  trackers?: IssueTrackerConnectionList,
 ) => boolean {
   const allProjects = useProjects();
   const serverConfigs = useServerConfigs();
   const navigate = useNavigate();
   const rightPanelAllowed = useRightPanelAllowed();
-  return (event, targetUrl, targetEnvironmentId) => {
+  return (event, targetUrl, targetEnvironmentId, trackers) => {
     // Lecturn: a view that draws no right panel, or a connected app's thread, keeps the plain link.
     if (!rightPanelAllowed || isAppThread(threadRef)) return false;
     if (event.metaKey || event.ctrlKey) return false;
@@ -49,6 +54,7 @@ export function useOpenIssueLink(
     const target = resolveIssueLinkTarget({
       url: targetUrl,
       projects: allProjects.filter((project) => project.environmentId === environmentId),
+      trackers,
     });
     if (target === null) return false;
     event.preventDefault();
@@ -61,10 +67,10 @@ export function useOpenIssueLink(
       key: target.ref.key,
       url: targetUrl,
     };
-    // A list page's panel is the Issues page's: its pull request tabs render this markdown too,
-    // and the pull request list's own panel shows pull requests only. Opening the tab here, not
-    // only through the URL, also brings back one that is already open.
-    if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF) {
+    // A list page's panel is the Issues page's: the pull request list's own panel shows pull
+    // requests only. Opening the tab here, not only through the URL, also brings back one that
+    // is already open.
+    if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF || resolvedPanelRef === ISSUES_PANEL_REF) {
       useRightPanelStore.getState().openIssue(ISSUES_PANEL_REF, { ...surface, environmentId });
       const selection = {
         selectedEnvironmentId: environmentId,

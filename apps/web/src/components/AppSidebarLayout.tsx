@@ -23,6 +23,7 @@ import { useWorkspaceViewport } from "../hooks/useWorkspaceViewport";
 import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
 import {
   isRichTextBoldShortcut,
+  isSidebarToggleShortcut,
   resolveShortcutCommand,
   shortcutLabelForCommand,
 } from "../keybindings";
@@ -359,19 +360,19 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
         // the toggle stays available everywhere else.
         return;
       }
-      const command = resolveShortcutCommand(event, keybindings, {
-        context: {
-          terminalFocus: isTerminalFocused(),
-          previewFocus: isPreviewFocused(),
-          ...readRoutePanelsOpen(router),
-          usagePageOpen,
-        },
-      });
-      if (command !== "sidebar.toggle" && command !== "sidebar.toggleApps") return;
+      const context = {
+        terminalFocus: isTerminalFocused(),
+        previewFocus: isPreviewFocused(),
+        ...readRoutePanelsOpen(router),
+        usagePageOpen,
+      };
+      const togglesApps =
+        resolveShortcutCommand(event, keybindings, { context }) === "sidebar.toggleApps";
+      if (!togglesApps && !isSidebarToggleShortcut(event, keybindings, { context })) return;
 
       event.preventDefault();
       event.stopPropagation();
-      if (command === "sidebar.toggleApps") toggleSidebarMode();
+      if (togglesApps) toggleSidebarMode();
       else toggleSidebar();
     };
 
@@ -509,6 +510,7 @@ export function AppSidebarLayout({
                 role="navigation"
                 aria-label={gt("Threads")}
                 resizable={{
+                  collapseOnResize: true,
                   maxWidth: sidebarMaximumWidth,
                   minWidth: sidebarMinimumWidth,
                   shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>

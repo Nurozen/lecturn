@@ -123,7 +123,7 @@ export const serverLayer = (baseDir: string, options: HarnessOptions = {}) => {
   const repository = SquireRepository.layer.pipe(Layer.provide(database));
   const hooks = SquireCommandHook.layer.pipe(
     Layer.provideMerge(LecturnOrchestrationHooks.layer),
-    Layer.provide(Layer.mergeAll(projections, repository, database)),
+    Layer.provide(Layer.mergeAll(projections, repository, database, config, NodeServices.layer)),
   );
   const orchestration = ProviderReplayHarness.layerWithRegistry(
     { name: "squire-lifecycle" },

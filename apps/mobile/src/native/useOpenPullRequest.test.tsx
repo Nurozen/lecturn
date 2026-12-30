@@ -28,6 +28,7 @@ vi.mock("../state/atom-registry", () => ({
     get: () => new Map([["local", { environment: { capabilities: harness.capabilities } }]]),
   },
 }));
+vi.mock("../state/issueTrackers", () => ({ issueTrackerEnvironment: {} }));
 vi.mock("../state/pull-requests", () => ({ composerPullRequests: {} }));
 vi.mock("../state/use-atom-query-runner", async () => {
   const { AsyncResult } = await import("effect/reactivity");
@@ -38,7 +39,7 @@ vi.mock("../state/use-thread-pr", () => ({
   withKnownPullRequestSummary: (params: object) => params,
 }));
 vi.mock("../lib/openExternalUrl", () => ({
-  tryOpenExternalUrl: async (url: string) => harness.external.push(url) > 0,
+  tryOpenWebLink: async (url: string) => harness.external.push(url) > 0,
 }));
 
 import { useOpenPullRequest } from "./useOpenPullRequest";

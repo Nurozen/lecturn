@@ -117,7 +117,6 @@ async function renderAppThread({
     turnDiffSummaries: [],
     runs: [],
     routeThreadKey: `${MAC}:${threadRef.threadId}`,
-    onOpenTurnDiff: () => {},
     onOpenThread: () => {},
     onForkFromRun: async () => {},
     supportsConversationRollback: false,

@@ -23,6 +23,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type Project,
   type ProjectId,
@@ -356,6 +357,9 @@ const filterThreadEvent = (
     case "context-transfer.created":
     case "context-transfer.updated":
       return event;
+    // What a workflow's run returned as data is for the workflow.
+    case "run.output-submitted":
+      return null;
     default:
       return withheldEvent(event);
   }
@@ -413,7 +417,10 @@ export const filterTimelineForSubject =
   (subject: string, ownEnvironmentId: EnvironmentId) =>
   <
     Row extends { readonly item: OrchestrationV2TurnItem },
-    Timeline extends { readonly items: ReadonlyArray<Row> },
+    Timeline extends {
+      readonly items: ReadonlyArray<Row>;
+      readonly subagents?: ReadonlyArray<OrchestrationV2Subagent> | undefined;
+    },
   >(
     timeline: Timeline & { readonly items: ReadonlyArray<Row> },
   ): Timeline =>
@@ -422,7 +429,14 @@ export const filterTimelineForSubject =
       : {
           ...timeline,
           items: outsideRows(timeline.items, (item) => outsideTurnItem(item, ownEnvironmentId)),
+          ...(timeline.subagents && { subagents: timeline.subagents.map(outsideSubagent) }),
         };
+
+/** For a turn's diff. The other repositories of a thread are folders elsewhere on the host. */
+export const filterTurnDiffForSubject =
+  (subject: string) =>
+  <Diff extends object>(diff: Diff): Diff =>
+    parseAppSubject(subject) === null ? diff : withoutFields(diff, ["repositories"]);
 
 /** For the HTTP shell snapshot, which has the subject but no apps services in reach. */
 export const filterShellSnapshotForSubject =
@@ -673,10 +687,18 @@ export const filterProviderInstallForSubject =
       ? state
       : { ...Struct.omit(state, ["executablePath"]), message: null };
 
-/** For the owner's sessions alone: issue pages, linking environments and updating the server. */
+/** For the owner's sessions alone: issues, linking environments, feedback and the server itself. */
 const OWNER_CAPABILITIES = [
+  "accessTokenRenewal",
+  "agentFeedback",
+  "issueLinkedThreads",
+  "issueTrackerAccounts",
   "issues",
+  "linkClientPairing",
+  "linkPairingForLink",
+  "linkThreadStream",
   "peerLinkPairingCodes",
+  "previewTunnelSetting",
   "serverInstallation",
   "serverUpdateStaging",
 ] as const;

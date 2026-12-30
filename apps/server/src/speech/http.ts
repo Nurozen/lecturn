@@ -11,11 +11,14 @@ import {
   EnvironmentVoiceBodyLimit,
   SecretReference,
   SPEECH_MAX_OPTIONS_BYTES,
+  requiredScopesForServerSettingsPatch,
+  TextGenerationError,
 } from "@lecturn/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -34,6 +37,7 @@ import * as SpeechService from "./SpeechService.ts";
 
 const MAX_TRANSCRIBE_BODY_BYTES = SpeechService.MAX_SPEECH_BYTES + SPEECH_MAX_OPTIONS_BYTES + 4;
 const parseAudio = Option.liftThrowable(decodeSpeechPcmRequest);
+const isTextGenerationError = Schema.is(TextGenerationError);
 
 // Lecturn ships cloud dictation off (`LECTURN_CLOUD_DICTATION`). Off, each cloud route answers 404
 // before it reads a body or a saved key; transcribeCloud does so in its body-limit middleware,
@@ -82,10 +86,17 @@ const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError
 
 // A linked model's origin is a path on this machine; only filesystem readers may see it.
 // Untraced: it runs inside each handler's own span.
-const withoutHostPaths = Effect.fnUntraced(function* (result: EnvironmentSpeechModels) {
+const withoutHostPaths = Effect.fnUntraced(function* <Fields extends EnvironmentSpeechModels>({
+  models,
+  ...fields
+}: Fields) {
   const session = yield* EnvironmentAuthenticatedPrincipal;
-  if (session.scopes.has(AuthFilesystemReadScope)) return result;
-  return { models: result.models.map(({ linkedFrom: _, ...model }) => model) };
+  return {
+    ...fields,
+    models: session.scopes.has(AuthFilesystemReadScope)
+      ? models
+      : models.map(({ linkedFrom: _, ...model }) => model),
+  };
 });
 
 export const speechHttpApiLayer = HttpApiBuilder.group(
@@ -125,8 +136,16 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
               Effect.option,
             );
             if (Option.isNone(payload)) return HttpServerResponse.empty({ status: 400 });
+            // The key is a setting, so saving it needs what the same settings patch would.
+            const { key } = payload.value;
+            const value = key === null || Redacted.isRedacted(key) ? "" : key;
+            for (const scope of requiredScopesForServerSettingsPatch({
+              cloudSpeechCredentials: { [args.params.provider]: value },
+            })) {
+              yield* requireEnvironmentScope(scope);
+            }
             yield* cloud
-              .setKey(args.params.provider, payload.value.key)
+              .setKey(args.params.provider, key)
               .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
             return HttpServerResponse.empty({ status: 204 });
           }),
@@ -266,7 +285,15 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             yield* guard(args.endpoint.name);
             return yield* postProcessing
               .process(args.payload)
-              .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+              .pipe(
+                Effect.catch((error) =>
+                  failEnvironmentInternal(
+                    "internal_error",
+                    error,
+                    isTextGenerationError(error.cause) ? error.cause.detail : undefined,
+                  ),
+                ),
+              );
           }),
         )
     );

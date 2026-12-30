@@ -5,6 +5,7 @@ import {
   type PreparedConnection,
   RelayConnectionTarget,
 } from "@lecturn/client-runtime/connection";
+import { runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import { EnvironmentId, SquireId } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -111,10 +112,12 @@ async function exportExpired(reply: () => Response = () => new Response("exporte
   });
   const registry = AtomRegistry.make();
   try {
-    return await squireActionLogExport.run(registry, {
-      environmentId,
-      input: { squireId: SquireId.make("squire-1") },
-    });
+    return await runAtomCommand(
+      registry,
+      squireActionLogExport,
+      { environmentId, input: { squireId: SquireId.make("squire-1") } },
+      { reportFailure: false },
+    );
   } finally {
     registry.dispose();
   }

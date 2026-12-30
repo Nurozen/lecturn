@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as NetService from "@lecturn/shared/Net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -172,6 +174,39 @@ const stopAllPoolInstances = Effect.fn("desktop.app.stopAllPoolInstances")(
   },
 );
 
+/**
+ * The server reads LECTURN_FEATURE_FLAGS once at start, from the value cached at the last
+ * discovery. When the login shell now sets different flags, restart it so they apply.
+ * @public
+ */
+export const restartOnFeatureFlagChange = Effect.fn("desktop.restartOnFeatureFlagChange")(
+  function* (backend: DesktopBackendManager.DesktopBackendInstance) {
+    const state = yield* DesktopState.DesktopState;
+    const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
+    let startedWith = (yield* HostProcess.Environment).LECTURN_FEATURE_FLAGS;
+    yield* shellEnvironment.updates.pipe(
+      Stream.filter((snapshot) => snapshot.discovered),
+      Stream.runForEach(
+        Effect.fnUntraced(function* (snapshot) {
+          const flags = snapshot.environment.LECTURN_FEATURE_FLAGS ?? undefined;
+          if (flags === startedWith || (yield* Ref.get(state.quitting))) return;
+          startedWith = flags;
+          // A server that starts may be updating its data, and a stop would cut that short.
+          yield* SubscriptionRef.changes(state.primaryBackendStartup).pipe(
+            Stream.filter(({ _tag }) => _tag === "Ready" || _tag === "Failing"),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          if (yield* Ref.get(state.quitting)) return;
+          yield* logBootstrapInfo("restarting backend for changed LECTURN_FEATURE_FLAGS");
+          yield* backend.stop();
+          yield* backend.start;
+        }),
+      ),
+    );
+  },
+);
+
 // Spawns the local backend as soon as the protocol, IPC, and legacy storage that every window needs exist.
 const startLocalBackend = Effect.gen(function* () {
   const state = yield* DesktopState.DesktopState;
@@ -208,6 +243,7 @@ const startLocalBackend = Effect.gen(function* () {
     return yield* new DesktopDevelopmentBackendPortRequiredError();
   }
 
+  yield* DesktopBackendPool.recoverLocalBackend;
   // A backend started while another server holds this home's lock can only exit with code 78.
   if (
     !(settings.wslOnly && settings.wslBackendEnabled) &&
@@ -268,6 +304,7 @@ const startLocalBackend = Effect.gen(function* () {
   }
   yield* primaryBackend.start;
   yield* logBootstrapInfo("bootstrap backend start requested");
+  yield* Effect.forkScoped(restartOnFeatureFlagChange(primaryBackend));
   // The renderer asks for this token first; minting it at readiness saves a round trip.
   yield* Effect.forkScoped(
     (yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth).getBearerToken.pipe(
@@ -285,6 +322,10 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
   const snapShot = yield* DesktopSnapShot.DesktopSnapShot;
   const appActivation = yield* DesktopAppActivation.DesktopAppActivation;
   const settings = yield* desktopSettings.get;
+  const startAppActivation = appActivation.start.pipe(
+    Effect.tap(() => logBootstrapInfo("desktop app control socket ready")),
+    Effect.catch((error) => logStartupError("desktop app control socket unavailable", { error })),
+  );
   if (settings.localEnvironmentEnabled && (!backendStarted || (yield* Ref.get(state.quitting)))) {
     return;
   }
@@ -309,6 +350,8 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
     if (!(yield* Ref.get(state.quitting))) {
       yield* desktopWindow.createMainIfBackendReady;
     }
+    // `lecturn <dir>` still reaches the renderer, which opens it on this machine's connected service.
+    yield* startAppActivation;
     return;
   }
 
@@ -321,10 +364,7 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
   ) {
     yield* desktopWindow.ensureMain;
   }
-  yield* appActivation.start.pipe(
-    Effect.tap(() => logBootstrapInfo("desktop app control socket ready")),
-    Effect.catch((error) => logStartupError("desktop app control socket unavailable", { error })),
-  );
+  yield* startAppActivation;
   yield* Effect.forkScoped((yield* DesktopWslBackend.DesktopWslBackend).reconcile);
 });
 

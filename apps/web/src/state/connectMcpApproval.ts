@@ -2,7 +2,7 @@ import {
   type ConnectMcpApprovalCall,
   createConnectMcpApprovalCommand,
 } from "@lecturn/client-runtime/state/connectMcpApproval";
-import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
 import type { EnvironmentId } from "@lecturn/contracts";
 import * as Result from "effect/Result";
 
@@ -20,11 +20,12 @@ export async function runConnectMcpApproval(
   accountId: string | undefined,
   call: ConnectMcpApprovalCall,
 ) {
-  const result = await connectMcpApproval.run(appAtomRegistry, {
-    environmentId,
-    call,
-    ...(accountId === undefined ? {} : { accountId }),
-  });
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    connectMcpApproval,
+    { environmentId, call, ...(accountId === undefined ? {} : { accountId }) },
+    { reportFailure: false },
+  );
   return result._tag === "Success"
     ? Result.succeed(result.value)
     : Result.fail(squashAtomCommandFailure(result));

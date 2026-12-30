@@ -43,6 +43,21 @@ describe("native modules", () => {
     expect(events.filter(({ declared }) => !declared)).toEqual([]);
   });
 
+  it("defines every Lecturn module the app asks for by name", () => {
+    const sources = (root: string, extensions: ReadonlyArray<string>) =>
+      filesUnder(root)
+        .filter((path) => extensions.includes(NodePath.extname(path)) && !path.includes(".test."))
+        .map(read)
+        .join("\n");
+    const asked = sources(NodePath.join(mobileRoot, "src"), [".ts", ".tsx"]).matchAll(
+      /requireNative(?:Module|View)\b[^"]*?\(\s*"(Lecturn\w+)"/g,
+    );
+    const names = new Set([...asked].map((match) => match[1]!));
+    expect(names).toContain("LecturnPreviewTunnel");
+    const native = sources(modulesRoot, [".swift", ".kt"]);
+    expect([...names].filter((name) => !native.includes(`Name("${name}")`))).toEqual([]);
+  });
+
   it("ships every drawable the Android widget names", () => {
     const resources = filesUnder(
       NodePath.join(modulesRoot, "lecturn-widget-expiry/android/src/main/res"),

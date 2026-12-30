@@ -8,6 +8,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@lecturn/contracts";
+import { withMessageSenderNote } from "@lecturn/contracts";
 
 import * as Config from "effect/Config";
 
@@ -131,12 +132,23 @@ export function handoffBudget(input: {
   );
 }
 
+/**
+ * Lecturn: a Squire's event batch names each event's sender itself, so it takes no sender note.
+ * Turn items carry no `notification`; the server-made id (`deliverMessageId`) tells.
+ */
+const isSquireBatch = (item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>) =>
+  item.createdBy === "agent" &&
+  item.creationSource === "server" &&
+  item.messageId.startsWith("message:squire:");
+
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
 ): OrchestrationV2HistoricalMessage | null {
   let text: string;
   switch (item.type) {
     case "user_message":
+      text = isSquireBatch(item) ? item.text : withMessageSenderNote(item, item.text);
+      break;
     case "assistant_message":
       text = item.text;
       break;

@@ -103,10 +103,14 @@ export const GetAuthPairingLinkByIdInput = Schema.Struct({
 });
 export type GetAuthPairingLinkByIdInput = typeof GetAuthPairingLinkByIdInput.Type;
 
-/** Unspent links bound to `proofKeyThumbprint`, or with `keepProofKeyThumbprint` every other bound one. */
+/**
+ * Unspent links bound to `proofKeyThumbprint`, or with `keepProofKeyThumbprint` every other bound
+ * one. `includeUnbound` adds the links no key is bound to: pairing and approval codes.
+ */
 export const RevokeUnspentByProofKeyInput = Schema.Struct({
   proofKeyThumbprint: Schema.NullOr(Schema.String),
   keepProofKeyThumbprint: Schema.NullOr(Schema.String),
+  includeUnbound: Schema.Boolean,
   revokedAt: Schema.DateTimeUtcFromString,
 });
 export type RevokeUnspentByProofKeyInput = typeof RevokeUnspentByProofKeyInput.Type;
@@ -510,16 +514,21 @@ export const make = Effect.gen(function* () {
   const revokeUnspentByProofKeyRows = SqlSchema.findAll({
     Request: RevokeUnspentByProofKeyInput,
     Result: Schema.Struct({ id: Schema.String }),
-    execute: ({ proofKeyThumbprint, keepProofKeyThumbprint, revokedAt }) =>
+    execute: ({ proofKeyThumbprint, keepProofKeyThumbprint, includeUnbound, revokedAt }) =>
       sql`
-        -- Only Lecturn Connect mints bind a proof key, so these are that key's connect credentials.
+        -- Only Lecturn Connect mints bind a proof key, so bound links are that key's connect credentials.
         UPDATE auth_pairing_links
         SET revoked_at = ${revokedAt}
-        WHERE proof_key_thumbprint IS NOT NULL
-          AND revoked_at IS NULL
+        WHERE revoked_at IS NULL
           AND consumed_at IS NULL
-          AND (${proofKeyThumbprint} IS NULL OR proof_key_thumbprint = ${proofKeyThumbprint})
-          AND proof_key_thumbprint IS NOT ${keepProofKeyThumbprint}
+          AND (
+            (
+              proof_key_thumbprint IS NOT NULL
+              AND (${proofKeyThumbprint} IS NULL OR proof_key_thumbprint = ${proofKeyThumbprint})
+              AND proof_key_thumbprint IS NOT ${keepProofKeyThumbprint}
+            )
+            OR (proof_key_thumbprint IS NULL AND ${includeUnbound ? 1 : 0} = 1)
+          )
         RETURNING id AS "id"
       `,
   });

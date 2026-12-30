@@ -89,7 +89,11 @@ vi.mock("./linkEnvironmentAtoms", () => ({
   unlinkEnvironment: "unlink",
   updateEnvironmentPreferences: "preferences",
 }));
-vi.mock("../state/session", () => ({ readEnvironmentScope: () => true }));
+vi.mock("../state/session", () => ({
+  readEnvironmentScope: () => true,
+  readEnvironmentCanConfigureRelay: () => true,
+  useEnvironmentCanConfigureRelay: () => true,
+}));
 vi.mock("./cloudLinkState", () => ({
   readCachedCloudLinkState: () => mocks.state,
   useCloudLinkState: () => ({

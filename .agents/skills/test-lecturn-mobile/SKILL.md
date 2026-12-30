@@ -252,13 +252,37 @@ Android does not use serve-sim. Use a browser-compatible Android mirror when the
 Exercise only the affected flow on one representative device unless the change specifically concerns platform, OS version, or screen size. Before finishing:
 
 1. Confirm the app connected to the intended disposable environment instead of merely rendering an empty disconnected state.
-2. Capture the relevant final state.
+2. Capture the relevant final state, and look at it as a user using the feature: check layout, visual hierarchy, touch ergonomics, and flow, and iterate on anything that feels off before handing back.
 3. Remove the disposable environment from Lecturn Dev.
 4. Remove any `adb reverse` rule created for this test with `adb -s <emulator-serial> reverse --remove tcp:<metro-port>`.
 5. Stop only the serve-sim, Metro, backend, emulator, and log processes started by this test.
 6. Remove only base directories and temporary Git repositories deliberately created for this test. Preserve them when they contain useful reproduction evidence.
 
 Keep local verification focused. Do not turn this workflow into a full repository test run.
+
+### Audit accessibility
+
+For mobile UI changes on a host with Lecturn's device tools, run the local `mobile:audit` CLI on the
+touched screens. `agent_device_command` is the AgentDevice launcher that `device_open` returns, and
+`agent_device_target_args` are its arguments for the open device:
+
+```bash
+vp run mobile:audit capture --platform <ios|android> --screen <name> \
+  --out "$TMPDIR/mobile-audit/after" --agent-device "$agent_device_command" \
+  -- "${agent_device_target_args[@]}"
+
+# Compare against a base capture (exits non-zero on regressions):
+vp run mobile:audit compare --before "$TMPDIR/mobile-audit/before" \
+  --after "$TMPDIR/mobile-audit/after" --out "$TMPDIR/mobile-audit/diff" \
+  --fail-on-regression
+
+# Or annotate a single capture when there is no baseline:
+vp run mobile:audit report --dir "$TMPDIR/mobile-audit/after" \
+  --out "$TMPDIR/mobile-audit/report"
+```
+
+Show the `report.md` summary and the annotated pictures to the user, and attach them to the pull
+request with `gh pr edit --attach`. Never commit audit output.
 
 ### Troubleshoot predictable failures
 

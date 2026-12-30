@@ -58,9 +58,7 @@
 
 @utility font-bold {
   font-family: var(--font-bold);
-  @variant ios {
-    font-weight: 700;
-  }
+  font-weight: 700;
 }
 
 @utility font-lecturn-medium {
@@ -72,9 +70,7 @@
 
 @utility font-lecturn-bold {
   font-family: var(--font-bold);
-  @variant ios {
-    font-weight: 700;
-  }
+  font-weight: 700;
 }
 
 @utility font-lecturn-extrabold {

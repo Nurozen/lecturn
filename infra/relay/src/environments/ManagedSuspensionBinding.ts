@@ -6,7 +6,7 @@ import {
   type SuspensionProvider,
 } from "../billing/ManagedSuspensions.ts";
 
-/** Reuses the exact scoped token already created by ReadWriteTunnel; no deployment token enters the Worker. */
+/** Reuses the exact scoped token already created by ManagedTunnel; no deployment token enters the Worker. */
 export const bindManagedSuspensionProvider = Effect.gen(function* () {
   const Token = yield* Cloudflare.ApiToken.AccountApiToken;
   const worker = yield* Cloudflare.Worker;

@@ -30,7 +30,7 @@ These are application-level controls on company-funded environments, not an MDM 
 
 The shared relay client lives in `packages/client-runtime/src/relay/teams.ts`; core domain schemas are in `packages/contracts/src/relayTeams.ts`. Hosted web renders `TeamsAccount` management. Desktop and locally hosted web render a browser handoff because mutation origins are restricted to the hosted app; `TeamSelector` remains available for funding on every surface. Mobile uses a native selector without purchase controls. Async UI responses are guarded against account/context changes. The account billing route supports `?tab=teams` for Stripe returns.
 
-See the [user guide](../user/teams.md), [operations runbook](../operations/teams.md), and [environment authentication](environment-auth.md).
+See the [user guide](../user/teams.md), [operations runbook](../operations/teams.md), and [environment authentication](04_environment-auth.md).
 
 ## Multiple signed-in identities
 

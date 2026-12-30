@@ -12,11 +12,12 @@ import {
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
   type LimitPool,
   type LimitPresentations,
+  limitAccountKeyResolver,
   nativeReport,
-  presentationsKeyResolver,
   providersWithLimits,
   type ResetCreditChoice,
   resetCountdown,
+  unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
 const MINUTE = 60_000;
@@ -88,13 +89,22 @@ export function collectLimitNotices(
   const label = (environmentLabel: string, subject: string) =>
     presentations.size > 1 ? `${environmentLabel} · ${subject}` : subject;
   const notices = new Set<string>();
-  const resolveKey = presentationsKeyResolver(presentations);
+  const resolveKey = limitAccountKeyResolver(presentations);
   const nativeAccounts = new Set<string>();
+  // A failed hub read needs no notice when another report already shows the account's row.
+  const failedAccounts = unshownFailedHubAccounts(presentations);
   for (const presentation of presentations.values()) {
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      if (provider.usageLimits?.unavailable?.reason === "unsupported") continue;
-      const notice = provider.usageLimits ? limitsNotice(provider.usageLimits, resolve) : null;
+      const limits = provider.usageLimits;
+      // A bare unsupported means the account has no limits; an external usage link shows its message.
+      if (
+        limits?.unavailable?.reason === "unsupported" &&
+        (!limits.unavailable.message || limits.externalUsage)
+      ) {
+        continue;
+      }
+      const notice = limits ? limitsNotice(limits, resolve) : null;
       const key = resolveKey(nativeReport(provider));
       if (key && notice === null) nativeAccounts.add(key);
       const name = provider.displayName?.trim() || String(provider.driver);
@@ -106,7 +116,10 @@ export function collectLimitNotices(
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       if (source.error) {
         notices.add(`${label(environmentLabel, source.label)}: ${source.error}`);
-      } else if (source.accounts.length === 0) {
+      } else if (
+        (source.kind === "http" ? (source.quotaAccounts?.length ?? 0) : source.accounts.length) ===
+        0
+      ) {
         notices.add(
           resolve(
             msg("{source}: No accounts reported.", {
@@ -115,10 +128,17 @@ export function collectLimitNotices(
           ),
         );
       }
+      for (const account of source.accounts) {
+        const name = failedAccounts.get(account);
+        if (name === undefined) continue;
+        const notice = limitsNotice(account.usageLimits, resolve);
+        notices.add(`${label(environmentLabel, source.label)} · ${name}: ${notice}`);
+      }
       if (source.error) continue;
+      // Failed reads are named above; accounts that report nothing are only counted.
       const missing = new Map<string, number>();
       for (const account of source.accounts) {
-        if (account.usageLimits.unavailable?.reason === "unsupported") continue;
+        if (account.usageLimits.unavailable) continue;
         const key = resolveKey(account);
         if (key && nativeAccounts.has(key)) continue;
         const notice = limitsNotice(account.usageLimits, resolve);

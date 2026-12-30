@@ -6,7 +6,7 @@ import type {
 import { appSignInTargetForRemote } from "@lecturn/client-runtime/source-control-clients";
 import type { AtomCommandResult } from "@lecturn/client-runtime/state/runtime";
 import { msg } from "gt-react-native";
-import { Linking } from "react-native";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { m } from "../../i18n/messages";
@@ -41,7 +41,7 @@ export async function suggestAppAccessForRemote(
       { text: m(msg("Not now")), style: "cancel" },
       {
         text: m(msg("Install", { $context: "verb, installs the GitHub app" })),
-        onPress: () => void Linking.openURL(installUrl).catch(() => undefined),
+        onPress: () => void tryOpenExternalUrl(installUrl, "provider-auth"),
       },
     ],
   );

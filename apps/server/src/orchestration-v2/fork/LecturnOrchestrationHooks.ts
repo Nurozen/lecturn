@@ -200,6 +200,13 @@ export type LecturnThreadLifecycleNotice =
       readonly threadId: ThreadId;
     };
 
+export interface LecturnWorkflowUseInput {
+  readonly projectId: ProjectId;
+  readonly workspaceRoot: string;
+  /** The thread a workflow continues; absent for a new thread and for issues and pull requests. */
+  readonly threadId?: ThreadId;
+}
+
 export interface LecturnOrchestrationHooksContribution {
   /** Short owner name used in logs and rejection errors. */
   readonly name: string;
@@ -252,6 +259,13 @@ export interface LecturnOrchestrationHooksContribution {
   readonly beforeCheckpointRestore?: (
     input: LecturnCheckpointRestoreInput,
   ) => Effect.Effect<void, LecturnHookRejectedError>;
+  /**
+   * Before a workflow starts or continues an agent thread, or reads or changes issues and pull
+   * requests, in a project. Reject where workflows may not work.
+   */
+  readonly beforeWorkflowUse?: (
+    input: LecturnWorkflowUseInput,
+  ) => Effect.Effect<void, LecturnHookRejectedError>;
   /** After a run reaches a terminal status. Failures are logged and ignored. */
   readonly onRunTerminal?: (notice: LecturnRunTerminalNotice) => Effect.Effect<void>;
   /** After a thread lifecycle command commits. Failures are logged and ignored. */
@@ -282,6 +296,9 @@ export interface LecturnOrchestrationHooksShape {
   ) => Effect.Effect<void, LecturnHookRejectedError>;
   readonly beforeCheckpointRestore: (
     input: LecturnCheckpointRestoreInput,
+  ) => Effect.Effect<void, LecturnHookRejectedError>;
+  readonly beforeWorkflowUse: (
+    input: LecturnWorkflowUseInput,
   ) => Effect.Effect<void, LecturnHookRejectedError>;
   readonly onRunTerminal: (notice: LecturnRunTerminalNotice) => Effect.Effect<void>;
   /** Derives lifecycle notices from a committed command and delivers them. */
@@ -492,6 +509,17 @@ const makeShape = (
           { discard: true },
         ),
       ),
+    beforeWorkflowUse: (input) =>
+      Effect.flatMap(current, (all) =>
+        Effect.forEach(
+          all,
+          (contribution) =>
+            contribution.beforeWorkflowUse === undefined
+              ? Effect.void
+              : contribution.beforeWorkflowUse(input),
+          { discard: true },
+        ),
+      ),
     onRunTerminal: (notice) => notify("onRunTerminal", (entry) => entry.onRunTerminal, notice),
     afterCommit: (input) => {
       const notices = threadLifecycleNotices(input);
@@ -526,6 +554,7 @@ export const noop: LecturnOrchestrationHooksShape = {
   aroundProviderSessionOpen: (_input, open) => open,
   beforeWorktreeProvision: () => Effect.void,
   beforeCheckpointRestore: () => Effect.void,
+  beforeWorkflowUse: () => Effect.void,
   onRunTerminal: () => Effect.void,
   afterCommit: () => Effect.void,
 };

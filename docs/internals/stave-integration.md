@@ -779,9 +779,9 @@ Archived list rows carry `archivedAt` (the entry directory's mtime) and, for sag
 
 ## Related
 
-- [Glossary](./glossary.md) — Stave space, Saga, Den, Stave operation
+- [Glossary](./00_glossary.md) — Stave space, Saga, Den, Stave operation
 - [Stave spaces (user guide)](../user/stave.md)
-- [Development runbook](../operations/development.md)
+- [Development runbook](../operations/00_development.md)
 - [Lecturn releases (fork)](../operations/lecturn-release.md)
 
 ## Sagas (Phase 5)

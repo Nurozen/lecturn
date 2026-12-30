@@ -27,13 +27,23 @@ interface ComposerProps {
   readonly onFreshSession?: () => void;
 }
 
-/** What the last render handed the composer and the feed, and the labels of what it pressed. */
+interface FeedControls {
+  readonly mcpSignInEnabled?: boolean;
+  readonly feedbackEnabled?: boolean;
+  readonly localPreviewEnabled?: boolean;
+  readonly onCiteAssistantText?: (citation: unknown) => void;
+  readonly statusLines: ReadonlyArray<ThreadStatusLineModel>;
+}
+
+/** What the last render handed the composer, the feed, and the floating row. */
 const rendered = {
   composer: null as ComposerProps | null,
-  turnDiffEnabled: undefined as boolean | undefined,
+  feed: null as FeedControls | null,
+  floatingStatus: null as {
+    readonly kind: string;
+    readonly actions: ReadonlyArray<unknown>;
+  } | null,
   statusLines: [] as ReadonlyArray<ThreadStatusLineModel>,
-  renderFeedItem: null as ((info: { item: unknown; index: number }) => React.ReactNode) | null,
-  labels: [] as string[],
   usageLimitCard: null as { readonly readOnly?: boolean } | null,
 };
 
@@ -94,7 +104,6 @@ const lifecycle = { snoozed: false, woke: false };
 
 type Screen = (props: Record<string, unknown>) => React.ReactNode;
 let DetailScreen: Screen;
-let FeedView: Screen;
 beforeAll(() => {
   DetailScreen = loadCompiledMobileModule({
     file: "src/features/threads/ThreadDetailScreen.tsx",
@@ -118,15 +127,20 @@ beforeAll(() => {
         },
       },
       "./ThreadFeed": {
-        ThreadFeed: (props: {
-          readonly turnDiffEnabled: boolean;
-          readonly statusLines: ReadonlyArray<ThreadStatusLineModel>;
-        }) => {
-          rendered.turnDiffEnabled = props.turnDiffEnabled;
+        ThreadFeed: (props: FeedControls) => {
+          rendered.feed = props;
           rendered.statusLines = props.statusLines;
           return null;
         },
       },
+      "../../state/entities": stubbed({ useChildThreadInputs: () => [] }),
+      "./floating-working-status": stubbed({ connectionFloatingStatus: () => null }),
+      "./floating-working-control": stubbed({
+        FloatingWorkingControl: (props: { readonly status: typeof rendered.floatingStatus }) => {
+          rendered.floatingStatus = props.status;
+          return null;
+        },
+      }),
       "./UsageLimitRecoveryCard": {
         UsageLimitRecoveryCard: (props: { readonly readOnly?: boolean }) => {
           rendered.usageLimitCard = props;
@@ -136,32 +150,6 @@ beforeAll(() => {
     }),
     expose: ["ThreadDetailBody"],
   }).exports.ThreadDetailBody as never;
-  FeedView = loadCompiledMobileModule({
-    file: "src/features/threads/ThreadFeed.tsx",
-    modules: modulesWith({
-      "@legendapp/list/keyboard": {
-        KeyboardAwareLegendList: (props: {
-          readonly renderItem: NonNullable<typeof rendered.renderFeedItem>;
-        }) => {
-          rendered.renderFeedItem = props.renderItem;
-          return null;
-        },
-      },
-      "react-native": stubbed({
-        Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
-        StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-        Pressable: (props: {
-          readonly accessibilityLabel?: string;
-          readonly children?: React.ReactNode;
-        }) => {
-          if (props.accessibilityLabel !== undefined)
-            rendered.labels.push(props.accessibilityLabel);
-          return <>{props.children}</>;
-        },
-      }),
-    }),
-    expose: ["ThreadFeedView"],
-  }).exports.ThreadFeedView as never;
 });
 
 /** Props and records these tests name, with every other field stubbed. */
@@ -308,48 +296,47 @@ describe("sending with approvals pending", () => {
   });
 });
 
-describe("turn diff stat", () => {
+describe("controls the feed and the goal row read", () => {
   const homeControls = resolveThreadRouteControls({
     squire: { squireId: SquireId.make("release"), role: "home" },
     squireSupported: true,
   });
-  const runFold = {
-    type: "run-fold",
-    id: "run-fold",
-    label: "Worked for 2s",
-    expanded: false,
-    runId: "run-1",
-    checkpointSummary: { files: [{ additions: 3, deletions: 1 }] },
-  };
-
-  /** The review shortcut as the feed renders it from the screen's `turnDiffEnabled`. */
-  function feedLabels(turnDiffEnabled: boolean) {
-    rendered.labels = [];
-    renderWith(FeedView, {
-      environmentId: "environment-1",
-      threadId: "thread-1",
-      feed: [],
-      queuedMessages: [],
-      contentPresentation: { kind: "ready" },
-      turnDiffEnabled,
-      workRowSizing: { textSizeKey: "default" },
-    });
-    renderToStaticMarkup(<>{rendered.renderFeedItem!({ item: runFold, index: 0 })}</>);
-    return rendered.labels;
-  }
-
-  it("follows the git control", () => {
-    expect(SQUIRE_THREAD_CONTROLS.has("git")).toBe(false);
-    renderDetailScreen({ controls: homeControls });
-    expect(rendered.turnDiffEnabled).toBe(false);
-    renderDetailScreen({});
-    expect(rendered.turnDiffEnabled).toBe(true);
+  const goalThread = onlyTheFields({
+    id: "thread-1",
+    importedFrom: null,
+    goal: { status: "active", objective: "Ship the release" },
+    pendingBackgroundTasks: [],
   });
 
-  it("offers the review only while the git control is allowed", () => {
-    const review = "Review 1 file changed, 3 additions, 1 deletions";
-    expect(feedLabels(true)).toContain(review);
-    expect(feedLabels(false)).not.toContain(review);
+  it("are off on a Squire's home thread and on for every other thread", () => {
+    for (const [controls, allowed] of [
+      [homeControls, false],
+      [undefined, true],
+    ] as const) {
+      renderDetailScreen({
+        controls,
+        fields: { composerDraftKey: "draft-1", selectedThread: goalThread },
+      });
+      expect(rendered.feed).toMatchObject({
+        mcpSignInEnabled: allowed,
+        feedbackEnabled: allowed,
+        localPreviewEnabled: allowed,
+      });
+      expect(rendered.floatingStatus?.kind).toBe("goal");
+      expect((rendered.floatingStatus?.actions.length ?? 0) > 0).toBe(allowed);
+    }
+  });
+
+  it("offers citing a reply only where the control is allowed", () => {
+    const fields = {
+      composerDraftKey: "draft-1",
+      isSavingQueuedEdit: false,
+      creationState: null,
+    };
+    renderDetailScreen({ controls: homeControls, fields });
+    expect(rendered.feed?.onCiteAssistantText).toBeUndefined();
+    renderDetailScreen({ fields });
+    expect(rendered.feed?.onCiteAssistantText).toBeTypeOf("function");
   });
 });
 

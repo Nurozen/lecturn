@@ -25,7 +25,7 @@ import { ManagedRelayDpopSigner } from "../relay/managedRelay.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createContextualEnvironmentAtoms, contextualStateLabel } from "./contextual.ts";
-import { executeAtomQuery } from "./runtime.ts";
+import { executeAtomQuery, runAtomCommand } from "./runtime.ts";
 const environmentId = EnvironmentId.make("host-a"),
   projectId = ProjectId.make("project-a"),
   threadId = ThreadId.make("thread-a");
@@ -146,7 +146,10 @@ const downloadExpired = Effect.fn("Contextual.downloadExpired")(function* (optio
     }),
   );
   const result = yield* Effect.promise(() =>
-    atoms.downloadExport.run(registry, { environmentId, input: { artifactId: "export-1.jsonl" } }),
+    runAtomCommand(registry, atoms.downloadExport, {
+      environmentId,
+      input: { artifactId: "export-1.jsonl" },
+    }),
   );
   return { result, accounts, sent };
 });
@@ -231,7 +234,7 @@ describe("Contextual client boundaries", () => {
         yield* Effect.addFinalizer(() => Effect.sync(unmount));
         yield* Effect.promise(() => executeAtomQuery(registry, query));
         const result = yield* Effect.promise(() =>
-          atoms.updateProjectSettings.run(registry, {
+          runAtomCommand(registry, atoms.updateProjectSettings, {
             environmentId,
             input: { projectId, expectedRevision: 1, defaultEnabled: true, sourceIds: [] },
           }),
@@ -285,7 +288,7 @@ describe("Contextual client boundaries", () => {
         yield* Effect.addFinalizer(() => Effect.sync(unmount));
         yield* Effect.promise(() => executeAtomQuery(registry, query));
         yield* Effect.promise(() =>
-          atoms.updateProjectSettings.run(registry, {
+          runAtomCommand(registry, atoms.updateProjectSettings, {
             environmentId,
             input: { projectId, expectedRevision: 1, defaultEnabled: true, sourceIds: [] },
           }),
@@ -303,7 +306,7 @@ describe("Contextual client boundaries", () => {
       Effect.gen(function* () {
         const { atoms, registry } = yield* makeHarness({} as WsRpcProtocolClient);
         const result = yield* Effect.promise(() =>
-          atoms.downloadExport.run(registry, {
+          runAtomCommand(registry, atoms.downloadExport, {
             environmentId,
             input: { artifactId: "../another-resource" },
           }),

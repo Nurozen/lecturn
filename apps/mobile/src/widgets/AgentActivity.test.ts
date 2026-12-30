@@ -194,6 +194,20 @@ describe("AgentActivity widget layout", () => {
     expect(JSON.stringify(layout.minimal)).not.toContain("2");
   });
 
+  it("drops the agent count from the expanded Dynamic Island once the activity is stale", () => {
+    const layout = AgentActivity(
+      {
+        ...props,
+        activeCount: 2,
+        activities: [makeRow({}), makeRow({ threadId: "thread-2", phase: "starting" })],
+      },
+      { ...environment, isStale: true } as never,
+    );
+    const expandedLeading = JSON.stringify(layout.expandedLeading);
+    expect(expandedLeading).not.toContain('"children":"2"');
+    expect(expandedLeading).toContain('"children":"Out of date"');
+  });
+
   it("keeps readable status colors on its navy surface in a light host", () => {
     // The banner owns its navy background even when the mirrored Mac host is light.
     const layout = AgentActivity(

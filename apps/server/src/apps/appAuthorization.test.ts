@@ -672,6 +672,21 @@ describe("app RPC allowlist", () => {
     }),
   );
 
+  it.effect("refuses a message that asks for its result as data", () =>
+    Effect.gen(function* () {
+      const plain = {
+        type: "message.dispatch",
+        threadId: rocketThread,
+        dispatchMode: { type: "start_immediately" },
+      };
+      const send = command({ ...plain, outputSchema: { type: "object" } });
+      expect(yield* allowed(embedSession, O.dispatchCommand, command(plain))).toBe(true);
+      expect(yield* allowed(embedSession, O.dispatchCommand, send)).toBe(false);
+      expect(yield* allowed(appSession, O.dispatchCommand, send)).toBe(false);
+      expect(yield* allowed(session("owner"), O.dispatchCommand, send)).toBe(true);
+    }),
+  );
+
   it.effect("names a refused command's type", () =>
     Effect.gen(function* () {
       const error = yield* authorization

@@ -14,7 +14,7 @@ const database = Layer.effect(
   RelayDb,
   Effect.gen(function* () {
     const sql = yield* PgClient.PgClient;
-    return { $client: sql } as RelayDb["Service"];
+    return { $client: sql } as unknown as RelayDb["Service"];
   }),
 ).pipe(
   Layer.provide(PgClient.layer({ url: Redacted.make(url ?? "postgresql://127.0.0.1/unused") })),

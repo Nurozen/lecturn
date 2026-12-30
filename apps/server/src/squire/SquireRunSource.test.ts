@@ -27,6 +27,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -161,6 +162,8 @@ const scope: OrchestrationV2CheckpointScope = {
 interface GitState {
   readonly nameStatus?: string;
   readonly authoredPaths?: ReadonlySet<string> | null;
+  /** The thread as it reads once the run's checkpoint capture settles. */
+  readonly captured?: OrchestrationV2ThreadProjection;
 }
 
 /** A pending runtime request raised by a node of this run. */
@@ -230,13 +233,14 @@ const instance = ({ enabled = true, summaries = true }: InstanceOptions = {}) =>
   }) as unknown as ProviderInstance;
 
 const load = (
-  state: OrchestrationV2ThreadProjection,
+  initial: OrchestrationV2ThreadProjection,
   stage: SquireSummaryStage = "terminal",
   provider: ProviderInstance | null = instance(),
   runId = summaryRunId,
   git: GitState = {},
-) =>
-  Effect.gen(function* () {
+) => {
+  let state = initial;
+  return Effect.gen(function* () {
     const source = yield* make;
     return yield* source.load({ threadId: summaryThreadId, runId, stage });
   }).pipe(
@@ -270,6 +274,7 @@ const load = (
               faviconPath: null,
               projectIcon: null,
               scripts: [],
+              trackedFolders: [],
               createdAt: "2026-10-01T00:00:00.000Z",
               updatedAt: "2026-10-01T00:00:00.000Z",
               deletedAt: null,
@@ -298,15 +303,50 @@ const load = (
                 ),
           listAuthoredPaths: () => Effect.succeed(git.authoredPaths ?? null),
         }),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({
+          awaitSettled: (effectId) =>
+            Effect.sync(() => {
+              assert.strictEqual(effectId, `effect:checkpoint.capture:${runId}`);
+              state = git.captured ?? state;
+            }),
+        }),
       ),
     ),
   );
+};
 
 const interruptRequest = (createdBy?: "user" | "agent" | "system"): OrchestrationV2TurnItem => {
   const item = turnItem("run_interrupt_request", { message: "Interrupt requested" });
   // Old history carries no `createdBy` on the item.
   return createdBy === undefined ? item : Object.assign(item, { createdBy });
 };
+
+it.effect("waits for the checkpoint of a run that just ended", () =>
+  Effect.gen(function* () {
+    // Only a shell command changed files, so the run's own items name none.
+    const ended = projection({
+      turnItems: [userMessage("Regenerate the client"), command("pnpm codegen", 0)],
+    });
+    const { input } = yield* load(ended, "terminal", instance(), summaryRunId, {
+      captured: {
+        ...ended,
+        runs: [run({ checkpointId: CheckpointId.make("checkpoint-1") })],
+        checkpoints: [
+          checkpoint([{ path: "src/generated.ts", kind: "modified", additions: 40, deletions: 2 }]),
+        ],
+      },
+    });
+    assert.deepStrictEqual(
+      input.files.map((file) => file.path),
+      ["src/generated.ts"],
+    );
+    // A request's provisional summary comes mid-run, before any checkpoint.
+    const provisional = yield* load(ended, "request:req-1", instance(), summaryRunId, {
+      captured: { ...ended, runs: [] },
+    });
+    assert.deepStrictEqual(provisional.input.files, []);
+  }),
+);
 
 it.effect("reads a completed run with its checkpoint", () =>
   Effect.gen(function* () {

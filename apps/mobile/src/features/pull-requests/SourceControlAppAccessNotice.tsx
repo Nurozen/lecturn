@@ -4,7 +4,8 @@ import {
   sourceControlClients,
 } from "@lecturn/client-runtime/source-control-clients";
 import { T, Var } from "gt-react-native";
-import { Linking, Pressable, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -55,7 +56,7 @@ export function SourceControlAppAccessNotice(props: {
       {installUrl === undefined ? null : (
         <Pressable
           accessibilityRole="link"
-          onPress={() => void Linking.openURL(installUrl).catch(() => undefined)}
+          onPress={() => void tryOpenExternalUrl(installUrl, "provider-auth")}
         >
           <Text className="text-sm font-lecturn-bold text-foreground">
             <T>

@@ -22,7 +22,11 @@ import * as LiveActivities from "./LiveActivities.ts";
 import * as FcmDeliveryQueueSender from "./FcmDeliveryQueueSender.ts";
 import * as FcmClient from "./FcmClient.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
-import { androidActivityData, fitFcmData } from "./fcmPayloads.ts";
+import {
+  androidActivityData,
+  fitFcmData,
+  HASHED_RECIPIENT_MIN_APP_VERSION,
+} from "./fcmPayloads.ts";
 import { makeAggregateState } from "./agentActivityAggregate.ts";
 
 const aggregateFor = (states: ReadonlyArray<RelayAgentActivityState>) =>
@@ -184,6 +188,7 @@ function harness() {
         ),
       listForUser: () => Effect.succeed([]),
       findActiveManagedForEnvironment: () => Effect.succeed([]),
+      updateLiveActivityPreference: () => Effect.die("unexpected Live Activity preference update"),
       setHoldWebhooksWhileOffline: () => Effect.void,
       revokeForUser: () => Effect.succeed(false),
       getForUser: (input) =>
@@ -484,6 +489,24 @@ describe("Android delivery routing", () => {
         alert_body: "Done: Project",
       });
       expect(h.sent[0]?.data.user_id).toBe("user");
+    }).pipe(Effect.provide(h.layer));
+  });
+
+  it.effect.each([
+    { appVersion: HASHED_RECIPIENT_MIN_APP_VERSION, rawAccountId: undefined },
+    { appVersion: "1.0.4", rawAccountId: "user" },
+    { appVersion: null, rawAccountId: "user" },
+  ])("sends the account id only to builds that cannot read its hash: %o", (build) => {
+    const h = harness();
+    h.current.target.app_version = build.appVersion;
+    return Effect.gen(function* () {
+      const delivery = yield* FcmDeliveries.FcmDeliveries;
+      yield* delivery.process(h.job);
+      expect(h.sent[0]?.data.user_id).toBe(build.rawAccountId);
+      // SHA-256 of "user:phone", which the Android client recomputes.
+      expect(h.sent[0]?.data.user_hash).toBe(
+        "6d11cb8c16365bd4d82136aef4cf191f7fad3a12047924930a31230fd235adbc",
+      );
     }).pipe(Effect.provide(h.layer));
   });
 

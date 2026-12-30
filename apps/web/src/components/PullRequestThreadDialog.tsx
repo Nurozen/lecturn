@@ -14,7 +14,7 @@ import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { m } from "../i18n/messages";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useRef, useState } from "react";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, Var } from "gt-react";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
 
 import {
@@ -82,7 +82,6 @@ export function PullRequestThreadDialog({
   onPrepared,
 }: PullRequestThreadDialogProps) {
   const gt = useGT();
-  const messages = useMessages();
   // Git and PR lookups must address the project's primary repo when it is a
   // Stave space (the space root is not a repository). The project is resolved
   // from the thread here so the parent keeps passing the workspace root.
@@ -101,7 +100,9 @@ export function PullRequestThreadDialog({
   const [reference, setReference] = useState(initialReference ?? "");
   const [referenceDirty, setReferenceDirty] = useState(false);
   const [preparingMode, setPreparingMode] = useState<"local" | "worktree" | null>(null);
-  const [prepareErrorMessage, setPrepareErrorMessage] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<{ target: string; message: string } | null>(
+    null,
+  );
   const [debouncedReference, referenceDebouncer] = useDebouncedValue(
     reference,
     { wait: 450 },
@@ -141,6 +142,7 @@ export function PullRequestThreadDialog({
       ? (pullRequestResolution.data?.pullRequest ?? null)
       : null;
   const resolvedPullRequest = liveResolvedPullRequest ?? cachedPullRequest;
+  const checkoutTarget = JSON.stringify([environmentId, cwd, threadId, parsedReference]);
   const isResolving =
     open &&
     parsedReference !== null &&
@@ -167,7 +169,7 @@ export function PullRequestThreadDialog({
     if (!parsedReference || !resolvedPullRequest || !cwd) {
       return;
     }
-    setPrepareErrorMessage(null);
+    setCheckoutError(null);
     setPreparingMode(mode);
     const result = await preparePullRequestThreadAction.run({
       reference: parsedReference,
@@ -176,17 +178,18 @@ export function PullRequestThreadDialog({
     });
     setPreparingMode(null);
     if (result._tag === "Failure") {
-      if (isAtomCommandInterrupted(result)) {
-        preparePullRequestThreadAction.resetError();
-      } else {
+      if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
-        setPrepareErrorMessage(
-          thrownErrorMessage(error, m) ??
+        setCheckoutError({
+          target: checkoutTarget,
+          message:
+            staveAdmissionErrorMessage(error) ??
+            thrownErrorMessage(error, m) ??
             gt(
               "Failed to prepare {term, select, mr {merge request} cr {change request} other {pull request}} thread.",
               { term },
             ),
-        );
+        });
       }
       return;
     }
@@ -216,17 +219,8 @@ export function PullRequestThreadDialog({
         : null;
   const errorMessage =
     validationMessage ??
-    prepareErrorMessage ??
-    (resolvedPullRequest === null && pullRequestResolution.error
-      ? pullRequestResolution.error
-      : (staveAdmissionErrorMessage(preparePullRequestThreadAction.error) ??
-        (preparePullRequestThreadAction.error
-          ? (thrownErrorMessage(preparePullRequestThreadAction.error, messages) ??
-            gt(
-              "Failed to prepare {term, select, mr {merge request} cr {change request} other {pull request}} thread.",
-              { term },
-            ))
-          : null)));
+    (checkoutError?.target === checkoutTarget ? checkoutError.message : null) ??
+    (resolvedPullRequest === null ? pullRequestResolution.error : null);
 
   if (!canPrepare) {
     return (

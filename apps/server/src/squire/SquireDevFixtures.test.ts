@@ -908,7 +908,7 @@ describe("SquireDevFixtures", () => {
         while ((yield* runOf)?.status !== "running") {
           if ((yield* worker.drain(1)) === 0) yield* nextEvent;
         }
-        while ((yield* runOf)?.status !== "waiting") yield* nextEvent;
+        while ((yield* runOf)?.status !== "completed") yield* nextEvent;
         const runId = (yield* runOf)!.id;
         // The live effect daemon holds the capture, so the fixture's own drain finds nothing.
         const held = Option.getOrThrow(yield* outbox.claimNext({ workerId: "daemon" }));

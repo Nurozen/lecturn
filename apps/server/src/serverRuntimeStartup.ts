@@ -10,7 +10,6 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@lecturn/contracts";
-import { formatHostForUrl, isWildcardHost } from "@lecturn/shared/hostClassification";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { resolveProjectAutoPull } from "@lecturn/shared/serverSettings";
 import * as Cause from "effect/Cause";
@@ -80,7 +79,11 @@ import { SquireSummaries } from "./squire/SquireSummaries.ts";
 import * as SquireSwitch from "./squire/SquireSwitch.ts";
 import { DecisionRelations } from "./threadDecisions/DecisionRelations.ts";
 import { DecisionWorker } from "./threadDecisions/DecisionWorker.ts";
-import { formatHeadlessServeOutput, issueHeadlessServeAccessInfo } from "./startupAccess.ts";
+import {
+  formatHeadlessServeOutput,
+  issueHeadlessServeAccessInfo,
+  resolveLocalOrigin,
+} from "./startupAccess.ts";
 
 export class ServerRuntimeStartupError extends Schema.TaggedError<ServerRuntimeStartupError>()(
   "ServerRuntimeStartupError",
@@ -247,7 +250,10 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     [...workspaceRoots],
     (cwd) =>
       Effect.gen(function* () {
-        const status = yield* git.statusDetails(cwd);
+        // Startup checks once, so it waits for the fetch rather than reading the old references.
+        const status = yield* git
+          .statusDetails(cwd)
+          .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
         if (
           !status.isRepo ||
           !status.isDefaultBranch ||
@@ -386,12 +392,8 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
 const resolveStartupBrowserTarget = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-  const localUrl = `http://localhost:${serverConfig.port}`;
-  const bindUrl =
-    serverConfig.host && !isWildcardHost(serverConfig.host)
-      ? `http://${formatHostForUrl(serverConfig.host)}:${serverConfig.port}`
-      : localUrl;
-  const baseTarget = serverConfig.devUrl?.toString() ?? bindUrl;
+  const baseTarget =
+    serverConfig.devUrl?.toString() ?? resolveLocalOrigin(serverConfig.host, serverConfig.port);
   return serverConfig.mode === "desktop"
     ? baseTarget
     : yield* serverAuth.issueStartupPairingUrl(baseTarget);

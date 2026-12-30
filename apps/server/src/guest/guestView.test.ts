@@ -41,8 +41,11 @@ const FORK_THREAD_FIELDS = [
   "lastTitleRegeneration",
   "linkOrigin",
   "opens",
+  "rollbackUnrestored",
   "squire",
   "tags",
+  "titleRenamed",
+  "workflowRun",
 ];
 
 describe("guestThread", () => {
@@ -97,6 +100,14 @@ describe("guestTurnItem", () => {
     expect(guestTurnItem(message, shared)).toBe(message);
     const remote = item({ type: "subagent", remoteChild: { label: "VPS" }, prompt: "Check" });
     expect(guestTurnItem(remote, shared)).toEqual(item({ type: "subagent", prompt: "Check" }));
+  });
+
+  it("shows that a file changed, never the text of the change", () => {
+    const change = { id: "item-1", type: "file_change", fileName: "a.ts" };
+    const diffs = { diffStr: "+secret", oldStr: "old", newStr: "secret" };
+    for (const status of ["running", "completed", "failed"]) {
+      expect(guestTurnItem({ ...change, ...diffs, status }, shared)).toEqual({ ...change, status });
+    }
   });
 
   it("points an inherited fork row at the shared thread, not at the thread it came from", () => {

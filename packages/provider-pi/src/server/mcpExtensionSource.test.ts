@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
 import { assert, describe, it } from "@effect/vitest";
+import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@lecturn/provider-core/server/runtimeInstructions";
 
 import {
   PI_LECTURN_MCP_EXTENSION_SOURCE,
@@ -82,7 +83,20 @@ describe("Pi orchestration prompt section", () => {
       assert.isDefined(result);
       assert.isTrue(result!.systemPrompt.startsWith(`${event.systemPrompt}\n\n`));
       assert.include(result!.systemPrompt, "orchestrator_capabilities");
+      assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
     }
+  });
+
+  it("sets the guidance section on Pi builds with prompt sections", async () => {
+    const bridge = await loadMcpBridge();
+    const sections: Record<string, string> = {};
+    const result = await bridge.handlers.get("before_agent_start")!(
+      { systemPrompt: "base", systemPromptOptions: { sections } },
+      { ui: { notify: assert.fail } },
+    );
+    assert.isUndefined(result);
+    assert.include(sections.lecturn_orchestration, "orchestrator_capabilities");
+    assert.include(sections.lecturn_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
   });
 });
 
@@ -212,7 +226,11 @@ describe("Pi MCP tool exposure", () => {
   );
 
   it("keeps orchestration direct and optional bridge tools discoverable on modern Pi", async () => {
-    const bridge = await loadMcpBridge({ modern: true, toolSearchAvailable: true });
+    const bridge = await loadMcpBridge({
+      modern: true,
+      toolSearchAvailable: true,
+      activatesOnRegistration: true,
+    });
     await bridge.handlers.get("session_start")!({ systemPrompt: "" }, discoveryContext);
     const start = bridge.handlers.get("before_agent_start");
     assert.isDefined(start);
@@ -220,9 +238,15 @@ describe("Pi MCP tool exposure", () => {
     assert.include(prompt?.systemPrompt ?? "", "orchestrator_capabilities");
     assert.equal(bridge.servers.length, 0);
     // The public `mcp__lecturn__` prefix is also Pi's canonical name for the
-    // `lecturn` server, so each tool registers once and none is hidden.
+    // `lecturn` server, so each tool registers once and needs no alias.
     assert.equal(bridge.tools.length, 4);
-    assert.deepEqual(bridge.getActiveTools(), ["read", "tool_search"]);
+    const publicDirect = [
+      "mcp__lecturn__orchestrator_capabilities",
+      "mcp__lecturn__delegate_task",
+      "mcp__lecturn__task_status",
+    ];
+    assert.sameMembers(bridge.getActiveTools(), ["read", "tool_search", ...publicDirect]);
+    assert.deepEqual(bridge.declaredTools(), publicDirect);
     assert.deepEqual(
       bridge.tools.map((tool) => [tool.name, tool.exposure]),
       [
@@ -244,9 +268,11 @@ describe("Pi MCP tool exposure", () => {
       modern: true,
       toolSearchAvailable: true,
       allowsTool: (name) => name !== "mcp__lecturn__delegate_task",
+      activatesOnRegistration: true,
     });
     const event = { systemPrompt: "" };
     await bridge.handlers.get("session_start")!(event, discoveryContext);
+    assert.notInclude(bridge.getActiveTools(), "mcp__lecturn__delegate_task");
     const gatewayContext = { model: { api: "openai-completions" }, ui: { notify: assert.fail } };
     await bridge.handlers.get("model_select")!(event, gatewayContext);
     bridge.restoreActiveTools(["read", "mcp__lecturn__task_status"]);
@@ -278,11 +304,9 @@ describe("Pi MCP tool exposure", () => {
         const start = bridge.handlers.get("session_start");
         await start!({ systemPrompt: "Pi system prompt" }, discoveryContext);
       }
-      assert.equal(bridge.tools.filter((tool) => tool.exposure !== "hidden").length, 4);
+      assert.equal(bridge.tools.length, 4);
       assert.isTrue(
-        bridge.tools
-          .filter((tool) => tool.exposure !== "hidden")
-          .every((tool) => tool.exposure === undefined || tool.exposure === "direct"),
+        bridge.tools.every((tool) => tool.exposure === undefined || tool.exposure === "direct"),
       );
       const tool = bridge.tools.find((tool) => tool.name === "mcp__lecturn__preview_snapshot");
       assert.isDefined(tool);

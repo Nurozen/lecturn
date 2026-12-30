@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -22,6 +23,6 @@ export const erasableDeletedSince = Effect.fn("erasableDeletedSince")(function* 
     SELECT strftime('%Y-%m-%dT%H:%M:%S', created_at) AS "recordedAt"
     FROM effect_sql_migrations
     WHERE migration_id = ${DELETED_THREAD_ERASURE_MIGRATION_ID}
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   return rows[0]?.recordedAt ?? null;
 });

@@ -65,19 +65,32 @@ import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as SquireSwitch from "../SquireSwitch.ts";
 import * as SquireTools from "../SquireTools.ts";
+import * as FeedbackStore from "../../feedback/FeedbackStore.ts";
+import * as GitManager from "../../git/GitManager.ts";
+import * as MilestoneHub from "../../milestones/MilestoneHub.ts";
+import * as StaveAdmission from "../../stave/StaveAdmission.ts";
+import * as Workflows from "../../workflows/Workflows.ts";
+import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 /** `McpToolAccessTestkit.liveThreadShell` callers run on this instance. */
 export const boundMcpProviderInstanceId = ProviderInstanceId.make("codex");
 
 const layerStubServices = Layer.mergeAll(
   Layer.mock(Orchestrator.OrchestratorV2)({}),
-  Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+  // Asked on every request for whether the thread's project has a forge.
+  Layer.mock(ProjectionStore.ProjectionStoreV2)({ getThreadShell: () => Effect.succeed(null) }),
   Layer.mock(DeviceService.DeviceService)({}),
   McpToolAccessTestkit.liveThreadsLayer,
   Layer.mock(ProviderRegistry.ProviderRegistry)({}),
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
+  Layer.mock(FeedbackStore.FeedbackStore)({}),
+  Layer.mock(GitManager.GitManager)({}),
+  Layer.mock(MilestoneHub.MilestoneHub)({}),
+  Layer.mock(Workflows.Workflows)({}),
+  layerNoTaskFolders,
+  Layer.mock(StaveAdmission.StaveAdmission)({}),
   Layer.mock(ProjectService.ProjectService)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
   Layer.mock(PullRequestService.PullRequestService)({}),

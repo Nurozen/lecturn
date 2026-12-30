@@ -77,7 +77,7 @@ function analyticsLayer(
           AnalyticsService.AnalyticsService,
           AnalyticsService.AnalyticsService.of({
             record: (event, properties) =>
-              Effect.sync(() => void recorded.push({ event, properties })),
+              Effect.sync(() => recorded.push({ event, properties }) > 0),
             flush: Effect.void,
             recordOwners: () => Effect.void,
           }),

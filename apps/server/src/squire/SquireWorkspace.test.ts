@@ -29,6 +29,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as GitManager from "../git/GitManager.ts";
@@ -43,6 +44,7 @@ import { planProjectCommand } from "../orchestration-v2/ProjectCommands.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { layerNoTaskFolders } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -117,10 +119,16 @@ const serverLayer = (dbPath: string, options: { readonly restart: boolean }) => 
 
 // The restarted server's own worker claims effects too, so `drain` can return while
 // one still runs, and cleanup skips a deleted thread's checkpoints until all are done.
-const commandSettled = Effect.fn("test.commandSettled")(function* (commandId: CommandId) {
+const effectsSettled = Effect.fn("test.effectsSettled")(function* (threadId: ThreadId) {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
-  for (const effect of yield* outbox.listByCommandId(commandId)) {
-    yield* outbox.awaitSettled(effect.id);
+  const sql = yield* SqlClient.SqlClient;
+  for (;;) {
+    const [open] = yield* sql<{ readonly effect_id: string }>`
+      SELECT effect_id FROM orchestration_v2_effect_outbox
+      WHERE thread_id = ${threadId} AND status IN ('pending', 'running') LIMIT 1
+    `;
+    if (open === undefined) return;
+    yield* outbox.awaitSettled(open.effect_id);
   }
 });
 
@@ -132,7 +140,8 @@ const sweepStorage = (baseDir: string) =>
     const context = yield* Layer.build(
       StorageCleanup.layer.pipe(
         Layer.provide(
-          Layer.merge(
+          Layer.mergeAll(
+            layerNoTaskFolders,
             Layer.mock(GitWorkflow.GitWorkflowService)({}),
             Layer.mock(ThreadManagement.ThreadManagementService)({}),
           ),
@@ -298,18 +307,18 @@ describe("SquireWorkspace", () => {
             creationSource: "web",
           });
           yield* worker.drain();
-          // The provider turn finishes on its own fiber. Finalization commits the
-          // run as `waiting` with the checkpoint capture, the only way to `completed`.
+          // The provider turn finishes on its own fiber. Finalization completes the run
+          // and enqueues the checkpoint capture, which gives the run its checkpoint.
           const persisted = (predicate: (stored: OrchestrationV2StoredEvent) => boolean) =>
             orchestrator.streamStoredEvents.pipe(Stream.filter(predicate), Stream.runHead);
           yield* persisted(
             (stored) =>
-              stored.event.type === "run.updated" && stored.event.payload.status === "waiting",
+              stored.event.type === "run.updated" && stored.event.payload.status === "completed",
           );
           yield* worker.drain();
           yield* persisted(
             (stored) =>
-              stored.event.type === "run.updated" && stored.event.payload.status === "completed",
+              stored.event.type === "run.updated" && stored.event.payload.checkpointId !== null,
           );
 
           const projection = yield* orchestrator.getThreadProjection(threadId);
@@ -325,7 +334,7 @@ describe("SquireWorkspace", () => {
           assert.include(refs(scratch), "refs/lecturn/");
 
           assert.isTrue(
-            yield* isCheckpointRestoreIsolated(projection.thread, scope, {
+            yield* isCheckpointRestoreIsolated(projection.thread, scope, null, {
               fileSystem: fs,
               path,
               projections: yield* ProjectionStore.ProjectionStoreV2,
@@ -356,7 +365,7 @@ describe("SquireWorkspace", () => {
             commandId: CommandId.make("thread:archive"),
             threadId,
           });
-          yield* commandSettled(CommandId.make("thread:archive"));
+          yield* effectsSettled(threadId);
           sweeps.push(keptBy(yield* sweepStorage(config.baseDir)));
           assert.isTrue(yield* fs.exists(scratch));
           assert.equal(refs(scratch), scratchRefs);
@@ -365,7 +374,7 @@ describe("SquireWorkspace", () => {
             commandId: CommandId.make("thread:delete"),
             threadId,
           });
-          yield* commandSettled(CommandId.make("thread:delete"));
+          yield* effectsSettled(threadId);
           sweeps.push(keptBy(yield* sweepStorage(config.baseDir)));
           // Cleanup sees the live and archived thread and keeps the path (a
           // branchless thread is never a cleanup candidate); deleted threads

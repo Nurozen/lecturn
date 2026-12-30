@@ -2,7 +2,7 @@ import { msg, T, useGT, useMessages } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useGlassPalette } from "../../lib/useGlassPalette";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useAtomValue } from "@effect/atom-react";
 import type { SidebarProjectGroupingMode } from "@lecturn/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { Pressable, View } from "react-native";
@@ -14,7 +14,8 @@ import {
   mobileProjectGroupingModePatch,
   resolveMobileProjectGroupingSettings,
 } from "../../state/project-grouping";
-import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useSidebarNestSagas } from "../../state/stave";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
@@ -50,7 +51,7 @@ export function SettingsProjectGroupingRouteScreen() {
   const nestSagas = useSidebarNestSagas();
   const insets = useSafeAreaInsets();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const savePreferences = useAtomSet(updateMobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
   const selectedMode = AsyncResult.isSuccess(preferencesResult)
     ? resolveMobileProjectGroupingSettings(preferencesResult.value).sidebarProjectGroupingMode
@@ -75,7 +76,9 @@ export function SettingsProjectGroupingRouteScreen() {
               selected={selectedMode === option.mode}
               separated={index > 0}
               disabled={!preferencesReady}
-              onPress={() => savePreferences(mobileProjectGroupingModePatch(option.mode))}
+              onPress={() => {
+                void savePreferences(mobileProjectGroupingModePatch(option.mode));
+              }}
             />
           ))}
         </SettingsSection>

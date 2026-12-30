@@ -17,6 +17,9 @@ import Migration0054 from "./Migrations/054_ThreadNotes.ts";
 import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
@@ -168,6 +171,28 @@ import Migration0114 from "./Migrations/095_TurnItemInlineWorkOutput.ts";
 import Migration0115 from "./Migrations/096_RepairStaleTitleRegeneration.ts";
 import Migration0116 from "./Migrations/097_IssueTrackerBindings.ts";
 import Migration0117 from "./Migrations/098_ActiveShellIndexIndexes.ts";
+// Upstream published these as 99 to 118; Lecturn's ledger already used ids up to 117,
+// so they run here as 118 to 137.
+import Migration0118 from "./Migrations/099_BackgroundRecoveryIndexes.ts";
+import Migration0119 from "./Migrations/100_TurnStartReadIndexes.ts";
+import Migration0120 from "./Migrations/101_DelegatedTaskReadIndexes.ts";
+import Migration0121 from "./Migrations/102_ThreadItemCounts.ts";
+import Migration0122 from "./Migrations/103_IssueTrackerAdditionalScopes.ts";
+import Migration0123 from "./Migrations/104_ProjectionProjectsTrackedFolders.ts";
+import Migration0124 from "./Migrations/105_TaskFolders.ts";
+import Migration0125 from "./Migrations/106_WorktreePathKeyIndex.ts";
+import Migration0126 from "./Migrations/107_DeferredSlashCommandIndex.ts";
+import Migration0127 from "./Migrations/108_AgentFeedback.ts";
+import Migration0128 from "./Migrations/109_IssueTrackerAccounts.ts";
+import Migration0129 from "./Migrations/110_Workflows.ts";
+import Migration0130 from "./Migrations/111_SupersededRunAttemptIndex.ts";
+import Migration0131 from "./Migrations/112_LayoutCommandApprovals.ts";
+import Migration0132 from "./Migrations/113_WorkflowSkippedRuns.ts";
+import Migration0133 from "./Migrations/114_WorkflowRunIndexes.ts";
+import Migration0134 from "./Migrations/115_WorkflowRunTags.ts";
+import Migration0135 from "./Migrations/116_ForkHistoryMembership.ts";
+import Migration0136 from "./Migrations/117_WorkflowMailSender.ts";
+import Migration0137 from "./Migrations/118_WorkflowPools.ts";
 
 // Upstream published a different migration 49. Its ledger skips Lecturn's
 // lifecycle schema, which must exist before pending migration 50 can run.
@@ -364,6 +389,33 @@ const ProviderTurnAttemptIndexCompatibility = Effect.gen(function* () {
   yield* Migration0112;
 });
 
+// The upstream migrations below create a table or add a column without checking for it. A
+// database that already ran one under upstream's id keeps that schema, so run it only when
+// the schema is missing. Each migration is one transaction, so its schema is all or nothing.
+const unlessTable = Effect.fnUntraced(function* <E, R>(
+  table: string,
+  migration: Effect.Effect<void, E, R>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${table}
+  `;
+  if (tables.length > 0) return;
+  yield* migration;
+});
+const unlessColumn = Effect.fnUntraced(function* <E, R>(
+  table: string,
+  column: string,
+  migration: Effect.Effect<void, E, R>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql`
+    SELECT name FROM pragma_table_info(${table}) WHERE name = ${column}
+  `;
+  if (columns.length > 0) return;
+  yield* migration;
+});
+
 /**
  * Lecturn-only migrations at ids that a later upstream remap may also take.
  * The migrator skips an id once any migration is recorded there, so when a
@@ -534,6 +586,48 @@ const migrationEntries = [
   [115, "RepairStaleTitleRegeneration", Migration0115],
   [116, "IssueTrackerBindings", Migration0116],
   [117, "ActiveShellIndexIndexes", Migration0117],
+  // Upstream 99 to 101. They only add missing indexes, so all are safe to run again here.
+  [118, "BackgroundRecoveryIndexes", Migration0118],
+  [119, "TurnStartReadIndexes", Migration0119],
+  [120, "DelegatedTaskReadIndexes", Migration0120],
+  // Upstream 102 and 103.
+  [
+    121,
+    "ThreadItemCounts",
+    unlessTable("orchestration_v2_projection_thread_item_counts", Migration0121),
+  ],
+  [
+    122,
+    "IssueTrackerAdditionalScopes",
+    unlessColumn("issue_tracker_bindings", "additional_scopes", Migration0122),
+  ],
+  // Upstream 104 to 107. They add what is missing, or rebuild one index.
+  [123, "ProjectionProjectsTrackedFolders", Migration0123],
+  [124, "TaskFolders", Migration0124],
+  [125, "WorktreePathKeyIndex", Migration0125],
+  [126, "DeferredSlashCommandIndex", Migration0126],
+  // Upstream 108 to 110.
+  [127, "AgentFeedback", unlessTable("agent_feedback", Migration0127)],
+  [
+    128,
+    "IssueTrackerAccounts",
+    unlessColumn("issue_tracker_bindings", "account_id", Migration0128),
+  ],
+  [129, "Workflows", unlessTable("workflow_runs", Migration0129)],
+  // Upstream 111 to 114. They add what is missing, or clear input nothing reads.
+  [130, "SupersededRunAttemptIndex", Migration0130],
+  [131, "LayoutCommandApprovals", Migration0131],
+  [132, "WorkflowSkippedRuns", Migration0132],
+  [133, "WorkflowRunIndexes", Migration0133],
+  // Upstream 115 to 118.
+  [134, "WorkflowRunTags", unlessColumn("workflow_runs", "tags_json", Migration0134)],
+  [
+    135,
+    "ForkHistoryMembership",
+    unlessColumn("orchestration_v2_projection_threads", "fork_run_ids_json", Migration0135),
+  ],
+  [136, "WorkflowMailSender", unlessColumn("workflow_mail", "sender_json", Migration0136)],
+  [137, "WorkflowPools", unlessTable("workflow_pool_places", Migration0137)],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -641,6 +735,7 @@ export interface RunMigrationsOptions {
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
+  const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
   // The desktop waits past its readiness budget until the finished line follows this one.
   const hasPending = yield* hasPendingMigrations();
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
@@ -669,17 +764,26 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
-  for (const [index, [id, name]] of pending.entries()) {
-    if (latestRecordedId > 0) {
-      yield* Effect.log(DATABASE_MIGRATION_PROGRESS_MESSAGE).pipe(
-        Effect.annotateLogs({
-          migration: `${id}_${name}`,
-          progress: `${index + 1} of ${pending.length}`,
-        }),
-      );
+  yield* Effect.gen(function* () {
+    for (const [index, [id, name]] of pending.entries()) {
+      if (Option.isSome(progress)) {
+        yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
+      }
+      if (latestRecordedId > 0) {
+        yield* Effect.log(
+          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of ${pending.length})`,
+        ).pipe(
+          Effect.annotateLogs({
+            migration: `${id}_${name}`,
+            progress: `${index + 1} of ${pending.length}`,
+          }),
+        );
+      }
+      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
     }
-    executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
-  }
+  }).pipe(
+    Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
+  );
 
   const recorded = yield* sql<{
     readonly migration_id: number;

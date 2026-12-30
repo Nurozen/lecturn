@@ -536,7 +536,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const shortcutItems = listItems.filter((item): item is SidebarListItem & ThreadListV2ListItem =>
     isThreadListV2ListItem(item),
   );
-  useThreadJumpShortcuts(shortcutItems, handleSelectThread);
+  useThreadJumpShortcuts(shortcutItems, handleSelectThread, props.onOpenPendingTask);
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
     if (previous.depth !== item.depth) return false;
     if (isThreadListV2ListItem(previous) && isThreadListV2ListItem(item)) {

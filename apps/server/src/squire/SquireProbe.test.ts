@@ -238,6 +238,14 @@ describe("SquireProbe", () => {
           const sourceBefore = (yield* threadEvents(source)).length;
           const homeBefore = (yield* threadEvents(homeThreadId)).length;
 
+          // The deleted probe's history is purged, so its events are read as they happen.
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const probeEvents: Array<OrchestrationV2StoredEvent> = [];
+          yield* orchestrator.streamStoredEventsFrom({ threadId: probeId, afterSequence: 0 }).pipe(
+            Stream.runForEach((stored) => Effect.sync(() => probeEvents.push(stored))),
+            Effect.forkChild,
+          );
+
           const started = yield* ask(requestId);
           assert.equal(started.ask.status, "running");
           assert.equal(started.ask.requestId, requestId);
@@ -250,7 +258,6 @@ describe("SquireProbe", () => {
           assert.equal(probe.lineage.parentThreadId, source);
 
           // The marked-thread allowlist: outside Squire modules, the probe takes no lifecycle command.
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
           const archived = yield* Effect.exit(
             orchestrator.dispatch({
               type: "thread.archive",
@@ -267,7 +274,6 @@ describe("SquireProbe", () => {
           assert.equal(answered?.status, "answered");
           assert.equal(answered?.answer, "Rounding happens in invoice.ts.");
 
-          const probeEvents = yield* threadEvents(probeId);
           assert.isTrue(probeEvents.some((stored) => stored.event.type === "thread.deleted"));
           assert.isFalse(probeEvents.some((stored) => stored.event.type === "thread.archived"));
           const tool = probeEvents.flatMap((stored) =>

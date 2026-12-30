@@ -58,6 +58,7 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
 import * as AssetAccess from "../assets/AssetAccess.ts";
+import * as WorkspacePreviewRevisions from "../assets/WorkspacePreviewRevisions.ts";
 import * as NativeAppIconResolver from "../assets/NativeAppIconResolver.ts";
 import {
   resolveAttachmentPath,
@@ -79,6 +80,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { layerRuntimeNeeds } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -181,6 +183,7 @@ const makeEnvironmentLayer = (name: string, gate?: PromotionGate) =>
     Layer.provide(McpProviderSessions.layer),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(Layer.mock(CheckpointStore.CheckpointStore)({})),
+    Layer.provide(layerRuntimeNeeds),
     Layer.provideMerge(ProjectEnrichmentService.layer),
     Layer.provide(
       Layer.succeed(WorkspacePaths.WorkspacePaths, {
@@ -2114,6 +2117,7 @@ describe("copied card assets", () => {
               authorizationLayer,
               AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer)),
               NativeAppIconResolver.layer,
+              Layer.mock(WorkspacePreviewRevisions.WorkspacePreviewRevisions)({}),
               WorkspacePaths.layer,
               Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
                 resolvePath: () => Effect.succeed(null),

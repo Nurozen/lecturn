@@ -93,6 +93,12 @@ import {
 } from "./barProviders.ts";
 import { tempRoot } from "./lifecycleHarness.ts";
 import { type Phase4Options, type Phase4Services, phase4Layer } from "./phase4Harness.ts";
+import * as FeedbackStore from "../../feedback/FeedbackStore.ts";
+import * as GitManager from "../../git/GitManager.ts";
+import * as MilestoneHub from "../../milestones/MilestoneHub.ts";
+import * as StaveAdmission from "../../stave/StaveAdmission.ts";
+import * as Workflows from "../../workflows/Workflows.ts";
+import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 // ── Layer ──
 
@@ -144,8 +150,14 @@ const layerRouteStubs = Layer.mergeAll(
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
+  Layer.mock(FeedbackStore.FeedbackStore)({}),
+  Layer.mock(GitManager.GitManager)({}),
+  Layer.mock(MilestoneHub.MilestoneHub)({}),
+  Layer.mock(Workflows.Workflows)({}),
+  layerNoTaskFolders,
+  Layer.mock(StaveAdmission.StaveAdmission)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-  Layer.mock(PullRequestService.PullRequestService)({}),
+  Layer.mock(PullRequestService.PullRequestService)({ servesProject: () => Effect.succeed(true) }),
   Layer.mock(IssueService.IssueService)({}),
   Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),

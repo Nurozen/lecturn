@@ -40,6 +40,7 @@ import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as LecturnOrchestrationHooks from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -168,7 +169,10 @@ const makeHarness = () => {
   const services = Layer.mergeAll(
     SquireScope.layer.pipe(Layer.provide(SquireContainers.layerTest({ spaces: [] }))),
     // The real command allowlist on marked threads, so auto-decline proves it passes.
-    SquireCommandHook.layer.pipe(Layer.provide(LecturnOrchestrationHooks.layer)),
+    SquireCommandHook.layer.pipe(
+      Layer.provide(LecturnOrchestrationHooks.layer),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-reactor-" })),
+    ),
     SquireItems.layer,
     SquirePolicyLock.layer,
     ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-reactor-" }),
@@ -1057,6 +1061,41 @@ describe("SquireReactor deferrals", () => {
 
         yield* Fiber.interrupt(fiber);
         assert.isTrue(yield* Deferred.isDone(interrupted));
+      }),
+    ),
+  );
+
+  it.effect("a reactor that is behind a purge still settles the deleted thread's items", () =>
+    runIn(() =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const repository = yield* SquireRepository.SquireRepository;
+        yield* sql`UPDATE effect_sql_migrations SET created_at = '1970-01-01 00:00:00'`;
+        yield* setup([squireRow(release), squireRow(lead, { role: "lead" })]);
+        yield* repository.insertCard(openCard("card:open"));
+        yield* repository.insertCard(openCard("card:done", { status: "executed", kind: "fyi" }));
+        yield* finishRun(RunId.make("run:purged"), "completed", yield* DateTime.now);
+        yield* dispatchThread("thread.delete", worker);
+        // No effect worker runs here, and a purge waits for the deletion's other effects.
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'`;
+
+        // As the runtime's own purge: it is not told how far the reactor has read.
+        const purge = Effect.flatMap(ProjectionMaintenance.ProjectionMaintenanceV2, (maintenance) =>
+          maintenance.purgeDeletedThread(worker),
+        ).pipe(Effect.provide(ProjectionMaintenance.layer));
+        assert.isAbove(yield* purge, 0);
+        assert.deepStrictEqual(yield* cardStatus("card:done"), Option.none());
+        assert.deepStrictEqual(yield* cardStatus("card:open"), Option.some("open"));
+
+        const { drain } = yield* startReactor;
+        yield* drain;
+        assert.deepStrictEqual(yield* cardStatus("card:open"), Option.some("outdated"));
+        assert.deepStrictEqual(
+          (yield* leadItemRows).map((row) => row.kind),
+          ["item-resolved"],
+        );
+        yield* purge;
+        assert.deepStrictEqual(yield* cardStatus("card:open"), Option.none());
       }),
     ),
   );

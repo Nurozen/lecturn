@@ -38,9 +38,6 @@ function seed() {
     threadLastVisitedAtById: Object.fromEntries(
       environments.map((id) => [threadKey(id), "2026-09-20T00:00:00.000Z"]),
     ),
-    threadChangedFilesExpandedById: Object.fromEntries(
-      environments.map((id) => [threadKey(id), { "turn-1": true }]),
-    ),
     defaultAdvertisedEndpointKey: "endpoint-1",
   });
   useBrowserHistoryStore.setState({
@@ -84,7 +81,6 @@ describe("clearEnvironmentOwnedState", () => {
     expect(ui.projectExpandedById).toEqual({ [projectKey(KEPT)]: false, [REPOSITORY_KEY]: false });
     expect(ui.projectOrder).toEqual([REPOSITORY_KEY, projectKey(KEPT)]);
     expect(Object.keys(ui.threadLastVisitedAtById)).toEqual([threadKey(KEPT)]);
-    expect(Object.keys(ui.threadChangedFilesExpandedById)).toEqual([threadKey(KEPT)]);
     expect(ui.defaultAdvertisedEndpointKey).toBe("endpoint-1");
 
     expect(useTerminalUiStateStore.getState().terminalUiStateByThreadKey).toEqual({

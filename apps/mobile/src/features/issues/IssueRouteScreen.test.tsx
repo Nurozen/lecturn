@@ -46,6 +46,19 @@ vi.mock("../../components/ui/Menu", () => ({
 vi.mock("../../components/ui/RefreshControl", () => ({ RefreshControl: () => null }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: () => {} }));
 vi.mock("../../components/ComposerSurface", () => ({ useComposerBottomInset: () => 0 }));
+vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: async () => true }));
+vi.mock("../../state/entities", () => ({ useEnvironmentServerConfig: () => null }));
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const none = Atom.make(new Set<string>());
+  return {
+    environmentThreadShells: {
+      hiddenThreadKeysAtom: none,
+      anyEnvironmentHidingAtom: Atom.make(false),
+      environmentThreadRefsAtom: () => none,
+    },
+  };
+});
 vi.mock("../../lib/reserved-regions", () => ({
   deriveBottomControlInsets: () => ({ bottom: 0, left: 0, right: 0 }),
 }));
@@ -60,10 +73,14 @@ vi.mock("../../native/native-layout-metrics", () => ({
 vi.mock("../../native/NativeScrollViewMarker", () => ({
   NativeScrollView: ({ children }: Children) => <div>{children}</div>,
 }));
-vi.mock("../../state/issues", () => ({
-  issueEnvironment: { detail: () => "detail", comment: "comment", setState: "setState" },
-  refreshIssueLists: () => {},
-}));
+vi.mock("../../state/issues", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const detail = Atom.make(AsyncResult.success({ comments: [], commentsCursor: null }));
+  return {
+    issueEnvironment: { detail: () => detail, comment: "comment", setState: "setState" },
+    refreshIssueLists: () => {},
+  };
+});
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: () => ({
     data: {

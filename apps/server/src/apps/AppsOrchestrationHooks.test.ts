@@ -149,6 +149,17 @@ const turnPrefix = (threadId: ThreadId, projectId: ProjectId, compaction = false
   });
 
 it.layer(layerTest)("AppsOrchestrationHooks", (it) => {
+  it.effect("keeps workflows out of an app's project, granted or not", () =>
+    Effect.gen(function* () {
+      const hooks = yield* LecturnOrchestrationHooks.LecturnOrchestrationHooks;
+      const use = (projectId: ProjectId) =>
+        hooks.beforeWorkflowUse({ projectId, workspaceRoot: "/work/rocket" });
+      const refused = yield* use(appProject).pipe(Effect.flip);
+      assert.equal(refused.reason, "Workflows are unavailable for a connected app's project.");
+      yield* use(plainProject);
+    }),
+  );
+
   it.effect("prefixes an app turn with its thread context, then its project context", () =>
     Effect.gen(function* () {
       yield* register("granted");

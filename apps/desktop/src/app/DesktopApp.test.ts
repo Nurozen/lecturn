@@ -14,6 +14,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { vi } from "vite-plus/test";
 
 vi.mock("electron", () => ({}));
@@ -72,7 +73,9 @@ import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as MacPermissions from "../permissions/MacPermissions.ts";
+import * as LoopbackTunnel from "../preview/LoopbackTunnel.ts";
 import * as PreviewManager from "../preview/Manager.ts";
+import * as AppleSpeech from "../speech/AppleSpeech.ts";
 
 interface StubbedDesktop {
   readonly localEnvironmentEnabled: boolean;
@@ -84,6 +87,7 @@ interface StubbedDesktop {
   readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
+  readonly activationStarted?: Deferred.Deferred<void>;
 }
 
 const runStubbedDesktop = (stub: StubbedDesktop) =>
@@ -189,7 +193,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           reconcile: Effect.void,
         } as DesktopWslBackend.DesktopWslBackend["Service"]),
         Effect.provideService(DesktopAppActivation.DesktopAppActivation, {
-          start: Effect.void,
+          start: stub.activationStarted
+            ? Deferred.succeed(stub.activationStarted, undefined)
+            : Effect.void,
         } as unknown as DesktopAppActivation.DesktopAppActivation["Service"]),
         Effect.provideService(DesktopRendererHistory.DesktopRendererHistory, {
           shutdown: stub.flushRendererHistory ?? Effect.void,
@@ -229,6 +235,8 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(ElectronTheme.ElectronTheme, {}),
           Layer.mock(ElectronWindow.ElectronWindow, {}),
           Layer.mock(MacPermissions.MacPermissions, {}),
+          Layer.mock(AppleSpeech.AppleSpeech, {}),
+          Layer.mock(LoopbackTunnel.LoopbackTunnel, {}),
           Layer.mock(PreviewManager.PreviewManager, {
             isBrowserPartition: () => {
               throw new Error("unexpected browser partition lookup");
@@ -324,7 +332,7 @@ it.effect.each([false, true])(
 );
 
 it.effect(
-  "points a stale lecturn launcher at the updated AppImage with Local environment off",
+  "points a stale lecturn launcher at the updated AppImage and accepts lecturn <dir> with Local environment off",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -348,9 +356,11 @@ it.effect(
       );
       yield* fs.writeFileString(updatedAppImage, "", { mode: 0o755 });
       const windowStarted = yield* Deferred.make<void>();
+      const activationStarted = yield* Deferred.make<void>();
 
       const app = yield* runStubbedDesktop({
         localEnvironmentEnabled: false,
+        activationStarted,
         environment: {
           path,
           baseDir,
@@ -372,5 +382,39 @@ it.effect(
         `app='${updatedAppImage}'`,
         "startup left the lecturn launcher pointing at the removed AppImage",
       );
+      assert.isTrue(
+        yield* Deferred.isDone(activationStarted),
+        "startup left the lecturn <dir> control socket closed",
+      );
     }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
+);
+
+it.effect("restarts for changed feature flags only after the server has updated its data", () =>
+  Effect.gen(function* () {
+    const state = yield* DesktopState.DesktopState;
+    const events: string[] = [];
+    const record = (event: string) =>
+      Effect.sync(() => {
+        events.push(event);
+      });
+    yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Updating" });
+    const restarting = yield* DesktopApp.restartOnFeatureFlagChange({
+      start: record("start"),
+      stop: () => record("stop"),
+    } as unknown as Parameters<typeof DesktopApp.restartOnFeatureFlagChange>[0]).pipe(
+      Effect.provideService(DesktopShellEnvironment.DesktopShellEnvironment, {
+        updates: Stream.make({
+          discovered: true,
+          environment: { LECTURN_FEATURE_FLAGS: "made-up" },
+        }),
+      } as unknown as DesktopShellEnvironment.DesktopShellEnvironment["Service"]),
+      Effect.forkChild({ startImmediately: true }),
+    );
+    for (let i = 0; i < 20; i++) yield* Effect.yieldNow;
+    assert.deepEqual(events, []);
+
+    yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Ready" });
+    yield* Fiber.join(restarting);
+    assert.deepEqual(events, ["stop", "start"]);
+  }).pipe(Effect.provide(DesktopState.layer)),
 );

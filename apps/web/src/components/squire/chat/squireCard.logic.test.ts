@@ -108,7 +108,18 @@ describe("question cards", () => {
       { ...deploy, id: "q2", multiSelect: true },
     ];
     expect(
-      squireUserInputAnswer(questions, { q1: { selectedOptionValues: ["no-wait"] } }),
+      squireUserInputAnswer(questions, { q2: { selectedOptionValues: ["no-wait"] } }),
+    ).toBeNull();
+    // Checking nothing answers "none of these", unless the provider requires a choice.
+    const onlyFirst = { q1: { selectedOptionValues: ["no-wait"] } };
+    expect(squireUserInputAnswer(questions, onlyFirst)).toEqual({
+      answers: { q1: "no-wait", q2: [] },
+    });
+    expect(
+      squireUserInputAnswer(
+        questions.map((question) => ({ ...question, required: true })),
+        onlyFirst,
+      ),
     ).toBeNull();
     expect(
       squireUserInputAnswer(questions, {

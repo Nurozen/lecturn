@@ -355,12 +355,12 @@ function fixturePullRequestSnapshot(
   };
 }
 
-/** Stopped runs capture a checkpoint too; failed and rolled-back runs capture none. */
+/** A run settles before its checkpoint is captured; failed and rolled-back runs capture none. */
 const isSettledRun = (run: OrchestrationV2Run) =>
-  run.status === "completed" ||
   run.status === "failed" ||
   run.status === "rolled_back" ||
-  ((run.status === "interrupted" || run.status === "cancelled") && run.checkpointId !== null);
+  ((run.status === "completed" || run.status === "interrupted" || run.status === "cancelled") &&
+    run.checkpointId !== null);
 const SETTLED_ROW_STATUSES: ReadonlySet<string> = new Set(["delivered", "dropped"]);
 
 const decodeSetup = Schema.decodeUnknownEffect(SquireFixtureSetup);
@@ -1153,8 +1153,8 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Resolves once the turn's run is over, its checkpoint included: `waiting`
-   * is a finished turn whose capture has not committed, which the effect
+   * Resolves once the turn's run is over, its checkpoint included: a completed
+   * run without one has a capture that has not committed, which the effect
    * daemon may hold while `drainWorker` finds nothing to run. The next
    * scripted turn starts only after this one is fully done.
    */

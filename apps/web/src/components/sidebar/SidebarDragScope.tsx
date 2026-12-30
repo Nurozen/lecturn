@@ -17,7 +17,7 @@ import {
   scopedThreadKey,
 } from "@lecturn/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/models";
-import { sortSettledThreads } from "@lecturn/client-runtime/state/thread-sort";
+import { activeThreadSortKey, sortSettledThreads } from "@lecturn/client-runtime/state/thread-sort";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -323,7 +323,11 @@ export function SidebarDragScope(props: {
       .map(keyOf),
   );
   const pinnedKeysById = props.reservedKeys.pinned;
-  const activeKeysById = props.reservedKeys.active;
+  // A row nobody arranged sorts by its implied key, so a drop beside it writes the moved row only.
+  const activeKeysById = new Map([
+    ...props.reservedKeys.active,
+    ...lists.active.map((thread) => [keyOf(thread), activeThreadSortKey(thread)] as const),
+  ]);
   const sectionOf = (key: string) =>
     (Object.keys(props.lists) as SidebarSection[]).find((section) =>
       props.lists[section]?.some((thread) => keyOf(thread) === key),
@@ -450,11 +454,11 @@ export function SidebarDragScope(props: {
       key: activeKey,
       sourceSection: section,
       section: target.section,
-      // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
       occurredAt: new Date().toISOString(),
       clearsSnooze: plan.kind !== "reorder-pinned",
       order: plan.kind === "settle" ? null : plan.order,
-      keysAtDrop: target.section === "active" ? activeKeysById : pinnedKeysById,
+      // Stored keys, not sort keys: a row gaining its implied key is not a foreign write.
+      keysAtDrop: target.section === "active" ? props.reservedKeys.active : pinnedKeysById,
       assignedKeys: new Map(assignments.map(({ id, orderKey }) => [id, orderKey])),
     };
     setHold(drop);
@@ -581,7 +585,6 @@ export function SidebarDragScope(props: {
           !draggableKeys.has(key)
         )
           return;
-        // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
         const occurredAt = new Date().toISOString();
         suspend();
         labelTopRef.current = null;

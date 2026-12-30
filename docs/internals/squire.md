@@ -64,7 +64,7 @@ the recipient's home thread. Rooms keep their own log (`squire_room_post`), beca
 ## Providers
 
 Per-driver decisions and reasons are in `DRIVER_SUPPORT` in [SquireService.ts][service] and
-[Squire support](./providers.md#squire-support). Enabling a driver requires provider-side MCP
+[Squire support](./03_providers.md#adapter-capabilities-and-presentation). Enabling a driver requires provider-side MCP
 isolation on start, resume, and fork.
 
 - Grok runs only on versions in `GROK_SQUIRE_VERIFIED_VERSIONS`, checked at readiness and on every

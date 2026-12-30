@@ -546,7 +546,7 @@ export function AgentActivity(
       >
         {renderLogo(18, subdued ? secondaryForeground : gold)}
         <Text modifiers={[font({ weight: "bold", size: 13 }), foregroundStyle(tint)]}>
-          {allDone ? doneLabel : `${props.activeCount}`}
+          {allDone || environment.isStale ? activeLabel : `${props.activeCount}`}
         </Text>
       </HStack>
     ),

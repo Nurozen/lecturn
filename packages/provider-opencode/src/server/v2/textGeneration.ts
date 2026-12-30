@@ -2,7 +2,6 @@
 // Lecturn workflow inference runs in an empty temporary directory and is discarded if the model tried any tool.
 import { AbsolutePath, Location, Model, Provider, Session } from "@opencode/client/effect";
 import { TextGenerationError } from "@lecturn/contracts";
-import { getModelSelectionStringOptionValue } from "@lecturn/shared/model";
 import * as NodeURL from "node:url";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -42,7 +41,7 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
       detail: "OpenCode model selection must use the 'provider/model' format.",
     });
   }
-  const variant = getModelSelectionStringOptionValue(input.modelSelection, "variant");
+  const variant = OpenCodeRuntime.openCodeVariant(input.modelSelection);
   const outcome = yield* Deferred.make<Outcome>();
   let sessionId: string | undefined;
   let toolAttempted = false;

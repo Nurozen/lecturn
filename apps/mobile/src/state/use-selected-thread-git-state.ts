@@ -8,13 +8,15 @@ import { useBranches } from "./queries";
 import { useEnvironmentQuery } from "./query";
 import { sourceControlEnvironment } from "./sourceControl";
 import { useVcsActionState } from "./use-vcs-action-state";
+import type { ThreadGitSelection } from "./stave-git-target";
 import { useThreadSelection } from "./use-thread-selection";
 import { useSelectedThreadWorktree } from "./use-selected-thread-worktree";
 
-export function useSelectedThreadGitState(repoKey?: string) {
+/** Git state for the selected thread's own checkout, or for `selection` when given. */
+export function useSelectedThreadGitState(selection?: ThreadGitSelection) {
   const messages = useMessages();
   const { selectedThread } = useThreadSelection();
-  const { selectedThreadGitCwd } = useSelectedThreadWorktree(repoKey);
+  const { selectedThreadGitCwd } = useSelectedThreadWorktree(selection);
 
   const selectedThreadGitTarget = {
     environmentId: selectedThread?.environmentId ?? null,

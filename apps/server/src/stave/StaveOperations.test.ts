@@ -337,6 +337,7 @@ const makeHarness = (roots: Roots, options: HarnessOptions) =>
               record: (event, properties) =>
                 Effect.sync(() => {
                   analytics.push({ event, properties });
+                  return true;
                 }),
               recordOwners: () => Effect.void,
               flush: Effect.void,

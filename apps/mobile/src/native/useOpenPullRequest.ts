@@ -1,5 +1,9 @@
 import { useNavigation, useRoute, StackActions } from "@react-navigation/native";
-import { projectShowsIssues, resolveIssueLinkTarget } from "@lecturn/client-runtime/issue-links";
+import {
+  projectShowsIssues,
+  resolveIssueLinkTarget,
+  isStandaloneIssueLink,
+} from "@lecturn/client-runtime/issue-links";
 import {
   nativePullRequestDestination,
   pullRequestCandidateForIssueLink,
@@ -12,9 +16,10 @@ import {
   resolveThreadRouteControls,
 } from "../features/threads/threadRouteControls";
 import { useProjects, useThreadShell } from "../state/entities";
-import { tryOpenExternalUrl } from "../lib/openExternalUrl";
+import { tryOpenWebLink } from "../lib/openExternalUrl";
 import { appAtomRegistry } from "../state/atom-registry";
 import { environmentServerConfigsAtom } from "../state/server";
+import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { composerPullRequests } from "../state/pull-requests";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { withKnownPullRequestSummary } from "../state/use-thread-pr";
@@ -32,6 +37,10 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
   const projects = useProjects();
   const replace = options?.replace;
   const readPreview = useAtomQueryRunner(composerPullRequests.preview, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const readTrackerConnections = useAtomQueryRunner(issueTrackerEnvironment.connections, {
     reportFailure: false,
     reportDefect: false,
   });
@@ -63,14 +72,20 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
           }),
           "issue-links",
         );
+      // Only a standalone tracker's link needs the bindings, whose read probes the tracker.
+      const connections =
+        opensIssues && isStandaloneIssueLink(url)
+          ? await readTrackerConnections({ environmentId, input: {} })
+          : null;
       const issue = opensIssues
         ? resolveIssueLinkTarget({
             url,
             projects: environmentProjects,
             preferredProjectId: context.projectId,
+            trackers: connections?._tag === "Success" ? connections.value : undefined,
           })
         : null;
-      if (!issue || !environmentId) return tryOpenExternalUrl(url, "pull-request");
+      if (!issue || !environmentId) return tryOpenWebLink(url, "pull-request");
       const candidate = pullRequestCandidateForIssueLink(url, issue.ref);
       if (candidate) {
         const preview = await readPreview({ environmentId, input: candidate.target });
@@ -87,7 +102,7 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
           return true;
         }
         // A dropped connection says nothing about what the link names; the browser knows.
-        if (isAtomCommandInterrupted(preview)) return tryOpenExternalUrl(url, "pull-request");
+        if (isAtomCommandInterrupted(preview)) return tryOpenWebLink(url, "pull-request");
       }
       const issueParams = {
         environmentId,

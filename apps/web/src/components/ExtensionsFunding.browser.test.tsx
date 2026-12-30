@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@lecturn/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
 
 const mocks = vi.hoisted(() => ({
   command: vi.fn(),
@@ -8,29 +10,34 @@ const mocks = vi.hoisted(() => ({
   configured: false,
   account: "account-one",
   ensureLink: vi.fn(),
+  remoteLink: vi.fn(),
+  canConfigure: true,
   state: {} as Record<string, unknown>,
   queryError: null as string | null,
 }));
 vi.mock(import("../cloud/linkEnvironmentAtoms"), async (original) => ({
   ...(await original()),
-  linkRemoteDecisionEnvironment: {} as never,
+  linkRemoteDecisionEnvironment: "remote-link" as never,
 }));
 vi.mock(import("../cloud/accountTokens"), async (original) => ({
   ...(await original()),
-  readToken: vi.fn() as never,
+  readToken: (async () => "clerk-token") as never,
 }));
 vi.mock(import("../state/session"), async (original) => ({
   ...(await original()),
-  readPreparedConnection: vi.fn() as never,
+  readPreparedConnection: (() => ({})) as never,
+  readEnvironmentCanConfigureRelay: () => mocks.canConfigure,
 }));
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
-  useServerConfigs: (() => new Map()) as never,
+  useServerConfigs: (() =>
+    new Map([["remote", { environment: { capabilities: { manualCloudLink: true } } }]])) as never,
 }));
 vi.mock(import("../cloud/publicConfig"), async (original) => ({
   ...(await original()),
   resolveCloudPublicConfig: (() => ({
     clerkPublishableKey: mocks.configured ? "key" : null,
+    relayUrl: "https://relay.example.test",
   })) as never,
 }));
 vi.mock(import("../cloud/useCloudLinkController"), async (original) => ({
@@ -72,7 +79,8 @@ vi.mock(import("../state/query"), async (original) => ({
 }));
 vi.mock(import("../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => mocks.command) as never,
+  useAtomCommand: ((command: unknown) =>
+    command === "remote-link" ? mocks.remoteLink : mocks.command) as never,
 }));
 
 import { act, fakeTimers, render as renderUi, type Screen } from "../../test/render";
@@ -127,6 +135,8 @@ function setup(): AsyncDisposable {
   mocks.command.mockReset();
   mocks.refresh.mockReset();
   mocks.ensureLink.mockReset();
+  mocks.remoteLink.mockReset();
+  mocks.canConfigure = true;
   mocks.access = true;
   mocks.configured = false;
   mocks.account = "account-one";
@@ -266,6 +276,22 @@ describe("feature funding host linking", () => {
       expectedGeneration: 3,
     });
     expect(calls("redeem")).toHaveLength(0);
+  });
+  it("asks a linked remote host for funding without permission to configure its relay", async () => {
+    await using _setup = setup();
+    mocks.configured = true;
+    mocks.remoteLink.mockResolvedValue(
+      AsyncResult.failure(Cause.fail(new Error("relay:configure is required"))),
+    );
+    await render("remote");
+    await click("Link membership");
+    expect(calls("create")).toHaveLength(0);
+    expect(text()).toContain("relay:configure is required");
+
+    mocks.canConfigure = false;
+    await click("Link membership");
+    expect(mocks.remoteLink).toHaveBeenCalledTimes(2);
+    expect(calls("create")).toHaveLength(1);
   });
   it("observes exact consent and automatically redeems once at the next funding generation", async () => {
     await using _setup = setup();

@@ -103,3 +103,17 @@ it("offers agents no way to read or change device approval", () => {
     expect(JSON.stringify(Tool.getJsonSchema(tool))).not.toMatch(/connectDevice/i);
   }
 });
+
+it("keeps agent feedback out of the preferences agents read and write", () => {
+  expect(
+    EnvironmentHandlers.preferences({
+      ...DEFAULT_SERVER_SETTINGS,
+      agentFeedback: { mode: "auto" },
+    }),
+  ).not.toHaveProperty("agentFeedback");
+  expect(
+    Object.keys(
+      EnvironmentToolkit.tools.lecturn_environment_preferences_update.parametersSchema.fields,
+    ),
+  ).not.toContain("agentFeedback");
+});

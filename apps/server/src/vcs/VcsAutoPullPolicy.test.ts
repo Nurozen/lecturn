@@ -33,6 +33,7 @@ const toRow = (project: OrchestrationProject): ProjectStore.ProjectRow => ({
   defaultModelSelection: project.defaultModelSelection,
   defaultThreadEnvMode: null,
   autoPull: project.autoPull ?? false,
+  trackedFolders: [],
   faviconPath: null,
   projectIcon: null,
   scripts: project.scripts,
@@ -445,6 +446,7 @@ function makeBroadcasterFixture(remote: VcsStatusRemoteResult | null) {
         localStatus: () => Effect.succeed(localStatus),
         currentBranch: () => Effect.succeed(localStatus.refName),
         readRefSnapshot: () => Effect.succeed("refs"),
+        readLocalStatusRefSnapshot: () => Effect.succeed("refs"),
         remoteStatus: () =>
           Effect.sync(() => {
             state.remoteCalls += 1;

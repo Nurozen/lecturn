@@ -117,6 +117,7 @@ function layerProviderHost(input: {
   return Layer.succeed(
     ProviderHost.ProviderHost,
     ProviderHost.ProviderHost.of({
+      compatibility: () => Effect.undefined,
       paths: {
         cwd: process.cwd(),
         baseDir: "/lecturn",

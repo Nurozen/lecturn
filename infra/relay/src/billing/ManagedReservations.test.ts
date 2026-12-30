@@ -10,7 +10,7 @@ const database = Layer.effect(
   RelayDb,
   Effect.gen(function* () {
     const sql = yield* PgClient.PgClient;
-    return { $client: sql } as RelayDb["Service"];
+    return { $client: sql } as unknown as RelayDb["Service"];
   }),
 ).pipe(
   Layer.provide(

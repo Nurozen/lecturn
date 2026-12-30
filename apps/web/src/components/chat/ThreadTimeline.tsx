@@ -80,6 +80,7 @@ export function ThreadTimeline({
     <MessagesTimeline
       {...timelineProps}
       detailLoading={detailLoading}
+      syncing={syncing}
       timelineEntries={shownEntries}
     />
   );

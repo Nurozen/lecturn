@@ -24,7 +24,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
@@ -381,12 +383,17 @@ describe("OpenCode Squire isolation", () => {
       assert.notProperty(prompt, "tools");
 
       // A steer repeats the same instructions once, still without an agent.
-      const snapshot = yield* session.readThreadSnapshot({ providerThread: thread });
+      const turnId = yield* session.events.pipe(
+        Stream.filter((event) => event.type === "provider_turn.updated"),
+        Stream.map((event) => event.providerTurn.id),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
       yield* session.steerTurn({
         threadId: harness.threadId,
         runId: RunId.make("run-squire"),
         providerThread: thread,
-        providerTurnId: snapshot.providerTurns.at(-1)!.id,
+        providerTurnId: turnId,
         message: {
           messageId: MessageId.make("message-squire-steer"),
           text: "One more event.",

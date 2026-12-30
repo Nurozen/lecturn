@@ -208,7 +208,6 @@ function Timeline(props: { stage: Stage; parallel: boolean; raced: boolean; thre
       turnDiffSummaries={[]}
       runs={[]}
       routeThreadKey={props.threadKey}
-      onOpenTurnDiff={() => {}}
       onOpenThread={() => {}}
       onForkFromRun={async () => {}}
       supportsConversationRollback={false}

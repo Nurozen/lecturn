@@ -7,7 +7,7 @@ import {
   type ProjectId,
   type ThreadId,
 } from "@lecturn/contracts";
-import { appLinkFromPath, appLinkPath } from "@lecturn/shared/appLinks";
+import { appLinkFromPath, appLinkPath } from "@lecturn/shared/connectedAppLinks";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 

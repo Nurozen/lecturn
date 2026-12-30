@@ -2,6 +2,7 @@ import "vite-plus/test/config";
 import * as NodeOS from "node:os";
 
 import { defaultInclude, defineConfig } from "vite-plus";
+import { Rolldown } from "vite-plus/pack";
 
 import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-external-packages.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
@@ -24,14 +25,37 @@ const publicConfigDefine = {
   __LECTURN_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
     repoEnv.LECTURN_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
   ),
+  __LECTURN_BUILD_RELAY_URL__: JSON.stringify(repoEnv.VITE_LECTURN_RELAY_URL?.trim() ?? ""),
 };
+
+const PAGE_WORLD_MODULE = /[\\/]src[\\/]preview[\\/]PageWorld\.ts$/;
+
+/**
+ * The preview preload passes `installPageWorld` to `contextBridge.executeInMainWorld`, which runs
+ * the function's source text in the page. Inline the module's imports into the function body so
+ * that text is complete on its own.
+ */
+const pageWorldFunction = (): Rolldown.Plugin => ({
+  name: "lecturn:preview-page-world",
+  async load(id) {
+    if (!PAGE_WORLD_MODULE.test(id)) return null;
+    const bundle = await Rolldown.rolldown({ input: id, platform: "browser" });
+    try {
+      const { output } = await bundle.generate({ format: "iife", name: "pageWorld" });
+      for (const file of await bundle.watchFiles) this.addWatchFile(file);
+      return `export function installPageWorld(host) {\n${output[0].code}\nreturn pageWorld.installPageWorld(host);\n}\n`;
+    } finally {
+      await bundle.close();
+    }
+  },
+});
 
 export default defineConfig({
   run: {
     tasks: {
       build: {
         command:
-          "node scripts/build-browser-secret.mjs && node scripts/build-preview-annotation-css.mjs && vp pack",
+          "node scripts/build-browser-secret.mjs && node scripts/build-apple-speech.mjs && node scripts/build-preview-annotation-css.mjs && vp pack",
         dependsOn: ["lecturn#build"],
         cache: false,
       },
@@ -43,13 +67,13 @@ export default defineConfig({
       },
       dev: {
         command:
-          "node scripts/build-browser-secret.mjs && node scripts/build-preview-annotation-css.mjs && cross-env LECTURN_DESKTOP_DEV=1 vp pack --watch",
+          "node scripts/build-browser-secret.mjs && node scripts/build-apple-speech.mjs && node scripts/build-preview-annotation-css.mjs && cross-env LECTURN_DESKTOP_DEV=1 vp pack --watch",
         dependsOn: ["lecturn#build"],
         cache: false,
       },
       "dev:bundle": {
         command:
-          "node scripts/build-browser-secret.mjs && node scripts/build-preview-annotation-css.mjs && vp pack --watch",
+          "node scripts/build-browser-secret.mjs && node scripts/build-apple-speech.mjs && node scripts/build-preview-annotation-css.mjs && vp pack --watch",
         cache: false,
       },
       "dev:electron": {
@@ -90,6 +114,7 @@ export default defineConfig({
       outExtensions: () => ({ js: ".cjs" }),
       define: publicConfigDefine,
       entry: [
+        "src/backend/DesktopBackendRecoveryWorker.ts",
         "src/electron/WindowsForegroundFocusWorker.ts",
         "src/snapShot/GlobalShiftShortcutWorker.ts",
         "src/snapShot/RegionSnapShotWorker.ts",
@@ -135,11 +160,9 @@ export default defineConfig({
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/preview-pick-preload.ts"],
+      plugins: [pageWorldFunction()],
       deps: {
-        alwaysBundle: (id) =>
-          id === "react-grab" ||
-          id.startsWith("react-grab/") ||
-          id === "@lecturn/shared/keybindingMatching",
+        alwaysBundle: (id) => id === "@lecturn/shared/keybindingMatching",
       },
     },
     {
@@ -190,6 +213,7 @@ export default defineConfig({
           setupFiles: [
             "../../packages/shared/src/testing/longTempDir.ts",
             "../../packages/shared/src/testing/providerEnv.ts",
+            "../../packages/shared/src/testing/gitEnv.ts",
           ],
         },
       },
@@ -200,7 +224,10 @@ export default defineConfig({
           include: domTests,
           // Guest preloads run in the page; these tests drive them against a DOM.
           environment: "jsdom",
-          setupFiles: ["../../packages/shared/src/testing/providerEnv.ts"],
+          setupFiles: [
+            "../../packages/shared/src/testing/providerEnv.ts",
+            "../../packages/shared/src/testing/gitEnv.ts",
+          ],
         },
       },
     ],

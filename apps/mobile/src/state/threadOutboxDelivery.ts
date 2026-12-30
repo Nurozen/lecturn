@@ -11,7 +11,7 @@ import {
 import {
   type AtomCommand,
   type AtomCommandResult,
-  runAtomCommand,
+  reportAtomCommandResult,
 } from "@lecturn/client-runtime/state/runtime";
 import { threadFamilyRead, type ThreadFamilyRead } from "@lecturn/client-runtime/state/threads";
 import { deriveThreadTitleSeed } from "@lecturn/client-runtime/operations";
@@ -496,6 +496,14 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
         return "deferred" as const;
       }
       const revision = threadOutboxRevision(queuedMessage.messageId);
+      if (queuedMessage.restoreToDraft === false) {
+        const removed = yield* storage("remove-unsendable", queuedMessage.messageId, () =>
+          removeThreadOutboxMessage(queuedMessage, revision, () => !editing()),
+        );
+        if (!removed) return "deferred" as const;
+        setThreadComposerError(threadKey, message, queuedMessage.messageId);
+        return "restored" as const;
+      }
       yield* storage("load-drafts", queuedMessage.messageId, () => waitForComposerDraftsLoaded());
       if (editing()) return "deferred" as const;
       const originalDraft = getComposerDraftSnapshot(draftKey);
@@ -569,6 +577,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
                 pullRequestReference: queuedMessage.creation.pullRequestReference,
                 ...(queuedMessage.creation.startFromOrigin !== undefined
                   ? { startFromOrigin: queuedMessage.creation.startFromOrigin }
+                  : {}),
+                ...(queuedMessage.creation.repositories !== undefined
+                  ? { repositories: queuedMessage.creation.repositories }
                   : {}),
               },
             }
@@ -736,7 +747,14 @@ const deliveryCommand = <W, A, E>(
   command: AtomCommand<W, A, E>,
   input: W,
 ): Effect.Effect<AtomCommandResult<A, E>> =>
-  Effect.promise(() => runAtomCommand(appAtomRegistry, command, input, { reportFailure: false }));
+  command.run(appAtomRegistry, input).pipe(
+    Effect.exit,
+    Effect.map((exit) => {
+      const result = AsyncResult.fromExit(exit);
+      reportAtomCommandResult(result, { label: command.label, reportFailure: false });
+      return result;
+    }),
+  );
 
 function reportCommandFailure(
   queuedMessage: QueuedThreadMessage,
@@ -1228,6 +1246,9 @@ export function createThreadOutboxDelivery(): {
         branch: workspace.branch,
         worktreePath: workspace.worktreePath,
         startFromOrigin: workspace.startFromOrigin ?? false,
+        ...(workspace.repositories === undefined
+          ? {}
+          : { worktreeRepositories: workspace.repositories }),
         worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
       }),
     });

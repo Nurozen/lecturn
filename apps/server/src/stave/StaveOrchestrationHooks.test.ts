@@ -64,6 +64,7 @@ const projectRow = (projectId: ProjectId, workspaceRoot: string): ProjectRow => 
   faviconPath: null,
   projectIcon: null,
   scripts: [],
+  trackedFolders: [],
   createdAt: NOW,
   updatedAt: NOW,
   deletedAt: null,
@@ -533,6 +534,18 @@ it.layer(NodeServices.layer)("StaveOrchestrationHooks pre-commit checks", (it) =
         const refusedRestore = yield* restore("/spaces/one").pipe(Effect.flip);
         assert.equal(refusedRestore.reason, "Checkpoints are unavailable for Stave spaces.");
         yield* restore("/plain/project");
+      }),
+    ),
+  );
+
+  it.effect("keeps workflows out of a space", () =>
+    withHarness([], (_harness, hooks) =>
+      Effect.gen(function* () {
+        const refused = yield* hooks
+          .beforeWorkflowUse({ projectId: PROJECT, workspaceRoot: "/spaces/one" })
+          .pipe(Effect.flip);
+        assert.equal(refused.reason, "Workflows are unavailable for Stave spaces.");
+        yield* hooks.beforeWorkflowUse({ projectId: PROJECT, workspaceRoot: "/plain/project" });
       }),
     ),
   );

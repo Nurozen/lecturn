@@ -30,6 +30,14 @@ export type ThreadRouteControl =
   /** Fork thread, in the "Thread actions" menu. */
   | "fork"
   | "fork-from-response"
+  /** Quoting a reply into the composer. */
+  | "cite"
+  /** Resume and Clear on a provider goal. */
+  | "goal"
+  /** The sheet that signs in to an MCP server from its notice. */
+  | "mcp-sign-in"
+  /** An agent's request to send product feedback. */
+  | "feedback"
   | "edit-pending-message"
   /** The thread bar's git menu (with Review changes) and the git inspector. */
   | "git"
@@ -51,7 +59,7 @@ export type ThreadRouteControl =
   /** Opening an issue link in the app; without it the link goes to the browser. */
   | "issue-links"
   | "agents"
-  /** Device and browser previews. */
+  /** Device and browser previews, and localhost links opened through the tunnel. */
   | "previews"
   | "artifact-templates"
   | "unsettle"

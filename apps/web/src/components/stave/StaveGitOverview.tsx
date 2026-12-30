@@ -165,6 +165,7 @@ function RepoRow({
                   key={target.key}
                   displayMode="toolbar"
                   gitCwd={target.cwd}
+                  name={target.repoName}
                   activeThreadRef={threadRef}
                   syncThreadBranch={false}
                   {...(draftId ? { draftId } : {})}

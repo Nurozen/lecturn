@@ -6,6 +6,10 @@ import {
   type ThreadListingCapabilitiesByEnvironment,
 } from "@lecturn/client-runtime/state/threads";
 import type { EnvironmentId, OrchestrationV2RunStatus, RunId } from "@lecturn/contracts";
+import {
+  backgroundWorkHoldsCompletion,
+  monitorHoldsWakeCompletion,
+} from "@lecturn/shared/orchestrationV2PendingBackgroundWork";
 
 import { msg } from "gt-react";
 
@@ -47,6 +51,27 @@ export function resolveBackgroundThreadRequest(
   return { request: null, requestId: null };
 }
 
+/** Suppresses Done announcements for stopped runs, awaited background work, and monitor wakes. */
+export function resolveBackgroundThreadRunStatus(thread: {
+  readonly latestRun: { readonly status: OrchestrationV2RunStatus } | null;
+  readonly pendingBackgroundTasks: SidebarThreadSummary["pendingBackgroundTasks"];
+  readonly source: Pick<
+    SidebarThreadSummary["source"],
+    "latestRunBackgroundWake" | "latestRunStopRequested" | "pendingBackgroundTasks"
+  >;
+}): OrchestrationV2RunStatus | null {
+  const status = thread.latestRun?.status ?? null;
+  if (
+    status === "completed" &&
+    (thread.source.latestRunStopRequested === true ||
+      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) ||
+      monitorHoldsWakeCompletion(thread.source))
+  ) {
+    return null;
+  }
+  return status;
+}
+
 /**
  * Threads with their own row in a live environment. Subagents surface their
  * requests on the parent, and hidden Squire home/probe threads have no row.
@@ -67,7 +92,7 @@ export function backgroundThreadSnapshots(
       title: thread.title,
       ...resolveBackgroundThreadRequest(thread),
       runId: thread.latestRun?.runId ?? null,
-      runStatus: thread.latestRun?.status ?? null,
+      runStatus: resolveBackgroundThreadRunStatus(thread),
       activeRunId: thread.runtime?.activeRunId ?? null,
       snoozed: effectiveSnoozed(thread, { now }),
     });

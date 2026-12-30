@@ -182,6 +182,11 @@ describe("homeListItemsAreEqual", () => {
 });
 
 describe("threadJumpTarget", () => {
+  const jumpedThread = (...args: Parameters<typeof threadJumpTarget>) => {
+    const target = threadJumpTarget(...args);
+    return target?.type === "v2-thread" ? target.item.thread : null;
+  };
+
   it("numbers only displayed threads across groups, skipping collapsed groups", () => {
     const groups = [makeGroup("collapsed", 3), makeGroup("alpha", 8), makeGroup("beta", 3)];
     const rows = buildHomeHierarchyV2Items({
@@ -190,10 +195,10 @@ describe("threadJumpTarget", () => {
       displayStates: displayStates({ collapsed: { collapsed: true, visibleCount: 6 } }),
     });
     const items = rows.filter(isThreadListV2ListItem);
-    expect(threadJumpTarget(items, "thread.jump.1")?.projectId).toBe("alpha");
-    expect(threadJumpTarget(items, "thread.jump.8")?.projectId).toBe("alpha");
-    expect(threadJumpTarget(items, "thread.jump.9")?.projectId).toBe("beta");
-    expect(threadJumpTarget(items, "thread.jump.9")?.id).toBe(
+    expect(jumpedThread(items, "thread.jump.1")?.projectId).toBe("alpha");
+    expect(jumpedThread(items, "thread.jump.8")?.projectId).toBe("alpha");
+    expect(jumpedThread(items, "thread.jump.9")?.projectId).toBe("beta");
+    expect(jumpedThread(items, "thread.jump.9")?.id).toBe(
       rows.flatMap((row) => (row.type === "v2-thread" ? [row.item.thread.id] : []))[8],
     );
   });
@@ -205,7 +210,7 @@ describe("threadJumpTarget", () => {
       items: v2Rows(groups),
       displayStates: displayStates({}),
     }).filter(isThreadListV2ListItem);
-    expect(threadJumpTarget(items, "thread.jump.1")?.id).toBe("alpha-thread-0");
+    expect(jumpedThread(items, "thread.jump.1")?.id).toBe("alpha-thread-0");
     expect(threadJumpTarget(items, "thread.jump.2")).toBeNull();
     expect(threadJumpTarget([], "thread.jump.1")).toBeNull();
     expect(threadJumpTarget(items, "commandPalette")).toBeNull();

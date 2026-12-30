@@ -13,6 +13,8 @@ import {
   remarkAssistantInsights,
   remarkEnableOrderedListNumbers,
 } from "./markdownPipeline.ts";
+import { APP_REFERENCE_PROTOCOL } from "./appReferences.ts";
+import { sanitizeChatHast } from "./markdownHast.ts";
 
 it.each([
   ["default", CHAT_MARKDOWN_REMARK_PLUGINS],
@@ -441,6 +443,27 @@ it("preserves in-app thread links through the shared Markdown sanitizer", () => 
   expect(JSON.stringify(tree)).not.toContain("javascript:");
 });
 
+it.each([
+  "lecturn-citation://v1/%7B%22text%22%3A%22Quote%22%7D",
+  `${APP_REFERENCE_PROTOCOL}://v1/rw%3Ac%2Ffins`,
+])("keeps the chip link %s through the pipeline and through a tree sanitized alone", (href) => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  const link = { tagName: "a", properties: { href } };
+  expect(processor.runSync(processor.parse(`[Chip](${href})`)).children[0]).toMatchObject({
+    children: [link],
+  });
+  expect(
+    sanitizeChatHast({
+      type: "root",
+      children: [{ type: "element", tagName: "a", properties: { href }, children: [] }],
+    }).children[0],
+  ).toMatchObject(link);
+});
+
 it("builds the tree rehype-raw builds for markdown without HTML", () => {
   type Node = {
     type: string;
@@ -595,6 +618,9 @@ it("keeps an image on its own line under a label but leaves inline images inline
     render("**Palette**\n![Palette](/tmp/palette.png)\n**Hero** (dark)\n![Hero](/tmp/hero.png)"),
   ).toBe("Palette<br>\n<img><br>\nHero (dark)<br>\n<img>");
   expect(render("Built [![CI](/ci.svg)](/ci)\nand wrapped")).toBe("Built <img>\nand wrapped");
+  expect(render("**Dialog** (native) ![a](/a.png) ![b](/b.png)")).toBe(
+    "Dialog (native)<br>\n<img> <img>",
+  );
   expect(render("Hard-wrapped\nprose")).toBe("Hard-wrapped\nprose");
 });
 

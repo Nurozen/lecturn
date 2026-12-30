@@ -49,6 +49,7 @@ const fixture = vi.hoisted(() => ({
   environments: [] as unknown[],
   providers: new Map<string, unknown>(),
   respondToApproval: (async () => undefined) as unknown,
+  forkAtLatestTurn: (async () => true) as unknown,
   contextual: false,
   threadStatus: "live" as string,
   contextualStatusReads: new Map<string, unknown>(),
@@ -133,6 +134,17 @@ vi.mock(import("../../state/contextual"), async (original) => {
       status: ((target: { input: { threadId: string } }) =>
         contextualStatus(target.input.threadId)) as never,
     },
+  };
+});
+vi.mock(import("../../hooks/useForkThread"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    readForkAtLatestTurn: (() => ({ point: { type: "run" }, blockReason: null })) as never,
+    useForkThread: (() => ({
+      ...actual.useForkThread(),
+      forkThreadAtLatestTurn: fixture.forkAtLatestTurn,
+    })) as never,
   };
 });
 vi.mock(import("./usePendingThreadRequests"), async (original) => {
@@ -521,7 +533,6 @@ const DENIED_NAMES = new Set([
   "Fork from here",
   "Fork from this response",
   "Edit from here",
-  "Open diff",
   "Details",
   "Expand all folders",
   "Permissions: Full access",
@@ -588,7 +599,6 @@ describe("ChatView controls", () => {
       "Fork from here",
       "Fork from this response",
       "Edit from here",
-      "Open diff",
       "Permissions: Full access",
       "Toggle terminal drawer",
       "Toggle right panel",
@@ -602,14 +612,61 @@ describe("ChatView controls", () => {
     );
   });
 
-  it("offers no fork in an embed, where the server refuses it", async () => {
+  const EMBED = { projectRef: { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID } };
+
+  it("offers no fork and no edit in an embed, where the server refuses both", async () => {
     seedHomeThread();
-    await using _screen = await mount(undefined, undefined, {
-      projectRef: { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID },
-    });
+    await using _screen = await mount(undefined, undefined, EMBED);
     // The same rows still draw their other actions.
-    await vi.waitFor(() => expect(interactiveNames()).toContain("Edit from here"));
-    expect(interactiveNames().filter((name) => name.startsWith("Fork from"))).toEqual([]);
+    await vi.waitFor(() => expect(interactiveNames()).toContain("Copy message"));
+    expect(interactiveNames().filter((name) => /^(Fork|Edit) from/.test(name))).toEqual([]);
+  });
+
+  it("lists a reply's changed files in an embed, which has no diff panel", async () => {
+    seedHomeThread();
+    {
+      await using _screen = await mount();
+      await waitForTimeline();
+      expect(document.querySelector('[data-testid="embed-changed-files"]')).toBeNull();
+    }
+    await using _screen = await mount(undefined, undefined, EMBED);
+    const card = () =>
+      document.querySelector<HTMLElement>('[data-testid="embed-changed-files"] button');
+    await vi.waitFor(() => expect(card()?.textContent).toContain("1 changed file"));
+    expect(card()!.getAttribute("aria-expanded")).toBe("false");
+    await act(() => card()!.click());
+    expect(card()!.getAttribute("aria-expanded")).toBe("true");
+    expect(card()!.parentElement!.querySelector("li")!.textContent).toContain("src/release.ts");
+  });
+
+  it("forks on a typed /fork, except in an embed", async () => {
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().setPrompt(threadRef, ""),
+    };
+    const send = async (embed: EmbedPresentation | null) => {
+      seedHomeThread();
+      fixture.shell = { ...(fixture.shell as object), squire: undefined };
+      const fork = vi.fn(async () => true);
+      fixture.forkAtLatestTurn = fork;
+      useComposerDraftStore.getState().setPrompt(threadRef, "/fork");
+      await using _screen = await mount(undefined, undefined, embed);
+      await vi.waitFor(() => expect(interactiveNames()).toContain("Copy message"));
+      // An embed's composer names its send control differently.
+      const button = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Send message"], button[aria-label="Submit message"]',
+      )!;
+      await vi.waitFor(() => expect(button.disabled).toBe(false));
+      await act(() => button.click());
+      return vi.waitFor(() => {
+        if (fork.mock.calls.length > 0) return "forked";
+        // No environment is connected here, so an ordinary message reports that.
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain("not registered");
+        return "sent";
+      });
+    };
+    expect(await send(null)).toBe("forked");
+    expect(await send(EMBED)).toBe("sent");
   });
 
   it("leaves the provider's /clear and /compact out of a home thread's slash menu", async () => {

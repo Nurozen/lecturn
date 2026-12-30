@@ -1306,7 +1306,7 @@ from upstream's side.
   the rate limit and R2 read binding are created in `infra/relay/src/worker.ts` only when
   `observability.mobileTelemetry` is defined. Off, the Worker serves
   `MobileTelemetry.layerApiDisabled` (404, body unread). Keep new upstream mobile telemetry
-  resources and bindings behind those gates; enabling is in `docs/operations/relay-observability.md`.
+  resources and bindings behind those gates; enabling is in `docs/operations/05_relay-observability.md`.
 - **Effect reasons (#26161, #26181, D9; replaced the #24964 effect budget).** Every React
   effect carries `// oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- <what it
   syncs with and why>` on the line above. A fork effect that only copies state is rewritten as
@@ -1365,7 +1365,7 @@ from upstream's side.
   item's newest state, or extend the floor to `turn-item.updated` above the Squire cursor.
 - **Deps.** Vendored `apps/mobile/deps/*-t3.N*.tgz` the fork never modified (blob equals the
   merge base) take upstream's newer file with `package.json`, `allowBuilds` and the lock.
-  `docs/operations/development.md` omits upstream's GitCafe mirror section;
+  `docs/operations/00_development.md` omits upstream's GitCafe mirror section;
   `mobile-screens-fork.md` follows the committed tarball's tag on the repo that has it.
 - **Docs (#25451).** Lecturn does not ship upstream's `docs/user/faq.md` (upstream voice and
   hosts, store links, pricing and single-account advice that contradict Lecturn Connect).

@@ -71,6 +71,18 @@ class LecturnWorkspaceNavigationModule : Module() {
       Prop("tabs") { view: LecturnWorkspaceNavigationView, value: List<String> ->
         view.tabs = value
       }
+      Prop("tabTitles") { view: LecturnWorkspaceNavigationView, value: Map<String, String> ->
+        view.tabTitles = value
+      }
+      Prop("expandedTabTitles") {
+          view: LecturnWorkspaceNavigationView,
+          value: Map<String, String>
+        ->
+        view.expandedTabTitles = value
+      }
+      Prop("newThreadTitle") { view: LecturnWorkspaceNavigationView, value: String ->
+        view.newThreadTitle = value
+      }
       Prop("selectedTab") { view: LecturnWorkspaceNavigationView, value: String ->
         view.selectedTab = value
       }
@@ -133,6 +145,9 @@ class LecturnWorkspaceNavigationView(
   var tabs by mutableStateOf(
     listOf("threads", "apps", "pullRequests", "issues", "usage", "settings")
   )
+  var tabTitles by mutableStateOf(emptyMap<String, String>())
+  var expandedTabTitles by mutableStateOf(emptyMap<String, String>())
+  var newThreadTitle by mutableStateOf("New thread")
   var selectedTab by mutableStateOf("threads")
   var rail by mutableStateOf(false)
   var floating by mutableStateOf(false)
@@ -370,7 +385,7 @@ class LecturnWorkspaceNavigationView(
         .height(FAB_SIZE)
         .width(lerp(FAB_SIZE, EXPANDED_RAIL_WIDTH - RAIL_INSET * 2, fraction))
         .alpha(if (newEnabled) 1f else DISABLED_ALPHA)
-        .semantics { contentDescription = "New thread" },
+        .semantics { contentDescription = newThreadTitle },
     ) {
       Row(
         Modifier.padding(start = (FAB_SIZE - ICON_SIZE) / 2).clipToBounds(),
@@ -378,7 +393,7 @@ class LecturnWorkspaceNavigationView(
       ) {
         Icon(painterResource(R.drawable.lecturn_new_thread), contentDescription = null)
         Text(
-          "New thread",
+          newThreadTitle,
           Modifier.padding(start = 12.dp).alpha(labelAlpha(fraction)).clearAndSetSemantics {},
           style = MaterialTheme.typography.labelLarge,
           fontSize = (14 * textScale).sp,
@@ -428,17 +443,18 @@ class LecturnWorkspaceNavigationView(
 
   // Equal bottom-bar slots leave "Pull requests" too wide at larger text sizes; the
   // short label matches the iOS tab bar, and the rail has room for the full one.
-  private fun tabTitle(tab: String) = when (tab) {
+  private fun tabTitle(tab: String) = tabTitles[tab] ?: when (tab) {
     "threads" -> "Chats"
     "apps" -> "Apps"
     "pullRequests" -> "Pulls"
     "issues" -> "Issues"
+    "workflows" -> "Workflows"
     "usage" -> "Usage"
     else -> "Settings"
   }
 
   private fun expandedTabTitle(tab: String) =
-    if (tab == "pullRequests") "Pull requests" else tabTitle(tab)
+    expandedTabTitles[tab] ?: if (tab == "pullRequests") "Pull requests" else tabTitle(tab)
 
   @Composable
   private fun tabIconPainter(tab: String) = painterResource(
@@ -447,6 +463,7 @@ class LecturnWorkspaceNavigationView(
       "apps" -> R.drawable.lecturn_apps
       "pullRequests" -> R.drawable.lecturn_pull_requests
       "issues" -> R.drawable.lecturn_issues
+      "workflows" -> R.drawable.lecturn_workflows
       "usage" -> R.drawable.lecturn_usage
       else -> R.drawable.lecturn_settings
     }

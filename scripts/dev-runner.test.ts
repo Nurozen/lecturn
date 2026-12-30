@@ -549,6 +549,9 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(yield* homeFor("~someone/lecturn-dev"), path.resolve("~someone/lecturn-dev"));
         assert.equal(yield* homeFor("relative/lecturn-dev"), path.resolve("relative/lecturn-dev"));
         assert.equal(yield* homeFor("/tmp/lecturn-dev"), path.resolve("/tmp/lecturn-dev"));
+        // An explicit ~/.lecturn would put state in the live userdata; leaving it implicit selects ~/.lecturn/dev.
+        assert.equal(yield* homeFor("~/.lecturn"), undefined);
+        assert.equal(yield* homeFor("/home/dev/.lecturn/"), undefined);
       }),
     );
 
@@ -795,7 +798,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             Effect.provideService(HostProcess.Platform, "linux"),
             Effect.provideService(HostProcess.WorkingDirectory, input.cwd),
             // No ~/.lecturn here, so these runs never seed from this machine's install.
-            Effect.provideService(HostProcess.HomeDirectory, input.cwd),
+            Effect.provideService(HostProcess.HomeDirectory, NodePath.join(input.cwd, "home")),
             Effect.provideService(
               HostProcess.Environment,
               input.ambientHome === undefined ? {} : { LECTURN_HOME: input.ambientHome },

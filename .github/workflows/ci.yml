@@ -216,6 +216,13 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/check-embed-chunks.ts
 
+      # Release-only otherwise; build-exe rejects imports a single-executable cannot resolve.
+      - name: Build CLI single-executable
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node apps/server/scripts/cli.ts build-exe
+          apps/server/dist-exe/lecturn --version
+
       # This build has no LECTURN_POSTHOG_KEY, so any key in it is a built-in one.
       - name: Verify the server bundle has no built-in analytics key
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -347,6 +354,7 @@ jobs:
           node --test
           .github/scripts/check-nightly-release.test.cjs
           .github/scripts/vercel-deployment-output.test.cjs
+          .github/scripts/workflow-credentials.test.cjs
           .github/scripts/workflow-variables.test.cjs
 
       - name: Finish installing browser secret helper build libraries

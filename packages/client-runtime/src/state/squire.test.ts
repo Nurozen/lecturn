@@ -37,7 +37,7 @@ import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
-import { executeAtomQuery } from "./runtime.ts";
+import { executeAtomQuery, runAtomCommand } from "./runtime.ts";
 import {
   applySquireMention,
   applySquireSubscribeEvent,
@@ -349,7 +349,7 @@ it.effect("lists a created rule in an open rules view, and in one reopened later
         Option.getOrNull(AsyncResult.value(registry.get(rulesAtom)))?.rules.map((r) => r.id);
       const create = () =>
         Effect.promise(() =>
-          atoms.ruleCreate.run(registry, {
+          runAtomCommand(registry, atoms.ruleCreate, {
             environmentId,
             input: {
               requestId: `request-${rules.length}`,

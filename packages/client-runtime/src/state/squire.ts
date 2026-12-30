@@ -40,6 +40,7 @@ import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
+  runAtomCommand,
 } from "./runtime.ts";
 import {
   squireGestureEvents,
@@ -334,10 +335,7 @@ export function createSquireEnvironmentAtoms<R, E>(
       const requestId = `squire-lead-ensure:${environmentId}:${Date.now()}`;
       // Out of the read, so the command's own atom writes do not land mid-compute.
       void Promise.resolve().then(() =>
-        commands.leadEnsure.run(registry, {
-          environmentId,
-          input: { requestId },
-        }),
+        runAtomCommand(registry, commands.leadEnsure, { environmentId, input: { requestId } }),
       );
       return true;
     }).pipe(Atom.withLabel(`squire:ensure-lead:${environmentId}`)),

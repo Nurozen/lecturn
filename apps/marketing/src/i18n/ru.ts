@@ -67,7 +67,7 @@ export const ru: Messages = {
     browseSource: "Исходный код",
     ctaTitle: "Ваши агенты заслуживают лучшего, чем терминал.",
     ctaSub:
-      "Lecturn бесплатный, открытый и быстрый. Установите его, подключите подписку, за которую уже платите, и дайте агентам поработать.",
+      "Lecturn бесплатный, открытый и быстрый. Установите его, подключите провайдера, которому уже платите, и агенты сразу возьмутся за дело.",
     otherPlatforms: "Windows · Linux · другие",
   },
   download: {
@@ -80,7 +80,7 @@ export const ru: Messages = {
     nightly: "Nightly",
     intelNote: "Mac на Intel? {link}.",
     intelLink: "Скачайте сборку x64",
-    mobile: "Телефон",
+    mobile: "Мобильные приложения",
     iphoneIpad: "iPhone и iPad",
     iosGuide: "Инструкция по установке через TestFlight",
     comingSoon: "Скоро",

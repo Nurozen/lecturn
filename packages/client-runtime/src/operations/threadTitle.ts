@@ -3,6 +3,7 @@ import type { MFunctionType } from "gt-i18n/types";
 import type { ChatAttachment } from "@lecturn/contracts";
 import { assistantCitationsToPlainText } from "@lecturn/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@lecturn/shared/composerContextReferences";
+import { composerFileLinksToPlainText } from "@lecturn/shared/composerInlineTokens";
 import { truncate } from "@lecturn/shared/String";
 
 import { collectComposerModelMentions } from "../composerModelMentions.ts";
@@ -20,7 +21,8 @@ export interface ThreadTitleSeedInput {
 }
 
 function normalizeTitleSeed(value: string): string {
-  return assistantCitationsToPlainText(value).trim().replace(/\s+/gu, " ");
+  // Mentioned macOS paths can be NFD; titles show them composed.
+  return assistantCitationsToPlainText(value).trim().replace(/\s+/gu, " ").normalize("NFC");
 }
 
 function modelMentionsAsSlugs(value: string): string {
@@ -50,7 +52,7 @@ export function threadTitleTextFromPrompt(
     return reference.label;
   });
   return (
-    normalizeTitleSeed(modelMentionsAsSlugs(prose)) ||
+    normalizeTitleSeed(modelMentionsAsSlugs(composerFileLinksToPlainText(prose))) ||
     (imageIds.size > 0 ? attachedImagesTitle(imageIds.size, resolve) : "")
   );
 }

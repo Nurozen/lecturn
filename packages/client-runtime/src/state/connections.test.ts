@@ -25,6 +25,7 @@ import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { createEnvironmentCatalogAtoms } from "./connections.ts";
+import { runAtomCommand } from "./runtime.ts";
 
 const ACCOUNT_A_TARGET = new RelayConnectionTarget({
   environmentId: EnvironmentId.make("environment-a"),
@@ -178,7 +179,7 @@ describe("environment catalog commands", () => {
     const commands = createEnvironmentCatalogAtoms(Atom.runtime(catalog.layer));
     const registry = AtomRegistry.make();
 
-    const result = await commands.removeRelayEnvironments.run(registry, {
+    const result = await runAtomCommand(registry, commands.removeRelayEnvironments, {
       accountId: "account-b",
     });
 
@@ -195,7 +196,7 @@ describe("environment catalog commands", () => {
     const commands = createEnvironmentCatalogAtoms(Atom.runtime(catalog.layer));
     const registry = AtomRegistry.make();
 
-    await commands.removeRelayEnvironments.run(registry, undefined);
+    await runAtomCommand(registry, commands.removeRelayEnvironments, undefined);
 
     expect(catalog.storedTargets.size).toBe(0);
     registry.dispose();

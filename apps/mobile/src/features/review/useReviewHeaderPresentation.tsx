@@ -1,4 +1,5 @@
 import { useEnvironmentQuery } from "../../state/query";
+import { offersProjectRepositories } from "../../state/projectRepositories";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
 import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
@@ -30,7 +31,7 @@ export function useReviewHeaderPresentation(props: {
   readonly selectedSection: ReviewSectionItem | null;
   readonly onRefresh: () => Promise<void>;
 }): ReviewHeaderPresentation {
-  const { selectedThread } = useThreadSelection();
+  const { selectedThread, selectedThreadProject } = useThreadSelection();
   const { selectedThreadGitBranch, selectedThreadGitRepository } = useSelectedThreadWorktree(
     props.repoKey,
   );
@@ -54,6 +55,9 @@ export function useReviewHeaderPresentation(props: {
     threadId: props.threadId,
     currentBranch: selectedThreadGitBranch,
     ...(props.repoKey ? { repoKey: props.repoKey } : {}),
+    tracksRepositories:
+      offersProjectRepositories(selectedThreadProject) &&
+      (selectedThreadProject?.trackedFolders?.length ?? 0) > 0,
     gitStatus: gitStatusQuery.data,
     gitOperationLabel: gitState.gitOperationLabel,
     onPull: gitActions.onPullSelectedThreadBranch,

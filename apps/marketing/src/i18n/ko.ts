@@ -33,7 +33,7 @@ export const ko: Messages = {
     androidSoon: "Android · 출시 예정",
     harnessTitle: "쓰던 구독 그대로",
     harnessBody:
-      "Lecturn은 토큰을 되팔지 않습니다. 이미 쓰고 있는 계정으로 Claude Code, Codex, Antigravity, OpenCode, Cursor, Grok을 연결하세요. 오케스트레이션은 저희가, 요금제는 그대로.",
+      "Lecturn은 토큰을 재판매하지 않습니다. 이미 쓰고 있는 계정으로 Claude Code, Codex, Antigravity, OpenCode, Cursor, Grok을 연결하세요. 오케스트레이션은 저희가, 요금제는 그대로.",
     googleSignIn: "Google 로그인",
     harnessPoints: [
       "키 재판매 없음. 사용량 한도 없음.",
@@ -65,9 +65,9 @@ export const ko: Messages = {
     ],
     forkOnGithub: "GitHub에서 포크",
     browseSource: "소스 보기",
-    ctaTitle: "에이전트를 터미널에만 두기엔 아깝습니다.",
+    ctaTitle: "에이전트에게 터미널보다 나은 작업 공간을.",
     ctaSub:
-      "Lecturn은 무료이고, 오픈 소스이며, 빠릅니다. 설치하고, 이미 구독 중인 서비스를 연결한 뒤, 에이전트에게 일을 맡기세요.",
+      "Lecturn은 무료이고, 오픈 소스이며, 빠릅니다. 설치하고 이미 쓰고 있는 에이전트를 연결하면 바로 일을 시작합니다.",
     otherPlatforms: "Windows · Linux · 기타",
   },
   download: {
@@ -90,7 +90,7 @@ export const ko: Messages = {
     channelHelp:
       "최신 데스크톱 빌드를 사용하려면 Nightly를 선택하세요. 안정판보다 안정성이 떨어질 수 있습니다. {nightly}를 바로 열 수도 있습니다. 설정 방법과 두 빌드를 함께 사용하는 방법은 {guide}를 참고하세요.",
     nightlyPage: "Nightly 다운로드 페이지",
-    allBuilds: "모든 빌드는 {link}에 있습니다",
+    allBuilds: "모든 빌드: {link}",
     releasesPage: "GitHub 릴리스 페이지",
     builtAgo: "{age} 빌드됨",
     loadingLatest: "최신 릴리스를 불러오는 중…",

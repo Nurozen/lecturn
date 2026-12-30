@@ -108,6 +108,8 @@ it("binds a tracker to listed projects only", () => {
           { tracker: "linear", displayName: "Linear", scopeNoun: "team", scopes: [] } as never
         }
         bindings={{}}
+        refreshing={false}
+        refreshFailed={false}
         disabled={false}
       />,
     ),

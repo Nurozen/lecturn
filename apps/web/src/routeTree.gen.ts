@@ -20,6 +20,7 @@ import { Route as ChatIndexRouteImport } from './routes/_chat.index'
 import { Route as ProjectsProjectKeyRouteImport } from './routes/projects.$projectKey'
 import { Route as ContextualEnvironmentIdRouteImport } from './routes/contextual.$environmentId'
 import { Route as AccountBillingRouteImport } from './routes/account.billing'
+import { Route as ChatWorkflowsRouteImport } from './routes/_chat.workflows'
 import { Route as ChatUsageRouteImport } from './routes/_chat.usage'
 import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
@@ -68,6 +69,7 @@ import { Route as EmbedEnvironmentIdProjectIdThreadIdRouteImport } from './route
 import { Route as ChatSquiresEnvironmentIdSquireIdRouteImport } from './routes/_chat.squires.$environmentId.$squireId'
 import { Route as ChatSagasEnvironmentIdProjectIdRouteImport } from './routes/_chat.sagas.$environmentId.$projectId'
 import { Route as ChatSquiresEnvironmentIdRoomsRoomIdRouteImport } from './routes/_chat.squires.$environmentId.rooms.$roomId'
+import { Route as ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRouteImport } from './routes/_chat.linked.$viaEnvironmentId.$linkedEnvironmentId.$linkedThreadId'
 
 const WelcomeRoute = WelcomeRouteImport.update({
   id: '/welcome',
@@ -122,6 +124,11 @@ const AccountBillingRoute = AccountBillingRouteImport.update({
   id: '/account/billing',
   path: '/account/billing',
   getParentRoute: () => rootRouteImport,
+} as any)
+const ChatWorkflowsRoute = ChatWorkflowsRouteImport.update({
+  id: '/workflows',
+  path: '/workflows',
+  getParentRoute: () => ChatRoute,
 } as any)
 const ChatUsageRoute = ChatUsageRouteImport.update({
   id: '/usage',
@@ -377,6 +384,14 @@ const ChatSquiresEnvironmentIdRoomsRoomIdRoute =
     path: '/squires/$environmentId/rooms/$roomId',
     getParentRoute: () => ChatRoute,
   } as any)
+const ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute =
+  ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRouteImport.update(
+    {
+      id: '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId',
+      path: '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId',
+      getParentRoute: () => ChatRoute,
+    } as any,
+  )
 
 export interface FileRoutesByFullPath {
   '/': typeof ChatIndexRoute
@@ -391,6 +406,7 @@ export interface FileRoutesByFullPath {
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
   '/usage': typeof ChatUsageRoute
+  '/workflows': typeof ChatWorkflowsRoute
   '/account/billing': typeof AccountBillingRoute
   '/contextual/$environmentId': typeof ContextualEnvironmentIdRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -436,6 +452,7 @@ export interface FileRoutesByFullPath {
   '/squires/$environmentId/$squireId': typeof ChatSquiresEnvironmentIdSquireIdRoute
   '/embed/$environmentId/$projectId/$threadId': typeof EmbedEnvironmentIdProjectIdThreadIdRoute
   '/embed/$environmentId/$projectId/providers': typeof EmbedEnvironmentIdProjectIdProvidersRoute
+  '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
   '/squires/$environmentId/rooms/$roomId': typeof ChatSquiresEnvironmentIdRoomsRoomIdRoute
 }
 export interface FileRoutesByTo {
@@ -450,6 +467,7 @@ export interface FileRoutesByTo {
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
   '/usage': typeof ChatUsageRoute
+  '/workflows': typeof ChatWorkflowsRoute
   '/account/billing': typeof AccountBillingRoute
   '/contextual/$environmentId': typeof ContextualEnvironmentIdRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -496,6 +514,7 @@ export interface FileRoutesByTo {
   '/squires/$environmentId/$squireId': typeof ChatSquiresEnvironmentIdSquireIdRoute
   '/embed/$environmentId/$projectId/$threadId': typeof EmbedEnvironmentIdProjectIdThreadIdRoute
   '/embed/$environmentId/$projectId/providers': typeof EmbedEnvironmentIdProjectIdProvidersRoute
+  '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
   '/squires/$environmentId/rooms/$roomId': typeof ChatSquiresEnvironmentIdRoomsRoomIdRoute
 }
 export interface FileRoutesById {
@@ -512,6 +531,7 @@ export interface FileRoutesById {
   '/_chat/pull-requests': typeof ChatPullRequestsRoute
   '/_chat/settings': typeof ChatSettingsRouteWithChildren
   '/_chat/usage': typeof ChatUsageRoute
+  '/_chat/workflows': typeof ChatWorkflowsRoute
   '/account/billing': typeof AccountBillingRoute
   '/contextual/$environmentId': typeof ContextualEnvironmentIdRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -558,6 +578,7 @@ export interface FileRoutesById {
   '/_chat/squires/$environmentId/$squireId': typeof ChatSquiresEnvironmentIdSquireIdRoute
   '/embed/$environmentId/$projectId/$threadId': typeof EmbedEnvironmentIdProjectIdThreadIdRoute
   '/embed/$environmentId/$projectId/providers': typeof EmbedEnvironmentIdProjectIdProvidersRoute
+  '/_chat/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
   '/_chat/squires/$environmentId/rooms/$roomId': typeof ChatSquiresEnvironmentIdRoomsRoomIdRoute
 }
 export interface FileRouteTypes {
@@ -575,6 +596,7 @@ export interface FileRouteTypes {
     | '/pull-requests'
     | '/settings'
     | '/usage'
+    | '/workflows'
     | '/account/billing'
     | '/contextual/$environmentId'
     | '/projects/$projectKey'
@@ -620,6 +642,7 @@ export interface FileRouteTypes {
     | '/squires/$environmentId/$squireId'
     | '/embed/$environmentId/$projectId/$threadId'
     | '/embed/$environmentId/$projectId/providers'
+    | '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
     | '/squires/$environmentId/rooms/$roomId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -634,6 +657,7 @@ export interface FileRouteTypes {
     | '/pull-requests'
     | '/settings'
     | '/usage'
+    | '/workflows'
     | '/account/billing'
     | '/contextual/$environmentId'
     | '/projects/$projectKey'
@@ -680,6 +704,7 @@ export interface FileRouteTypes {
     | '/squires/$environmentId/$squireId'
     | '/embed/$environmentId/$projectId/$threadId'
     | '/embed/$environmentId/$projectId/providers'
+    | '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
     | '/squires/$environmentId/rooms/$roomId'
   id:
     | '__root__'
@@ -695,6 +720,7 @@ export interface FileRouteTypes {
     | '/_chat/pull-requests'
     | '/_chat/settings'
     | '/_chat/usage'
+    | '/_chat/workflows'
     | '/account/billing'
     | '/contextual/$environmentId'
     | '/projects/$projectKey'
@@ -741,6 +767,7 @@ export interface FileRouteTypes {
     | '/_chat/squires/$environmentId/$squireId'
     | '/embed/$environmentId/$projectId/$threadId'
     | '/embed/$environmentId/$projectId/providers'
+    | '/_chat/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
     | '/_chat/squires/$environmentId/rooms/$roomId'
   fileRoutesById: FileRoutesById
 }
@@ -840,6 +867,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/account/billing'
       preLoaderRoute: typeof AccountBillingRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_chat/workflows': {
+      id: '/_chat/workflows'
+      path: '/workflows'
+      fullPath: '/workflows'
+      preLoaderRoute: typeof ChatWorkflowsRouteImport
+      parentRoute: typeof ChatRoute
     }
     '/_chat/usage': {
       id: '/_chat/usage'
@@ -1177,6 +1211,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSquiresEnvironmentIdRoomsRoomIdRouteImport
       parentRoute: typeof ChatRoute
     }
+    '/_chat/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': {
+      id: '/_chat/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
+      path: '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
+      fullPath: '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
+      preLoaderRoute: typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRouteImport
+      parentRoute: typeof ChatRoute
+    }
   }
 }
 
@@ -1256,12 +1297,14 @@ interface ChatRouteChildren {
   ChatPullRequestsRoute: typeof ChatPullRequestsRoute
   ChatSettingsRoute: typeof ChatSettingsRouteWithChildren
   ChatUsageRoute: typeof ChatUsageRoute
+  ChatWorkflowsRoute: typeof ChatWorkflowsRoute
   ChatIndexRoute: typeof ChatIndexRoute
   ChatEnvironmentIdThreadIdRoute: typeof ChatEnvironmentIdThreadIdRoute
   ChatAppsAppIdRoute: typeof ChatAppsAppIdRoute
   ChatDraftDraftIdRoute: typeof ChatDraftDraftIdRoute
   ChatSagasEnvironmentIdProjectIdRoute: typeof ChatSagasEnvironmentIdProjectIdRoute
   ChatSquiresEnvironmentIdSquireIdRoute: typeof ChatSquiresEnvironmentIdSquireIdRoute
+  ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute: typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
   ChatSquiresEnvironmentIdRoomsRoomIdRoute: typeof ChatSquiresEnvironmentIdRoomsRoomIdRoute
 }
 
@@ -1271,12 +1314,15 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatPullRequestsRoute: ChatPullRequestsRoute,
   ChatSettingsRoute: ChatSettingsRouteWithChildren,
   ChatUsageRoute: ChatUsageRoute,
+  ChatWorkflowsRoute: ChatWorkflowsRoute,
   ChatIndexRoute: ChatIndexRoute,
   ChatEnvironmentIdThreadIdRoute: ChatEnvironmentIdThreadIdRoute,
   ChatAppsAppIdRoute: ChatAppsAppIdRoute,
   ChatDraftDraftIdRoute: ChatDraftDraftIdRoute,
   ChatSagasEnvironmentIdProjectIdRoute: ChatSagasEnvironmentIdProjectIdRoute,
   ChatSquiresEnvironmentIdSquireIdRoute: ChatSquiresEnvironmentIdSquireIdRoute,
+  ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute:
+    ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute,
   ChatSquiresEnvironmentIdRoomsRoomIdRoute:
     ChatSquiresEnvironmentIdRoomsRoomIdRoute,
 }

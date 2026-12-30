@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     label: "Laptop",
     connection: { phase: "available" },
     serverConfig: {
+      featureFlags: { secretProviders: true },
       secretReferences: true,
       settings: {
         secretProviders: {
@@ -35,10 +36,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock(import("../../state/session"), { spy: true });
-vi.mock("../../env", async (original) => ({
-  ...(await original<typeof import("../../env")>()),
-  isSecretsFeatureEnabled: true,
-}));
 vi.mock("../../state/environments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../state/environments")>();
   return {

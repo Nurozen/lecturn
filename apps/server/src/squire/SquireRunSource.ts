@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -29,6 +30,9 @@ type TurnItem<T extends OrchestrationV2TurnItem["type"]> = Extract<
   { readonly type: T }
 >;
 type Projection = Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "nodes" | "turnItems">;
+
+/** A summary waits this long for its run's checkpoint, then lists the files the run reported. */
+const CHECKPOINT_CAPTURE_TIMEOUT = "2 minutes";
 
 const isActor = Schema.is(OrchestrationV2Actor);
 const isType =
@@ -139,6 +143,19 @@ export const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+
+  /**
+   * A run ends before its turn-end checkpoint is captured, and only the checkpoint knows files a
+   * shell command changed. Without a capture on its way this returns at once.
+   */
+  const awaitCheckpointCapture = (runId: SquireSummaries.SquireSummaryKey["runId"]) =>
+    outbox.awaitSettled(`effect:checkpoint.capture:${runId}`).pipe(
+      Effect.timeoutOption(CHECKPOINT_CAPTURE_TIMEOUT),
+      Effect.catch((cause) =>
+        Effect.logWarning("squire run source could not wait for the checkpoint", { runId, cause }),
+      ),
+    );
 
   /**
    * Exact added/deleted kinds from the checkpoint's `name-status` diff against
@@ -194,6 +211,7 @@ export const make = Effect.gen(function* () {
           : "projection read failed",
       );
 
+    if (stage === "terminal") yield* awaitCheckpointCapture(runId);
     const records = yield* projections
       .getThreadRecords(
         threadId,
@@ -282,4 +300,7 @@ export const make = Effect.gen(function* () {
   return SquireSummaries.SquireRunSource.of({ load });
 });
 
-export const layer = Layer.effect(SquireSummaries.SquireRunSource, make);
+// The runtime's own outbox: layers are shared by reference, so its settle signals arrive here.
+export const layer = Layer.effect(SquireSummaries.SquireRunSource, make).pipe(
+  Layer.provide(EffectOutbox.layer),
+);

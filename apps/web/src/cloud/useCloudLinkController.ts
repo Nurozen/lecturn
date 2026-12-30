@@ -31,7 +31,11 @@ import { m } from "../i18n/messages";
 import { stackedThreadToast } from "../components/ui/toastHelpers";
 import { relayFailureReason } from "./relayFailureReason";
 import { relayEnvironmentDiscovery } from "../state/relay";
-import { readEnvironmentScope } from "../state/session";
+import {
+  readEnvironmentCanConfigureRelay,
+  readEnvironmentScope,
+  useEnvironmentCanConfigureRelay,
+} from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { isCloudEnvironmentLinkError } from "./linkEnvironment";
 import { refreshManagedTunnelUsage } from "./managedRelayState";
@@ -41,7 +45,7 @@ import {
   updateEnvironmentPreferences as updateEnvironmentPreferencesAtom,
 } from "./linkEnvironmentAtoms";
 import { readCachedCloudLinkState, useCloudLinkState } from "./cloudLinkState";
-import { isManagedTunnelActive } from "./lecturnConnectState";
+import { isManagedTunnelActive, cloudChangeReplacesLink } from "./lecturnConnectState";
 
 export interface CloudLinkDesiredState {
   readonly managedTunnel: boolean;
@@ -163,6 +167,12 @@ export function useCloudLinkController(
   const publishAgentActivity = cloudLinkState.data?.publishAgentActivity ?? false;
   const holdWebhooksWhileOffline = cloudLinkState.data?.holdWebhooksWhileOffline ?? false;
   const linked = !linkRevoked && (cloudLinkState.data?.linked ?? false);
+  const canConfigureRelay = useEnvironmentCanConfigureRelay(environmentId);
+  const needsRelayConfiguration = (desired: CloudLinkDesiredState) =>
+    !canConfigureRelay &&
+    linkData !== null &&
+    (cloudChangeReplacesLink(linkData, relayProviderKind, desired) ||
+      ((desired.managedTunnel || desired.publish) && Boolean(linkData.deviceRelayConflict)));
 
   const { onSelectAccount } = options;
   const publishAccount = describePublishAccount({
@@ -363,18 +373,31 @@ export function useCloudLinkController(
         reportUpdateFailure(new Error(m(msg("Sign in to Lecturn Connect before enabling this."))));
         return false;
       }
+      const replacesLink =
+        Boolean(currentLinkState.deviceRelayConflict) ||
+        cloudChangeReplacesLink(currentLinkState, relayProviderKind, {
+          managedTunnel: desired.managedTunnel,
+          // A link kept only for decision funding is made the same way.
+          publish: desired.publish || keepDecisionFunding,
+        });
+      if (replacesLink && !readEnvironmentCanConfigureRelay(environmentId)) {
+        reportUpdateFailure(
+          new Error(
+            m(
+              msg(
+                "This connection needs the relay configuration permission to configure Lecturn Connect.",
+              ),
+            ),
+          ),
+        );
+        return false;
+      }
       if (
         ((desired.managedTunnel || desired.publish) && !(await checkSubscription(clerkToken))) ||
         (!linked && selectedTeam(userId) !== organizationId)
       )
         return false;
-      const currentManagedTunnel = isManagedTunnelActive(currentLinkState, relayProviderKind);
-      if (
-        !currentLinkState.linked ||
-        currentLinkState.linkRevoked === true ||
-        currentManagedTunnel !== desired.managedTunnel ||
-        currentLinkState.deviceRelayConflict
-      ) {
+      if (replacesLink) {
         const linkResult = await linkEnvironment({
           target,
           clerkToken,
@@ -443,6 +466,7 @@ export function useCloudLinkController(
     accountMismatchAction,
     unlinkBlocked: publishAccount.mismatch && !publishAccount.unlink.allowed,
     tunnelLimit,
+    needsRelayConfiguration,
     reconcileCloudState,
   };
 }

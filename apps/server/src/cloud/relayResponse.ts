@@ -65,8 +65,12 @@ function recoveryHint(error: RelayProtectedError): string {
       return "Unlink an unused environment in Lecturn Connect, then restart Lecturn on this machine.";
     case "RelayAuthInvalidError":
       return "Run `lecturn connect login` to check this machine's authorization. If the stored credential was revoked, sign out with `lecturn connect logout`, then run `lecturn connect` again. Restart Lecturn after signing in.";
-    case "RelayEnvironmentLinkProofExpiredError":
     case "RelayEnvironmentLinkProofInvalidError":
+      if (error.reason === "environment_key_mismatch") {
+        return "Lecturn Connect already has this environment linked with a different key. Unlink it in Lecturn Connect, then restart Lecturn on this machine.";
+      }
+      return "Check this machine's date and time, update Lecturn, then restart it.";
+    case "RelayEnvironmentLinkProofExpiredError":
       return "Check this machine's date and time, update Lecturn, then restart it.";
     default:
       return "Retry when the relay is available. If this continues, include the trace ID when reporting it.";

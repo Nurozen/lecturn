@@ -1,6 +1,8 @@
 import {
   AuthRelayReadScope,
   AuthRelayWriteScope,
+  AuthAdministrativeClientScopes,
+  AuthRelayConfigureScope,
   EnvironmentId,
   type EnvironmentCloudLinkStateResult,
 } from "@lecturn/contracts";
@@ -114,6 +116,7 @@ vi.mock(import("../state/relay"), async (original) => {
 vi.mock(import("../state/session"), async (original) => ({
   ...(await original()),
   readEnvironmentScope: (_environmentId, scope) => testState.scopes.has(scope),
+  readEnvironmentCanConfigureRelay: () => testState.scopes.has(AuthRelayConfigureScope),
 }));
 vi.mock(import("../state/use-atom-command"), async (original) => ({
   ...(await original()),
@@ -189,7 +192,7 @@ function expectNoMutations() {
 }
 
 function setup() {
-  testState.scopes = new Set([AuthRelayReadScope, AuthRelayWriteScope]);
+  testState.scopes = new Set(AuthAdministrativeClientScopes);
   testState.snapshot = linkedState;
   testState.renderedSnapshot = linkedState;
   testState.relayProviderKind = null;
@@ -273,6 +276,29 @@ describe("useCloudLinkController", () => {
       publishAgentActivity: false,
     });
   });
+
+  it.each([
+    ["the device's relay is taken", { deviceRelayConflict: "Another installation uses it." }, {}],
+    ["a link is made for decision funding", { linked: false }, { decisions: true }],
+  ] as const)(
+    "does not link without relay configuration access when %s",
+    async (_case, state, desired) => {
+      using _setup = setup();
+      testState.snapshot = { ...linkedState, managedTunnelActive: false, ...state };
+      testState.renderedSnapshot = testState.snapshot;
+      testState.scopes.delete(AuthRelayConfigureScope);
+      await using screen = await mountController();
+
+      const request = { managedTunnel: false, publish: !("decisions" in desired), ...desired };
+      expect(await screen.reconcile(request)).toBe(false);
+      expect(screen.controller()?.operationError).toContain("relay configuration permission");
+      expectNoMutations();
+
+      testState.scopes.add(AuthRelayConfigureScope);
+      expect(await screen.reconcile(request)).toBe(true);
+      expect(testState.link).toHaveBeenCalledOnce();
+    },
+  );
 
   it("shows a revoked link as off and links it again when turned on", async () => {
     using _setup = setup();

@@ -1,4 +1,7 @@
-import { resolveLecturnMcpToolDefinition } from "@lecturn/shared/lecturnMcpToolPresentation";
+import {
+  LECTURN_MCP_TOOL_NAMES,
+  resolveLecturnMcpToolDefinition,
+} from "@lecturn/shared/lecturnMcpToolPresentation";
 import { describe, expect, it } from "@effect/vitest";
 
 import { lecturnToolSentence } from "./lecturnToolSentences.ts";
@@ -12,5 +15,24 @@ describe("lecturnToolSentence", () => {
       expect(definition, tool).not.toBeNull();
       expect(lecturnToolSentence(definition!.labels), tool).toBeDefined();
     }
+  });
+
+  it("has a sentence for every tool but those upstream has none for", () => {
+    const missing = Array.from(LECTURN_MCP_TOOL_NAMES).filter(
+      (tool) => !lecturnToolSentence(resolveLecturnMcpToolDefinition(tool)!.labels),
+    );
+    expect(missing).toEqual([
+      "pull_request_read",
+      "pull_request_list",
+      "pull_request_create",
+      "pull_request_update",
+      "pull_request_respond",
+      "pull_request_review",
+      "ci_logs",
+      "ci_rerun",
+      "pull_request_merge",
+      "lecturn_workflow",
+      "lecturn_submit_output",
+    ]);
   });
 });

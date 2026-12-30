@@ -54,6 +54,7 @@ import * as StaveWorkspaceReader from "../stave/StaveWorkspaceReader.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 import { TerminalManager } from "../terminal/Manager.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { layerRuntimeNeeds } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 const now = "2026-09-01T00:00:00.000Z";
 const NO_ENRICHMENT = {
@@ -73,6 +74,7 @@ const OrchestrationLayer = Layer.mergeAll(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(Layer.mock(CheckpointStore.CheckpointStore)({})),
+  Layer.provide(layerRuntimeNeeds),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(
     Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {

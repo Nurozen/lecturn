@@ -36,6 +36,7 @@ import { DesktopWebLinkCoordinator } from "./desktop/DesktopWebLinkCoordinator";
 import { RunningThreadKeepAlive } from "./desktop/RunningThreadKeepAlive";
 import { SnapShotCoordinator } from "./desktop/SnapShotCoordinator";
 import { SshPasswordPromptDialog } from "./desktop/SshPasswordPromptDialog";
+import { WorktreeLayoutApprovalDialogHost } from "./WorktreeLayoutApprovalDialogHost";
 import { UseInAnotherAppDialogHost } from "./mcp/UseInAnotherAppDialog";
 import { FirstRunGate } from "./onboarding/FirstRunGate";
 import { ChatGptWelcomeCoordinator } from "./settings/ChatGptWelcomeCoordinator";
@@ -68,9 +69,11 @@ export default function AppShell({
   // first-run gate and the event router, whose first navigation would leave the page.
   const appHosts = (
     <>
-      {primaryEnvironmentAuthenticated ? <DesktopAppActivationCoordinator /> : null}
       {primaryEnvironmentAuthenticated || localEnvironmentDisabled ? (
-        <DesktopWebLinkCoordinator />
+        <>
+          <DesktopAppActivationCoordinator />
+          <DesktopWebLinkCoordinator />
+        </>
       ) : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}
       <RelayClientInstallDialog />
@@ -80,6 +83,7 @@ export default function AppShell({
       <SnapShotCoordinator />
       <ReopenClosedViewShortcut />
       <ConfirmDialogHost />
+      <WorktreeLayoutApprovalDialogHost />
       <StaveWizardDialog />
       <SquireSetupHost />
       <SquireRoomCreateHost />

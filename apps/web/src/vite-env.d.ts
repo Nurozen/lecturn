@@ -15,7 +15,6 @@ interface ImportMetaEnv {
   readonly VITE_RELAY_OTLP_TRACES_DATASET: string;
   readonly VITE_RELAY_OTLP_TRACES_TOKEN: string;
   readonly LECTURN_DESKTOP_UPDATE_REPOSITORY: string;
-  readonly LECTURN_FEATURE_SECRETS: string;
   /** "1" when this build may approve agent sign-ins, else empty. */
   readonly LECTURN_HOSTED_AGENT_APPROVAL: string;
   readonly APP_VERSION: string;

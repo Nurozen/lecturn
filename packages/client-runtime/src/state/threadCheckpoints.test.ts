@@ -7,6 +7,7 @@ import {
   RunId,
   ThreadId,
   type OrchestrationV2Checkpoint,
+  type OrchestrationV2CheckpointScope,
   type OrchestrationV2ConversationMessage,
 } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
@@ -88,7 +89,9 @@ describe("resolveRevertTargetCheckpoint", () => {
   ];
 
   it("resolves turn count 0 to the pre-run baseline the summaries omit", () => {
-    expect(resolveRevertTargetCheckpoint(checkpoints, 0)?.id).toBe("baseline");
+    expect(resolveRevertTargetCheckpoint({ checkpoints, checkpointScopes: [] }, 0)?.id).toBe(
+      "baseline",
+    );
     // The review summaries drop the baseline, which is why the revert preview
     // cannot look the target up there.
     expect(
@@ -99,13 +102,49 @@ describe("resolveRevertTargetCheckpoint", () => {
   });
 
   it("resolves a run ordinal to its latest checkpoint, like the rollback", () => {
-    expect(resolveRevertTargetCheckpoint(checkpoints, 1)?.id).toBe("run-1-b");
-    expect(resolveRevertTargetCheckpoint(checkpoints, 2)?.id).toBe("run-2");
-    expect(resolveRevertTargetCheckpoint(checkpoints, 3)).toBeUndefined();
+    expect(resolveRevertTargetCheckpoint({ checkpoints, checkpointScopes: [] }, 1)?.id).toBe(
+      "run-1-b",
+    );
+    expect(resolveRevertTargetCheckpoint({ checkpoints, checkpointScopes: [] }, 2)?.id).toBe(
+      "run-2",
+    );
+    expect(resolveRevertTargetCheckpoint({ checkpoints, checkpointScopes: [] }, 3)).toBeUndefined();
   });
 
   it("does not treat a later run-less checkpoint as the baseline", () => {
-    expect(resolveRevertTargetCheckpoint([revertCheckpoint("other", 4, null)], 0)).toBeUndefined();
+    expect(
+      resolveRevertTargetCheckpoint(
+        { checkpoints: [revertCheckpoint("other", 4, null)], checkpointScopes: [] },
+        0,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("never previews a tracked repository's checkpoint in place of the thread's own", () => {
+    const repository: OrchestrationV2CheckpointScope = {
+      id: CheckpointScopeId.make("scope-api"),
+      threadId: ThreadId.make("thread-1"),
+      runId: null,
+      nodeId: NodeId.make("node-1"),
+      parentScopeId: CheckpointScopeId.make("scope-root"),
+      providerThreadId: null,
+      kind: "manual",
+      ordinalWithinParent: 0,
+      advancesAppRunCount: false,
+      cwd: "/work/wrapper/api",
+      repositoryPath: "/work/wrapper/api",
+      createdAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+    };
+    const projection = {
+      checkpoints: [
+        ...checkpoints,
+        { ...revertCheckpoint("api-baseline", 0, null), scopeId: repository.id },
+        { ...revertCheckpoint("api-2", 1, 2), scopeId: repository.id },
+      ],
+      checkpointScopes: [repository],
+    };
+    expect(resolveRevertTargetCheckpoint(projection, 0)?.id).toBe("baseline");
+    expect(resolveRevertTargetCheckpoint(projection, 2)?.id).toBe("run-2");
   });
 });
 

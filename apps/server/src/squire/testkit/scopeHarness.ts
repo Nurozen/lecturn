@@ -24,6 +24,7 @@ import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/Cod
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import { layerRuntimeNeeds } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -71,6 +72,7 @@ export const orchestratorLayer = Layer.mergeAll(
   Layer.provide(McpProviderSessions.layer),
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provideMerge(Layer.mock(CheckpointStore.CheckpointStore)({})),
+  Layer.provide(layerRuntimeNeeds),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-scope-" })),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(

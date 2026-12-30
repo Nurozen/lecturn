@@ -16,6 +16,7 @@ import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-
 import { useSelectedThreadGitState } from "../../../state/use-selected-thread-git-state";
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { vcsEnvironment } from "../../../state/vcs";
+import { useRefreshBranchesOnFocus } from "../use-refresh-branches-on-focus";
 import { SheetActionButton } from "./gitSheetComponents";
 
 type GitBranchesSheetProps = StaticScreenProps<{
@@ -31,6 +32,7 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
   const { selectedThreadGitCwd, selectedThreadGitRepository } = useSelectedThreadWorktree(
     props.route.params.repoKey,
   );
+  useRefreshBranchesOnFocus(selectedThread?.environmentId, selectedThreadGitCwd);
   const gitState = useSelectedThreadGitState(props.route.params.repoKey);
   const gitActions = useSelectedThreadGitActions(props.route.params.repoKey);
   const { canChangeThreadBranch } = gitActions;
@@ -103,7 +105,7 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
             const branch = sanitizeFeatureBranchName(newBranchName.trim());
             if (branch.length === 0) return;
             void gitActions.onCreateSelectedThreadBranch(branch).then((result) => {
-              if (result === null) return;
+              if (result === null || !navigation.isFocused()) return;
               setNewBranchName("");
               navigation.goBack();
             });
@@ -144,7 +146,7 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
               void gitActions
                 .onCreateSelectedThreadWorktree({ baseBranch, newBranch })
                 .then((result) => {
-                  if (result === null) return;
+                  if (result === null || !navigation.isFocused()) return;
                   setWorktreeBranchName("");
                   navigation.goBack();
                 });
@@ -183,7 +185,7 @@ export function GitBranchesSheet(props: GitBranchesSheetProps) {
               disabled={!canChangeThreadBranch || busy || disabled}
               onPress={() => {
                 void gitActions.onCheckoutSelectedThreadBranch(branch.name).then((result) => {
-                  if (result === null) return;
+                  if (result === null || !navigation.isFocused()) return;
                   navigation.goBack();
                 });
               }}

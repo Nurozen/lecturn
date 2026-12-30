@@ -1,7 +1,7 @@
 import type { AtomCommand } from "@lecturn/client-runtime/state/runtime";
 import type { RuntimeMode } from "@lecturn/contracts";
-import * as Cause from "effect/Cause";
-import { AsyncResult, type AtomRegistry } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import type { AtomRegistry } from "effect/reactivity";
 import { requireAndroidFullAccess } from "../lib/androidHostAccess";
 
 /** Shared web command boundary covers composer, quick steer and project/new sends. */
@@ -27,13 +27,9 @@ export function withAndroidAccessFor<W, A, E>(
 ): AtomCommand<W, A, E> {
   return {
     ...command,
-    async run(registry, value) {
-      try {
-        await requireAndroidFullAccess(threadId(value), runtimeMode(registry, value));
-      } catch (error) {
-        return AsyncResult.failure(Cause.die(error));
-      }
-      return command.run(registry, value);
-    },
+    run: (registry, value) =>
+      Effect.promise(async () =>
+        requireAndroidFullAccess(threadId(value), runtimeMode(registry, value)),
+      ).pipe(Effect.andThen(Effect.suspend(() => command.run(registry, value)))),
   };
 }

@@ -6,6 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthRelayConfigureScope,
   AuthRelayWriteScope,
   CommandId,
   CONTEXTUAL_RPC_SCOPES,
@@ -70,8 +71,8 @@ const FORK_RPC_SCOPES: ReadonlyArray<readonly [string, string]> = [
   [WS_METHODS.sagaWorkbenchReopen, operate],
   [WS_METHODS.sagaWorkbenchSummarize, operate],
   [WS_METHODS.externalSessionsList, read],
-  [WS_METHODS.cloudCreateManualLinkProof, AuthRelayWriteScope],
-  [WS_METHODS.cloudApplyManualRelayConfig, AuthRelayWriteScope],
+  [WS_METHODS.cloudCreateManualLinkProof, AuthRelayConfigureScope],
+  [WS_METHODS.cloudApplyManualRelayConfig, AuthRelayConfigureScope],
   [ORCHESTRATION_V2_WS_METHODS.previewCheckpointRevert, read],
 ];
 
