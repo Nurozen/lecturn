@@ -124,10 +124,11 @@ these:
   restarted, it is held with the other queued messages until you press **Resume**.
 - **Lecturn cannot tell.** The thread shows the notice **Steer delivery not confirmed** with the
   text of the message. This happens when the connection fails while the message is sent, when the
-  agent gives no sign for 45 seconds that it has the message, or when you press Stop or the server
-  restarts before the agent reads it. Lecturn does not send the message again on its own, because
-  the agent could then act on it twice. Check what the agent does, and send the message again if it
-  is needed.
+  agent gives no sign for 45 seconds that it has the message, or when the turn fails, you press Stop
+  or the server restarts before the agent reads it. Lecturn does not send the message again on its
+  own, because the agent could then act on it twice. After a failed turn, for example at a usage
+  limit, an agent that is still running can read the message later; what it does then appears as a
+  new turn. Check what the agent does, and send the message again if it is needed.
 
 Stop works at once, also while a steer is being sent.
 

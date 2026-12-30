@@ -12,12 +12,17 @@ export type SteerItemEvent = Omit<
   "id"
 >;
 
+type QuotedMessage = Pick<OrchestrationV2ConversationMessage, "id" | "text" | "notification">;
+
+/** The text the thread shows for the message. */
+const shownText = (message: QuotedMessage) => message.notification?.summary ?? message.text;
+
 /** Drops a steer the agent may not have read, and says so with its text, so it can be sent again. */
 export function unconfirmedSteerEvents(input: {
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly run: OrchestrationV2Run;
   readonly item: OrchestrationV2TurnItem;
-  readonly message: Pick<OrchestrationV2ConversationMessage, "id" | "text">;
+  readonly message: QuotedMessage;
   /** What came before the agent confirmed it: "Stop", "the thread was archived". */
   readonly end?: string | undefined;
   readonly now: DateTime.Utc;
@@ -27,7 +32,7 @@ export function unconfirmedSteerEvents(input: {
     ...input,
     place: item,
     title: "Steer delivery not confirmed",
-    text: `The agent did not confirm reading your steer${input.end === undefined ? "" : ` before ${input.end}`}. It may not have been delivered. Resend it if needed: "${message.text}"`,
+    text: `The agent did not confirm reading your steer${input.end === undefined ? "" : ` before ${input.end}`}. It may not have been delivered. Resend it if needed: "${shownText(message)}"`,
   });
   return [
     {
@@ -42,7 +47,7 @@ export function unconfirmedSteerEvents(input: {
 export function undeliveredNoticeEvent(input: {
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly run: OrchestrationV2Run;
-  readonly message: Pick<OrchestrationV2ConversationMessage, "id" | "text">;
+  readonly message: QuotedMessage;
   readonly ordinal: number;
   readonly now: DateTime.Utc;
 }): SteerItemEvent {
@@ -55,7 +60,7 @@ export function undeliveredNoticeEvent(input: {
       ordinal: input.ordinal,
     },
     title: "Notice not delivered",
-    text: `The agent may not have received this notice: "${input.message.text}"`,
+    text: `The agent may not have received this notice: "${shownText(input.message)}"`,
   });
 }
 

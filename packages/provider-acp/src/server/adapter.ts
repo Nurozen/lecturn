@@ -2475,12 +2475,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return created;
         };
         /** Reports of steers the agent had not read within the bound. */
-        const steerReads = new Map<string, Effect.Effect<void>>();
-        const reportSteerRead = (steerId: string) =>
+        const steerReports = new Map<
+          string,
+          (status: "completed" | "unconfirmed") => Effect.Effect<void>
+        >();
+        const reportSteer = (steerId: string, status: "completed" | "unconfirmed") =>
           Effect.suspend(() => {
-            const report = steerReads.get(steerId);
-            steerReads.delete(steerId);
-            return report ?? Effect.void;
+            const report = steerReports.get(steerId);
+            steerReports.delete(steerId);
+            return report?.(status) ?? Effect.void;
           });
         let pendingStopCloseTurn: ActiveAcpTurn | null = null;
         let followsAgentWorkState = false;
@@ -7545,7 +7548,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const injectedSteerId = flavor.steering?.injectedSteerId?.(rawNotification);
               if (injectedSteerId !== undefined) {
                 yield* Deferred.succeed(steerInjection(injectedSteerId), undefined);
-                yield* reportSteerRead(injectedSteerId);
+                yield* reportSteer(injectedSteerId, "completed");
               }
               yield* markPromptStarted(rawNotification);
               const embedded = embeddedTerminalIdsFromSessionUpdate(rawNotification);
@@ -9124,6 +9127,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (watchdog !== undefined) {
             yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach, Effect.asVoid);
           }
+          // The agent drops an unread steer only when its turn completes. After any other end, one
+          // that still runs may read it.
+          if (settledStatus !== "completed" && failure?.class !== "transport_error") {
+            for (const steerId of steerReports.keys()) {
+              yield* reportSteer(steerId, "unconfirmed");
+            }
+          }
           const directStopQuarantine = yield* Ref.get(stoppedRunQuarantine);
           if (flavor.subagentsIdleOnTurnCompletion === true) {
             for (const subagent of context.subagents.values()) {
@@ -9303,7 +9313,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* detachBackgroundCommands(context);
           }
           steerInjections.clear();
-          steerReads.clear();
+          steerReports.clear();
           if (
             postSettleContinuationEnabled &&
             settledStatus === "completed" &&
@@ -10943,7 +10953,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 ).pipe(Effect.timeoutOption(STEER_DELIVERY_BOUND));
                 const waiting = Option.isNone(outcome) && !context.finalized;
                 if (waiting) {
-                  const report = (status: "pending" | "completed") =>
+                  const report = (status: "pending" | "completed" | "unconfirmed") =>
                     emitProviderEvent({
                       type: "steer.updated",
                       driver,
@@ -10952,10 +10962,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       messageId: turnInput.message.messageId,
                       status,
                     });
-                  // If the turn ends first, it stays unread and the orchestrator queues it.
+                  // If the turn completes first, it stays unread and the orchestrator queues it.
                   yield* report("pending");
-                  steerReads.set(steerId, report("completed"));
-                  if (yield* Deferred.isDone(injected)) yield* reportSteerRead(steerId);
+                  steerReports.set(steerId, report);
+                  if (yield* Deferred.isDone(injected)) yield* reportSteer(steerId, "completed");
                 }
                 steerInjections.delete(steerId);
                 if (!waiting && !(yield* Deferred.isDone(injected))) {

@@ -7361,7 +7361,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     { offer: "sent", apiErrorStatus: 529, result: "API Error: 529 Overloaded" },
     { offer: "sent", apiErrorStatus: 429, result: "You've hit your limit" },
     { offer: "cut after Claude got it", apiErrorStatus: 529, result: "API Error: 529 Overloaded" },
-  ])("leaves a steer unread when it was $offer and the turn fails: $result", (row) =>
+  ])("does not confirm an unread steer that was $offer when the turn fails: $result", (row) =>
     Effect.gen(function* () {
       const { offer, apiErrorStatus, result } = row;
       const offered = yield* Deferred.make<void>();
@@ -7421,7 +7421,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.equal(harness.terminalEvents()[0]?.status, "failed");
       assert.deepEqual(
         harness.events.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
-        ["pending"],
+        ["pending", "unconfirmed"],
       );
     }).pipe(
       Effect.scoped,

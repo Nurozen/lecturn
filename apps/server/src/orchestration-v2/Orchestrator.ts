@@ -3638,10 +3638,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  // A steer still pending after its run ended was never read: the provider marks one it read
-  // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
-  // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when
-  // the capture commits and repeats the update, after the deliveries ahead of it on the lane.
+  // A steer the provider left pending at its turn's end certainly never arrived, so it runs next, in
+  // its place among waiting messages. A run completes before its turn-end checkpoint capture. Steers
+  // and queued turns advance when the capture commits and repeats the update, after the deliveries
+  // ahead of it on the lane.
   const awaitsCheckpointCapture = (run: OrchestrationV2Run) =>
     run.status !== "completed" || run.checkpointId !== null
       ? Effect.succeed(false)
@@ -3728,6 +3728,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         continue;
       }
+      if (!refused && (run.status === "cancelled" || run.status === "failed")) {
+        const { providerTurns } = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["providerTurns"],
+          { providerTurnIds: item.providerTurnId == null ? [] : [item.providerTurnId] },
+        );
+        const turnStatus = providerTurns[0]?.status;
+        // A restart or a lost session ended the run, not the provider: its last report can be
+        // missing, and the agent may have read the steer.
+        if (turnStatus !== "completed" && turnStatus !== "failed") {
+          const end = run.status === "cancelled" ? "the server restarted" : undefined;
+          const now = yield* DateTime.now;
+          yield* writeSystemEvents(
+            unconfirmedSteerEvents({ idAllocator, run, item, message, end, now }),
+          );
+          continue;
+        }
+      }
       // The message's first steer effect recorded which runs were queued before it was sent; a
       // queued message that was promoted also stays behind only the runs queued before its own.
       const steers = yield* effectOutbox.steersOf(threadId, message.id);
@@ -3785,9 +3803,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             messageId: message.id,
             cause,
           }).pipe(
-            Effect.andThen(DateTime.now),
-            Effect.flatMap((now) =>
-              writeSystemEvents(unconfirmedSteerEvents({ idAllocator, run, item, message, now })),
+            Effect.andThen(
+              projectionStore.getThreadRecords(threadId, ["messages"], {
+                messageIds: [message.id],
+              }),
+            ),
+            Effect.flatMap(({ messages }) =>
+              // The failure can follow the requeue, which gave the message its new run.
+              messages[0]?.runId !== run.id
+                ? Effect.void
+                : Effect.flatMap(DateTime.now, (now) =>
+                    writeSystemEvents(
+                      unconfirmedSteerEvents({ idAllocator, run, item, message, now }),
+                    ),
+                  ),
             ),
           ),
         ),

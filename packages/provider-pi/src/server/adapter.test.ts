@@ -7504,7 +7504,7 @@ describe("PiAdapterV2", () => {
     (["waits for a compaction", "gets no answer", "is in Pi's queue"] as const).flatMap((steer) =>
       (["Stop", "Pi's exit"] as const).map((end) => ({ steer, end })),
     ),
-  )("leaves a steer unread when it $steer at $end", ({ steer, end }) =>
+  )("queues a steer only when Pi cannot have it: it $steer at $end", ({ steer, end }) =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -7561,7 +7561,10 @@ describe("PiAdapterV2", () => {
         if (event.type === "steer.updated") reports.push(event.status);
         return event.type === "turn.terminal";
       });
-      assert.deepEqual(reports, steer === "is in Pi's queue" ? [] : ["pending"]);
+      assert.deepEqual(reports, [
+        ...(steer === "is in Pi's queue" ? [] : ["pending"]),
+        ...(end === "Stop" && steer !== "waits for a compaction" ? ["unconfirmed"] : []),
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

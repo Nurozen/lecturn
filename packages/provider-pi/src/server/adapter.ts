@@ -770,7 +770,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const emitSteerStatus = (
         turn: ActivePiTurn,
         messageId: MessageId,
-        status: "pending" | "completed" | "cancelled",
+        status: "pending" | "completed" | "cancelled" | "unconfirmed",
       ) =>
         emit({
           type: "steer.updated",
@@ -2142,9 +2142,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
         }
         yield* cancelPendingPrompts(completedAt);
-        // Pi reads its queue before it settles. What an aborted or ended Pi left stays unread.
-        for (const messageId of turn.unreadSteers.splice(0)) {
-          if (!interrupted && !closed) yield* emitSteerStatus(turn, messageId, "completed");
+        // Pi reads its queue before it settles. What an aborted or ended Pi left stays unread, but one
+        // that Lecturn interrupted may still hold what it did not hand back.
+        const mayHoldSteers = turn.interrupted && !closed;
+        const unread = [
+          ...turn.unreadSteers.splice(0),
+          ...(mayHoldSteers
+            ? pendingPromptResponses.flatMap(({ providerTurnId, messageId }) =>
+                providerTurnId === turn.providerTurn.id && messageId !== undefined
+                  ? [messageId]
+                  : [],
+              )
+            : []),
+        ];
+        for (const messageId of unread) {
+          if (mayHoldSteers) yield* emitSteerStatus(turn, messageId, "unconfirmed");
+          else if (!interrupted && !closed) yield* emitSteerStatus(turn, messageId, "completed");
         }
         const treeRefs =
           turn.stopTreeRefs !== undefined ? turn.stopTreeRefs : yield* captureTurnTreeRefs();

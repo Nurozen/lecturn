@@ -14503,6 +14503,12 @@ describe("AcpAdapterV2", () => {
     },
     { next: "the turn ends", steps: ["end"], atOnce: false, reports: ["pending"] },
     {
+      next: "the turn fails",
+      steps: ["fail"],
+      atOnce: false,
+      reports: ["pending", "unconfirmed"],
+    },
+    {
       next: "both happen at once",
       steps: ["read", "end"],
       atOnce: true,
@@ -14517,7 +14523,10 @@ describe("AcpAdapterV2", () => {
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const prompted = yield* Deferred.make<void>();
-      const turnEnds = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+      const turnEnds = yield* Deferred.make<
+        EffectAcpSchema.PromptResponse,
+        EffectAcpErrors.AcpError
+      >();
       const instanceId = ProviderInstanceId.make("acp-test-unread-steer");
       const threadId = ThreadId.make("thread-acp-unread-steer");
       const adapter = yield* makeAcpAdapterV2({
@@ -14610,13 +14619,15 @@ describe("AcpAdapterV2", () => {
         (step) =>
           step === "end"
             ? Deferred.succeed(turnEnds, { stopReason: "end_turn" })
-            : sessionUpdateHandler!({
-                sessionId,
-                update: {
-                  sessionUpdate: "session_info_update",
-                  _meta: { injectedSteerId: "steer-1" },
-                },
-              }),
+            : step === "fail"
+              ? Deferred.fail(turnEnds, EffectAcpErrors.AcpRequestError.internalError("Overloaded"))
+              : sessionUpdateHandler!({
+                  sessionId,
+                  update: {
+                    sessionUpdate: "session_info_update",
+                    _meta: { injectedSteerId: "steer-1" },
+                  },
+                }),
         { concurrency: row.atOnce ? "unbounded" : 1, discard: true },
       );
       const events = yield* runtime.events.pipe(

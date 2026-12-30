@@ -1346,9 +1346,13 @@ it.effect.each([
       yield* worker.drain();
       assert.deepEqual(yield* queuedOrder, [
         [MessageId.make("before"), true],
-        [steerId, true],
         [MessageId.make("after"), true],
       ]);
+      assert.isTrue(
+        (yield* orchestrator.getThreadProjection(threadId)).turnItems.some(
+          (item) => item.type === "system_notice" && item.message?.includes("Message steer"),
+        ),
+      );
       assert.equal(offers.length, 2);
     }).pipe(
       Effect.provide(
@@ -1369,6 +1373,287 @@ it.effect.each([
       ),
     ),
   ),
+);
+
+// The fake Claude keeps what it was offered, as the real one does, and may run it after the failure.
+it.effect.each([
+  { sender: "user", end: 529, wakes: true, next: "the user sends a message" },
+  { sender: "user", end: 529, wakes: true, next: "another agent sends a message" },
+  { sender: "user", end: 529, wakes: true, next: "the user sends another queued message now" },
+  { sender: "user", end: 529, wakes: true, next: "the server restarts" },
+  { sender: "user", end: 529, wakes: false, next: "the server restarts" },
+  { sender: "agent", end: 529, wakes: true, next: "the user sends a message" },
+  { sender: "agent", end: 529, wakes: false, next: "another agent sends a message" },
+  { sender: "user", end: 429, wakes: true, next: "the user sends a message" },
+  { sender: "agent", end: 429, wakes: true, next: "another agent sends a message" },
+  { sender: "agent", end: 429, wakes: false, next: "the server restarts" },
+  { sender: "user", end: "no answer", wakes: false, next: "the server restarts" },
+] as const)(
+  "hands Claude an unread steer of the $sender once: turn ends with $end, Claude runs it later $wakes, then $next",
+  ({ sender, end, wakes, next }) =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("claude-steer-once");
+      const sdkMessages = yield* Queue.unbounded<SDKMessage>();
+      const offered = yield* Queue.unbounded<SDKUserMessage>();
+      const handed: string[] = [];
+      const takeOffer = Queue.take(offered).pipe(
+        Effect.tap((offer) =>
+          Effect.sync(() => void handed.push(JSON.stringify(offer.message.content))),
+        ),
+      );
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const random = yield* SecureRandom.SecureRandom;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const services =
+        yield* Effect.context<
+          Effect.Services<ReturnType<typeof ClaudeAdapterV2.makeClaudeAdapterV2>>
+        >();
+      const registry = ProviderAdapterRegistry.layerFromAdaptersEffect(
+        Effect.gen(function* () {
+          const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+            instanceId: modelSelection.instanceId,
+            settings,
+            environment: {},
+            attachmentsDir: cwd,
+            fileSystem,
+            path,
+            random,
+            idAllocator,
+            continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
+            queryRunner: {
+              allocateSessionId: Effect.succeed(sessionId),
+              open: () =>
+                Effect.succeed({
+                  messages: Stream.fromQueue(sdkMessages),
+                  offer: (message) => Queue.offer(offered, message).pipe(Effect.asVoid),
+                  setModel: () => Effect.void,
+                  applyFlagSettings: () => Effect.void,
+                  setPermissionMode: () => Effect.void,
+                  renameSession: () => Effect.void,
+                  backgroundTasks: () => Effect.succeed(false),
+                  mcpServerStatus: Effect.succeed([]),
+                  readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                  callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                  mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                  mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                  reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                  listPermissionRules: Effect.die("unexpected permission rules read"),
+                  stopTask: () => Effect.void,
+                  interrupt: Effect.void,
+                  close: Effect.void,
+                }),
+              forkSession: () => Effect.die("unused"),
+              subagentLaunchToolUseId: () => Effect.succeed(null),
+              subagentModel: () => Effect.succeed(null),
+              assertComplete: Effect.void,
+            },
+          }).pipe(Effect.provideContext(services));
+          return [adapter];
+        }),
+      );
+      const database = Layer.succeedContext(yield* Layer.build(SqlitePersistence.layerMemory));
+      const server = () =>
+        ProviderReplayHarness.layerWithRegistry({ name: "claude-steer-once" }, registry, {
+          databaseLayer: database,
+          runContinuationWorker: true,
+          recoverOnStartup: true,
+        });
+      const threadId = ThreadId.make("thread:steer-once");
+      const watch = Effect.fnUntraced(function* (
+        predicate: (event: OrchestrationV2DomainEvent) => boolean,
+      ) {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        return yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      });
+      const turnRunning = watch(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      );
+      const runCompleted = watch(
+        (event) => event.type === "run.updated" && event.payload.status === "completed",
+      );
+      const send = Effect.fnUntraced(function* (
+        id: string,
+        dispatchMode:
+          | { readonly type: "start_immediately" | "queue_after_active" }
+          | { readonly type: "steer_active"; readonly targetRunId: RunId },
+        createdBy: "user" | "agent" = "user",
+      ) {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(id),
+          threadId,
+          messageId: MessageId.make(id),
+          text: `Message ${id}`,
+          attachments: [],
+          dispatchMode,
+          createdBy,
+          creationSource: createdBy === "agent" ? "mcp" : "web",
+        });
+      });
+      const answer = (offer: SDKUserMessage, failure?: 429 | 529) =>
+        Queue.offer(
+          sdkMessages,
+          frame({
+            ...(result(`result-${offer.uuid}-${failure ?? "ok"}`, false) as object),
+            user_message_uuid: offer.uuid,
+            ...(failure === undefined
+              ? {}
+              : {
+                  is_error: true,
+                  api_error_status: failure,
+                  terminal_reason: "api_error",
+                  result: failure === 429 ? "You've hit your limit" : "API Error: 529 Overloaded",
+                }),
+          }),
+        );
+
+      const untilTurnEnd = Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:steer-once"),
+          title: "Steer once",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const running = yield* turnRunning;
+        yield* send("first", { type: "start_immediately" });
+        yield* Fiber.join(running);
+        const first = yield* takeOffer;
+        const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const waiting = yield* watch(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_message" &&
+            event.payload.messageId === MessageId.make("steer") &&
+            event.payload.status === "pending",
+        );
+        yield* send("steer", { type: "steer_active", targetRunId: parent.id }, sender);
+        const steer = yield* takeOffer;
+        yield* Fiber.join(waiting);
+        if (next === "the user sends another queued message now") {
+          yield* send("next", { type: "queue_after_active" });
+        }
+        if (end === "no answer") return;
+        const decided = yield* watch(
+          (event) =>
+            (event.type === "turn-item.updated" &&
+              event.payload.type === "system_notice" &&
+              event.payload.message?.includes("Message steer") === true) ||
+            (event.type === "run.created" &&
+              event.payload.userMessageId === MessageId.make("steer")),
+        );
+        const failed = yield* watch(
+          (event) => event.type === "run.updated" && event.payload.status === "failed",
+        );
+        yield* answer(first, end);
+        yield* Fiber.join(decided);
+        yield* Fiber.join(failed);
+        if (!wakes) return;
+        const ownRunCompleted = yield* runCompleted;
+        yield* Queue.offer(
+          sdkMessages,
+          frame({ type: "system", subtype: "init", uuid: "init-2", session_id: sessionId }),
+        );
+        yield* Queue.offer(sdkMessages, wakeAssistant("steer"));
+        yield* answer(steer);
+        yield* Fiber.join(ownRunCompleted);
+      });
+
+      const untilLastMessage = Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.resumeQueuedRuns;
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        const waiting = runs.find((run) => run.userMessageId === MessageId.make("next"));
+        let running = yield* turnRunning;
+        if (waiting === undefined) {
+          yield* send(
+            "next",
+            { type: "queue_after_active" },
+            next === "another agent sends a message" ? "agent" : "user",
+          );
+        } else {
+          yield* orchestrator.dispatch({
+            type: "queued-run.start",
+            commandId: CommandId.make("start-next"),
+            threadId,
+            runId: waiting.id,
+          });
+        }
+        yield* Fiber.join(running);
+        yield* send("last", { type: "queue_after_active" });
+        // Every message still queued starts before the last one, a copy of the steer included.
+        for (;;) {
+          const offer = yield* takeOffer;
+          if (handed.at(-1)?.includes("Message last") === true) break;
+          running = yield* turnRunning;
+          yield* answer(offer);
+          yield* Fiber.join(running);
+        }
+        return yield* orchestrator.getThreadProjection(threadId);
+      });
+
+      const after =
+        next === "the server restarts"
+          ? yield* untilTurnEnd.pipe(
+              Effect.scoped,
+              Effect.provide(server()),
+              Effect.andThen(untilLastMessage.pipe(Effect.scoped, Effect.provide(server()))),
+            )
+          : yield* untilTurnEnd.pipe(
+              Effect.andThen(untilLastMessage),
+              Effect.scoped,
+              Effect.provide(server()),
+            );
+      assert.deepEqual(
+        handed.map((content) => /Message (\w+)/.exec(content)?.[1]),
+        ["first", "steer", "next", "last"],
+      );
+      assert.deepEqual(
+        after.turnItems.flatMap((item) =>
+          item.type === "user_message" && item.messageId === MessageId.make("steer")
+            ? [item.status]
+            : [],
+        ),
+        ["cancelled"],
+      );
+      assert.lengthOf(
+        after.turnItems.filter(
+          (item) => item.type === "system_notice" && item.message?.includes("Message steer"),
+        ),
+        1,
+      );
+      assert.equal(
+        after.turnItems.some(
+          (item) =>
+            item.type === "assistant_message" && item.text === "Background build finished (steer).",
+        ),
+        wakes,
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
 );
 
 // SIGKILL ends the stream without a frame. SIGTERM makes the CLI stop its tasks first; the

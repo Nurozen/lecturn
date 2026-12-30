@@ -2166,8 +2166,8 @@ it.effect.each([
   }),
 );
 
-it.effect.each(
-  (["completed", "failed", "usage limit", "Stop"] as const).flatMap((ends) => [
+it.effect.each([
+  ...(["completed", "failed", "usage limit", "Stop"] as const).flatMap((ends) => [
     { report: "completed" as const, ends, fate: "read" as const },
     { report: "unconfirmed" as const, ends, fate: "a notice" as const },
     {
@@ -2181,13 +2181,32 @@ it.effect.each(
             : ("held in the queue" as const),
     },
   ]),
-)(
+  { report: "nothing", ends: "a lost session", fate: "a notice" },
+  { report: "nothing", ends: "completed, the next start not stored", fate: "in the queue" },
+] as const)(
   "a steer waiting to be read gets the report $report as the run ends by $ends: $fate",
   ({ report, ends, fate }) =>
     Effect.gen(function* () {
+      const database = yield* Layer.build(SqlitePersistence.layerMemory);
       const { events, started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
-        `waiting-steer-${report}-${ends.replaceAll(" ", "-")}`,
+        `waiting-steer-${report}-${ends.replaceAll(/[ ,]+/g, "-")}`,
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        undefined,
+        [],
+        Layer.succeedContext(database),
       );
+      if (ends === "completed, the next start not stored") {
+        yield* Context.get(database, SqlClient.SqlClient)`
+          CREATE TRIGGER no_start BEFORE INSERT ON orchestration_events
+          WHEN NEW.event_type = 'run.updated'
+            AND json_extract(NEW.payload_json, '$.userMessageId') = 'message:steer'
+          BEGIN SELECT RAISE(ABORT, 'no space left'); END
+        `;
+      }
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -2239,8 +2258,10 @@ it.effect.each(
             runId: first.runId,
             holdQueue: true,
           });
+        } else if (ends === "a lost session") {
+          yield* Queue.shutdown(events);
         } else {
-          const status = ends === "completed" ? "completed" : "failed";
+          const status = ends.startsWith("completed") ? "completed" : "failed";
           yield* Queue.offer(events, {
             type: "provider_turn.updated",
             driver,
@@ -2297,6 +2318,7 @@ it.effect.each(
             "the next turn": [["completed"], 0, [[messageId, "running", false]]],
             // The limit itself holds the queue until the thread is resumed, so its runs carry no hold.
             "held in the queue": [["pending"], 0, [[messageId, "queued", ends === "failed"]]],
+            "in the queue": [["pending"], 0, [[messageId, "queued", false]]],
           }[fate],
         );
         assert.lengthOf(started, fate === "the next turn" ? 2 : 1);
@@ -2346,6 +2368,8 @@ const unreadSteerFate = (order: UnreadSteerOrder): "dropped" | "runs" | "held" |
   if (unknown && !order.reported) return "dropped";
   // Stop also drops what the agent holds unread. What certainly never arrived waits in the queue.
   if (order.stop !== "never") return unknown ? "dropped" : "held";
+  // The restart also cut the turn, so the provider's last word on the steer is missing.
+  if (order.refused === "while it was sent" && order.end === "server restart") return "dropped";
   // A failed run holds its queue for the user; so does one that a restart cut off.
   return order.end === "failed" || isRestart(order.end) ? "held" : "runs";
 };

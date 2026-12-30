@@ -150,10 +150,14 @@ const HOST_PLACE = new RegExp(
 export const withoutHostPlaces = (text: string): string => text.replace(HOST_PLACE, WITHHELD);
 
 /** The record with the text at `field`, if it has one, without the host's folders. */
-const withPlainText = <Value extends object>(record: Value, field: string): Value => {
+const withPlainText = <Value extends object>(
+  record: Value,
+  field: string,
+  plainOf = withoutHostPlaces,
+): Value => {
   const text = (record as Readonly<Record<string, unknown>>)[field];
   if (typeof text !== "string") return record;
-  const plain = withoutHostPlaces(text);
+  const plain = plainOf(text);
   return plain === text ? record : { ...record, [field]: plain };
 };
 
@@ -173,6 +177,9 @@ const withChipIds = (text: string, chipIdFor: (chipId: string) => string): strin
     MENTION_LINK,
     (_link, start: string, chipId: string) => `${start}${chipIdFor(chipId)}`,
   );
+
+/** A notice can quote a message: its chips show as they do in the message. */
+const plainNotice = (text: string): string => withChipIds(withoutHostPlaces(text), withheldChipId);
 
 /**
  * Withholds the ids of mentioned machines and of threads and replies not on `ownEnvironmentId`,
@@ -509,7 +516,7 @@ export function outsideTurnItem<
     case "error":
       return withPlainFailure(item);
     case "system_notice":
-      return withPlainText(withPlainText(item, "message"), "title");
+      return withPlainText(withPlainText(item, "message", plainNotice), "title");
     default:
       return item;
   }

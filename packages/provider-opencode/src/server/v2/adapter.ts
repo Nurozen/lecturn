@@ -286,7 +286,8 @@ interface ActiveTurn {
     | undefined;
   interrupted: boolean;
   unsent: boolean;
-  readonly steers: Map<string, MessageId>;
+  /** Steers OpenCode has not read yet, by inbox id; `accepted` once it answered that it has one. */
+  readonly steers: Map<string, { readonly messageId: MessageId; accepted: boolean }>;
   readonly settledInbox: Set<string>;
   // Reconnects replay finished tools, so each nested html_render / send_to_user takes its record only once.
   readonly takenPages: Set<string>;
@@ -1105,13 +1106,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
 
     const hasBackground = (thread: ThreadState) => sessionsOf(thread).some(owesWork);
 
-    /** One OpenCode has not read when the turn ends stays pending, so the orchestrator queues it. */
+    /** One OpenCode gives back unread stays pending, so the orchestrator queues it. */
     const emitSteerStatus = (
       turn: ActiveTurn,
       inboxID: string,
-      status: "pending" | "completed",
+      status: "pending" | "completed" | "unconfirmed",
     ) => {
-      const messageId = turn.steers.get(inboxID);
+      const messageId = turn.steers.get(inboxID)?.messageId;
       const { threadId, runId } = turn.input;
       return messageId === undefined || runId === null
         ? Effect.void
@@ -2452,6 +2453,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (turn === undefined) return;
       state.active = undefined;
       for (const inboxID of turn.steers.keys()) state.strandedSteers.add(inboxID);
+      // OpenCode still has these and may run them, so they must not be sent again. The call that
+      // sends a steer decides about one without an answer.
+      for (const [inboxID, { accepted }] of turn.steers) {
+        if (accepted) yield* emitSteerStatus(turn, inboxID, "unconfirmed");
+      }
       for (const entry of pending.values()) {
         const background = callsAbove(entry.sessionId).some((call) => call.background);
         if (
@@ -3631,8 +3637,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         state.externalPrompts.delete(event.data.inboxID);
         const turn = state.active;
         if (turn !== undefined && turn.steers.has(event.data.inboxID)) {
-          if (event.type === "session.inbox.delivered")
-            yield* emitSteerStatus(turn, event.data.inboxID, "completed");
+          yield* emitSteerStatus(
+            turn,
+            event.data.inboxID,
+            event.type === "session.inbox.delivered" ? "completed" : "pending",
+          );
           turn.steers.delete(event.data.inboxID);
           turn.settledInbox.add(event.data.inboxID);
           if (event.type === "session.inbox.cancelled") yield* endIfSettled(state, turn);
@@ -5332,7 +5341,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
           const inboxID = steerPromptId(sessionId, steerInput.message.messageId);
           if (turn.settledInbox.has(inboxID)) return;
-          turn.steers.set(inboxID, steerInput.message.messageId);
+          turn.steers.set(inboxID, {
+            messageId: steerInput.message.messageId,
+            accepted: false,
+          });
           state.strandedSteers.delete(inboxID);
           const releaseSteer = (mayHaveArrived: boolean) =>
             lock.withPermit(
@@ -5391,13 +5403,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               Effect.tapError((cause) => releaseSteer(!CLEAR_PROMPT_REJECTIONS.has(cause._tag))),
               Effect.onInterrupt(() => releaseSteer(true)),
             );
-          if (!turn.steers.has(inboxID)) return;
+          const steer = turn.steers.get(inboxID);
+          if (steer === undefined) return;
           if (state.active !== turn) {
-            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            // OpenCode accepted it, so it may still run it.
+            return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
               driver: OPENCODE_PROVIDER,
-              detail: `OpenCode turn ${steerInput.providerTurnId} ended before it read the steer`,
+              providerThreadId: steerInput.providerThread.id,
+              providerTurnId: steerInput.providerTurnId,
+              cause: "The turn ended before OpenCode read the steer",
             });
           }
+          steer.accepted = true;
           yield* emitSteerStatus(turn, inboxID, "pending");
         },
         (effect, steerInput) =>

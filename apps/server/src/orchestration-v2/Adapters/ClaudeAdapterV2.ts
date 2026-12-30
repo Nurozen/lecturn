@@ -9953,7 +9953,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const emitSteerStatus = (
           context: ActiveClaudeTurnContext,
           messageId: MessageId,
-          status: "pending" | "completed" | "cancelled",
+          status: "pending" | "completed" | "cancelled" | "unconfirmed",
         ) =>
           emitProviderEvent({
             type: "steer.updated",
@@ -10068,16 +10068,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             deliveredAppContext.set(input.context.nativeThreadId, input.context.appContextOffered);
           }
           // A live Claude still runs a steer queued at a completed result, and Stop drops them unread
-          // with a notice below. After a failure or an exited process a steer stays pending, so the
-          // orchestrator queues it, and holds it if the turn failed.
+          // with a notice below. After a failure it may still run one, so sending it again could run it
+          // twice. Only a process that exited by itself leaves its steers pending, to be queued.
           const droppedSteers = [...input.context.pendingSteers];
           input.context.pendingSteers.clear();
           const currentQuery = yield* Ref.get(queryContext);
           for (const [, { messageId, liveQuery }] of droppedSteers) {
             if (input.status === "interrupted") {
               yield* emitSteerStatus(input.context, messageId, "cancelled");
-            } else if (input.status === "completed" && liveQuery === currentQuery) {
-              yield* emitSteerStatus(input.context, messageId, "completed");
+            } else if (input.status !== "completed" && liveQuery.stopping) {
+              yield* emitSteerStatus(input.context, messageId, "unconfirmed");
+            } else if (liveQuery === currentQuery) {
+              yield* emitSteerStatus(
+                input.context,
+                messageId,
+                input.status === "completed" ? "completed" : "unconfirmed",
+              );
             }
           }
           if (input.context.compaction?.status === "running") {
