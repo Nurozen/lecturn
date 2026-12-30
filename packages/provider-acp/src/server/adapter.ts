@@ -1887,8 +1887,11 @@ interface ActiveAcpTurn {
   promptSettled: boolean;
   promptSettledStatus: "completed" | "interrupted" | "failed" | "cancelled" | null;
   workAccepted: boolean;
-  /** Settles with the turn's latest prompt; a prompt-steer replaces a settled one. */
-  promptWireSettled: Deferred.Deferred<void, never>;
+  /**
+   * Settles with the turn's latest prompt, true when the agent ended its turn itself; a prompt-steer
+   * replaces a settled one.
+   */
+  promptWireSettled: Deferred.Deferred<boolean, never>;
   /** Completed once `session/prompt` is the runtime's active prompt. */
   readonly promptDispatched: Deferred.Deferred<void, never>;
   /** Frees the runtime for the next prompt while the agent still holds this one's response. */
@@ -9784,7 +9787,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }
                 return superseded()
                   ? Effect.void
-                  : Deferred.succeed(context.promptWireSettled, undefined).pipe(Effect.asVoid);
+                  : Deferred.succeed(
+                      context.promptWireSettled,
+                      result.stopReason === "end_turn" && !context.interrupted,
+                    ).pipe(Effect.asVoid);
               }),
             ),
             Effect.tap(() => options.testHooks?.afterPromptWireSettled?.() ?? Effect.void),
@@ -10136,7 +10142,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const nativeTurnId = `${requestedSessionId}:turn:${turnInput.providerTurnOrdinal}`;
             const providerTurnId = deriveProviderTurnId(nativeTurnId);
             const completed = yield* Deferred.make<void, never>();
-            const promptWireSettled = yield* Deferred.make<void, never>();
+            const promptWireSettled = yield* Deferred.make<boolean, never>();
             const promptDispatched = yield* Deferred.make<void, never>();
             const promptStarted = yield* Deferred.make<void, never>();
             const rememberedContextUsage = (yield* Ref.get(contextUsageBySessionId)).get(
@@ -10525,7 +10531,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const released = context.foregroundIdle;
                   context.foregroundIdle = yield* Deferred.make<void>();
                   if (yield* Deferred.isDone(context.promptWireSettled)) {
-                    context.promptWireSettled = yield* Deferred.make<void, never>();
+                    context.promptWireSettled = yield* Deferred.make<boolean, never>();
                   }
                   context.promptSettled = false;
                   context.promptSettledStatus = null;
@@ -10948,8 +10954,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 // step is dropped, and the turn settles right after; the orchestrator then
                 // sends it as a follow-up. The bound keeps Stop from queueing behind a tool.
                 const outcome = yield* Effect.raceFirst(
-                  Deferred.await(injected).pipe(Effect.as("injected" as const)),
-                  Deferred.await(context.promptWireSettled).pipe(Effect.as("settled" as const)),
+                  Deferred.await(injected).pipe(Effect.as(false)),
+                  Deferred.await(context.promptWireSettled),
                 ).pipe(Effect.timeoutOption(STEER_DELIVERY_BOUND));
                 const waiting = Option.isNone(outcome) && !context.finalized;
                 if (waiting) {
@@ -10969,10 +10975,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }
                 steerInjections.delete(steerId);
                 if (!waiting && !(yield* Deferred.isDone(injected))) {
-                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver,
-                    detail: `Provider turn ${turnInput.providerTurnId} ended before it read the steering message.`,
-                  });
+                  const detail = `Provider turn ${turnInput.providerTurnId} ended before it read the steering message.`;
+                  // After any other end the agent did not drop it for certain.
+                  return yield* Option.contains(outcome, true)
+                    ? new ProviderAdapter.ProviderAdapterProtocolError({ driver, detail })
+                    : new ProviderAdapter.ProviderAdapterSteerRunError({
+                        driver,
+                        providerThreadId: turnInput.providerThread.id,
+                        providerTurnId: turnInput.providerTurnId,
+                        cause: detail,
+                      });
                 }
                 // A steer still unread at the bound may yet be dropped, so its notes stay unsent.
                 steerConfirmed = yield* Deferred.isDone(injected);

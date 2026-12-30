@@ -61,6 +61,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
@@ -14514,7 +14515,17 @@ describe("AcpAdapterV2", () => {
       atOnce: true,
       reports: ["pending", "completed"],
     },
-  ] as const)("reports a steer the agent has not read after 2 seconds; then $next", (row) =>
+    { next: "nothing, as the turn had ended", steps: ["end"], reports: [], refused: true },
+    { next: "nothing, as the turn had failed", steps: ["fail"], reports: [], refused: false },
+    { next: "nothing, as the turn was cut", steps: ["cut"], reports: [], refused: false },
+  ] as ReadonlyArray<{
+    readonly next: string;
+    readonly steps: ReadonlyArray<"read" | "end" | "fail" | "cut">;
+    readonly atOnce?: boolean;
+    readonly reports: ReadonlyArray<string>;
+    /** Set when the steps come during the call: whether its failure says the agent never had it. */
+    readonly refused?: boolean;
+  }>)("reports a steer the agent has not read after 2 seconds; then $next", (row) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const selfInvocation = yield* resolveSelfInvocation();
@@ -14527,6 +14538,29 @@ describe("AcpAdapterV2", () => {
         EffectAcpSchema.PromptResponse,
         EffectAcpErrors.AcpError
       >();
+      const takeSteps: Effect.Effect<void, EffectAcpErrors.AcpError> = Effect.suspend(() =>
+        Effect.forEach(
+          row.steps,
+          (step) =>
+            step === "read"
+              ? sessionUpdateHandler!({
+                  sessionId,
+                  update: {
+                    sessionUpdate: "session_info_update",
+                    _meta: { injectedSteerId: "steer-1" },
+                  },
+                })
+              : step === "fail"
+                ? Deferred.fail(
+                    turnEnds,
+                    EffectAcpErrors.AcpRequestError.internalError("Overloaded"),
+                  )
+                : Deferred.succeed(turnEnds, {
+                    stopReason: step === "end" ? "end_turn" : "max_tokens",
+                  }),
+          { concurrency: row.atOnce ? "unbounded" : 1, discard: true },
+        ),
+      );
       const instanceId = ProviderInstanceId.make("acp-test-unread-steer");
       const threadId = ThreadId.make("thread-acp-unread-steer");
       const adapter = yield* makeAcpAdapterV2({
@@ -14539,7 +14573,8 @@ describe("AcpAdapterV2", () => {
             turns: { ...AcpProviderCapabilitiesV2.turns, supportsActiveSteering: true },
           },
           steering: {
-            send: () => Effect.succeed("steer-1"),
+            send: () =>
+              (row.refused === undefined ? Effect.void : takeSteps).pipe(Effect.as("steer-1")),
             injectedSteerId: ({ update }) =>
               update.sessionUpdate === "session_info_update"
                 ? (update._meta as { readonly injectedSteerId?: string } | undefined)
@@ -14598,38 +14633,31 @@ describe("AcpAdapterV2", () => {
       );
       yield* Deferred.await(prompted);
       const messageId = MessageId.make("unread-steer");
-      yield* runtime.steerTurn({
-        threadId,
-        runId: RunId.make(`run:${threadId}:1`),
-        providerThread,
-        providerTurnId: idAllocator.derive.providerTurn({
-          driver: ACP_TEST_DRIVER,
-          nativeTurnId: acpScopedNativeId(instanceId, `${sessionId}:turn:1`),
+      const steered = yield* Effect.result(
+        runtime.steerTurn({
+          threadId,
+          runId: RunId.make(`run:${threadId}:1`),
+          providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ACP_TEST_DRIVER,
+            nativeTurnId: acpScopedNativeId(instanceId, `${sessionId}:turn:1`),
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId,
+            text: "Steer",
+            attachments: [],
+          },
         }),
-        message: {
-          createdBy: "user",
-          creationSource: "web",
-          messageId,
-          text: "Steer",
-          attachments: [],
-        },
-      });
-      yield* Effect.forEach(
-        row.steps,
-        (step) =>
-          step === "end"
-            ? Deferred.succeed(turnEnds, { stopReason: "end_turn" })
-            : step === "fail"
-              ? Deferred.fail(turnEnds, EffectAcpErrors.AcpRequestError.internalError("Overloaded"))
-              : sessionUpdateHandler!({
-                  sessionId,
-                  update: {
-                    sessionUpdate: "session_info_update",
-                    _meta: { injectedSteerId: "steer-1" },
-                  },
-                }),
-        { concurrency: row.atOnce ? "unbounded" : 1, discard: true },
       );
+      assert.equal(
+        Result.isFailure(steered)
+          ? ProviderAdapter.isSteerNotDelivered(steered.failure)
+          : undefined,
+        row.refused,
+      );
+      if (row.refused === undefined) yield* takeSteps;
       const events = yield* runtime.events.pipe(
         Stream.takeUntil((event) => event.type === "turn.terminal"),
         Stream.runCollect,
