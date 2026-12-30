@@ -2757,7 +2757,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             if (event["success"] !== false) return;
             if (command === "steer" || pendingPrompt?.kind === "steer") {
-              // A rejected steer refuses only that message; its target turn keeps running.
+              // A rejected steer refuses only that message; its target turn keeps running. Its item
+              // turns unread, so the orchestrator sends it as the next turn once this run ends.
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+              }
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
               });

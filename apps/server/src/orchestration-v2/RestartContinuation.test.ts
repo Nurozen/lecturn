@@ -195,6 +195,7 @@ it.effect("recovers an admitted continuation after another crash before provider
           IdAllocator.layer,
           Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
           Layer.mock(EffectOutbox.EffectOutboxV2)({
+            unsettledSteers: () => Effect.succeed([]),
             get: () => Effect.succeedNone,
             reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
@@ -319,6 +320,7 @@ it.effect.each([
               runRecoveryOnce: Effect.succeed(false),
             }),
             Layer.mock(EffectOutbox.EffectOutboxV2)({
+              unsettledSteers: () => Effect.succeed([]),
               reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
             }),
           ),
@@ -381,6 +383,7 @@ it.effect("lets a cut blocking delegate_task wake its parent like an async task"
           IdAllocator.layer,
           Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
           Layer.mock(EffectOutbox.EffectOutboxV2)({
+            unsettledSteers: () => Effect.succeed([]),
             reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
@@ -446,6 +449,7 @@ it.effect.each(["running", "waiting"])(
             IdAllocator.layer,
             Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
             Layer.mock(EffectOutbox.EffectOutboxV2)({
+              unsettledSteers: () => Effect.succeed([]),
               listByCommandId: () => Effect.succeed([]),
               reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
             }),
@@ -731,6 +735,7 @@ it.effect.each([
                 runRecoveryOnce: Effect.succeed(false),
               }),
               Layer.mock(EffectOutbox.EffectOutboxV2)({
+                unsettledSteers: () => Effect.succeed([]),
                 listByCommandId: () => Effect.succeed([]),
                 reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
               }),
@@ -897,6 +902,7 @@ it.effect("does not cancel or resume a run that completes while shutdown intent 
             runRecoveryOnce: Effect.succeed(false),
           }),
           Layer.mock(EffectOutbox.EffectOutboxV2)({
+            unsettledSteers: () => Effect.succeed([]),
             reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
@@ -993,6 +999,7 @@ it.effect.each([
           IdAllocator.layer,
           Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
           Layer.mock(EffectOutbox.EffectOutboxV2)({
+            unsettledSteers: () => Effect.succeed([]),
             get: (id) => {
               return Effect.succeed(
                 id === `effect:restart-continuation:${source}`

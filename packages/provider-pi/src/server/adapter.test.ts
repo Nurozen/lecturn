@@ -5144,6 +5144,14 @@ describe("PiAdapterV2", () => {
           data: { disposition: "handled" },
           error: accepted ? undefined : "Input refused",
         });
+        if (!accepted) {
+          // Unread, so the orchestrator sends it as the next turn.
+          const refused = yield* takeEvent((event) => event.type === "steer.updated");
+          assert.deepInclude(refused, {
+            messageId: "message:handled-steer-first" as never,
+            status: "pending",
+          });
+        }
         yield* fake.emit({
           type: "extension_ui_request",
           method: "notify",

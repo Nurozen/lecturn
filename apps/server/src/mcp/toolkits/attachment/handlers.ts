@@ -110,6 +110,7 @@ export const layer = McpToolAccess.toLayer(
               text: input.message ?? "",
               attachments,
               mode: "auto",
+              confirmSteer: true,
               createdBy: "agent",
               creationSource: "mcp",
             }).pipe(

@@ -451,6 +451,8 @@ export class ProviderAdapterSteerRunError extends Schema.TaggedError<ProviderAda
     driver: ProviderDriverKind,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+    /** Whether the provider certainly did not take the message; see `isSteerNotDelivered`. */
+    notDelivered: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -573,6 +575,26 @@ export const ProviderAdapterV2Error = Schema.Union([
 ]);
 export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
 
+const isProtocolError = Schema.is(ProviderAdapterProtocolError);
+
+/**
+ * Whether a failed steer certainly never reached the provider, so it can be sent again. Adapters
+ * raise a protocol error for what they refuse before sending; one that also raises it after sending
+ * sets `notDelivered`. Any other failure may have delivered the message.
+ */
+export function isSteerNotDelivered(error: ProviderAdapterV2Error): boolean {
+  switch (error._tag) {
+    case "ProviderAdapterSteerDeclinedError":
+    case "ProviderAdapterSteerRunUnsupportedError":
+    case "ProviderAdapterProtocolError":
+      return true;
+    case "ProviderAdapterSteerRunError":
+      return error.notDelivered ?? isProtocolError(error.cause);
+    default:
+      return false;
+  }
+}
+
 export interface ProviderAdapterV2OpenSessionInput {
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
@@ -657,6 +679,8 @@ export interface ProviderAdapterV2SteerInput {
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes; the adapter sends those the agent has not seen yet. */
   readonly appContext?: ProviderAdapterV2TurnInput["appContext"];
+  /** Tells whether the adapter keeps the message back, with nothing sent yet, until it may steer. */
+  readonly onHeldBack?: (heldBack: boolean) => void;
 }
 
 export interface ProviderAdapterV2InterruptInput {

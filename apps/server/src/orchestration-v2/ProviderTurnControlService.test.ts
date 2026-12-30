@@ -3,6 +3,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -150,7 +151,8 @@ function layerProjectionStore(
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
       findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
-      getThread: () => Effect.die("unused getThread"),
+      getThread: () =>
+        Effect.succeed({ archivedAt: null, deletedAt: null } as OrchestrationV2AppThread),
       findThread: () => Effect.die("unused findThread"),
       getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
       getThreadsWithPullRequests: () => Effect.die("unused getThreadsWithPullRequests"),
@@ -161,7 +163,7 @@ function layerProjectionStore(
       getRuntimeRecoveryProjection: () => Effect.die("unused getRuntimeRecoveryProjection"),
       getPlan: () => Effect.die("unused"),
       hasUnpairedRunInterruptRequest: () => Effect.die("unused interrupt read"),
-      hasRunInterruptRequest: () => Effect.die("unused stop read"),
+      hasRunInterruptRequest: () => Effect.succeed(false),
       getRunProviderRecords: () => Effect.die("unused run provider read"),
       getRunCardRecords: () => Effect.die("unused run card read"),
       getThreadAttachmentIds: () => Effect.die("Unused attachment lookup"),
@@ -447,7 +449,10 @@ it.effect.each([
             }),
           ),
           layerSessions(sessionId, runtime),
-          Layer.mock(EventSink.EventSinkV2)({}),
+          Layer.mock(EventSink.EventSinkV2)({
+            latestSequence: () => Effect.succeed(0),
+            stream: () => Stream.never,
+          }),
           Layer.mock(McpAppModelContext.McpAppModelContext)({
             forThread: () =>
               Effect.succeed([

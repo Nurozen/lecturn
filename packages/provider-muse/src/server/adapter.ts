@@ -318,6 +318,18 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       detail,
       ...(payload === undefined ? {} : { payload }),
     });
+  const steerError = (
+    input: ProviderAdapter.ProviderAdapterV2SteerInput,
+    cause: unknown,
+    notDelivered?: boolean,
+  ) =>
+    new ProviderAdapter.ProviderAdapterSteerRunError({
+      driver: MUSE_PROVIDER,
+      providerThreadId: input.providerThread.id,
+      providerTurnId: input.providerTurnId,
+      ...(notDelivered === undefined ? {} : { notDelivered }),
+      cause,
+    });
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: options.instanceId,
     driver: MUSE_PROVIDER,
@@ -2382,24 +2394,21 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             )
               return yield* protocolError("This Muse turn cannot be steered");
             const parts = yield* prompt(args.message);
-            const result = yield* request("turn/steer", {
-              expectedTurnId: turn.nativeId,
-              input: parts,
-            }).pipe(Effect.flatMap((value) => decode(MuseTurnStartResult, value)));
-            if (result.turnId !== turn.nativeId)
-              return yield* protocolError("Muse steering targeted a different turn");
+            yield* request("turn/steer", { expectedTurnId: turn.nativeId, input: parts }).pipe(
+              Effect.flatMap((value) => decode(MuseTurnStartResult, value)),
+              Effect.filterOrFail(
+                (result) => result.turnId === turn.nativeId,
+                () => protocolError("Muse steering targeted a different turn"),
+              ),
+              // These are protocol errors too, but Muse may have taken the message.
+              Effect.mapError((cause) => steerError(args, cause, isNotAdmitted(cause.payload))),
+            );
           },
           (effect, args) =>
             effect.pipe(
               commands.withPermits(1),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: MUSE_PROVIDER,
-                    providerThreadId: args.providerThread.id,
-                    providerTurnId: args.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterSteerRunError" ? cause : steerError(args, cause),
               ),
             ),
         ),

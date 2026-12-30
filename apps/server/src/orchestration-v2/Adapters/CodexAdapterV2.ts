@@ -480,6 +480,12 @@ const CODEX_THREAD_IN_USE_MESSAGE =
 
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 
+/** Codex answered that it did not take the steer; an internal error leaves that open. */
+const isCodexSteerRefusal = (error: unknown) =>
+  isCodexAppServerRequestError(error) &&
+  error.operation === "receive-response" &&
+  error.code !== -32603;
+
 const CODEX_FOLDER_CHANGE_BUSY_MESSAGE =
   "This thread's folder or its memory server changed while the thread or one of its sub-agents still runs work. Wait for the work to finish, or press Stop, then send the message again.";
 
@@ -9189,6 +9195,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
               const latestTurnId = latestRunTurnId(turnInput.providerTurnId);
               const held = heldGoalTurn(turnInput.providerThread, latestTurnId);
+              turnInput.onHeldBack?.(true);
               const providerTurnId =
                 held === undefined
                   ? latestTurnId
@@ -9211,6 +9218,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
               yield* applyServiceTier(threadId, turnInput.modelSelection);
               const codexInput = yield* toCodexInput(turnInput);
+              turnInput.onHeldBack?.(false);
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);
@@ -9252,6 +9260,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       driver: CODEX_PROVIDER,
                       providerThreadId: turnInput.providerThread.id,
                       providerTurnId: turnInput.providerTurnId,
+                      ...(isCodexSteerRefusal(cause) ? { notDelivered: true } : {}),
                       cause,
                     }),
                 ),

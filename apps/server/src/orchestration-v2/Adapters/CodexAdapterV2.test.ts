@@ -2870,6 +2870,77 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  it.effect.each([
+    { answer: "refuses it", code: -32600, notDelivered: true },
+    { answer: "fails while handling it", code: -32603, notDelivered: false },
+  ])("a steer is known not to be delivered when Codex $answer: $notDelivered", (row) =>
+    Effect.gen(function* () {
+      const nativeThreadId = `steer-refused-thread-${row.code}`;
+      const nativeTurnId = `steer-refused-turn-${row.code}`;
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: `steer-refused-${row.code}`,
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work." }),
+            {
+              type: "expect_outbound",
+              label: "turn/steer",
+              frame: {
+                id: 4,
+                method: "turn/steer",
+                params: {
+                  threadId: nativeThreadId,
+                  expectedTurnId: nativeTurnId,
+                  input: [{ type: "text", text: "Hurry up." }],
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              frame: { id: 4, error: { code: row.code, message: "no active turn to steer" } },
+            },
+          ],
+        }),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make(`steer-refused-attempt-${row.code}`),
+        text: "Work.",
+      });
+      yield* harness.runtime.startTurn(turnInput);
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId,
+        ),
+      );
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0]!;
+      const failure = yield* harness.runtime
+        .steerTurn({
+          ...turnInput,
+          providerTurnId,
+          message: { ...turnInput.message, text: "Hurry up." },
+        })
+        .pipe(Effect.flip);
+      assert.equal(ProviderAdapter.isSteerNotDelivered(failure), row.notDelivered);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #38541 an MCP app note that changes mid-turn reaches the next steer, once.
   it.effect("steers carry MCP app notes Codex has not been sent", () =>
     Effect.gen(function* () {
@@ -6211,6 +6282,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             providerTurnId,
           });
         }
+        const heldBack: boolean[] = [];
         const steering =
           outcome === "steer"
             ? yield* harness.runtime
@@ -6218,9 +6290,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   ...turnInput,
                   providerTurnId,
                   message: { ...turnInput.message, text: steeredText },
+                  onHeldBack: (value) => heldBack.push(value),
                 })
-                .pipe(Effect.forkScoped)
+                .pipe(Effect.forkScoped({ startImmediately: true }))
             : undefined;
+        // Until the retry starts nothing was sent.
+        if (steering !== undefined) assert.deepEqual(heldBack, [true]);
         if (renamedBeforeRetry) {
           yield* harness.runtime.applyThreadTitle!({
             providerThread: harness.providerThread,
@@ -6236,7 +6311,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           yield* TestClock.adjust("1 second");
           yield* Fiber.join(stopping);
         }
-        if (steering !== undefined) yield* Fiber.join(steering);
+        if (steering !== undefined) {
+          yield* Fiber.join(steering);
+          assert.deepEqual(heldBack, [true, false]);
+        }
         if (outcome === "stop-continued") {
           yield* harness.until(() =>
             harness.events.some(
@@ -12658,6 +12736,89 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
       ),
     ),
+  );
+
+  // `/goal clear` and its like are answered without Codex, so Codex has no turn to take back.
+  it.effect.each(["only goal commands", "goal commands and a Codex turn of unknown id"] as const)(
+    "never guesses which Codex turns a rewind to the start removes: %s",
+    (turns) =>
+      Effect.gen(function* () {
+        const outbound: Array<string> = [];
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "codex-goal-command-rollback",
+            entries: codexReplayPreamble({
+              nativeThreadId: "goal-command-thread",
+              nativeTurnId: "unused",
+              prompt: "unused",
+            }).slice(0, 5),
+          }),
+          () => Effect.void,
+          (method) => Effect.sync(() => void outbound.push(method)),
+        );
+        const now = yield* DateTime.now;
+        const { derive } = yield* IdAllocator.IdAllocatorV2;
+        const goalTurns = [1, 2].map((ordinal): OrchestrationV2ProviderTurn => {
+          const runAttemptId = RunAttemptId.make(`run-attempt-goal-${ordinal}`);
+          return {
+            id: derive.providerTurn({
+              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              nativeTurnId: `goal-command:${runAttemptId}`,
+            }),
+            providerThreadId: harness.providerThread.id,
+            nodeId: NodeId.make(`node-goal-${ordinal}`),
+            runAttemptId,
+            nativeTurnRef: null,
+            ordinal,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+          };
+        });
+        const sent = outbound.length;
+        const rollback = harness.runtime.rollbackThread({
+          providerThread: harness.providerThread,
+          target: {
+            type: "thread_start",
+            checkpointId: CheckpointId.make("checkpoint-goal-command-rollback"),
+            appRunOrdinal: 0,
+          },
+          providerThreadTurns:
+            turns === "only goal commands"
+              ? goalTurns
+              : [
+                  ...goalTurns,
+                  {
+                    ...goalTurns[1]!,
+                    id: ProviderTurnId.make("provider-turn-unknown"),
+                    nativeTurnRef: {
+                      driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                      nativeId: null,
+                      strength: "none",
+                    },
+                    ordinal: 3,
+                  },
+                ],
+        });
+        if (turns === "only goal commands") {
+          const snapshot = yield* rollback;
+          assert.equal(snapshot.providerThread.status, "idle");
+          assert.isNull(snapshot.providerThread.nativeConversationHeadRef);
+        } else {
+          assert.include(errorCauseChainText(yield* Effect.flip(rollback)), "native turn IDs");
+        }
+        assert.lengthOf(outbound, sent);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   // Codex reads a thread as loaded for a while after an unsubscribe.

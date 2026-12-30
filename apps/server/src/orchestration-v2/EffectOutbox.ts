@@ -256,11 +256,15 @@ export interface EffectOutboxV2Shape {
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
-  /** A message's first steer effect: it records which runs were queued before the message. */
-  readonly firstSteer: (
+  /** A message's steer effects, oldest first: the first records which runs were queued before it. */
+  readonly steersOf: (
     threadId: ThreadId,
     messageId: MessageId,
-  ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
+  ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
+  /** A thread's steers and turn restarts that are not known to have reached the provider. */
+  readonly unsettledSteers: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
@@ -529,7 +533,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "list", cause }),
           ),
         ),
-      firstSteer: (threadId, messageId) =>
+      steersOf: (threadId, messageId) =>
         sql<EffectRow>`
           SELECT *
           FROM orchestration_v2_effect_outbox
@@ -537,15 +541,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             AND effect_type = 'provider-turn.steer'
             AND json_extract(payload_json, '$.messageId') = ${messageId}
           ORDER BY rowid ASC
-          LIMIT 1
         `.pipe(
           NodeSqliteClient.readOnly,
-          Effect.flatMap((rows) => decodeRows("first-steer", rows)),
-          Effect.map((effects) => Option.fromNullishOr(effects[0])),
+          Effect.flatMap((rows) => decodeRows("steers-of", rows)),
           Effect.mapError((cause) =>
             isEffectOutboxError(cause)
               ? cause
-              : new EffectOutboxError({ operation: "first-steer", cause }),
+              : new EffectOutboxError({ operation: "steers-of", cause }),
+          ),
+        ),
+      // On the writer: recovery reads it within a batch of its own uncommitted writes.
+      unsettledSteers: (threadId) =>
+        sql<EffectRow>`
+          SELECT *
+          FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId}
+            AND status IN ('pending', 'running')
+            AND effect_type IN ('provider-turn.steer', 'provider-turn.restart')
+          ORDER BY rowid ASC
+        `.pipe(
+          Effect.flatMap((rows) => decodeRows("unsettled-steers", rows)),
+          Effect.mapError((cause) =>
+            isEffectOutboxError(cause)
+              ? cause
+              : new EffectOutboxError({ operation: "unsettled-steers", cause }),
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(

@@ -112,6 +112,23 @@ other action for a single message. From a hardware keyboard, `Cmd+Return`
 (`Ctrl+Shift+Return`) when Return inserts a new line. The button only offers
 Steer when the running agent supports it.
 
+### When a steer does not arrive
+
+The agent's turn can end, or its connection can fail, just as you steer. You then see one of
+these:
+
+- **It arrived.** The message appears in the running turn.
+- **It did not arrive.** The message goes back to the queue, in its old place and with its
+  attachments, and is sent when the turn ends. If you pressed Stop or the server restarted, it is
+  held with the other queued messages until you press **Resume**.
+- **Lecturn cannot tell.** The thread shows the notice **Steer delivery not confirmed** with the
+  text of the message. This happens when the connection fails while the message is sent, when the
+  agent does not answer within 45 seconds, or when you press Stop or the server restarts before it
+  answers. Lecturn does not send the message again on its own, because the agent could then act on it
+  twice. Check what the agent does, and send the message again if it is needed.
+
+Stop works at once, also while a steer is being sent.
+
 ## Queue messages offline on mobile
 
 Mobile keeps local copies of draft attachments, so you can preview them and queue

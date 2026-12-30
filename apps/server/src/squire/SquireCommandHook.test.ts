@@ -92,6 +92,7 @@ const ALLOWED_FROM_ANY_CALLER: ReadonlySet<string> = new Set([
   "runtime-request.delivery.fail",
   // Records that a user's Stop went unconfirmed by the provider.
   "thread.interrupt.unresponsive",
+  "thread.steer.unconfirmed",
 ]);
 
 const CONTRACT_COMMAND_TYPES: ReadonlyArray<string> = [

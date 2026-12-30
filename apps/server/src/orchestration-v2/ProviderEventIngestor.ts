@@ -670,6 +670,8 @@ export const layer: Layer.Layer<
               });
               if (
                 item?.type !== "user_message" ||
+                // A late report on a message that has since gone back to the queue.
+                item.runId !== input.event.runId ||
                 item.status === input.event.status ||
                 (item.status !== "pending" && item.status !== "completed")
               ) {
