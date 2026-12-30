@@ -151,7 +151,10 @@ if (mode === "update") {
     await check("it installs the new version and starts it again", async () => {
       const started = performance.now();
       void page.evaluate((version) => window.desktopBridge.installUpdate(version), values.to).catch(() => {});
-      await until("the old app ends", 120, async () => gone);
+      // At its end the old app waits for this script's debugger, which no user has. Then it is ended by its number.
+      await until("the old app ends", 120, async () => gone || session.lines.join("").includes("Waiting for the debugger to disconnect"));
+      say("the old app was done", Math.round((performance.now() - started) / 100) / 10, "s after the click", gone ? "" : "(it waited only for the debugger)");
+      if (!gone) electron.process().kill("SIGKILL");
       if (win) {
         // The Windows installer starts the app through the desktop shell, so it does not get this home and port.
         await until("the new version is installed", 420, async () => { try { return packedVersion(app.resources) === values.to; } catch { return false; } });
