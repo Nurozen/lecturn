@@ -177,7 +177,7 @@ const FULL_DIFF = [
 
 const CHECKS = [["Typecheck", "SUCCESS"], ["Mobile native", "SUCCESS"], ["Server tests", "SUCCESS"], ["Release smoke", null]].map(([name, conclusion]) => ({
   __typename: "CheckRun", name, status: conclusion === null ? "IN_PROGRESS" : "COMPLETED", conclusion, startedAt: ago(2), completedAt: conclusion === null ? null : ago(1),
-  detailsUrl: "https://example.test/check", isRequired: conclusion !== null, checkSuite: { workflowRun: { workflow: { name: "CI" } } },
+  detailsUrl: "https://example.test/check", isRequired: conclusion !== null, checkSuite: { workflowRun: { event: "pull_request", runNumber: 7, workflow: { id: "workflow-ci", name: "CI" } } },
 }));
 const pullRequest = (repository: string, input: { number: number; title: string; head: string; hours: number; author: Obj; labels: number[]; draft?: boolean; checks: string; review: string | null; additions: number; deletions: number; asksViewer?: boolean }) => ({
   __typename: "PullRequest", id: `pull-${input.number}`, number: input.number, title: input.title, url: `https://github.com/${repository}/pull/${input.number}`,
