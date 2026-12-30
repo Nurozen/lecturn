@@ -881,17 +881,24 @@ string arguments, and optional string-valued environment. It does not walk ances
 server per den, or rewrite provider configuration. Missing/invalid generated configuration is an
 unavailable result; non-Stave, archived, and disabled roots produce an absent result.
 
-Provider drivers receive this service in the production graph. Codex creates a short unique
-`sm_<12 hex>` MCP entry for each session with safe TOML value encoding and disables the inherited
-`context-marmot` entry only in that session. Codex recursively merges configuration tables, so an
+Provider drivers receive this service in the production graph. Codex threads of one provider
+instance share an app-server session, so the memory server is resolved for the thread's own folder
+each time a thread is started, resumed, forked or reloaded for a rollback. Each such load creates a
+short unique `sm_<12 hex>` MCP entry with safe TOML value encoding and disables the inherited
+`context-marmot` entry only for that thread. Codex ignores a resume's config while a thread is
+loaded, and its sub-agent threads keep the servers their parent had when they were loaded. When a
+thread's folder or memory entry changed, the thread and its sub-agents at any depth are unloaded
+before its next turn. If one of them still runs work, the turn is refused instead, except when memory
+was only added. Codex recursively merges configuration tables, so an
 empty env table or same-name replacement would retain prior environment and transport fields.
 The isolated entry carries only the generated command, args and env; process environment and
-unrelated MCP servers remain unchanged. Before starting a configured-memory session, a bounded,
+unrelated MCP servers remain unchanged. Before each such load, a bounded,
 read-only `codex mcp list --json` checks whether the canonical entry exists, using the session's
 executable, working directory, home, environment and configuration launch arguments. App-server
 transport flags are excluded from this inventory command. An absent canonical entry receives a
 valid disabled placeholder; an existing entry retains its transport and is disabled. Inventory
-failure refuses startup with a diagnostic that omits inventory contents. No shared Codex
+failure refuses the load and keeps the native conversation, with a diagnostic that omits inventory
+contents. No shared Codex
 configuration is written. Cursor, Grok and Antigravity append
 an ACP stdio MCP entry for both new and loaded sessions. OpenCode registers a local MCP entry
 before readiness and disconnects it with the session scope, including failed startup and

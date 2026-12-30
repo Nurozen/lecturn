@@ -385,6 +385,18 @@ const CODEX_THREAD_IN_USE_MESSAGE =
 
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 
+const CODEX_FOLDER_CHANGE_BUSY_MESSAGE =
+  "This thread's folder or its memory server changed while the thread or one of its sub-agents still runs work. Wait for the work to finish, or press Stop, then send the message again.";
+
+/** Lecturn: what a native thread was loaded with; `servers` names its folder's extra servers. */
+interface CodexThreadFolder {
+  readonly cwd: string | null;
+  readonly servers: string | undefined;
+}
+
+const sameCodexThreadFolder = (left: CodexThreadFolder | undefined, right: CodexThreadFolder) =>
+  left?.cwd === right.cwd && left.servers === right.servers;
+
 // Codex holds a per-thread writer lock for as long as a thread stays loaded in
 // any app-server sharing the same CODEX_HOME, and reports a conflict this way.
 function isCodexActiveWriterError(error: unknown): boolean {
@@ -1143,6 +1155,7 @@ const readCodexThreadHistoryMetadata = Effect.fn("CodexAdapterV2.readThreadHisto
     return {
       historyMode: metadata.thread.historyMode,
       loaded: metadata.thread.status?.type !== "notLoaded",
+      running: metadata.thread.status?.type === "active",
     };
   },
 );
@@ -1921,7 +1934,12 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   { instanceId, environment, enabled, config }: ProviderAdapterDriverCreateInput<CodexSettings>,
   hooks: Pick<
     CodexAdapterV2Options,
-    "onUsageLimits" | "resolveRuntime" | "resolveExtraMcpServers" | "compatibility" | "models"
+    | "onUsageLimits"
+    | "resolveRuntime"
+    | "resolveExtraMcpServers"
+    | "extraMcpServersKey"
+    | "compatibility"
+    | "models"
   > = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
@@ -1985,14 +2003,19 @@ export interface CodexAdapterV2Options {
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
   /**
-   * Lecturn: extra `mcp_servers` entries (Stave memory) for the settings,
-   * environment and cwd a session launches with.
+   * Lecturn: extra `mcp_servers` entries (Stave memory) for the settings and
+   * environment a session launches with and the cwd of one of its threads.
    */
   readonly resolveExtraMcpServers?: (launch: {
     readonly settings: CodexSettings;
     readonly environment: NodeJS.ProcessEnv;
     readonly cwd: string;
   }) => Effect.Effect<Readonly<Record<string, Schema.Json>> | undefined, unknown>;
+  /**
+   * Lecturn: names the whole set of extra servers a folder has now, or undefined for none. Read
+   * before every turn, so it must be cheap. Without it, only a changed cwd reloads a thread.
+   */
+  readonly extraMcpServersKey?: (cwd: string) => Effect.Effect<string | undefined>;
   readonly compatibility?: (
     version: string,
   ) => Effect.Effect<ServerProviderCompatibilityAdvisory | undefined>;
@@ -2102,31 +2125,138 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             yield* readMcpSession(input.threadId),
           ),
         });
-        const extraMcpServers =
-          adapterOptions.resolveExtraMcpServers === undefined ||
-          input.runtimePolicy.cwd == null ||
+        // Lecturn: threads of several folders share this session, so each start, resume, and fork
+        // reads the extra servers of its own thread's folder. Codex runs them per thread.
+        const folderMcpParams = Effect.fnUntraced(function* (cwd: string | null | undefined) {
           // Lecturn: a Squire session never wires Stave memory.
-          input.runtimePolicy.squireIsolation !== undefined
-            ? undefined
-            : // Stave memory wiring reports its own failures; they are wrapped below.
-              // @effect-diagnostics-next-line anyUnknownInErrorContext:off
-              yield* adapterOptions
-                .resolveExtraMcpServers({
-                  settings: resolvedRuntime?.config ?? adapterOptions.settings,
-                  environment: resolvedRuntime?.environment ?? adapterOptions.environment,
-                  cwd: input.runtimePolicy.cwd,
-                })
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderAdapter.ProviderAdapterOpenSessionError({
-                        driver: CODEX_PROVIDER,
-                        providerSessionId: input.providerSessionId,
-                        cause,
-                      }),
-                  ),
-                );
-        const sessionMcpParams = extraMcpServers === undefined ? {} : { extraMcpServers };
+          if (adapterOptions.resolveExtraMcpServers === undefined || cwd == null || squireSession) {
+            return {};
+          }
+          // Stave memory wiring reports its own failures; they are wrapped below.
+          // @effect-diagnostics-next-line anyUnknownInErrorContext:off
+          const extraMcpServers = yield* adapterOptions
+            .resolveExtraMcpServers({ ...instanceLaunch, cwd })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterOpenSessionError({
+                    driver: CODEX_PROVIDER,
+                    providerSessionId: input.providerSessionId,
+                    cause,
+                  }),
+              ),
+            );
+          return extraMcpServers === undefined ? {} : { extraMcpServers };
+        });
+        // Lecturn: no native thread that a turn can reach is loaded with a folder or server set other
+        // than the one of the app thread it belongs to; only servers added while it runs work may be
+        // missing. Codex ignores a loaded thread's resume config, so this keeps what each loaded
+        // thread, sub-agents included, was loaded with, to unload it first when that changes.
+        const loadedFolders = new Map<string, CodexThreadFolder>();
+        /** Codex loads a sub-agent thread with what its parent is loaded with. */
+        const inheritFolder = (nativeThreadId: string, parent: OrchestrationV2ProviderThread) => {
+          const folder = loadedFolders.get(parent.nativeThreadRef?.nativeId ?? "");
+          if (folder !== undefined && !loadedFolders.has(nativeThreadId))
+            loadedFolders.set(nativeThreadId, folder);
+        };
+        /** The provider threads of a thread's sub-agents at any depth, by native id. */
+        const descendantThreads = Effect.fnUntraced(function* (nativeThreadId: string) {
+          const found = new Map<string, OrchestrationV2ProviderThread>();
+          for (const [childId, child] of yield* Ref.get(subagentThreads)) {
+            let parent: ActiveCodexTurnContext | undefined = child.parentContext;
+            while (parent !== undefined) {
+              if (parent.providerThread.nativeThreadRef?.nativeId === nativeThreadId) {
+                found.set(childId, child.providerThread);
+                break;
+              }
+              parent = parent.subagent?.parentContext;
+            }
+          }
+          return found;
+        });
+        const isLoadedForFolder = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          folder: CodexThreadFolder,
+        ) {
+          if (!sameCodexThreadFolder(loadedFolders.get(nativeThreadId), folder)) return false;
+          for (const childId of (yield* descendantThreads(nativeThreadId)).keys()) {
+            const loaded = loadedFolders.get(childId);
+            if (loaded !== undefined && !sameCodexThreadFolder(loaded, folder)) return false;
+          }
+          return true;
+        });
+        const readFolder = Effect.fnUntraced(function* (cwd: string | null | undefined) {
+          const servers =
+            adapterOptions.extraMcpServersKey === undefined || cwd == null || squireSession
+              ? undefined
+              : yield* adapterOptions.extraMcpServersKey(cwd);
+          return { cwd: cwd ?? null, servers } satisfies CodexThreadFolder;
+        });
+        /**
+         * Unloads a thread and its sub-agents where they are loaded with another folder; returns the
+         * folder a resume now gives the thread.
+         */
+        const unloadForFolder = Effect.fnUntraced(function* (
+          providerThread: OrchestrationV2ProviderThread,
+          nativeThreadId: string,
+          folder: CodexThreadFolder,
+        ) {
+          const loaded = loadedFolders.get(nativeThreadId);
+          if (yield* isLoadedForFolder(nativeThreadId, folder)) return folder;
+          // A sub-agent without a record may have been reopened without a turn; unloading one that
+          // is not loaded does nothing.
+          const stale = new Map(
+            [
+              ...(yield* descendantThreads(nativeThreadId)),
+              ...(loaded === undefined ? [] : [[nativeThreadId, providerThread] as const]),
+            ].filter(([id]) => !sameCodexThreadFolder(loadedFolders.get(id), folder)),
+          );
+          // Unloading ends background work, and a running turn keeps what its thread was loaded with.
+          const active = yield* Ref.get(activeTurns);
+          let busy = false;
+          for (const context of [...active.values(), ...(yield* Ref.get(settledTurns)).values()]) {
+            if (!stale.has(context.providerThread.nativeThreadRef?.nativeId ?? "")) continue;
+            busy ||=
+              active.has(context.nativeTurnId) ||
+              (yield* turnHasRetainedBackgroundWork(context.nativeTurnId));
+          }
+          // Codex may still run a turn that an unload settled here after an unconfirmed Stop.
+          for (const id of stale.keys()) {
+            if (busy) break;
+            if (!loadedFolders.has(id)) continue;
+            busy = (yield* readCodexThreadHistoryMetadata(client.raw, id)).running;
+          }
+          if (!busy) {
+            for (const staleThread of stale.values())
+              yield* runtime.unloadThread!({ providerThread: staleThread });
+            return folder;
+          }
+          // Servers that were only added can wait for the next load.
+          const onlyAdded = Array.from(stale.keys(), (id) => loadedFolders.get(id)).every(
+            (stay) => stay === undefined || (stay.cwd === folder.cwd && stay.servers === undefined),
+          );
+          if (onlyAdded) return loaded ?? folder;
+          return yield* new ProviderAdapter.ProviderAdapterThreadInUseError({
+            driver: CODEX_PROVIDER,
+            providerThreadId: providerThread.id,
+            detail: CODEX_FOLDER_CHANGE_BUSY_MESSAGE,
+            cause: "The thread is loaded with another folder or other MCP servers.",
+          });
+        });
+        /** Reloads a thread before new work when its folder or that folder's servers changed. */
+        const reloadForFolder = Effect.fnUntraced(function* (
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+        ) {
+          const nativeThreadId = yield* getNativeThreadId(turnInput.providerThread);
+          const folder = yield* readFolder(turnInput.runtimePolicy.cwd);
+          if (yield* isLoadedForFolder(nativeThreadId, folder)) return;
+          yield* runtime.resumeThread({
+            providerThread: turnInput.providerThread,
+            threadId: turnInput.threadId,
+            modelSelection: turnInput.modelSelection,
+            runtimePolicy: turnInput.runtimePolicy,
+          });
+        });
         // Lecturn: the servers a Squire thread turns off, read fresh for each
         // start, resume, and fork. A failed read fails that request rather
         // than starting the thread with the user's servers on.
@@ -3243,6 +3373,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
               ancestor = ancestor.subagent?.parentContext;
             }
+            // New work loads an unloaded sub-agent again.
+            const childNativeId = subagent.providerThread.nativeThreadRef?.nativeId;
+            if (childNativeId != null)
+              inheritFolder(childNativeId, subagent.parentContext.providerThread);
             const providerTurnId = idAllocator.derive.providerTurn({
               driver: CODEX_PROVIDER,
               nativeTurnId: turn.nativeTurnId,
@@ -3554,6 +3688,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               task,
             } satisfies CodexSubagentThreadContext;
 
+            inheritFolder(input.nativeThreadId, input.context.providerThread);
             yield* Ref.update(subagentThreads, (current) => {
               const updated = new Map(current);
               updated.set(input.nativeThreadId, subagent);
@@ -3675,13 +3810,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.orElseSucceed(() => null),
                   Effect.filterOrElse(
                     (response) => !(response === null),
+                    // Lecturn: this resume would load an unloaded thread without its folder's servers.
                     (_response) =>
-                      client.raw
-                        .request("thread/resume", {
+                      Effect.gen(function* () {
+                        if (!loadedFolders.has(input.nativeThreadId))
+                          return yield* toProtocolError("The sub-agent thread is not loaded.");
+                        const response = yield* client.raw.request("thread/resume", {
                           threadId: input.nativeThreadId,
                           excludeTurns: true,
-                        })
-                        .pipe(Effect.flatMap(decodeCodexChildModel)),
+                        });
+                        return yield* decodeCodexChildModel(response);
+                      }),
                   ),
                   Effect.timeout("5 seconds"),
                   Effect.flatMap((response) =>
@@ -5477,6 +5616,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.gen(function* () {
             const closing = threadClosings.get(payload.threadId);
             threadClosings.delete(payload.threadId);
+            loadedFolders.delete(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
             const completedAt = yield* DateTime.now;
             for (const context of (yield* Ref.get(settledTurns)).values()) {
@@ -7974,13 +8114,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.all([
                   mcpSessions.read(threadInput.threadId),
                   squireMcpParams(threadInput.runtimePolicy),
+                  readFolder(threadInput.runtimePolicy.cwd),
+                  folderMcpParams(threadInput.runtimePolicy.cwd),
                 ]),
               ),
-              Effect.flatMap(([mcpSession, squireParams]) =>
+              Effect.flatMap(([mcpSession, squireParams, folder, folderParams]) =>
                 client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
-                      ...sessionMcpParams,
+                      ...folderParams,
                       ...squireParams,
                       threadId: threadInput.threadId,
                       mcpSession,
@@ -7992,7 +8134,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       ? { threadSource: "subagent" }
                       : {}),
                   })
-                  .pipe(Effect.map((response) => ({ response, mcpSession }))),
+                  .pipe(
+                    Effect.tap((response) =>
+                      Effect.sync(() => loadedFolders.set(response.thread.id, folder)),
+                    ),
+                    Effect.map((response) => ({ response, mcpSession })),
+                  ),
               ),
               Effect.flatMap(({ response, mcpSession }) => {
                 const providerThread: OrchestrationV2ProviderThread = providerThreadFromCodexThread(
@@ -8029,10 +8176,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               const mcpSession = yield* readMcpSession(appThreadId);
               const squireParams = yield* squireMcpParams(threadInput.runtimePolicy);
+              const wantedFolder = yield* readFolder(threadInput.runtimePolicy?.cwd);
+              const folderParams = yield* folderMcpParams(threadInput.runtimePolicy?.cwd);
+              const folder =
+                threadInput.runtimePolicy === undefined
+                  ? undefined
+                  : yield* unloadForFolder(
+                      threadInput.providerThread,
+                      nativeThreadId,
+                      wantedFolder,
+                    );
               const resume = resumeNativeThread(nativeThreadId, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
-                  ...sessionMcpParams,
+                  ...folderParams,
                   ...squireParams,
                   threadId: appThreadId,
                   mcpSession,
@@ -8048,6 +8205,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.andThen(resume),
                 Effect.flatMap(decodeCodexResumeMetadata),
               );
+              if (folder !== undefined) loadedFolders.set(nativeThreadId, folder);
               if (appThreadId !== null) {
                 yield* codexMcpActivation.report({
                   nativeThreadId: response.thread.id,
@@ -8080,18 +8238,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         detail: CODEX_THREAD_IN_USE_MESSAGE,
                         cause,
                       })
-                    : new ProviderAdapter.ProviderAdapterResumeThreadError({
-                        driver: CODEX_PROVIDER,
-                        providerSessionId: input.providerSessionId,
-                        providerThreadId: threadInput.providerThread.id,
-                        cause,
-                      }),
+                    : // Lecturn: Codex saw no resume, so the native thread is as it was.
+                      cause._tag === "ProviderAdapterOpenSessionError" ||
+                        cause._tag === "ProviderAdapterThreadInUseError"
+                      ? cause
+                      : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                          driver: CODEX_PROVIDER,
+                          providerSessionId: input.providerSessionId,
+                          providerThreadId: threadInput.providerThread.id,
+                          cause,
+                        }),
                 ),
               ),
           ),
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
+              yield* reloadForFolder(turnInput);
               yield* Ref.update(pendingRootTurns, (current) =>
                 new Map(current).set(threadId, turnInput),
               );
@@ -8151,9 +8314,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               turnInput.restartContinuationOfRunId === undefined
                 ? parseGoalCommand(turnInput.message)
                 : null;
-            if (goalCommand !== null) return runGoalCommand(turnInput, goalCommand);
             const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
             return Effect.gen(function* () {
+              yield* reloadForFolder(turnInput);
+              if (goalCommand !== null) return yield* runGoalCommand(turnInput, goalCommand);
               if (
                 turnInput.restartContinuationOfRunId === undefined &&
                 nativeThreadId != null &&
@@ -8169,15 +8333,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   : [],
               );
             }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: CODEX_PROVIDER,
-                    threadId: turnInput.threadId,
-                    providerThreadId: turnInput.providerThread.id,
-                    runId: turnInput.runId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterTurnStartError"
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: CODEX_PROVIDER,
+                      threadId: turnInput.threadId,
+                      providerThreadId: turnInput.providerThread.id,
+                      runId: turnInput.runId,
+                      cause,
+                    }),
               ),
             );
           },
@@ -8246,13 +8411,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // No turn/completed arrives for an unloaded thread, so a Stop Codex never
               // confirmed would otherwise keep its turn open for the life of the session.
               const interrupting = yield* Ref.get(interruptingNativeTurns);
+              const unconfirmed = Array.from((yield* Ref.get(activeTurns)).values()).filter(
+                (context) =>
+                  context.providerThread.id === unloadInput.providerThread.id &&
+                  interrupting.has(context.nativeTurnId),
+              );
+              // Lecturn: Codex keeps a thread loaded while a turn runs; thread/closed drops its record.
+              if (unloadInput.archive === true || unconfirmed.length === 0)
+                loadedFolders.delete(nativeThreadId);
               const completedAt = yield* DateTime.now;
-              for (const context of (yield* Ref.get(activeTurns)).values()) {
-                if (
-                  context.providerThread.id !== unloadInput.providerThread.id ||
-                  !interrupting.has(context.nativeTurnId)
-                )
-                  continue;
+              for (const context of unconfirmed) {
                 yield* finalizeCodexTurn({
                   context,
                   nativeTurnId: context.nativeTurnId,
@@ -8874,17 +9042,35 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 });
               }
               // thread/revert requires the thread loaded in this app-server; resume after restart or idle release.
-              if (!loaded) {
+              // Lecturn: a Squire session serves one thread, so its own policy stands in.
+              const runtimePolicy =
+                threadInput.runtimePolicy ?? (squireSession ? input.runtimePolicy : undefined);
+              const wantedFolder = yield* readFolder(runtimePolicy?.cwd);
+              if (!loaded) loadedFolders.delete(threadId);
+              // Lecturn: a thread just unloaded still reads as loaded. A revert would keep its old
+              // servers for the next resume, so it is resumed for its own folder first.
+              if (
+                !loaded ||
+                (runtimePolicy !== undefined && !(yield* isLoadedForFolder(threadId, wantedFolder)))
+              ) {
+                const folderParams = yield* folderMcpParams(runtimePolicy?.cwd);
+                const folder = yield* unloadForFolder(
+                  threadInput.providerThread,
+                  threadId,
+                  wantedFolder,
+                );
                 yield* resumeNativeThread(threadId, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
-                    ...sessionMcpParams,
+                    ...folderParams,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
-                    modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
+                    // Lecturn: without a model, Codex keeps the one saved with the thread.
+                    ...(squireSession ? { modelSelection: input.modelSelection } : {}),
+                    ...(runtimePolicy === undefined ? {} : { runtimePolicy }),
                   }),
                 });
+                if (runtimePolicy !== undefined) loadedFolders.set(threadId, folder);
               }
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(revertCodexThread(client, threadId, numTurns)),
@@ -8925,12 +9111,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const squireParams = yield* squireMcpParams(threadInput.runtimePolicy);
+              const folder = yield* readFolder(threadInput.runtimePolicy?.cwd);
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
-                  ...sessionMcpParams,
+                  ...(yield* folderMcpParams(threadInput.runtimePolicy?.cwd)),
                   ...squireParams,
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
@@ -8964,6 +9151,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
+              if (threadInput.runtimePolicy !== undefined)
+                loadedFolders.set(response.thread.id, folder);
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 const { historyMode } = yield* ensureInitialized.pipe(
@@ -9007,13 +9196,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             },
             (effect, threadInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterForkThreadError({
-                      driver: CODEX_PROVIDER,
-                      providerThreadId: threadInput.sourceProviderThread.id,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  // Lecturn: the folder's servers could not be read, so Codex saw no fork.
+                  cause._tag === "ProviderAdapterOpenSessionError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterForkThreadError({
+                        driver: CODEX_PROVIDER,
+                        providerThreadId: threadInput.sourceProviderThread.id,
+                        cause,
+                      }),
                 ),
               ),
           ),
