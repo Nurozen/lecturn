@@ -108,6 +108,23 @@ const MUSE_PROVIDER = ProviderDriverKind.make("muse");
 const isOpenSessionError = Schema.is(ProviderAdapter.ProviderAdapterOpenSessionError);
 const isProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
 
+/** Whether Muse itself refused a command, by the kinds its SDK documents as admitting nothing. */
+function isNotAdmitted(cause: unknown): boolean {
+  if (!(cause instanceof MspError)) return false;
+  switch (cause.kind) {
+    case "commandRejected":
+    case "inputTooLarge":
+      return true;
+    // The SDK's own retry trusts these two only together with their code.
+    case "overloaded":
+      return cause.code === -32001;
+    case "backpressured":
+      return cause.code === -32031;
+    default:
+      return false;
+  }
+}
+
 const MuseProviderCapabilitiesV2 = {
   runtimePolicy: { enforcement: "native" },
   sessions: {
