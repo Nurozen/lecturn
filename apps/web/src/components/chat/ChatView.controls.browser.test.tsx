@@ -18,6 +18,7 @@ import {
   encodeComposerContextClipboardHtml,
   encodeComposerContextFragment,
 } from "@lecturn/shared/composerContextClipboard";
+import { scopedThreadKey } from "@lecturn/client-runtime/environment";
 import { formatComposerContextReference } from "@lecturn/shared/composerContextReferences";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -56,6 +57,8 @@ const fixture = vi.hoisted(() => ({
   threadStatus: "live" as string,
   contextualStatusReads: new Map<string, unknown>(),
   operate: true,
+  /** The host has not answered yet, or is offline: no right is confirmed, none refused. */
+  unconfirmed: false,
   // Each replaces what the thread's own rows would give; undefined keeps that.
   runtime: undefined as unknown,
   userInputs: undefined as unknown,
@@ -127,10 +130,25 @@ vi.mock(import("../../state/squires"), async (original) => ({
 }));
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
-  useEnvironmentScope: (() => fixture.operate) as never,
-  readEnvironmentScope: (() => fixture.operate) as never,
+  useEnvironmentScope: (() => fixture.operate && !fixture.unconfirmed) as never,
+  readEnvironmentScope: (() => fixture.operate && !fixture.unconfirmed) as never,
   useEnvironmentScopeDenied: (() => !fixture.operate) as never,
 }));
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const { answerSecretRequest } = actual.serverEnvironment;
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      answerSecretRequest: {
+        ...answerSecretRequest,
+        permissionAtom: () => Atom.make(() => fixture.operate),
+      },
+    } as never,
+  };
+});
 vi.mock(import("@lecturn/client-runtime/state/thread-execution"), async (original) => {
   const actual = await original();
   return {
@@ -239,6 +257,7 @@ import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import ChatView from "../ChatView";
+import { useAppRefChipStore } from "../embed/appRefChipStore";
 import { toastManager } from "../ui/toast";
 import { act, render } from "../../../test/render";
 import {
@@ -330,6 +349,7 @@ function seedHomeThread() {
   fixture.threadStatus = "live";
   fixture.contextualStatusReads.clear();
   fixture.operate = true;
+  fixture.unconfirmed = false;
   fixture.runtime = undefined;
   fixture.userInputs = undefined;
   fixture.worktreeSetup = undefined;
@@ -684,9 +704,7 @@ describe("ChatView controls", () => {
     expect(interactiveNames().filter((name) => /^(Fork|Edit) from/.test(name))).toEqual([]);
   });
 
-  it("leaves the answers the server refuses out of an embed", async () => {
-    seedHomeThread();
-    fixture.shell = { ...(fixture.shell as object), squire: undefined };
+  function seedSecretRequest() {
     const secret = turnItem("secret-item", 8, RUN_2_ID, {
       type: "secret_request",
       label: "Stripe API key",
@@ -704,10 +722,16 @@ describe("ChatView controls", () => {
         item: secret,
       },
     ];
+    fixture.projection = { ...(fixture.projection as object), visibleTurnItems: fixture.items };
+  }
+
+  it("leaves the answers the server refuses out of an embed", async () => {
+    seedHomeThread();
+    fixture.shell = { ...(fixture.shell as object), squire: undefined };
+    seedSecretRequest();
     const projection = fixture.projection as { thread: object };
     fixture.projection = {
       ...projection,
-      visibleTurnItems: fixture.items,
       thread: {
         ...projection.thread,
         guestShare: {
@@ -810,6 +834,15 @@ describe("ChatView controls", () => {
     });
   });
 
+  it("takes a secret only from someone who may answer it", async () => {
+    const actions = ["Save securely", "Decline"];
+    await expectOffered(seedSecretRequest, "Create it in the dashboard.", actions, {
+      "own thread": actions,
+      viewer: [],
+    });
+    expect(document.querySelector("input[type=password]")).toBeNull();
+  });
+
   it("offers a limit's resume and snooze only where thread settings can change", async () => {
     const actions = ["Resume at reset", "Snooze until reset"];
     const seed = () => {
@@ -848,12 +881,14 @@ describe("ChatView controls", () => {
         snoozedAt: "2026-10-01T12:00:09.000Z",
       };
     };
-    await expectOffered(seed, "Snoozed,", ["Wake now"], {
-      "own thread": ["Wake now"],
-      embed: [],
-      "Squire home": [],
-      viewer: [],
-    });
+    const offered = { "own thread": ["Wake now"], embed: [], "Squire home": [] };
+    await expectOffered(seed, "Snoozed,", ["Wake now"], { ...offered, viewer: [] });
+    // Waking is queued, so it works before the host confirms who this is.
+    const offline = () => {
+      seed();
+      fixture.unconfirmed = true;
+    };
+    await expectOffered(offline, "Snoozed,", ["Wake now"], offered);
   });
 
   it("offers to cancel a worktree's setup only where the server takes it", async () => {
@@ -1234,6 +1269,27 @@ describe("sends and pending approvals", () => {
     send.click();
 
     await vi.waitFor(() => expect(respondToApproval).toHaveBeenCalledWith(PROVIDER, "decline"));
+  });
+
+  it("sends the draft and the host's references once the approval is declined", async () => {
+    const { screen, respondToApproval } = await mountWithApprovals([PROVIDER]);
+    await using _screen = screen;
+    using add = vi.spyOn(toastManager, "add");
+    const target = scopedThreadKey(THREAD_REF);
+    useAppRefChipStore.getState().add(target, { ref: "rw:c/fins", label: "Fins" });
+    const send = await sendButtonWithDraft();
+
+    send.click();
+
+    await vi.waitFor(() => expect(respondToApproval).toHaveBeenCalledWith(PROVIDER, "decline"));
+    // The send takes the draft and the references only when nothing changed since it was pressed.
+    await vi.waitFor(() =>
+      expect(useAppRefChipStore.getState().chipsByTarget[target]).toBeUndefined(),
+    );
+    expect(add).not.toHaveBeenCalledWith(
+      expect.objectContaining({ description: "Send again when it's ready." }),
+    );
+    expect(document.body.textContent).toContain("rw:c/fins");
   });
 
   it("still declines a provider approval for an annotation send", async () => {

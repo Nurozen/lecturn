@@ -27,6 +27,10 @@ import {
 } from "@lecturn/contracts";
 import { scopedThreadKey } from "@lecturn/client-runtime/environment";
 import {
+  appReferenceLabelsFromRecords,
+  type AppReferenceLabel,
+} from "@lecturn/shared/appReferences";
+import {
   restoreAttachmentOnlyBootstrapPrompt,
   stripAttachmentOnlyBootstrapPrompt,
 } from "@lecturn/shared/composerContextReferences";
@@ -105,6 +109,7 @@ interface QueuedRunEditContent {
   readonly previewAnnotations: ReadonlyArray<PreviewAnnotationPayload>;
   readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
+  readonly appRefs?: ReadonlyArray<AppReferenceLabel>;
   readonly replyTo?: ResponseContextRecord | null;
 }
 
@@ -170,6 +175,8 @@ async function submitQueuedRunEdit(input: {
         previewAnnotations: content.previewAnnotations,
         threadContexts: content.threadContexts,
         environmentContexts: content.environmentContexts,
+        // Their record ids are numbered, so the stored labels and the new ones are built together.
+        appRefs: [...appReferenceLabelsFromRecords(keptRecords), ...(content.appRefs ?? [])],
         replyTo: content.replyTo ?? null,
         attachments: newAttachments.map((attachment, index) => ({
           attachment,
@@ -455,6 +462,7 @@ export function useQueuedRunEdit(input: {
     });
   };
 
+  /** Resolves true once the server took the edit. */
   const saveEdit = async (
     content: QueuedRunEditContent,
     setThreadError: (threadId: ThreadId, error: string | null) => void,
@@ -462,8 +470,8 @@ export function useQueuedRunEdit(input: {
       readonly dispatchMode: ComposerDispatchMode;
       readonly submissionIntent: ComposerSubmissionIntent;
     },
-  ) => {
-    if (editing === null || isSaving) return;
+  ): Promise<boolean> => {
+    if (editing === null || isSaving) return false;
     const newAttachments = [...content.images, ...content.files];
     if (
       editing.existingAttachments.length + newAttachments.length >
@@ -477,18 +485,18 @@ export function useQueuedRunEdit(input: {
           }),
         ),
       );
-      return;
+      return false;
     }
     if (
       content.prompt.trim().length === 0 &&
       editing.existingAttachments.length === 0 &&
       newAttachments.length === 0
     ) {
-      return;
+      return false;
     }
     // The save's result decides the edit's fate, even if the run starts meanwhile.
     const finishSave = queuedRunEdits.startSave(editKey);
-    if (finishSave === null) return;
+    if (finishSave === null) return false;
     const draftBeforeSave = useComposerDraftStore.getState().getComposerDraft(draftTarget);
     const draftChanged = () =>
       appAtomRegistry.get(queuedRunEdits.atom)[editKey] !== editing ||
@@ -536,10 +544,10 @@ export function useQueuedRunEdit(input: {
           URL.revokeObjectURL(image.previewUrl);
         }
       }
-      return;
+      return error === null;
     }
-    if (error !== null) return;
-    if (changedAfterSave) return;
+    if (error !== null) return false;
+    if (changedAfterSave) return true;
     releaseDraftAttachments(newAttachments);
     promptRef.current = "";
     clearEditDraft(editing.runId);
@@ -550,6 +558,7 @@ export function useQueuedRunEdit(input: {
     if (submission?.submissionIntent === "alternate" && submission.dispatchMode === "steer") {
       await steerSavedRun(editing);
     }
+    return true;
   };
 
   return {

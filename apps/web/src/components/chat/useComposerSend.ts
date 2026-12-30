@@ -60,7 +60,13 @@ import {
 import { readForkAtLatestTurn, useForkThread } from "../../hooks/useForkThread";
 import { contextualDraftKey, useContextualDrafts } from "../../state/contextualDrafts";
 import { readThreadShell } from "../../state/entities";
-import { appRefLabelsForSend } from "../embed/appRefChipStore";
+import {
+  appRefLabelsForSend,
+  clearSentAppRefChips,
+  promptWithAppRefSend,
+  remainingAppRefSend,
+  type AppRefSend,
+} from "../embed/appRefChipStore";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -448,6 +454,8 @@ export function useComposerSend(input: ComposerSendInput) {
       readonly prompt: string;
       readonly sendContext: ReturnType<NonNullable<ComposerHandleRef["current"]>["getSendContext"]>;
     },
+    /** Lecturn: the host's references attached at send; the draft never holds them. */
+    appRefsAtSend: AppRefSend | null = null,
   ) => {
     e?.preventDefault();
     if (activeThreadSettled) {
@@ -460,7 +468,11 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
-    let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
+    let appRefs = remainingAppRefSend(appRefsAtSend);
+    let promptAtSend = promptWithAppRefSend(
+      appRefs,
+      detachedOverride ? detachedOverride.prompt : promptRef.current,
+    );
     if (
       usageLimitsOffered &&
       usageLimitsKey !== null &&
@@ -585,7 +597,11 @@ export function useComposerSend(input: ComposerSendInput) {
       const draftAfterHold = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       if (!draftAfterHold) return;
       // A dictation sent after leaving the thread carries its transcript outside the draft.
-      promptAtSend = detachedOverride ? detachedOverride.prompt : draftAfterHold.prompt;
+      appRefs = remainingAppRefSend(appRefs);
+      promptAtSend = promptWithAppRefSend(
+        appRefs,
+        detachedOverride ? detachedOverride.prompt : draftAfterHold.prompt,
+      );
       if (sendCtx) {
         sendCtx = {
           ...sendCtx,
@@ -700,6 +716,7 @@ export function useComposerSend(input: ComposerSendInput) {
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
         clearComposerDraftContent(composerDraftTarget);
+        clearSentAppRefChips(appRefs);
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = "";
           composerRef.current?.resetCursorState();
@@ -897,7 +914,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       // Edit mode repurposes the composer: sending saves the queued message
       // in place instead of dispatching a new turn.
-      await queuedRunEdit.saveEdit(
+      const saved = await queuedRunEdit.saveEdit(
         {
           modelSelection: ctxSelectedModelSelection,
           prompt: promptForSend,
@@ -908,11 +925,13 @@ export function useComposerSend(input: ComposerSendInput) {
           previewAnnotations: composerPreviewAnnotations,
           threadContexts: composerThreadContexts,
           environmentContexts: composerEnvironmentContexts,
+          appRefs: appRefLabelsForSend(appRefs, promptForSend),
           replyTo,
         },
         setThreadError,
         { dispatchMode, submissionIntent },
       );
+      if (saved) clearSentAppRefChips(appRefs);
       return;
     }
     const {
@@ -1140,7 +1159,7 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
-    const outgoingAppRefLabels = appRefLabelsForSend(composerDraftTarget, messageTextForSend);
+    const outgoingAppRefLabels = appRefLabelsForSend(appRefs, messageTextForSend);
     // Records bind attachments by the id each side knows: the local id for the optimistic
     // row, the upload id (or local id on the data-URL path) on the wire; the server
     // rebinds them to the persisted id.
@@ -1337,9 +1356,10 @@ export function useComposerSend(input: ComposerSendInput) {
           : liveDraft
             ? [...liveDraft.images, ...liveDraft.files].map((attachment) => attachment.id)
             : attachmentIdsAtSend;
-        const livePrompt = onCurrentThread
-          ? promptRef.current
-          : (liveDraft?.prompt ?? promptAtSend);
+        const livePrompt = promptWithAppRefSend(
+          appRefs,
+          onCurrentThread ? promptRef.current : (liveDraft?.prompt ?? promptAtSend),
+        );
         const promptUnchanged = livePrompt === promptAtSend || livePrompt === promptForSend;
         const attachmentsUnchanged =
           sameIds(attachmentIds, attachmentIdsAtSend) ||
@@ -1391,6 +1411,7 @@ export function useComposerSend(input: ComposerSendInput) {
         ) {
           promptRef.current = "";
           clearComposerDraftContent(composerDraftTarget);
+          clearSentAppRefChips(appRefs);
           composerRef.current?.resetCursorState();
         }
         return;
@@ -1475,6 +1496,7 @@ export function useComposerSend(input: ComposerSendInput) {
         buildOutgoingMessageContext,
         isCurrentSend: () => composerSendGenerationRef.current === sendGeneration,
         draftChangedDuringPreparation,
+        onDraftTaken: () => clearSentAppRefChips(appRefs),
       });
       return;
     }
@@ -1529,6 +1551,7 @@ export function useComposerSend(input: ComposerSendInput) {
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     clearComposerDraftContent(composerDraftTarget);
+    clearSentAppRefChips(appRefs);
     // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
       promptRef.current = "";

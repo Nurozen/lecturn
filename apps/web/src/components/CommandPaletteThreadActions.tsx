@@ -7,7 +7,6 @@ import {
   FolderIcon,
   FolderPlusIcon,
   GitBranchIcon,
-  GitForkIcon,
   HashIcon,
   type LucideIcon,
   MailOpenIcon,
@@ -37,7 +36,6 @@ const ICONS: Record<string, LucideIcon> = {
   folder: FolderIcon,
   "folder-plus": FolderPlusIcon,
   "git-branch": GitBranchIcon,
-  "git-fork": GitForkIcon,
   hash: HashIcon,
   "mail-open": MailOpenIcon,
   "message-square": MessageSquareIcon,
@@ -50,7 +48,9 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 // The palette has its own rows for these, and no inline title editor for rename.
-const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set(["rename", "project-settings"]);
+const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set(["rename", "project-settings", "fork"]);
+const isSkipped = (id: ThreadActionMenuId) =>
+  SKIPPED.has(id) || id.startsWith("squire-track") || id.startsWith("squire-untrack");
 
 const SHORTCUTS: Partial<Record<ThreadActionMenuId, KeybindingCommand>> = {
   settle: "thread.settle",
@@ -72,7 +72,7 @@ export function useCommandPaletteThreadActions(input: {
   const toPaletteItem = (
     item: ContextMenuItem<ThreadActionMenuId>,
   ): CommandPaletteActionItem | CommandPaletteSubmenuItem | null => {
-    if (SKIPPED.has(item.id)) return null;
+    if (isSkipped(item.id)) return null;
     const Icon = item.icon ? ICONS[item.icon] : undefined;
     const shared = {
       value: `thread-action:${item.id}`,

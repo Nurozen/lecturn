@@ -104,6 +104,8 @@ export function SquireRoomComposer(props: {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // These keys confirm or cancel an input method's word first.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (completion !== null) {
       const count = completion.candidates.length;
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -122,7 +124,7 @@ export function SquireRoomComposer(props: {
         return;
       }
     }
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void send();
     }

@@ -225,6 +225,12 @@ describe("link round trips", () => {
       );
       expect(promptLinkAppPath("https://lecturn.cloudgatherer.net/")).toBeNull();
       expect(promptLinkAppPath("not a url")).toBeNull();
+      expect(parseSquireLink("lecturn://squires/env-1/rooms/room-1")).toEqual({
+        kind: "room",
+        environmentId: "env-1",
+        roomId: "room-1",
+      });
+      expect(parseSquireLink("not a url")).toBeNull();
     } finally {
       URL.canParse = canParse;
     }

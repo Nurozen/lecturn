@@ -19,6 +19,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
+import { openContextMenuFromKeyboard } from "../contextMenuSource";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { makeThreadFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
@@ -35,6 +36,7 @@ import { readLocalApi } from "../localApi";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
+import { readStaveSpaceLifecycleMenuEntry } from "./stave/staveSpaceLifecycle";
 import type { SidebarThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
 
@@ -64,6 +66,7 @@ vi.mock(import("./sidebar/SidebarThreadRow"), async (original) => {
 vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock("../localApi", { spy: true });
+vi.mock("./stave/staveSpaceLifecycle", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const { compileResolvedKeybindingsConfig } = await import("@lecturn/shared/keybindings");
@@ -499,6 +502,78 @@ describe("sidebar thread menu", () => {
     await userEvent.click(row, { button: "right" });
     await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(2));
     expect(show.mock.lastCall?.[2]).toBe("mouse");
+  });
+});
+
+describe("sidebar threads nested under their project", () => {
+  async function renderNested() {
+    const stack = new AsyncDisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarNestSagas: true });
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const activeProject = project("active");
+    const thread = threadShell(activeProject.id, 0);
+    const threadRef = { environmentId: activeProject.environmentId, threadId: thread.id };
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: threadRef,
+    });
+    const screen = stack.use(
+      await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      ),
+    );
+    return { screen, [Symbol.asyncDispose]: () => stack.disposeAsync() };
+  }
+
+  it("sizes a row that has not rendered yet as it is once it renders", async () => {
+    await using nested = await renderNested();
+    const title = nested.screen.getByText("Thread 0").first();
+    await expect.element(title).toBeVisible();
+    const card = title.element().closest<HTMLElement>("[data-sidebar-row]")!;
+    const height = card.getBoundingClientRect().height;
+    const hint = getComputedStyle(card.closest("li")!).getPropertyValue("contain-intrinsic-height");
+    expect(hint).toBe(`auto ${height}px`);
+  });
+
+  it("tells the project's menu whether the keyboard opened it", async () => {
+    const show = vi.fn().mockResolvedValue(null);
+    vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as unknown as LocalApi);
+    vi.mocked(readStaveSpaceLifecycleMenuEntry).mockReturnValue({
+      title: "Archive space",
+      disabled: false,
+    } as never);
+    await using nested = await renderNested();
+    const header = nested.screen.getByRole("button", { name: "active", exact: true });
+    await userEvent.click(header, { button: "right" });
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+    expect(show.mock.lastCall?.[2]).toBe("mouse");
+    // A menu event as the keyboard makes it; a script-made one cannot carry its button -1.
+    openContextMenuFromKeyboard({
+      key: "ContextMenu",
+      shiftKey: false,
+      preventDefault: () => {},
+      currentTarget: header.element(),
+    });
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(2));
+    expect(show.mock.lastCall?.[2]).toBe("keyboard");
   });
 });
 

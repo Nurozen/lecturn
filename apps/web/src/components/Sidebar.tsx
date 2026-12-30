@@ -109,6 +109,7 @@ import {
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { cn, isMacPlatform } from "~/lib/utils";
+import { contextMenuSourceOf } from "../contextMenuSource";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -2673,6 +2674,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (entries.length === 0 && squireMenus.length === 0) return;
     event.preventDefault();
     const position = { x: event.clientX, y: event.clientY };
+    const source = contextMenuSourceOf(event);
     void (async () => {
       const api = readLocalApi();
       if (!api) return;
@@ -2715,7 +2717,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           index === 0 && entries.length > 0 ? { ...item, separatorBefore: true } : item,
         ),
       ];
-      const clicked = await settlePromise(() => api.contextMenu.show(items, position));
+      const clicked = await settlePromise(() => api.contextMenu.show(items, position, source));
       if (clicked._tag === "Failure" || !clicked.value) return;
       const squireClick = /^squire:(\d+)\|(.+)$/.exec(clicked.value);
       if (squireClick) {

@@ -140,7 +140,13 @@ import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threa
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { AppRefChipStrip } from "../embed/AppRefChipStrip";
 import { EmbedComposerFooter, useEmbedComposerFooterStacked } from "../embed/EmbedComposerFooter";
-import { foldAppRefChips, useAppRefChips, useAppRefChipStore } from "../embed/appRefChipStore";
+import {
+  type AppRefSend,
+  promptWithAppRefSend,
+  readAppRefSend,
+  useAppRefChips,
+  useAppRefChipStore,
+} from "../embed/appRefChipStore";
 import type { EmbedMention } from "../../embed/hostCommands";
 import { useEmbedComposerPlaceholder } from "../../embed/embedComposerPlaceholder";
 import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
@@ -519,6 +525,9 @@ export interface ChatComposerProps {
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
+    directAnnotation?: undefined,
+    detachedOverride?: undefined,
+    appRefs?: AppRefSend | null,
   ) => void;
   captureDetachedSend?: () => (
     e?: { preventDefault: () => void },
@@ -532,6 +541,7 @@ export interface ChatComposerProps {
       readonly prompt: string;
       readonly sendContext: ReturnType<ChatComposerHandle["getSendContext"]>;
     },
+    appRefs?: AppRefSend | null,
   ) => void;
   onResume: () => void;
   onInterrupt: () => void;
@@ -2410,6 +2420,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event?.preventDefault();
       const queuedOwnerKey = attachmentTargetKey;
       const capturedDraftTarget = composerDraftTarget;
+      const capturedDraftTargetKey = composerDraftTargetKey;
       const resolvedDispatchMode =
         dispatchMode ??
         resolveComposerDispatchMode({
@@ -2443,29 +2454,37 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           liveTarget !== null
             ? useComposerDraftStore.getState().getComposerDraft(liveTarget)
             : null;
+        const appRefs = readAppRefSend(capturedDraftTargetKey);
         submitComposerDraft({
-          prompt: transcribedText,
+          prompt: promptWithAppRefSend(appRefs, transcribedText),
           submissionTarget: capturedSubmissionTarget,
           event: undefined,
           onSend: (sendEvent) => {
-            capturedDetachedSend(sendEvent, resolvedDispatchMode, submissionIntent, undefined, {
-              prompt: transcribedText,
-              sendContext: {
-                ...capturedSendContext,
-                ...(latestDraft
-                  ? {
-                      images: latestDraft.images,
-                      files: latestDraft.files,
-                      terminalContexts: latestDraft.terminalContexts,
-                      previewAnnotations: latestDraft.previewAnnotations,
-                      reviewComments: latestDraft.reviewComments,
-                      threadContexts: latestDraft.threadContexts,
-                      environmentContexts: latestDraft.environmentContexts,
-                    }
-                  : {}),
+            capturedDetachedSend(
+              sendEvent,
+              resolvedDispatchMode,
+              submissionIntent,
+              undefined,
+              {
                 prompt: transcribedText,
+                sendContext: {
+                  ...capturedSendContext,
+                  ...(latestDraft
+                    ? {
+                        images: latestDraft.images,
+                        files: latestDraft.files,
+                        terminalContexts: latestDraft.terminalContexts,
+                        previewAnnotations: latestDraft.previewAnnotations,
+                        reviewComments: latestDraft.reviewComments,
+                        threadContexts: latestDraft.threadContexts,
+                        environmentContexts: latestDraft.environmentContexts,
+                      }
+                    : {}),
+                  prompt: transcribedText,
+                },
               },
-            });
+              appRefs,
+            );
             return true;
           },
         });
@@ -2498,14 +2517,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
       return false;
     }
+    // A pending question's answer is not a turn, so attached references wait for the next one.
+    const appRefs = activePendingProgress ? null : readAppRefSend(composerDraftTargetKey);
     // An empty draft has nothing to send; Enter does what the Resume thread button does.
     // Attached app references count as content here.
-    const hasAppRefChips =
-      (useAppRefChipStore.getState().chipsByTarget[composerDraftTargetKey]?.length ?? 0) > 0;
     if (
       showResumeAction &&
       !activePendingProgress &&
-      !hasAppRefChips &&
+      appRefs === null &&
       promptRef.current.trim().length === 0
     ) {
       event?.preventDefault();
@@ -2513,13 +2532,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onResume();
       return true;
     }
-    // A pending question's answer is not a turn, so attached references wait for the next one.
-    const settleAppRefChips = foldAppRefChips(
-      activePendingProgress ? null : composerDraftTargetKey,
-      promptRef,
-    );
     const submission = submitComposerDraft({
-      prompt: promptRef.current,
+      prompt: promptWithAppRefSend(appRefs, promptRef.current),
       submissionTarget,
       event,
       onSend: (sendEvent) => {
@@ -2534,11 +2548,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               canSteer,
             }),
           submissionIntent,
+          undefined,
+          undefined,
+          appRefs,
         );
         return !providerInputRejectedRef.current;
       },
     });
-    settleAppRefChips(submission.didDispatch);
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
     onTypingGuardSend();

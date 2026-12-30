@@ -106,3 +106,38 @@ it("shows each candidate's still face beside its name, the Lead with its crest",
   const listbox = screen.container.querySelector<HTMLElement>('[role="listbox"]')!;
   expect(listbox.getAnimations({ subtree: true })).toEqual([]);
 });
+
+it("leaves Enter, Tab and Escape to an input method that is composing", async () => {
+  await using screen = await render(
+    <RegistryProvider>
+      <SquireRoomComposer
+        environmentId={"env" as EnvironmentId}
+        roomId={"room" as SquireRoomId}
+        members={[{ squireId: "research" as SquireId, name: "Research" }]}
+        lead={null}
+        closed={false}
+      />
+    </RegistryProvider>,
+  );
+  const textarea = screen.container.querySelector("textarea")!;
+  textarea.focus();
+  await act(async () => setTextareaValue(textarea, "@Res", 4));
+  const press = async (key: string, isComposing: boolean) => {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      isComposing,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => void textarea.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  for (const key of ["Enter", "Tab", "Escape"]) {
+    expect(await press(key, true), key).toBe(false);
+    expect(textarea.value, key).toBe("@Res");
+    expect(screen.container.querySelector('[role="listbox"]'), key).not.toBeNull();
+  }
+
+  expect(await press("Enter", false)).toBe(true);
+  expect(textarea.value).toBe("@Research ");
+});

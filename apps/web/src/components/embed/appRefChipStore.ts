@@ -1,8 +1,6 @@
-import type { ScopedThreadRef } from "@lecturn/contracts";
 import { promptWithAppReferences, type AppReferenceLabel } from "@lecturn/shared/appReferences";
 import { create } from "zustand";
 
-import { composerTargetKey, type DraftId } from "../../composerDraftStore";
 import type { EmbedMention } from "../../embed/hostCommands";
 import { useAppRefLabelStore } from "./appRefLabels";
 
@@ -53,50 +51,62 @@ export function useAppRefChips(targetKey: string): ReadonlyArray<AppRefChipEntry
   return useAppRefChipStore((state) => state.chipsByTarget[targetKey] ?? EMPTY_CHIPS);
 }
 
+/** The chips a send takes with it: the ones attached when the user pressed send. */
+export interface AppRefSend {
+  readonly targetKey: string;
+  readonly chips: ReadonlyArray<AppRefChipEntry>;
+}
+
+const attachedChips = (targetKey: string) =>
+  useAppRefChipStore.getState().chipsByTarget[targetKey] ?? EMPTY_CHIPS;
+
 /**
- * Folds the target's chips into the draft's text for a send, the form the agent and the timeline
- * read references in. The send path reads the prompt from `promptRef` while it runs, so the folded
- * text is there only until the returned settle: it clears the chips when the send went out, and
- * gives the editor its own text back unless the send took it.
+ * Reads the target's chips for a send. They stay in the strip until `clearSentAppRefChips`, so a
+ * send that waits, is cancelled or is refused leaves them for the next one.
  */
-export function foldAppRefChips(
-  targetKey: string | null,
-  promptRef: { current: string },
-): (didDispatch: boolean) => void {
-  const chips =
-    targetKey === null
-      ? EMPTY_CHIPS
-      : (useAppRefChipStore.getState().chipsByTarget[targetKey] ?? EMPTY_CHIPS);
-  if (targetKey === null || chips.length === 0) return () => undefined;
-  const typed = promptRef.current;
-  const folded = promptWithAppReferences(
-    typed,
-    chips.map((chip) => chip.ref),
-  );
-  promptRef.current = folded;
-  return (didDispatch) => {
-    if (didDispatch) useAppRefChipStore.getState().clear(targetKey);
-    if (promptRef.current === folded) promptRef.current = typed;
-  };
+export function readAppRefSend(targetKey: string): AppRefSend | null {
+  const chips = attachedChips(targetKey);
+  return chips.length === 0 ? null : { targetKey, chips };
+}
+
+/** After a wait: without the chips taken off meanwhile. One added since is for the next message. */
+export function remainingAppRefSend(send: AppRefSend | null): AppRefSend | null {
+  if (send === null) return null;
+  const attached = new Set(attachedChips(send.targetKey).map((chip) => chip.ref));
+  return { ...send, chips: send.chips.filter((chip) => attached.has(chip.ref)) };
+}
+
+/** The draft's text with the chips folded in, as the agent and the timeline read references. */
+export function promptWithAppRefSend(send: AppRefSend | null, prompt: string): string {
+  return send === null
+    ? prompt
+    : promptWithAppReferences(
+        prompt,
+        send.chips.map((chip) => chip.ref),
+      );
+}
+
+/** Takes the sent chips off the strip. Call it where the send takes the draft. */
+export function clearSentAppRefChips(send: AppRefSend | null): void {
+  if (send === null) return;
+  const { remove } = useAppRefChipStore.getState();
+  for (const chip of send.chips) remove(send.targetKey, chip.ref);
 }
 
 /**
- * The labels of the target's chips that a sent message names, to store on it so its bubble shows
- * them. Read while the send runs, before the fold's settle clears the chips. This tab's thread
- * shows them at once, ahead of the server's copy of the message.
+ * The labels of the chips a sent message names, to store on it so its bubble shows them. This
+ * tab's thread shows them at once, ahead of the server's copy of the message.
  */
 export function appRefLabelsForSend(
-  target: ScopedThreadRef | DraftId,
+  send: AppRefSend | null,
   text: string,
 ): ReadonlyArray<AppReferenceLabel> {
-  const targetKey = composerTargetKey(target);
-  const chips = useAppRefChipStore.getState().chipsByTarget[targetKey] ?? EMPTY_CHIPS;
-  if (chips.length === 0) return EMPTY_CHIPS;
+  if (send === null) return EMPTY_CHIPS;
   const words = new Set(text.split(/\s+/u));
-  const labels = chips.flatMap(({ ref, label }) => {
+  const labels = send.chips.flatMap(({ ref, label }) => {
     const name = label.trim();
     return name.length > 0 && name !== ref && words.has(ref) ? [{ ref, label: name }] : [];
   });
-  if (labels.length > 0) useAppRefLabelStore.getState().remember(targetKey, labels);
+  if (labels.length > 0) useAppRefLabelStore.getState().remember(send.targetKey, labels);
   return labels;
 }

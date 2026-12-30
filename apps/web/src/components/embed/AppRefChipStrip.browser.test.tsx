@@ -1,5 +1,5 @@
-import { scopeProjectRef, scopeThreadRef } from "@lecturn/client-runtime/environment";
-import { EnvironmentId, ProjectId, ThreadId } from "@lecturn/contracts";
+import { scopeProjectRef } from "@lecturn/client-runtime/environment";
+import { EnvironmentId, ProjectId } from "@lecturn/contracts";
 import { appReferenceLabelsFromRecords } from "@lecturn/shared/appReferences";
 import { describe, expect, it } from "vite-plus/test";
 import { act, render as renderUi, type Screen } from "../../../test/render";
@@ -8,11 +8,17 @@ import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
 import { buildMessageContext } from "../../lib/composerContextRecords";
 import { AppRefChip } from "./AppRefChip";
 import { AppRefChipStrip } from "./AppRefChipStrip";
-import { appRefLabelsForSend, foldAppRefChips, useAppRefChipStore } from "./appRefChipStore";
+import {
+  appRefLabelsForSend,
+  clearSentAppRefChips,
+  promptWithAppRefSend,
+  readAppRefSend,
+  remainingAppRefSend,
+  useAppRefChipStore,
+} from "./appRefChipStore";
 import { __resetAppRefLabelsForTests } from "./appRefLabels";
 import { AppReferencesContext } from "./AppReferencesContext";
 
-const THREAD = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
 const TARGET = "env-1:thread-1";
 const presentation = {
   projectRef: scopeProjectRef(EnvironmentId.make("env-1"), ProjectId.make("project-1")),
@@ -73,52 +79,33 @@ describe("AppRefChipStrip", () => {
     expect(container.querySelector("[data-app-ref]")).toBeNull();
   });
 
-  it("sends the chips with the prompt, then clears them and gives the editor its text back", async () => {
+  it("sends the chips with the prompt and takes them off the strip once sent", async () => {
     await using _setup = await setup();
     await renderStrip();
     await insert("rw:c/fins");
-    const promptRef = { current: "Check the fins." };
-    const sent: string[] = [];
-
-    await act(async () => {
-      const settle = foldAppRefChips(TARGET, promptRef);
-      sent.push(promptRef.current);
-      settle(true);
-    });
-    expect(sent).toEqual(["rw:c/fins\n\nCheck the fins."]);
-    expect(promptRef.current).toBe("Check the fins.");
-    expect(chipLabels()).toEqual([]);
-  });
-
-  it("keeps the chips when the send does not go out, and leaves a prompt the send consumed", async () => {
-    await using _setup = await setup();
-    await renderStrip();
-    await insert("rw:c/fins");
-    const promptRef = { current: "Hi" };
-
-    await act(async () => foldAppRefChips(TARGET, promptRef)(false));
-    expect(promptRef.current).toBe("Hi");
+    const send = readAppRefSend(TARGET);
+    expect(promptWithAppRefSend(send, "Check the fins.")).toBe("rw:c/fins\n\nCheck the fins.");
+    // Until the send goes out they stay.
     expect(chipLabels()).toEqual(["rw:c/fins"]);
 
-    await act(async () => {
-      const settle = foldAppRefChips(TARGET, promptRef);
-      promptRef.current = "";
-      settle(true);
-    });
-    expect(promptRef.current).toBe("");
+    await act(async () => clearSentAppRefChips(send));
     expect(chipLabels()).toEqual([]);
+    expect(readAppRefSend(TARGET)).toBeNull();
   });
 
-  it("leaves an answer to a pending question alone", async () => {
+  it("drops a chip taken off while the send waits, and keeps one added meanwhile", async () => {
     await using _setup = await setup();
-    useAppRefChipStore.getState().add(TARGET, { ref: "rw:c/fins", label: "rw:c/fins" });
-    const promptRef = { current: "yes" };
-    const sent: string[] = [];
-    const settle = foldAppRefChips(null, promptRef);
-    sent.push(promptRef.current);
-    settle(true);
-    expect(sent).toEqual(["yes"]);
-    expect(useAppRefChipStore.getState().chipsByTarget[TARGET]).toHaveLength(1);
+    await renderStrip();
+    await insert("rw:c/fins");
+    await insert("rw:c/nose");
+    const pressed = readAppRefSend(TARGET);
+    await act(async () => useAppRefChipStore.getState().remove(TARGET, "rw:c/nose"));
+    await insert("rw:c/tail");
+
+    const send = remainingAppRefSend(pressed);
+    expect(promptWithAppRefSend(send, "Hi")).toBe("rw:c/fins\n\nHi");
+    await act(async () => clearSentAppRefChips(send));
+    expect(chipLabels()).toEqual(["rw:c/tail"]);
   });
 
   it("stores the labels of the chips a sent message names, and its bubble shows them", async () => {
@@ -127,18 +114,17 @@ describe("AppRefChipStrip", () => {
     await insert("rw:c/fins", "Fins");
     await insert("rw:c/nose", "rw:c/nose");
     await insert("rw:c/tail", "Tail");
-    const promptRef = { current: "Check these." };
     const context = await act(async () => {
-      const settle = foldAppRefChips(TARGET, promptRef);
+      const send = readAppRefSend(TARGET);
       // A chip whose reference the sent text does not name stores nothing.
-      const sent = promptRef.current.replace(" rw:c/tail", "");
+      const sent = promptWithAppRefSend(send, "Check these.").replace(" rw:c/tail", "");
       const built = buildMessageContext({
         terminalContexts: [],
         reviewComments: [],
         previewAnnotations: [],
-        appRefs: appRefLabelsForSend(THREAD, sent),
+        appRefs: appRefLabelsForSend(send, sent),
       });
-      settle(true);
+      clearSentAppRefChips(send);
       return built;
     });
     expect(appReferenceLabelsFromRecords(context?.records ?? [])).toEqual([

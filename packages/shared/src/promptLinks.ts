@@ -237,9 +237,10 @@ function decodedSegment(segment: string | undefined): string | null {
  * `lecturn://squires/<env>/rooms/<roomId>`; any other link is null.
  */
 export function parseSquireLink(value: string): SquireLink | null {
-  if (!URL.canParse(value)) return null;
-  const url = new URL(value);
-  if (!APP_SCHEME.test(url.protocol) || url.host !== "squires") return null;
+  const url = parseUrl(value);
+  if (url === null || !APP_SCHEME.test(url.protocol) || url.host !== "squires") {
+    return null;
+  }
   const match = SQUIRE_LINK_PATH.exec(url.pathname);
   const environmentId = decodedSegment(match?.[1]);
   if (match === null || environmentId === null) return null;

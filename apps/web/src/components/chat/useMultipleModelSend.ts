@@ -103,6 +103,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     buildOutgoingMessageContext,
     isCurrentSend,
     draftChangedDuringPreparation,
+    onDraftTaken,
   }: {
     readonly threadId: ThreadId;
     readonly project: EnvironmentProject;
@@ -120,6 +121,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     /** False once a newer send from this composer started. */
     readonly isCurrentSend: () => boolean;
     readonly draftChangedDuringPreparation: () => boolean;
+    /** Runs once the send takes the draft, before the threads start. */
+    readonly onDraftTaken: () => void;
   }) => {
     const { attachments: attachmentsSnapshot, messageText } = sendSnapshot;
     const failedSelections: ModelSelection[] = [];
@@ -145,6 +148,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         m,
       );
       clearComposerDraftContent(composerDraftTarget);
+      onDraftTaken();
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();

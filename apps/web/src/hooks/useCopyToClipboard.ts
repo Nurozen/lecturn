@@ -97,7 +97,7 @@ export class ClipboardReadError extends Schema.TaggedError<ClipboardReadError>()
   }
 }
 
-/** Electron's app scheme can reject async clipboard writes despite a user click. */
+/** Electron's app scheme can reject async clipboard writes despite a user click. Plain text only. */
 function writeThroughDesktopSelection(value: string): boolean {
   if (
     !window.desktopBridge ||
@@ -211,7 +211,7 @@ export async function writeTextToClipboard(
 
   if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
     if (
-      writeThroughDesktopSelection(value) ||
+      (!options?.requireHtml && writeThroughDesktopSelection(value)) ||
       writeTextWithExecCommand(value, extraFlavors, options?.requireHtml)
     )
       return true;
@@ -256,7 +256,7 @@ export async function writeTextToClipboard(
     await navigator.clipboard.writeText(value);
     return true;
   } catch (cause) {
-    if (writeThroughDesktopSelection(value)) return true;
+    if (!options?.requireHtml && writeThroughDesktopSelection(value)) return true;
     throw new ClipboardWriteError({ ...clipboardTargetFields(target, "failure"), cause });
   }
 }

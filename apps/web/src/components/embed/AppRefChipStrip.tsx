@@ -4,7 +4,7 @@ import { useAppRefChipStore, useAppRefChips } from "./appRefChipStore";
 
 /**
  * The references the host attached to the next message, above the composer input. They go out
- * with the prompt (see `foldAppRefChips`); only the embed's host can attach them.
+ * with the prompt (see `promptWithAppRefSend`); only the embed's host can attach them.
  */
 export function AppRefChipStrip({ targetKey }: { readonly targetKey: string }) {
   const presentation = useEmbedPresentation();
