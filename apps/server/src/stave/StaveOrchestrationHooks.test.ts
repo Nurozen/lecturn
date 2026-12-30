@@ -549,6 +549,42 @@ it.layer(NodeServices.layer)("StaveOrchestrationHooks pre-commit checks", (it) =
       }),
     ),
   );
+
+  it.effect("keeps workflows out of the folders of a space", () =>
+    withHarness([], (_harness, hooks) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const folder = yield* fileSystem.makeTempDirectoryScoped();
+        const space = path.join(folder, "space");
+        const member = path.join(space, "repo");
+        yield* fileSystem.makeDirectory(member, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(space, ".stave.yaml"), "id: one\n");
+        const link = path.join(folder, "link");
+        yield* fileSystem.symlink(member, link);
+        const use = (workspaceRoot: string, inFolder?: string) =>
+          hooks
+            .beforeWorkflowUse({
+              projectId: PROJECT,
+              workspaceRoot,
+              ...(inFolder === undefined ? {} : { folder: inFolder }),
+            })
+            .pipe(
+              Effect.as("passed"),
+              Effect.catchTags({
+                LecturnHookRejectedError: (rejected) => Effect.succeed(rejected.reason),
+              }),
+            );
+        const refused = "Workflows are unavailable for Stave spaces.";
+        // A project registered inside the space, and a plain project's thread that works there.
+        assert.equal(yield* use(member), refused);
+        assert.equal(yield* use(folder, space), refused);
+        assert.equal(yield* use(folder, member), refused);
+        assert.equal(yield* use(folder, link), refused);
+        assert.equal(yield* use(folder, folder), "passed");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    ),
+  );
 });
 
 it("maps V2 thread commands to the V1 admission intents", () => {

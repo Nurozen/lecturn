@@ -1,15 +1,24 @@
 # Workflows
 
+> **Not available in this version.** Lecturn does not switch workflows on yet: Settings → Labs does not show them, `workflowsEnabled` has no effect, and nothing in the workflows folder runs. This page describes how they will work.
+
 A workflow is a TypeScript script that chains agents, plain code, schedules, webhooks, issue and pull request events, and questions to you into one durable run that survives server restarts. Each step's result is saved when it succeeds, so restarts pick up where the run left off and failures do not lose earlier work. Workflows are an early feature: start runs from the `lecturn` CLI or a trigger, and follow them in the app.
 
 For one prompt on a timer or webhook, use a scheduled task. Use a workflow when work has stages — such as triage, a fix, your approval, and a release.
 
 ## Turn on workflows
 
-Workflows are a Labs feature, off by default. Turn on **Settings → Labs → Workflows** for the server that runs them. On a server without a desktop, set `"workflowsEnabled": true` in `userdata/settings.json` in its Lecturn home (`~/.lecturn` by default). While off, nothing in the workflows folder runs, schedules and webhooks do not start runs, and `lecturn workflow` says how to turn it on; runs are kept and continue once it is on again.
+Workflows are a Labs feature, off by default. Turn on **Settings → Labs → Workflows** for the server that runs them. On a server without a desktop, set `"workflowsEnabled": true` in `userdata/settings.json` in its Lecturn home (`~/.lecturn` by default). While off, nothing in the workflows folder runs, schedules and webhooks do not start runs, and `lecturn workflow` says how to turn it on; runs are kept and continue once it is on again. Agents that are already working go on in their threads, past their step's time limit: stop running agents in their threads.
 
 Workflows do not work in [Stave spaces](./stave.md), in projects of [connected apps](./connected-apps.md),
-or for [Squires](./squires.md). A step that names such a project fails with the reason.
+or for [Squires](./squires.md), nor in a folder of one of these that another project's thread works in.
+A step that names such a project, thread or folder fails with the reason. On a
+[linked environment](remote-access.md#link-another-environment), that environment decides: one that
+runs an older version of Lecturn does not check a thread that a step continues, and a folder it did
+not know stays registered there as a project even when the step is then refused.
+
+Workflow files are code. They run inside the Lecturn server with its environment variables and its
+access to files, so add only files you trust.
 
 ## Create a workflow
 
@@ -132,7 +141,7 @@ To cap whole runs, give the workflow `concurrency: 4` in its options: its runs s
 ## Triggers
 
 - **Schedules:** `every` runs on an interval, starting one interval after the workflow loads; `daily` runs at a local time of day (a time missed by more than 10 minutes while the server is down is skipped).
-- **Webhooks:** `lecturn workflow hooks` prints each hook's path; prepend your server's address. The path contains the hook's secret, so share it only with the sender. A sender's retry that repeats its delivery header (such as GitHub's `X-GitHub-Delivery`) starts no second run, and bodies over 1 MiB are refused. A hook starts at most 60 runs a minute; requests past that get `429` and can be sent again a minute later. Organization policies blocking webhook tasks block workflow webhooks too.
+- **Webhooks:** `lecturn workflow hooks` prints each hook's path; prepend your server's address. The path contains the hook's secret, so share it only with the sender. A sender's retry that repeats its delivery header (such as GitHub's `X-GitHub-Delivery`) starts no second run, and bodies over 1 MiB are refused. A hook starts at most 60 runs a minute; requests past that get `429` and can be sent again a minute later. Any request to the path starts a run, a `GET` such as a link preview too. A run keeps the request it started with, except cookies and the `Authorization` header. Organization policies blocking webhook tasks block workflow webhooks too.
 - **Issues and pull requests:** workflows can start on new issues or pull requests and read, comment on, or update them via **Settings → Source control & issues** — no webhook needed. Lecturn checks roughly once a minute, and only items opened after the workflow was first loaded start runs.
 
 ## Follow runs in the app
@@ -143,7 +152,7 @@ Top-level skipped runs, such as webhook deliveries a workflow chose to ignore, d
 
 ### Agent threads
 
-Each `agent` step runs in an ordinary thread, left out of thread lists (including `lecturn thread list`). Open it from the run to watch it live, read its transcript, or send follow-up messages; the thread links back to the run.
+Each `agent` step runs in an ordinary thread, left out of thread lists (including `lecturn thread list`). Open it from the run to watch it live, read its transcript, or send follow-up messages; the thread links back to the run. Deleting the thread does not delete the step's result: a run keeps its results, including the agents' answers.
 
 An `agent` step can launch a new thread with its own `workspace` (such as a worktree), `runtimeMode`, `interactionMode`, `title`, and typed `returns`, or continue an earlier step's thread. Runs can set their display name with `title(text)`. An `agent` step can also target a project on a [linked environment](remote-access.md#link-another-environment) (requires **Settings → Labs → Linked environments**); the run itself stays on the server that started it.
 

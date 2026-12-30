@@ -2220,23 +2220,29 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       const thread = yield* threadManagement.getThreadShell(threadId);
       const project =
         thread === null ? Option.none() : yield* projectService.getShell(thread.projectId);
-      if (Option.isNone(project)) return;
+      if (Option.isNone(project)) {
+        return yield* new TaskFolderError({
+          operation: "add-repository",
+          detail: "The thread's project was not found.",
+        });
+      }
       yield* admitStaveWorktreeRpc(
         "ws.workspaceAddTaskFolderRepository",
         "vcs.createWorktree",
         project.value.workspaceRoot,
       );
     },
-    Effect.mapError(
-      (cause) =>
-        new TaskFolderError({
-          operation: "add-repository",
-          detail:
-            cause._tag === "GitCommandError"
-              ? cause.detail
-              : "Failed to read the thread's project.",
-          cause,
-        }),
+    Effect.mapError((cause) =>
+      cause._tag === "TaskFolderError"
+        ? cause
+        : new TaskFolderError({
+            operation: "add-repository",
+            detail:
+              cause._tag === "GitCommandError"
+                ? cause.detail
+                : "Failed to read the thread's project.",
+            cause,
+          }),
     ),
   );
 

@@ -172,6 +172,20 @@ it.effect("reports what the server refused instead of calling it unreachable", (
       'The server refused the arguments: Expected a non-blank string at ["idempotencyKey"]',
     );
 
+    // The server lists the tool only while workflows are on, which this version never has.
+    const off = yield* runCli(["start", "review", "--key", "r1"], () =>
+      Effect.fail(
+        new McpBridge.AcpMcpBridgeError({
+          message: "Lecturn MCP tools/call failed.",
+          rpcError: { code: -32602, message: "Tool 'lecturn_workflow' not found" },
+        }),
+      ),
+    );
+    assert.strictEqual(
+      off.error?.message,
+      "Workflows are not available in this version of Lecturn.",
+    );
+
     const unreachable = yield* runCli(["start", "review", "--key", "pr-1"], () =>
       Effect.fail(new McpBridge.AcpMcpBridgeError({ message: "fetch failed" })),
     );

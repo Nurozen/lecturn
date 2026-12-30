@@ -902,6 +902,8 @@ const layerOrchestrationV2Runtime = layerLecturnOrchestrationHookRegistrations.p
       Layer.provide(layerIssueService),
       Layer.provide(layerPullRequestService),
       Layer.provide(RuntimeLayer.layerProjectService),
+      // The same registry the orchestrator resolves: layers are built once per reference.
+      Layer.provide(RuntimeLayer.layerLecturnOrchestrationHooks),
     ),
   ),
   Layer.provide(UsageLimitSources.layerResetFallback),

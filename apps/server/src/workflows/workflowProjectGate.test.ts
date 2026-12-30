@@ -111,6 +111,9 @@ it.effect("a workflow reaches no issue or pull request of a space, however it is
     assert.deepStrictEqual(reached, []);
     for (const call of calls(plain)) yield* call;
     assert.equal(reached.length, 9);
+    const lost = yield* issues.list({ project: "project-lost" }).pipe(Effect.flip);
+    assert.equal(lost.reason, "Project project-lost was not found.");
+    assert.equal(reached.length, 9);
   }).pipe(Effect.provide(layer));
 });
 
@@ -124,7 +127,13 @@ it.effect("an agent step neither starts in a space nor continues a thread of one
         ServerSettings.layerTest(),
         Layer.succeed(WorkflowForge.WorkflowForge, forge),
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          getThreadShell: () => Effect.succeed({ projectId: space.id, deletedAt: null } as never),
+          getThreadShell: (id) =>
+            Effect.succeed({
+              id,
+              projectId: space.id,
+              deletedAt: null,
+              worktreePath: "/worktrees/one",
+            } as never),
           sendToThread: reach("send"),
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService)({ launch: reach("launch") }),
@@ -161,5 +170,6 @@ it.effect("an agent step neither starts in a space nor continues a thread of one
     assert.deepStrictEqual(reached, []);
     // The continued thread is named too, so a Squire's own threads are told apart.
     assert.equal(asked.at(-1)?.threadId, ThreadId.make("thread-of-space"));
+    assert.equal(asked.at(-1)?.folder, "/worktrees/one");
   }).pipe(Effect.provide(agents));
 });

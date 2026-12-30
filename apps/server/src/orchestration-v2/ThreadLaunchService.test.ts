@@ -4193,6 +4193,7 @@ it.effect("starts no agent step of a workflow where workflows may not work (Lect
   Effect.gen(function* () {
     const harness = makeHarness();
     const reason = "Workflows are unavailable for Stave spaces.";
+    const folders: Array<string | undefined> = [];
     yield* Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
       const threads = yield* ThreadManagement.ThreadManagementService;
@@ -4212,6 +4213,20 @@ it.effect("starts no agent step of a workflow where workflows may not work (Lect
       assert.instanceOf(error, ThreadLaunch.ThreadLaunchError);
       assert.equal(((error as ThreadLaunch.ThreadLaunchError).cause as Error).message, reason);
       assert.isNull(yield* threads.getThreadShell(step.threadId));
+      yield* launches
+        .launch({
+          ...step,
+          workspaceStrategy: { type: "existing_worktree", worktreePath: "/spaces/one/repo" },
+          workflowRun: {
+            environmentId: EnvironmentId.make("env-b"),
+            runId: "run-1",
+            workflow: "fix",
+            step: "write",
+          },
+        })
+        .pipe(Effect.flip);
+      // The hook hears which folder the thread would work in.
+      assert.deepEqual(folders, [undefined, "/spaces/one/repo"]);
       // The same launch by a person is not asked about.
       assert.equal((yield* launches.launch(step)).threadId, step.threadId);
     }).pipe(
@@ -4220,14 +4235,16 @@ it.effect("starts no agent step of a workflow where workflows may not work (Lect
           Layer.provide(
             withLecturnHooks({
               name: "test-stave",
-              beforeWorkflowUse: () =>
-                Effect.fail(
+              beforeWorkflowUse: ({ folder }) => {
+                folders.push(folder);
+                return Effect.fail(
                   new LecturnOrchestrationHooks.LecturnHookRejectedError({
                     hook: "beforeWorkflowUse",
                     contribution: "test-stave",
                     reason,
                   }),
-                ),
+                );
+              },
             }),
           ),
         ),

@@ -1480,7 +1480,13 @@ const make = Effect.gen(function* () {
       // Lecturn: a run's agent step, from here or from a linked environment.
       if (input.workflowRun !== undefined) {
         yield* lecturnHooks
-          .beforeWorkflowUse({ projectId: project.id, workspaceRoot: project.workspaceRoot })
+          .beforeWorkflowUse({
+            projectId: project.id,
+            workspaceRoot: project.workspaceRoot,
+            ...(input.workspaceStrategy.type === "existing_worktree"
+              ? { folder: input.workspaceStrategy.worktreePath }
+              : {}),
+          })
           .pipe(Effect.mapError(mapError(input, "resolve-project")));
       }
       if (input.reuseExistingThread === true && input.threadId === undefined) {

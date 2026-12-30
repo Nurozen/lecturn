@@ -509,7 +509,8 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provideMerge(layerResourceCleanupTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  // Exposed so a test can take a project's row away.
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
@@ -1236,6 +1237,23 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       assert.include(String(rejected.cause), "Lecturn App project cannot start side chats");
       const sideChat = yield* orchestrator.getThreadProjection(sideChatId).pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(sideChat));
+
+      // Without the project's row nothing says whether it is an app's.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM projection_projects WHERE project_id = ${projectId}`;
+      const unknown = yield* orchestrator
+        .dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("runtime-side-chat-app-fork-unknown"),
+          sourceThreadId: parentId,
+          targetThreadId: sideChatId,
+          sourcePoint: { type: "latest_stable" },
+          sideChat: true,
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.flip);
+      assert.include(String(unknown.cause), "was not found");
     }),
   );
 

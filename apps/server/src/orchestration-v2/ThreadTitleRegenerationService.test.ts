@@ -278,6 +278,7 @@ function armRegeneration(input: { readonly command: string; readonly threadId: T
 function forkSeededSource(prefix: string, sideChat = false, rollbackPriorRun = true) {
   return Effect.gen(function* () {
     const threads = yield* ThreadManagement.ThreadManagementService;
+    if (sideChat) yield* ProviderReplayHarness.createProject(projectId);
     const sourceThreadId = yield* createThread({
       command: `${prefix}:create`,
       thread: `${prefix}:source`,

@@ -23,6 +23,7 @@ import {
   SettingsSecretValue,
   textGeneratorForSelection,
   withIdleCompaction,
+  WORKFLOWS_AVAILABLE,
 } from "@lecturn/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -430,6 +431,12 @@ const withoutAgentFeedback = (settings: ServerSettings): ServerSettings =>
     ? settings
     : { ...settings, agentFeedback: { mode: "off" } };
 
+/** Lecturn: workflows stay off in a version without them, whatever is stored, sent or locked. */
+const withoutUnavailableWorkflows = (settings: ServerSettings): ServerSettings =>
+  WORKFLOWS_AVAILABLE || !settings.workflowsEnabled
+    ? settings
+    : { ...settings, workflowsEnabled: false };
+
 /** Test settings; `managedPolicy` only tells consumers a policy applies, it does not lock values. */
 export const layerTest = (
   overrides: DeepPartial<ServerSettings> = {},
@@ -805,10 +812,12 @@ const make = Effect.gen(function* () {
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
   const toEffective = (settings: ServerSettings) =>
-    withoutAgentFeedback(
-      resolveTextGenerationProvider(
-        managedProviders.applyLimits(managed.applyLocks(settings)),
-        managedProviders.isDriverAllowed,
+    withoutUnavailableWorkflows(
+      withoutAgentFeedback(
+        resolveTextGenerationProvider(
+          managedProviders.applyLimits(managed.applyLocks(settings)),
+          managedProviders.isDriverAllowed,
+        ),
       ),
     );
   const writeSemaphore = yield* Semaphore.make(1);

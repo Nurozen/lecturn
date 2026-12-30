@@ -1,3 +1,4 @@
+import { WORKFLOWS_AVAILABLE } from "@lecturn/contracts";
 import { expect } from "e2e";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,7 +15,8 @@ const DEFINITION = `export default Lecturn.workflow("titled", { version: 1, payl
   }));
 `;
 
-test(
+// Lecturn: nothing turns workflows on in a version without them.
+test.skipIf(!WORKFLOWS_AVAILABLE)(
   "A long workflow run title ends without a broken character",
   WEB,
   async ({ lecturn, app, screen }) => {

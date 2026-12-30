@@ -64,6 +64,7 @@ import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -4158,6 +4159,7 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
 it.effect("adds no worktree to a Stave space over any RPC that makes one (Lecturn)", () =>
   Effect.gen(function* () {
     const root = "/spaces/shop";
+    const lostThread = ThreadId.make("thread-lost");
     const shell = { id: ProjectId.make("project-space"), workspaceRoot: root, stave: null };
     const made: Array<string> = [];
     const make = (name: string) => () =>
@@ -4177,10 +4179,14 @@ it.effect("adds no worktree to a Stave space over any RPC that makes one (Lectur
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: (threadId) =>
-          Effect.succeed({ id: threadId, projectId: shell.id } as never),
+          Effect.succeed({
+            id: threadId,
+            projectId: threadId === lostThread ? "project-lost" : shell.id,
+          } as never),
       }),
       Layer.mock(ProjectService.ProjectService)({
-        getShell: () => Effect.succeedSome(shell as never),
+        getShell: (id) =>
+          Effect.succeed(id === shell.id ? Option.some(shell as never) : Option.none()),
       }),
       Layer.mock(StaveProjectShells)({
         list: Effect.succeed([]),
@@ -4245,6 +4251,12 @@ it.effect("adds no worktree to a Stave space over any RPC that makes one (Lectur
       refused.map((error) => "detail" in error && error.detail),
       Array.from({ length: 3 }, () => StaveAdmission.STAVE_WORKTREE_FORBIDDEN_MESSAGE),
     );
+    // Without its project nobody can say whether the thread is a space's.
+    const lost = yield* client[WS_METHODS.workspaceAddTaskFolderRepository]({
+      threadId: lostThread,
+      repositoryPath: "/repos/web",
+    }).pipe(Effect.flip);
+    assert.equal(lost.message, "The thread's project was not found.");
     assert.deepEqual(made, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

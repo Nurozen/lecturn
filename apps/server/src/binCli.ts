@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import { Argument, Command } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
+import { WORKFLOWS_AVAILABLE } from "@lecturn/contracts";
 import * as NetService from "@lecturn/shared/Net";
 import packageJson from "../package.json" with { type: "json" };
 import { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
@@ -97,7 +98,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       threadCommand,
       // Lecturn receives no agent feedback, so help does not offer it.
       feedbackCommand.pipe(Command.unlisted),
-      workflowCommand,
+      WORKFLOWS_AVAILABLE ? workflowCommand : workflowCommand.pipe(Command.unlisted),
       upCommand,
       statusCommand,
       serviceCommand,

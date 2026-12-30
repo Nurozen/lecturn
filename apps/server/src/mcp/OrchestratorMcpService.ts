@@ -119,10 +119,12 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import { LecturnOrchestrationHooks } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { WORKFLOW_REQUEST_PREFIX } from "../workflows/WorkflowAgents.ts";
 import {
   assertProjectReach,
   clientModeCeiling,
@@ -1377,6 +1379,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const lecturnHooks = yield* Effect.serviceOption(LecturnOrchestrationHooks);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3791,6 +3794,24 @@ const make = Effect.gen(function* () {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
+      // Lecturn: a linked environment's workflow continues a thread here, as its request id says.
+      if (
+        scope.client?.linked === true &&
+        input.clientRequestId?.startsWith(WORKFLOW_REQUEST_PREFIX) === true
+      ) {
+        if (Option.isNone(lecturnHooks)) {
+          return yield* failure("invalid_request", "Workflows are unavailable here.");
+        }
+        const project = yield* requireProject(target.thread.projectId);
+        yield* lecturnHooks.value
+          .beforeWorkflowUse({
+            projectId: project.id,
+            workspaceRoot: project.workspaceRoot,
+            threadId: target.thread.id,
+            ...(target.thread.worktreePath === null ? {} : { folder: target.thread.worktreePath }),
+          })
+          .pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
+      }
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);

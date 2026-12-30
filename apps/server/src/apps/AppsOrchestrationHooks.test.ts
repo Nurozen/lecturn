@@ -39,17 +39,22 @@ import { makeRegistration } from "./testing/appRegistryTestLayer.ts";
 const app = AppId.make("dev.rocketwright");
 const appProject = ProjectId.make("project-app");
 const plainProject = ProjectId.make("project-plain");
+const lostProject = ProjectId.make("project-lost");
 const appThread = ThreadId.make("thread-app");
 const siblingThread = ThreadId.make("thread-sibling");
 
+const projectRow = (projectId: ProjectId) =>
+  ({
+    projectId,
+    workspaceRoot: "/work/rocket",
+    ...(projectId === appProject
+      ? { appBinding: { appId: app, workspaceRoot: "/work/rocket" } }
+      : {}),
+  }) as ProjectStore.ProjectRow;
 const layerProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
   get: (projectId) =>
-    Effect.succeedSome({
-      projectId,
-      ...(projectId === appProject
-        ? { appBinding: { appId: app, workspaceRoot: "/work/rocket" } }
-        : {}),
-    } as ProjectStore.ProjectRow),
+    Effect.succeed(projectId === lostProject ? Option.none() : Option.some(projectRow(projectId))),
+  list: () => Effect.succeed([projectRow(plainProject), projectRow(appProject)]),
 });
 
 const plainThread = ThreadId.make("thread-plain");
@@ -157,6 +162,14 @@ it.layer(layerTest)("AppsOrchestrationHooks", (it) => {
       const refused = yield* use(appProject).pipe(Effect.flip);
       assert.equal(refused.reason, "Workflows are unavailable for a connected app's project.");
       yield* use(plainProject);
+      const lost = yield* use(lostProject).pipe(Effect.flip);
+      assert.equal(lost.reason, "The project was not found.");
+      // Another project's thread that works in the app's folder.
+      const inFolder = (folder: string) =>
+        hooks.beforeWorkflowUse({ projectId: plainProject, workspaceRoot: "/work/other", folder });
+      const folder = yield* inFolder("/work/rocket/stage").pipe(Effect.flip);
+      assert.equal(folder.reason, "Workflows are unavailable in a connected app's folder.");
+      yield* inFolder("/work/rocket-notes");
     }),
   );
 

@@ -5641,7 +5641,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const sessionId = yield* sessionIdOf(providerThread);
           yield* ensureQuiet(sessionId, "roll back");
           if (!threads.has(sessionId)) {
-            yield* runtime.resumeThread({ providerThread });
+            // Lecturn: threads share this session, so the thread's own policy goes along.
+            yield* runtime.resumeThread({
+              providerThread,
+              ...(rollbackInput.runtimePolicy === undefined
+                ? {}
+                : { runtimePolicy: rollbackInput.runtimePolicy }),
+            });
             yield* ensureQuiet(sessionId, "roll back");
           }
           const boundary = yield* boundaryAfter(

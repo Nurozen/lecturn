@@ -33,7 +33,7 @@ export interface AppCredentialFields {
   readonly appTools?: AppCredentialTools;
 }
 
-/** `resolved` is false when the read failed, so nobody knows whether an app owns the thread. */
+/** `resolved` is false when nobody can say whether an app owns the thread. */
 export const appCredentialFields: (
   projection: ProjectionStoreV2Shape,
   projects: Option.Option<ProjectService.ProjectService["Service"]>,
@@ -43,7 +43,9 @@ export const appCredentialFields: (
     function* (projection, projects, threadId) {
       if (Option.isNone(projects)) return { resolved: true, fields: {} };
       const { projectId } = yield* projection.getThread(threadId);
-      const binding = Option.getOrUndefined(yield* projects.value.getShell(projectId))?.appBinding;
+      const shell = yield* projects.value.getShell(projectId);
+      if (Option.isNone(shell)) return { resolved: false, fields: {} };
+      const binding = shell.value.appBinding;
       if (binding === undefined) return { resolved: true, fields: {} };
       const appTools = yield* appToolsFor(binding.appId);
       return {

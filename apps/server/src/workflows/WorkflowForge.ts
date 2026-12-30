@@ -29,6 +29,7 @@ import {
   normalizeThreadPullRequestKey,
   threadPullRequestsOf,
 } from "../sourceControl/threadPullRequests.ts";
+import { LecturnOrchestrationHooks } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import { issueReference, noteReference, pullRequestReference } from "./runReferences.ts";
 import { isProjectPath } from "./WorkflowAgents.ts";
 
@@ -264,6 +265,7 @@ export const layer = Layer.effect(
     const issues = yield* IssueService.IssueService;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const projects = yield* ProjectService.ProjectService;
+    const hooks = yield* LecturnOrchestrationHooks;
 
     const projectIdOf = Effect.fn("WorkflowForge.projectIdOf")(function* (project: string) {
       if (!isProjectPath(project)) return ProjectId.make(project);
@@ -286,9 +288,28 @@ export const layer = Layer.effect(
           key: issue.key,
         } satisfies IssueRef;
       }
+      const named = yield* projectIdOf(issue.project);
       const resolved = yield* issues
-        .resolveUrl(issue.url, yield* projectIdOf(issue.project))
+        .resolveUrl(issue.url, named)
         .pipe(Effect.mapError(failed(`Could not find the issue at ${issue.url}`)));
+      // Lecturn: an address can belong to another project than the one the step named, and
+      // `workflowProjectGate` asked about that one only.
+      if (resolved.projectId !== named) {
+        const project = yield* projects
+          .getById(resolved.projectId)
+          .pipe(Effect.mapError(failed("Could not read the project")));
+        if (Option.isNone(project)) {
+          return yield* new WorkflowForgeError({
+            reason: `The project of the issue at ${issue.url} was not found.`,
+          });
+        }
+        yield* hooks
+          .beforeWorkflowUse({
+            projectId: project.value.id,
+            workspaceRoot: project.value.workspaceRoot,
+          })
+          .pipe(Effect.mapError((error) => new WorkflowForgeError({ reason: error.message })));
+      }
       return {
         projectId: resolved.projectId,
         tracker: resolved.tracker,

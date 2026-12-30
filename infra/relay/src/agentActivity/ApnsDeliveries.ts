@@ -1072,47 +1072,26 @@ const make = Effect.gen(function* () {
             current.pullRequest?.stale !== true &&
             (input.status === undefined || statusForAgentActivity(current) === input.status),
         ),
-        // Fail closed: this recheck is what stops a transferred environment's
-        // content from reaching the previous owner's devices.
-        Effect.catchCause((cause) =>
-          Effect.logWarning("agent-activity state recheck failed; skipping queued delivery", {
-            cause,
-            environmentId: input.environmentId,
-            threadId: input.threadId,
-          }).pipe(Effect.as(false)),
-        ),
       );
   });
 
-  const aggregateRowsAreCurrent = Effect.fnUntraced(function* (input: {
-    readonly userId: string;
-    readonly aggregate: RelayAgentActivityAggregateState;
-  }) {
-    return yield* activityRows.listForUser({ userId: input.userId }).pipe(
-      Effect.map((currentStates) => {
-        const currentByThread = new Map(
-          currentStates.map((current) => [
-            `${current.environmentId}\u0000${current.threadId}`,
-            current,
-          ]),
-        );
-        return input.aggregate.activities.every((row) => {
-          const current = currentByThread.get(`${row.environmentId}\u0000${row.threadId}`);
-          return (
-            current !== undefined &&
-            current.phase === row.phase &&
-            current.updatedAt === row.updatedAt
-          );
-        });
-      }),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("agent-activity aggregate recheck failed; skipping queued delivery", {
-          cause,
-          userId: input.userId,
-        }).pipe(Effect.as(false)),
-      ),
+  const aggregateRowsAreCurrent = (
+    aggregate: RelayAgentActivityAggregateState,
+    currentStates: ReadonlyArray<RelayAgentActivityState>,
+  ) => {
+    const currentByThread = new Map(
+      currentStates.map((current) => [
+        `${current.environmentId}\u0000${current.threadId}`,
+        current,
+      ]),
     );
-  });
+    return aggregate.activities.every((row) => {
+      const current = currentByThread.get(`${row.environmentId}\u0000${row.threadId}`);
+      return (
+        current !== undefined && current.phase === row.phase && current.updatedAt === row.updatedAt
+      );
+    });
+  };
 
   const notificationStateIsCurrent = Effect.fnUntraced(function* (input: {
     readonly userId: string;
@@ -1237,6 +1216,12 @@ const make = Effect.gen(function* () {
       );
     if (input.sourceJobId) {
       const sourceJobId = input.sourceJobId;
+      // Rows a transferred environment left behind must not reach its previous owner. Read before
+      // claiming: after it a failed read would hold the job past the queue's last retry.
+      const currentStates =
+        input.kind === "live_activity_end" && aggregate === null
+          ? []
+          : yield* activityRows.listForUser({ userId: input.target.user_id });
       const claim = yield* attempts.claimSourceJob({
         userId: input.target.user_id,
         environmentId: null,
@@ -1271,7 +1256,6 @@ const make = Effect.gen(function* () {
         // The card may contain progress from other environments by delivery time.
         // Rebuild its content, while keeping alert eligibility tied to the signed
         // events rather than the queued card's timestamps or unrelated rows.
-        const currentStates = yield* activityRows.listForUser({ userId: input.target.user_id });
         aggregate = yield* filterPermittedActivity(
           managedAccess,
           input.target.user_id,
@@ -1329,10 +1313,7 @@ const make = Effect.gen(function* () {
                   attention.length > 0 ? "agents need attention" : "agents finished",
                 ),
         };
-      } else if (
-        aggregate !== null &&
-        !(yield* aggregateRowsAreCurrent({ userId: input.target.user_id, aggregate }))
-      ) {
+      } else if (aggregate !== null && !aggregateRowsAreCurrent(aggregate, currentStates)) {
         yield* attempts.completeSourceJob({
           sourceJobId: input.sourceJobId,
           apnsReason: "Stale agent activity state skipped.",
@@ -1500,6 +1481,12 @@ const make = Effect.gen(function* () {
         cause,
       );
     if (input.sourceJobId) {
+      // This recheck stops a transferred environment's content from reaching its previous owner's
+      // devices. Before claiming: after it a failed read would hold the job past its last retry.
+      const stateIsCurrent = yield* notificationStateIsCurrent({
+        userId: input.target.user_id,
+        notification,
+      });
       const claim = yield* attempts.claimSourceJob({
         userId: input.target.user_id,
         environmentId: notification.environmentId,
@@ -1533,12 +1520,7 @@ const make = Effect.gen(function* () {
           kind: "push_notification",
         });
       }
-      if (
-        !(yield* notificationStateIsCurrent({
-          userId: input.target.user_id,
-          notification,
-        }))
-      ) {
+      if (!stateIsCurrent) {
         yield* attempts.completeSourceJob({
           sourceJobId: input.sourceJobId,
           apnsReason: "Stale agent activity state skipped.",

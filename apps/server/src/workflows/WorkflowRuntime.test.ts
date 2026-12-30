@@ -17,11 +17,16 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
 import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
 import WorkflowPoolsMigration from "../persistence/Migrations/118_WorkflowPools.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -565,6 +570,55 @@ it.effect(
         assert.equal(freed.result, "go on");
       }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("no stored or sent setting turns workflows on in a version without them (Lecturn)", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, directory, made } = yield* setup();
+    yield* fileSystem.writeFileString(
+      at("barred.ts"),
+      "globalThis.lecturnBarredLoads = (globalThis.lecturnBarredLoads ?? 0) + 1;\nexport default [];\n",
+    );
+    const loads = () => (globalThis as { lecturnBarredLoads?: number }).lecturnBarredLoads ?? 0;
+    yield* Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      yield* fileSystem.writeFileString(settingsPath, '{"workflowsEnabled":true}');
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const { turn, context } = yield* WorkflowRuntime.gate(made, directory);
+      const turned: Array<boolean> = [];
+      yield* WorkflowRuntime.followSetting((on) =>
+        turn(on).pipe(Effect.andThen(Effect.sync(() => void turned.push(on)))),
+      );
+      const workflows = Context.get(context, Workflows.Workflows);
+      yield* settings.updateSettings({ workflowsEnabled: false });
+      yield* settings.updateSettings({ workflowsEnabled: true });
+      yield* Effect.yieldNow.pipe(Effect.repeat({ until: () => turned.length >= 3 }));
+
+      assert.deepStrictEqual(turned, [false, false, false]);
+      assert.equal(loads(), 0);
+      const start = workflows.start("hold", {}, { idempotencyKey: "h" });
+      assert.equal((yield* Effect.flip(start)).message, Workflows.OFF);
+      const delivered = yield* workflows.deliver({
+        hookId: Workflows.hookId("hold", "call"),
+        token: "token",
+        request: { method: "POST", headers: {}, query: "", body: "" },
+      });
+      assert.isTrue(Option.isNone(delivered));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        ServerSettings.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(ManagedPolicy.layerTest()),
+          Layer.provide(SqlitePersistence.layerMemory),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-workflows-off-" }),
+          ),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("off, a schedule starts nothing and a hook is not there (Lecturn)", () =>

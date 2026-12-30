@@ -10,7 +10,6 @@
 - [Source control](./user/source-control.md)
 - [Project settings](./user/project-settings.md)
 - [Projects with several repositories](./user/multi-repo-projects.md)
-- [Workflows](./user/workflows.md)
 - [Appearance and themes](./user/appearance.md)
 - [Keyboard shortcuts](./user/keybindings.md)
 - [Voice input](./user/voice-input.md)

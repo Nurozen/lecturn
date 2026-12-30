@@ -2407,6 +2407,21 @@ a worker thread, visit events, messages an agent sends to the user.
   not as a package script. After any late mobile edit run `reactCompilerCoverage.test.ts`: the
   React Compiler skips a file that uses `??=`.
 
+**Workflows are merged but cannot be switched on.** `WORKFLOWS_AVAILABLE` in
+`packages/contracts/src/settings.ts` is false, so `ServerSettingsService` reads `workflowsEnabled` as
+off whatever is stored, sent or locked, also when upstream changes the default. It also hides the
+Labs rows, their search results, the CLI command in help and the MCP tool. Keep it that way in a
+sync: a new place that offers or starts workflows reads the setting from that service or the constant.
+Engine tests turn workflows on with `ServerSettings.layerTest`. Before it becomes true:
+
+- The project gate (`beforeWorkflowUse`) judges the folder a step works in as well as its project: an
+  existing worktree, a project inside a space, a continued thread.
+- The same gate holds for steps on a linked computer, without breaking links to older versions.
+- `WorkflowForge.issueRef` admits the project that `resolveUrl` returned.
+- It is decided whether a run keeps its agents' results after their threads are deleted.
+- Those fixes are reviewed. Then restore the page in `docs/README.md`, and take the "not available"
+  notes out of `docs/user/workflows.md`, `docs/user/outside-agents.md` and `skills/lecturn-workflows`.
+
 ## Recurring mechanical conflicts
 
 **Published migration identities are persistent data.** The fork's

@@ -943,6 +943,24 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
   };
 });
 
+/** Turns a `gate` on and off with the server's `workflowsEnabled`, from now on. */
+export const followSetting = Effect.fn("WorkflowRuntime.followSetting")(function* (
+  turn: (on: boolean) => Effect.Effect<void>,
+) {
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const changes = yield* settings.subscribeChanges;
+  const enabled = yield* settings.getSettings.pipe(
+    Effect.map((current) => current.workflowsEnabled),
+    Effect.orElseSucceed(() => false),
+  );
+  yield* turn(enabled);
+  yield* changes.pipe(
+    Stream.map((current) => current.workflowsEnabled),
+    Stream.runForEach(turn),
+    Effect.forkScoped,
+  );
+});
+
 /**
  * The workflow service for this server, and its definition files: those in the `workflows`
  * folder of the Lecturn home, or wherever `LECTURN_WORKFLOWS` points instead. A file that does not
@@ -958,9 +976,7 @@ export const layer = Layer.effectContext(
       gatedForge(yield* WorkflowForge.WorkflowForge, yield* makeProjectGate),
     );
     const sql = yield* SqlClient.SqlClient;
-    const settings = yield* ServerSettings.ServerSettingsService;
     const where = Option.getOrElse(override, () => config.workflowsDir);
-    const changes = yield* settings.subscribeChanges;
     const gated = yield* gate(
       make(
         Effect.map(
@@ -978,16 +994,7 @@ export const layer = Layer.effectContext(
       ),
       where,
     );
-    const enabled = yield* settings.getSettings.pipe(
-      Effect.map((current) => current.workflowsEnabled),
-      Effect.orElseSucceed(() => false),
-    );
-    yield* gated.turn(enabled);
-    yield* changes.pipe(
-      Stream.map((current) => current.workflowsEnabled),
-      Stream.runForEach(gated.turn),
-      Effect.forkScoped,
-    );
+    yield* followSetting(gated.turn);
     return gated.context;
   }),
 );

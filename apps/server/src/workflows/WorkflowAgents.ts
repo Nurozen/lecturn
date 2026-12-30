@@ -67,6 +67,9 @@ export const launchOnContinue = new WorkflowAgentError({
     "`workspace`, `runtimeMode` and `interactionMode` shape a new thread. A continued `thread` keeps how it started.",
 });
 
+/** Starts every id a step's turn is asked for under, so a linked environment can tell it is one. */
+export const WORKFLOW_REQUEST_PREFIX = "workflow:";
+
 /** A project named by its folder instead of its id. */
 export const isProjectPath = (project: string) =>
   project.startsWith("/") || isWindowsDrivePath(project);

@@ -36,6 +36,7 @@ import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import * as Workflows from "../workflows/Workflows.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 
 /**
@@ -94,7 +95,10 @@ class ThreadToolMissingError extends Schema.TaggedError<ThreadToolMissingError>(
 ) {
   override readonly [Runtime.errorReported] = false;
   override get message(): string {
-    return `This Lecturn server has no ${this.tool} tool. Update Lecturn, then retry.`;
+    // The server lists the workflow tool only while workflows are on.
+    return this.tool === "lecturn_workflow"
+      ? Workflows.OFF
+      : `This Lecturn server has no ${this.tool} tool. Update Lecturn, then retry.`;
   }
 }
 

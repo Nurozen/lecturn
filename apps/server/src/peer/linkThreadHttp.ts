@@ -77,7 +77,7 @@ const admitLink = Effect.gen(function* () {
   }
   const { id } = shell.value;
   const becameWithheld = threads.getThreadShell(id).pipe(
-    Effect.flatMap((current) => (current === null ? Effect.succeed(false) : withheld(current))),
+    Effect.flatMap((current) => (current === null ? Effect.succeed(true) : withheld(current))),
     Effect.orElseSucceed(() => true),
   );
   return {

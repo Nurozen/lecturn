@@ -51,7 +51,7 @@ import { verifyRequestDpopProof } from "./dpop.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { appHttpRouteFor, requestPath } from "../apps/appHttpAuthorization.ts";
-import { parseAppSubject } from "../apps/subjects.ts";
+import { isMalformedAppSubject, parseAppSubject } from "../apps/subjects.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import {
@@ -740,7 +740,11 @@ const rejectAppAudience =
   (path: () => string) =>
   <S extends { readonly subject: string }>(session: S) => {
     const subject = parseAppSubject(session.subject);
-    return subject === null || appHttpRouteFor(subject, path()) !== null
+    const allowed =
+      subject === null
+        ? !isMalformedAppSubject(session.subject)
+        : appHttpRouteFor(subject, path()) !== null;
+    return allowed
       ? Effect.succeed(session)
       : Effect.fail(
           new ServerAuthInvalidCredentialError({

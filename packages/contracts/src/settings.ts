@@ -1510,6 +1510,13 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
+/**
+ * Lecturn: whether this version has workflows at all. While false the server reads
+ * `workflowsEnabled` as off whatever is stored or sent, and nothing offers the switch.
+ * `.github/upstream-integration/RESOLUTION_GUIDE.md` names what must hold before it is true.
+ */
+export const WORKFLOWS_AVAILABLE: boolean = false;
+
 export const DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT = 500;
 export const MAX_WORKFLOW_SKIPPED_RUNS_KEPT = 10_000;
 const WorkflowSkippedRunsKept = Schema.Int.check(
@@ -1654,7 +1661,10 @@ export const ServerSettings = Schema.Struct({
    * and tasks on another machine; tasks already running there finish.
    */
   linkedEnvironmentsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** Beta: durable workflows from the workflows folder of the Lecturn home. Off runs none of them. */
+  /**
+   * Beta: durable workflows from the workflows folder of the Lecturn home. Off runs none of them.
+   * Always off while `WORKFLOWS_AVAILABLE` is false.
+   */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
   workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(

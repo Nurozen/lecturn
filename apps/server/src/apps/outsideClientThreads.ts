@@ -20,16 +20,21 @@ interface ThreadOwner {
 export const isWithheldFromOutside = Effect.fnUntraced(
   function* <E>(
     thread: ThreadOwner,
-    readRoot: (threadId: ThreadId) => Effect.Effect<Pick<ThreadOwner, "squire"> | null, E>,
+    readRoot: (
+      threadId: ThreadId,
+    ) => Effect.Effect<Pick<ThreadOwner, "projectId" | "squire"> | null, E>,
   ) {
-    if (isSquireThread(thread)) return true;
     const projects = yield* ProjectStore.ProjectStoreV2;
-    const project = yield* projects.get(thread.projectId, { includeDeleted: true });
-    if (Option.isSome(project) && project.value.appBinding !== undefined) return true;
+    const isOwners = (projectId: ProjectId) =>
+      projects
+        .get(projectId, { includeDeleted: true })
+        .pipe(Effect.map(Option.exists((project) => project.appBinding === undefined)));
+    if (isSquireThread(thread) || !(yield* isOwners(thread.projectId))) return true;
     const { rootThreadId } = thread.lineage;
     if (rootThreadId === thread.id) return false;
     const root = yield* readRoot(rootThreadId);
-    return root !== null && isSquireThread(root);
+    if (root === null || isSquireThread(root)) return true;
+    return root.projectId !== thread.projectId && !(yield* isOwners(root.projectId));
   },
   (effect, thread) =>
     effect.pipe(

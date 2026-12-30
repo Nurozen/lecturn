@@ -110,6 +110,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -837,6 +838,28 @@ function cancelledAppOwnedTask(
     completionDelivery: { state: "disposed", observedByRunId: null },
   };
 }
+
+/**
+ * The run-end requeue and the steer's own effect can both find that the agent never read it. The
+ * first to act settles it: the message has its own run, or Stop dropped it.
+ */
+const isSettledSteer = (
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "turnItems">,
+  messageId: MessageId,
+) => {
+  const message = projection.messages.find((candidate) => candidate.id === messageId);
+  const run = projection.runs.find((candidate) => candidate.id === message?.runId);
+  return (
+    run?.userMessageId === messageId ||
+    projection.turnItems.some(
+      (item) =>
+        item.type === "user_message" &&
+        item.messageId === messageId &&
+        item.runId === message?.runId &&
+        item.status === "cancelled",
+    )
+  );
+};
 
 const isRuntimeReconcile = (stored: OrchestrationV2StoredEvent) =>
   String(stored.commandId).startsWith("command:runtime-reconcile:");
@@ -3755,6 +3778,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  // After a restart no run update precedes a capture that was requeued and then fails for good.
+  const watchLatestRunCapture = Effect.fn("Orchestrator.watchLatestRunCapture")(function* (
+    threadId: ThreadId,
+  ) {
+    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+    const latest = latestStartedRun(runs);
+    if (latest === undefined || !(yield* awaitsCheckpointCapture(latest))) return;
+    yield* releaseAfterFailedCapture(threadId, latest.id);
+  });
+
   const resumeQueuedRuns = Effect.gen(function* () {
     const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
     let resumed = 0;
@@ -3762,6 +3795,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const resumedThread = yield* Effect.gen(function* () {
         if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
         yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+        yield* watchLatestRunCapture(threadId);
         return true;
       }).pipe(
         Effect.catch((cause) =>
@@ -6298,11 +6332,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const project = yield* projects
         .get(sourceProjection.thread.projectId)
         .pipe(mapDispatchError(command));
-      if (Option.isSome(project) && project.value.appBinding !== undefined) {
+      if (Option.isNone(project) || project.value.appBinding !== undefined) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "Threads in a Lecturn App project cannot start side chats.",
+          cause: Option.isNone(project)
+            ? `Project ${sourceProjection.thread.projectId} was not found.`
+            : "Threads in a Lecturn App project cannot start side chats.",
         });
       }
     }
@@ -7618,17 +7654,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
-    if (command.steerFollowUpOfRunId !== undefined) {
+    if (
+      command.steerFollowUpOfRunId !== undefined ||
+      command.steerFollowUpAfterRunOrdinal !== undefined
+    ) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
-        source === undefined ||
-        command.dispatchMode.type !== "queue_after_active" ||
-        !projection.messages.some(
-          (message) => message.id === command.messageId && message.runId === source.id,
-        ) ||
-        projection.thread.archivedAt !== null ||
-        projection.thread.deletedAt !== null ||
-        (yield* stopReachedRun(command, command.threadId, source.id))
+        isSettledSteer(projection, command.messageId) ||
+        (command.steerFollowUpOfRunId !== undefined &&
+          (source === undefined ||
+            command.dispatchMode.type !== "queue_after_active" ||
+            !projection.messages.some(
+              (message) => message.id === command.messageId && message.runId === source.id,
+            ) ||
+            projection.thread.archivedAt !== null ||
+            projection.thread.deletedAt !== null ||
+            (yield* stopReachedRun(command, command.threadId, source.id))))
       ) {
         yield* emit(
           events,
@@ -17423,17 +17464,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
-    function* (stored: OrchestrationV2StoredEvent) {
-      if (stored.event.type !== "run.updated") return;
-      const threadId = stored.event.threadId;
-      const run = stored.event.payload;
+    function* (threadId: ThreadId, run: OrchestrationV2Run) {
       // Take parent and child locks sequentially, never nested: delegation holds the parent
       // while writing child events, so nesting parent inside child would invert the order.
       // The keyed semaphores are neither reentrant nor deadlock-aware.
-      if (
-        delegatedTaskTerminalStatus(run.status) !== null &&
-        !(yield* awaitsCheckpointCapture(run))
-      ) {
+      if (yield* awaitsCheckpointCapture(run)) {
+        yield* releaseAfterFailedCapture(threadId, run.id);
+      } else if (delegatedTaskTerminalStatus(run.status) !== null) {
         // Before the parent hears of the failure: a pending continuation keeps the task open.
         if (run.status === "failed" && run.restartContinuationOfRunId !== undefined) {
           yield* threadDispatch.withLock(threadId, retryContinuationStart(threadId, run.id)).pipe(
@@ -17487,14 +17524,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       yield* updateDelegatedParentTask(threadId, run.id);
     },
-    (effect, stored) =>
+    (effect, threadId, run) =>
       effect.pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Failed to react to V2 run update", {
-            threadId: stored.event.threadId,
-            sequence: stored.sequence,
-            cause,
-          }),
+          Effect.logWarning("Failed to react to V2 run update", { threadId, runId: run.id, cause }),
         ),
       ),
   );
@@ -17502,6 +17535,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // One thread's reactions run in event order; a reaction waiting on one thread's lock must
   // not hold up another thread's.
   const threadReactions = yield* KeyedLock.makeRunner<ThreadId>();
+
+  // A capture that commits repeats the run's update. One that failed for good or was cancelled
+  // does not, so its run is handled again here, or what waits behind it would wait for good.
+  const captureWaits = yield* FiberMap.make<RunId>();
+  const releaseAfterFailedCapture = (threadId: ThreadId, runId: RunId): Effect.Effect<void> =>
+    effectOutbox.awaitSettled(`effect:checkpoint.capture:${runId}`).pipe(
+      Effect.andThen(projectionStore.getThreadRecords(threadId, ["runs"], { runIds: [runId] })),
+      Effect.flatMap(({ runs: [run] }) =>
+        run?.status === "completed" && run.checkpointId === null
+          ? threadReactions.run(threadId, handleRunUpdate(threadId, run))
+          : Effect.void,
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to release a V2 thread after its checkpoint capture", {
+          threadId,
+          runId,
+          cause,
+        }),
+      ),
+      FiberMap.run(captureWaits, runId, { onlyIfMissing: true }),
+      Effect.asVoid,
+    );
 
   // Projections already contain historical terminals; replaying them delays startup queue promotion with database size.
   const terminalEventsAfterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
@@ -17543,7 +17598,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 reconciled,
               });
             }
-            if (!reconciled || isHeldDelegatedRecovery(stored)) yield* handleRunUpdate(stored);
+            if (
+              stored.event.type === "run.updated" &&
+              (!reconciled || isHeldDelegatedRecovery(stored))
+            ) {
+              yield* handleRunUpdate(stored.event.threadId, stored.event.payload);
+            }
           }),
         ),
       ),
@@ -17657,6 +17717,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               const parentThreadId = thread?.lineage.parentThreadId;
               if (parentThreadId === undefined || parentThreadId === null) return;
               yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(threadId));
+              yield* watchLatestRunCapture(threadId);
             }).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Failed to recover terminal app-owned subagent", {
@@ -17743,6 +17804,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadIds,
           (threadId) =>
             threadDispatch.withLock(threadId, requeueUnreadSteers(threadId)).pipe(
+              Effect.andThen(watchLatestRunCapture(threadId)),
               Effect.catchCause((cause) =>
                 Effect.logWarning("Failed to requeue an unread steer during recovery", {
                   threadId,

@@ -1113,6 +1113,40 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("keeps workflows off whatever is stored, sent or locked (Lecturn)", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const changes = yield* serverSettings.subscribeChanges;
+      // The administrator's lock alone.
+      assert.isFalse((yield* serverSettings.getSettings).workflowsEnabled);
+      yield* fileSystem.writeFileString(
+        serverConfig.settingsPath,
+        '{"workflowsEnabled":true,"continueThreadsAfterServerUpdate":false}',
+      );
+      assert.isFalse((yield* serverSettings.getSettings).workflowsEnabled);
+      const updated = yield* serverSettings.updateSettings({
+        workflowSkippedRunsKept: 7,
+      });
+      assert.isFalse(updated.workflowsEnabled);
+      const change = yield* changes.pipe(
+        Stream.filter((settings) => settings.workflowSkippedRunsKept === 7),
+        Stream.runHead,
+      );
+      assert.isFalse(Option.getOrThrow(change).workflowsEnabled);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerServerSettings({
+          schemaVersion: 1,
+          organization: "Example Corp",
+          settings: { workflowsEnabled: { value: true, locked: true } },
+        }),
+      ),
+    ),
+  );
+
   it.effect("falls back to the defaults when only a legacy field is rejected", () =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;

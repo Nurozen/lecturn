@@ -1,4 +1,4 @@
-import { AgentFeedbackKind, AgentFeedbackTrace } from "@lecturn/contracts";
+import { AgentFeedbackKind, AgentFeedbackTrace, WORKFLOWS_AVAILABLE } from "@lecturn/contracts";
 import { resolveLecturnMcpToolId } from "@lecturn/shared/lecturnMcpToolPresentation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -160,20 +160,25 @@ export const LECTURN_CLI_COMMANDS: ReadonlyArray<string> = [
   "lecturn thread start",
   "lecturn thread send",
   "lecturn thread show",
-  "lecturn workflow",
-  "lecturn workflow start",
-  "lecturn workflow list",
-  "lecturn workflow show",
-  "lecturn workflow resume",
-  "lecturn workflow cancel",
-  "lecturn workflow signal",
-  "lecturn workflow withdraw",
-  "lecturn workflow questions",
-  "lecturn workflow hooks",
-  "lecturn workflow store",
-  "lecturn workflow store list",
-  "lecturn workflow store set",
-  "lecturn workflow store delete",
+  // Offered only where the workflow engine is.
+  ...(WORKFLOWS_AVAILABLE
+    ? [
+        "lecturn workflow",
+        "lecturn workflow start",
+        "lecturn workflow list",
+        "lecturn workflow show",
+        "lecturn workflow resume",
+        "lecturn workflow cancel",
+        "lecturn workflow signal",
+        "lecturn workflow withdraw",
+        "lecturn workflow questions",
+        "lecturn workflow hooks",
+        "lecturn workflow store",
+        "lecturn workflow store list",
+        "lecturn workflow store set",
+        "lecturn workflow store delete",
+      ]
+    : []),
   "lecturn up",
   "lecturn status",
   "lecturn service",

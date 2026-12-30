@@ -385,11 +385,12 @@ const make = Effect.gen(function* () {
   const refuseWorkflows = Effect.fn("SquireCommandHook.refuseWorkflows")(function* (
     input: LecturnWorkflowUseInput,
   ) {
+    const isOwnFolder = (folder: string) =>
+      isSquireWorkspacePath(config.stateDir, folder).pipe(Effect.provideContext(files));
     const owned =
       (input.threadId !== undefined && (yield* markedThreads).has(input.threadId)) ||
-      (yield* isSquireWorkspacePath(config.stateDir, input.workspaceRoot).pipe(
-        Effect.provideContext(files),
-      ));
+      (yield* isOwnFolder(input.workspaceRoot)) ||
+      (input.folder !== undefined && (yield* isOwnFolder(input.folder)));
     if (owned) {
       return yield* new LecturnHookRejectedError({
         hook: "beforeWorkflowUse",

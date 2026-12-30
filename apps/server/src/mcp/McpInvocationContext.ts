@@ -288,11 +288,17 @@ export const hiddenWhileFeedbackOff = (): boolean => {
   return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
 };
 
-/** `McpSchema.EnabledWhen` for workflow event types: outside clients only, while Workflows is on. */
+/** `McpSchema.EnabledWhen` for the workflow tool and event types: outside clients only, while Workflows is on. */
 export const hiddenUnlessWorkflowEvents = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope !== undefined && scope.thread === undefined && scope.workflows === true;
+  return (
+    scope !== undefined &&
+    scope.thread === undefined &&
+    scope.workflows === true &&
+    // Lecturn: a linked environment is not told, as runs carry the owner's questions and reasons.
+    scope.client?.linked !== true
+  );
 };
 
 /** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */

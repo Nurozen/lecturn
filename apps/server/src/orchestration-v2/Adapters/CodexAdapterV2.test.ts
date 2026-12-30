@@ -2328,7 +2328,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestionsAllowed?: (threadId: ThreadId) => Effect.Effect<boolean>,
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
-    resolveExtraMcpServers?: CodexAdapterV2.CodexAdapterV2Options["resolveExtraMcpServers"],
+    extraServers: Pick<
+      CodexAdapterV2.CodexAdapterV2Options,
+      "resolveExtraMcpServers" | "extraMcpServersKey"
+    > = {},
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2393,7 +2396,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         clientFactory,
         ...(onUsageLimits ? { onUsageLimits } : {}),
         ...(models ? { models } : {}),
-        ...(resolveExtraMcpServers ? { resolveExtraMcpServers } : {}),
+        ...extraServers,
         digest: yield* Digest.Digest,
         fileSystem,
         idAllocator,
@@ -10602,7 +10605,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           undefined,
           undefined,
           undefined,
-          () => Effect.succeed({ stave_memory: { command: "stave-memory" } }),
+          {
+            resolveExtraMcpServers: () =>
+              Effect.succeed({ stave_memory: { command: "stave-memory" } }),
+          },
         );
         const mcpApps = harness.runtime.mcpApps;
         assert.ok(mcpApps, "Codex runtime should expose MCP apps");
@@ -10614,7 +10620,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         });
 
         assert.deepEqual(result, resourceResult);
-        // Lecturn: the reloaded thread keeps the session's own servers (Stave memory).
+        // Lecturn: the reloaded thread keeps its folder's extra servers (Stave memory).
         assert.lengthOf(resumed, 1);
         assert.deepInclude((resumed[0] as { config: object }).config, {
           "mcp_servers.stave_memory": { command: "stave-memory" },
@@ -10624,6 +10630,140 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         // project's MCP servers and drops this project's.
         assert.ok(!Predicate.hasProperty(resumed[0], "cwd"), "resume must not send a cwd");
         assert.ok(!Predicate.hasProperty(resumed[0], "model"), "resume must not send a model");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  // Lecturn: a request names no folder, so the reload takes the one the thread was loaded with.
+  it.effect("reloads a thread for an MCP app with the extra servers of its own folder", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scenario = "mcp-app-reload-folder";
+        const openerNativeId = `native-${scenario}`;
+        const nativeId = `${openerNativeId}-other`;
+        const exchange = (
+          id: number,
+          method: string,
+          params: unknown,
+          reply: { readonly result: unknown } | { readonly error: unknown },
+        ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+          { type: "expect_outbound", label: method, frame: { id, method, params } },
+          { type: "emit_inbound", label: method, frame: { id, ...reply } },
+        ];
+        const config = CodexAdapterV2.CODEX_THREAD_CONFIG;
+        const cwd = "/other-project";
+        const thread = {
+          result: codexReplayThreadResult({ nativeThreadId: nativeId, forkedFromId: null }),
+        };
+        const read = { threadId: nativeId, server: "weather", uri: MCP_APP_RESOURCE };
+        const loads: Array<readonly [string, unknown]> = [];
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId: openerNativeId,
+                nativeTurnId: "unused-turn",
+                prompt: "unused-prompt",
+              }).slice(0, 5),
+              ...exchange(
+                3,
+                "thread/start",
+                { cwd, model: CODEX_TEST_MODEL_SELECTION.model, config },
+                thread,
+              ),
+              {
+                type: "emit_inbound",
+                label: "thread/closed",
+                frame: { method: "thread/closed", params: { threadId: nativeId } },
+              },
+              ...exchange(4, "mcpServer/resource/read", read, {
+                error: { code: -32600, message: `thread not found: ${nativeId}` },
+              }),
+              ...exchange(
+                5,
+                "thread/resume",
+                { threadId: nativeId, excludeTurns: true, config },
+                thread,
+              ),
+              ...exchange(6, "mcpServer/resource/read", read, { result: { contents: [] } }),
+              ...exchange(
+                7,
+                "thread/read",
+                { threadId: nativeId, includeTurns: false },
+                { result: { thread: { id: nativeId, status: { type: "idle" } } } },
+              ),
+              ...exchange(
+                8,
+                "thread/unsubscribe",
+                { threadId: nativeId },
+                { result: { status: "unsubscribed" } },
+              ),
+              ...exchange(
+                9,
+                "thread/resume",
+                {
+                  threadId: nativeId,
+                  excludeTurns: true,
+                  cwd: "/moved-project",
+                  model: CODEX_TEST_MODEL_SELECTION.model,
+                  config,
+                },
+                thread,
+              ),
+            ],
+          }),
+          undefined,
+          (method, params) =>
+            Effect.sync(() => {
+              if (!/^thread\/(?:start|resume)$/.test(method)) return;
+              const sent = params as { readonly config: Record<string, unknown> };
+              loads.push([method, sent.config["mcp_servers.folder_memory"]]);
+            }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            resolveExtraMcpServers: (launch) =>
+              Effect.succeed({ folder_memory: { command: launch.cwd } }),
+          },
+        );
+        const providerThread = yield* harness.runtime.ensureThread({
+          threadId: ThreadId.make("thread-of-another-project"),
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd },
+        });
+        yield* harness.runtime.mcpApps!.readResource({
+          providerThread,
+          server: read.server,
+          uri: read.uri,
+        });
+        // The reload counts as a load: Codex would ignore a resume for a new folder without an unload.
+        yield* harness.runtime.resumeThread({
+          providerThread,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: "/moved-project" },
+        });
+
+        assert.deepEqual(loads, [
+          ["thread/start", { command: CODEX_TEST_RUNTIME_POLICY.cwd }],
+          ["thread/start", { command: cwd }],
+          ["thread/resume", { command: cwd }],
+          ["thread/resume", { command: "/moved-project" }],
+        ]);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -12365,108 +12505,214 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect("unarchives an unloaded Codex thread before rolling it back", () =>
+  // Codex reads a thread as loaded for a while after an unsubscribe.
+  it.effect.each(["archived", "just unloaded"] as const)(
+    "resumes an unloaded Codex thread before rolling it back: %s",
+    (unloaded) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "archived-rollback-thread";
+        const resumeParams = {
+          threadId: nativeThreadId,
+          excludeTurns: true,
+          cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+          config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        };
+        const thread = codexReplayThreadResult({ nativeThreadId, forkedFromId: null });
+        const exchange = (
+          id: number,
+          method: string,
+          params: unknown,
+          reply: { readonly result: unknown } | { readonly error: unknown },
+        ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+          { type: "expect_outbound", label: method, frame: { id, method, params } },
+          { type: "emit_inbound", label: method, frame: { id, ...reply } },
+        ];
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-archived-rollback",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "archived-rollback-turn",
+              prompt: "unused",
+            }).slice(0, 5),
+            ...(unloaded === "archived"
+              ? []
+              : exchange(
+                  3,
+                  "thread/unsubscribe",
+                  { threadId: nativeThreadId },
+                  { result: { status: "unsubscribed" } },
+                )),
+            ...exchange(
+              unloaded === "archived" ? 3 : 4,
+              "thread/read",
+              { threadId: nativeThreadId, includeTurns: false },
+              {
+                result: {
+                  thread: {
+                    id: nativeThreadId,
+                    historyMode: "paginated",
+                    status: { type: unloaded === "archived" ? "notLoaded" : "idle" },
+                  },
+                },
+              },
+            ),
+            ...(unloaded === "archived"
+              ? [
+                  ...exchange(4, "thread/resume", resumeParams, {
+                    error: { code: -32600, message: `session ${nativeThreadId} is archived` },
+                  }),
+                  ...exchange(
+                    5,
+                    "thread/unarchive",
+                    { threadId: nativeThreadId },
+                    { result: thread },
+                  ),
+                  ...exchange(6, "thread/resume", resumeParams, { result: thread }),
+                ]
+              : exchange(5, "thread/resume", resumeParams, { result: thread })),
+            ...exchange(
+              unloaded === "archived" ? 7 : 6,
+              "thread/turns/list",
+              {
+                threadId: nativeThreadId,
+                cursor: null,
+                limit: 1,
+                sortDirection: "desc",
+                itemsView: "summary",
+              },
+              {
+                result: {
+                  data: [{ id: "native-turn-second", items: [], status: "completed", error: null }],
+                  nextCursor: null,
+                },
+              },
+            ),
+            ...exchange(
+              unloaded === "archived" ? 8 : 7,
+              "thread/revert",
+              { threadId: nativeThreadId, beforeTurnId: "native-turn-second" },
+              { result: thread },
+            ),
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        const now = yield* DateTime.now;
+        const firstTurn = codexReplaySourceTurn({
+          id: "provider-turn-first",
+          ordinal: 1,
+          nativeId: "native-turn-first",
+          providerThreadId: harness.providerThread.id,
+          now,
+        });
+        const secondTurn = codexReplaySourceTurn({
+          id: "provider-turn-second",
+          ordinal: 2,
+          nativeId: "native-turn-second",
+          providerThreadId: harness.providerThread.id,
+          now,
+        });
+
+        if (unloaded === "just unloaded")
+          yield* harness.runtime.unloadThread!({ providerThread: harness.providerThread });
+        const snapshot = yield* harness.runtime.rollbackThread({
+          providerThread: harness.providerThread,
+          target: {
+            type: "provider_turn",
+            checkpointId: CheckpointId.make("checkpoint-archived-rollback"),
+            appRunOrdinal: 1,
+            providerTurn: firstTurn,
+          },
+          providerThreadTurns: [firstTurn, secondTurn],
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+
+        assert.equal(snapshot.providerThread.nativeThreadRef?.nativeId, nativeThreadId);
+        assert.deepEqual(
+          snapshot.providerThread.nativeConversationHeadRef,
+          firstTurn.nativeTurnRef,
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("keeps a thread with running background work loaded when its folder changes", () =>
     Effect.gen(function* () {
-      const nativeThreadId = "archived-rollback-thread";
       const resumeParams = {
-        threadId: nativeThreadId,
+        threadId: BG_NATIVE_THREAD,
         excludeTurns: true,
         cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
         model: CODEX_TEST_MODEL_SELECTION.model,
         config: CodexAdapterV2.CODEX_THREAD_CONFIG,
       };
-      const thread = codexReplayThreadResult({ nativeThreadId, forkedFromId: null });
-      const exchange = (
-        id: number,
-        method: string,
-        params: unknown,
-        reply: { readonly result: unknown } | { readonly error: unknown },
-      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
-        { type: "expect_outbound", label: method, frame: { id, method, params } },
-        { type: "emit_inbound", label: method, frame: { id, ...reply } },
-      ];
-      const transcript = makeCodexReplayTranscript({
-        scenario: "codex-archived-rollback",
-        entries: [
-          ...codexReplayPreamble({
-            nativeThreadId,
-            nativeTurnId: "archived-rollback-turn",
-            prompt: "unused",
-          }).slice(0, 5),
-          ...exchange(
-            3,
-            "thread/read",
-            { threadId: nativeThreadId, includeTurns: false },
+      let servers: string | undefined;
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-busy-folder-change",
+          entries: [
+            ...backgroundExecTranscript.entries.slice(0, -1),
+            ...backgroundTerminalLive(4),
             {
-              result: {
-                thread: {
-                  id: nativeThreadId,
-                  historyMode: "paginated",
-                  status: { type: "notLoaded" },
-                },
+              type: "expect_outbound",
+              label: "thread/resume",
+              frame: { id: 5, method: "thread/resume", params: resumeParams },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/resume",
+              frame: {
+                id: 5,
+                result: codexReplayThreadResult({
+                  nativeThreadId: BG_NATIVE_THREAD,
+                  forkedFromId: null,
+                }),
               },
             },
-          ),
-          ...exchange(4, "thread/resume", resumeParams, {
-            error: { code: -32600, message: `session ${nativeThreadId} is archived` },
-          }),
-          ...exchange(5, "thread/unarchive", { threadId: nativeThreadId }, { result: thread }),
-          ...exchange(6, "thread/resume", resumeParams, { result: thread }),
-          ...exchange(
-            7,
-            "thread/turns/list",
-            {
-              threadId: nativeThreadId,
-              cursor: null,
-              limit: 1,
-              sortDirection: "desc",
-              itemsView: "summary",
-            },
-            {
-              result: {
-                data: [{ id: "native-turn-second", items: [], status: "completed", error: null }],
-                nextCursor: null,
-              },
-            },
-          ),
-          ...exchange(
-            8,
-            "thread/revert",
-            { threadId: nativeThreadId, beforeTurnId: "native-turn-second" },
-            { result: thread },
-          ),
-        ],
-      });
-      const harness = yield* makeCodexReplayHarness(transcript);
-      const now = yield* DateTime.now;
-      const firstTurn = codexReplaySourceTurn({
-        id: "provider-turn-first",
-        ordinal: 1,
-        nativeId: "native-turn-first",
-        providerThreadId: harness.providerThread.id,
-        now,
-      });
-      const secondTurn = codexReplaySourceTurn({
-        id: "provider-turn-second",
-        ordinal: 2,
-        nativeId: "native-turn-second",
-        providerThreadId: harness.providerThread.id,
-        now,
-      });
-
-      const snapshot = yield* harness.runtime.rollbackThread({
+          ],
+        }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { extraMcpServersKey: () => Effect.sync(() => servers) },
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
         providerThread: harness.providerThread,
-        target: {
-          type: "provider_turn",
-          checkpointId: CheckpointId.make("checkpoint-archived-rollback"),
-          appRunOrdinal: 1,
-          providerTurn: firstTurn,
-        },
-        providerThreadTurns: [firstTurn, secondTurn],
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-codex-busy-folder-change"),
+        text: BG_PROMPT,
       });
+      yield* harness.runtime.startTurn(turnInput);
+      yield* harness.firstTerminal;
 
-      assert.equal(snapshot.providerThread.nativeThreadRef?.nativeId, nativeThreadId);
-      assert.deepEqual(snapshot.providerThread.nativeConversationHeadRef, firstTurn.nativeTurnRef);
+      // Added servers wait for the next load: a resume, and no unsubscribe.
+      servers = "added";
+      yield* harness.runtime.resumeThread(turnInput);
+      servers = undefined;
+      const moved = {
+        ...turnInput,
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: "/moved-folder" },
+      };
+      const resume = yield* harness.runtime.resumeThread(moved).pipe(Effect.flip);
+      assert.equal(resume._tag, "ProviderAdapterThreadInUseError");
+      const start = yield* harness.runtime.startTurn(moved).pipe(Effect.flip);
+      assert.equal(start._tag, "ProviderAdapterTurnStartError");
+      assert.isTrue(yield* harness.hasPendingBackgroundWork);
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -12479,6 +12725,249 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
     ),
   );
+
+  // Lecturn: threads of several folders share one app-server session.
+  it.effect("gives each thread of a shared session its own folder and that folder's servers", () =>
+    Effect.gen(function* () {
+      const openerNativeId = "native-first-folder";
+      const nativeId = "native-second-folder";
+      const forkNativeId = "native-second-folder-fork";
+      const cwd = "/second-folder";
+      const { model } = CODEX_TEST_MODEL_SELECTION;
+      const config = CodexAdapterV2.CODEX_THREAD_CONFIG;
+      const loadParams = { threadId: nativeId, excludeTurns: true, cwd, model, config };
+      const exchange = (
+        id: number,
+        method: string,
+        params: unknown,
+        result: unknown,
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        { type: "expect_outbound", label: method, frame: { id, method, params } },
+        { type: "emit_inbound", label: method, frame: { id, result } },
+      ];
+      const thread = codexReplayThreadResult({ nativeThreadId: nativeId, forkedFromId: null });
+      // Everything a request adds beside Lecturn's own servers.
+      const extraServers = (config: Record<string, unknown>) =>
+        Object.fromEntries(
+          Object.entries(config).filter(([key]) => /^mcp_servers\.(?!lecturn)/.test(key)),
+        );
+      const loads: Array<readonly [string, unknown, unknown, Record<string, unknown>]> = [];
+      let memory: "on" | "off" | "unreadable" = "on";
+      const appThreadId = ThreadId.make("thread-connected-app");
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* mcpSessions.set({
+        environmentId: EnvironmentId.make("environment-shared-session"),
+        threadId: appThreadId,
+        providerSessionId: "mcp-session-connected-app",
+        providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer connected-app",
+        browserToolsAvailable: false,
+        app: { appId: "notes", toolPrefix: "notes", toolNames: ["notes_list"] },
+      });
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-shared-session-folders",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: openerNativeId,
+              nativeTurnId: "unused-turn",
+              prompt: "unused",
+            }).slice(0, 5),
+            ...exchange(3, "thread/start", { cwd, model, config }, thread),
+            ...exchange(
+              4,
+              "thread/unsubscribe",
+              { threadId: nativeId },
+              { status: "unsubscribed" },
+            ),
+            ...exchange(5, "thread/resume", loadParams, thread),
+            ...exchange(
+              6,
+              "thread/fork",
+              loadParams,
+              codexReplayThreadResult({ nativeThreadId: forkNativeId, forkedFromId: nativeId }),
+            ),
+            ...exchange(
+              7,
+              "thread/read",
+              { threadId: nativeId, includeTurns: false },
+              {
+                thread: { id: nativeId, historyMode: "paginated", status: { type: "notLoaded" } },
+              },
+            ),
+            ...exchange(
+              8,
+              "thread/resume",
+              { threadId: nativeId, excludeTurns: true, cwd, config },
+              thread,
+            ),
+            ...exchange(
+              9,
+              "thread/turns/list",
+              {
+                threadId: nativeId,
+                cursor: null,
+                limit: 1,
+                sortDirection: "desc",
+                itemsView: "summary",
+              },
+              {
+                data: [{ id: "native-turn", items: [], status: "completed", error: null }],
+                nextCursor: null,
+              },
+            ),
+            ...exchange(
+              10,
+              "thread/revert",
+              { threadId: nativeId, beforeTurnId: "native-turn" },
+              thread,
+            ),
+            ...exchange(
+              11,
+              "thread/start",
+              { cwd: "/app-folder", model, config },
+              codexReplayThreadResult({ nativeThreadId: "native-app", forkedFromId: null }),
+            ),
+            ...exchange(
+              12,
+              "thread/read",
+              { threadId: nativeId, includeTurns: false },
+              { thread: { id: nativeId, status: { type: "idle" } } },
+            ),
+            ...exchange(
+              13,
+              "thread/unsubscribe",
+              { threadId: nativeId },
+              { status: "unsubscribed" },
+            ),
+            ...exchange(14, "thread/resume", loadParams, thread),
+          ],
+        }),
+        undefined,
+        (method, params) =>
+          Effect.sync(() => {
+            if (!/^thread\/(?:start|resume|fork)$/.test(method)) return;
+            const sent = params as {
+              cwd?: unknown;
+              model?: unknown;
+              config: Record<string, unknown>;
+            };
+            loads.push([method, sent.cwd, sent.model, extraServers(sent.config)]);
+          }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          extraMcpServersKey: (folder) =>
+            Effect.sync(() => (memory === "off" || folder === "/app-folder" ? undefined : folder)),
+          resolveExtraMcpServers: (launch) =>
+            memory === "unreadable"
+              ? Effect.fail("inventory failed")
+              : Effect.succeed(
+                  memory === "off" || launch.cwd === "/app-folder"
+                    ? undefined
+                    : { memory: { command: "marmot", args: ["--space", launch.cwd] } },
+                ),
+        },
+      );
+      const selection = {
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd },
+      };
+      const providerThread = yield* harness.runtime.ensureThread({
+        threadId: ThreadId.make("thread-second-folder"),
+        ...selection,
+      });
+      assert.ok(harness.runtime.unloadThread, "Codex runtime should unload threads");
+      yield* harness.runtime.unloadThread({ providerThread });
+      yield* harness.runtime.resumeThread({ providerThread, ...selection });
+      yield* harness.runtime.forkThread({
+        sourceProviderThread: providerThread,
+        targetThreadId: ThreadId.make("thread-second-folder-fork"),
+        ...selection,
+      });
+      yield* harness.runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("checkpoint-second-folder"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: [
+          codexReplaySourceTurn({
+            id: "provider-turn-second-folder",
+            ordinal: 1,
+            nativeId: "native-turn",
+            providerThreadId: providerThread.id,
+            now: yield* DateTime.now,
+          }),
+        ],
+        runtimePolicy: selection.runtimePolicy,
+      });
+      yield* harness.runtime.ensureThread({
+        threadId: appThreadId,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: "/app-folder" },
+      });
+      memory = "off";
+      yield* harness.runtime.resumeThread({ providerThread, ...selection });
+
+      const openerCwd = CODEX_TEST_RUNTIME_POLICY.cwd;
+      const memoryOf = (space: string | null) => ({
+        "mcp_servers.memory": { command: "marmot", args: ["--space", space] },
+      });
+      assert.deepEqual(loads, [
+        ["thread/start", openerCwd, model, memoryOf(openerCwd)],
+        ["thread/start", cwd, model, memoryOf(cwd)],
+        ["thread/resume", cwd, model, memoryOf(cwd)],
+        ["thread/fork", cwd, model, memoryOf(cwd)],
+        // The rollback reload leaves the model to Codex, which saved it with the thread.
+        ["thread/resume", cwd, undefined, memoryOf(cwd)],
+        ["thread/start", "/app-folder", model, {}],
+        // Turned off while the thread is loaded: it is unloaded first and resumed without.
+        ["thread/resume", cwd, model, {}],
+      ]);
+
+      // A failed read sends nothing and keeps its own tag, so the native thread is kept.
+      memory = "unreadable";
+      const third = {
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: "/third-folder" },
+      };
+      const failures = [
+        yield* harness.runtime.resumeThread({ providerThread, ...third }).pipe(Effect.flip),
+        yield* harness.runtime
+          .forkThread({
+            sourceProviderThread: providerThread,
+            targetThreadId: ThreadId.make("thread-third-folder"),
+            ...third,
+          })
+          .pipe(Effect.flip),
+      ];
+      assert.deepEqual(
+        failures.map((failure) => failure._tag),
+        ["ProviderAdapterOpenSessionError", "ProviderAdapterOpenSessionError"],
+      );
+      assert.lengthOf(loads, 7);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  // Lecturn: threads of several folders share one app-server session.
 
   it.effect(
     "falls back to fork-local thread/revert on paginated history when the source turn lacks a native reference",
@@ -12781,6 +13270,23 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     label: "thread/unsubscribe",
                     frame: { id: 5, result: { status: "unsubscribed" } },
                   },
+                  {
+                    type: "expect_outbound",
+                    label: "thread/read",
+                    frame: {
+                      id: 6,
+                      method: "thread/read",
+                      params: { threadId: nativeThreadId, includeTurns: false },
+                    },
+                  },
+                  {
+                    type: "emit_inbound",
+                    label: "thread/read",
+                    frame: {
+                      id: 6,
+                      result: { thread: { id: nativeThreadId, status: { type: "active" } } },
+                    },
+                  },
                 ] satisfies Array<CodexReplay.CodexAppServerReplayEntry>)
               : ([
                   ...(ending === "Codex completes it after a second Stop fails"
@@ -12883,6 +13389,17 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         harness.terminalEvents().map((event) => event.status),
         ["interrupted"],
       );
+      if (ending === "its thread is unloaded") {
+        // Codex still runs the turn, and a resume would leave the thread as it was loaded.
+        const moved = yield* harness.runtime
+          .resumeThread({
+            providerThread: harness.providerThread,
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: "/moved-folder" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(moved._tag, "ProviderAdapterThreadInUseError");
+      }
     }).pipe(
       Effect.scoped,
       Effect.provide(

@@ -303,6 +303,21 @@ it.effect("ends an open stream once its thread is Squire's or an app's (Lecturn)
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("ends an open stream once its thread is gone (Lecturn)", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox;
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b);
+      const items = yield* a.relay.subscribe(input).pipe(Stream.toQueue({ capacity: "unbounded" }));
+      expect((yield* Queue.take(items)).kind).toBe("snapshot");
+      yield* Ref.set(b.shells, new Map());
+      yield* TestClock.adjust(Duration.seconds(30));
+      yield* Deferred.await(b.closed);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("tells a client why a linked environment's thread cannot be read", () =>
   Effect.scoped(
     Effect.gen(function* () {

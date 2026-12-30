@@ -360,9 +360,11 @@ const make = Effect.gen(function* () {
     const project = yield* projects
       .get(current.thread.projectId)
       .pipe(Effect.mapError(() => new GuestShareCreateError({ reason: "read_failed" })));
+    // A project that is not found could be an app's.
     if (
       current.thread.squire !== undefined ||
-      Option.getOrUndefined(project)?.appBinding !== undefined
+      Option.isNone(project) ||
+      project.value.appBinding !== undefined
     ) {
       return yield* new GuestShareCreateError({ reason: "not_shareable" });
     }

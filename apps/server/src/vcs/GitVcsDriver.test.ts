@@ -3088,6 +3088,80 @@ it.effect("names the files a restore keeps because Git ignores them", () =>
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.each([
+  {
+    turn: "adds an ignore file",
+    files: { ".gitignore": "out/\n*.log\n", "out/deep/a.js": "", "run.log": "" },
+    lost: [".gitignore", "out/deep/a.js", "run.log"],
+  },
+  {
+    turn: "adds rules to one",
+    rules: ".env\n",
+    files: { ".gitignore": ".env\n*.log\n", "run.log": "", "sub/.env": "" },
+    lost: ["run.log"],
+  },
+  {
+    turn: "adds an ignore file that hides another",
+    files: { ".gitignore": "sub/\n", "sub/.gitignore": "*.log\n", "sub/run.log": "" },
+    lost: [".gitignore", "sub/.gitignore", "sub/run.log"],
+  },
+  {
+    turn: "adds an ignore file above a folder that ignores itself",
+    files: { ".gitignore": "*.log\n", "venv/.gitignore": "*\n", "venv/bin/x": "", "run.log": "" },
+    lost: [".gitignore", "run.log"],
+  },
+  {
+    turn: "removes a rule",
+    rules: ".env\n*.log\n",
+    files: { ".gitignore": "*.log\n", "run.log": "" },
+    lost: [],
+  },
+] as ReadonlyArray<{
+  readonly turn: string;
+  readonly rules?: string;
+  readonly files: Readonly<Record<string, string>>;
+  readonly lost: ReadonlyArray<string>;
+}>)("names every file a restore deletes when the turn $turn", ({ rules, files, lost }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped();
+    const cwd = path.join(root, "pkg");
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+    yield* fs.makeDirectory(cwd);
+    yield* fs.writeFileString(path.join(cwd, "tracked.txt"), "before\n");
+    if (rules !== undefined) yield* fs.writeFileString(path.join(cwd, ".gitignore"), rules);
+    yield* git(["add", "-A"]);
+    yield* git(["commit", "-qm", "rules"]);
+    if (rules !== undefined) yield* fs.writeFileString(path.join(cwd, ".env"), "TOKEN\n");
+    // Only the workspace's own files are a restore's to change.
+    yield* fs.writeFileString(path.join(root, "outside.log"), "outside\n");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+    for (const [name, content] of Object.entries(files)) {
+      const file = path.join(cwd, name);
+      yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+      yield* fs.writeFileString(file, content);
+    }
+    const listed = Effect.map(fs.readDirectory(root, { recursive: true }), (entries) =>
+      entries.filter((entry) => !entry.startsWith(".git/")),
+    );
+    const names = new Set(Object.keys(files).map((name) => `pkg/${name}`));
+    const before = yield* listed;
+    const preview = yield* driver.checkpoints.listRestoreDeletions({ cwd, checkpointRef });
+    assert.deepEqual([...preview.paths].sort(), [...lost].sort());
+    assert.isFalse(preview.truncated);
+    yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef });
+    const after = new Set(yield* listed);
+    const deleted = before.filter((entry) => !after.has(entry) && names.has(entry));
+    assert.deepEqual(deleted.sort(), lost.map((entry) => `pkg/${entry}`).sort());
+    if (rules !== undefined) {
+      assert.equal(yield* fs.readFileString(path.join(cwd, ".env")), "TOKEN\n");
+    }
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect.each([{ changed: false }, { changed: true }])(
   "a restore after more ignore rules than a checkpoint saves (rules changed=$changed)",
   ({ changed }) =>

@@ -151,6 +151,19 @@ const KEPT: Readonly<Record<string, string>> = {
   workflow_waits: WORKFLOW,
 };
 
+/**
+ * Signed for as `WORKFLOW` too. The workflow engine makes them when a workflow is first loaded, so
+ * a fresh schema has none. Steps' results stay in them until the sweep prunes an ended run.
+ */
+const KEPT_BY_ENGINE = [
+  "cluster_locks",
+  "cluster_messages",
+  "cluster_migrations",
+  "cluster_replies",
+  "cluster_runner_migrations",
+  "cluster_runners",
+];
+
 /** Rows of these change in place; the message search index follows the messages by trigger. */
 const TOMBSTONED = [
   "orchestration_events",
@@ -562,6 +575,11 @@ it.effect("every table of the schema is purged or signed for", () =>
       [],
     );
     assert.deepEqual([...purged, ...Object.keys(KEPT)].sort(), tables.map((t) => t.name).sort());
+    // One that a migration makes belongs in `KEPT`.
+    assert.deepEqual(
+      tables.filter((table) => KEPT_BY_ENGINE.includes(table.name)),
+      [],
+    );
   }).pipe(Effect.provide(testLayer({ pruneCoveredEvents: false }))),
 );
 

@@ -203,6 +203,8 @@ export type LecturnThreadLifecycleNotice =
 export interface LecturnWorkflowUseInput {
   readonly projectId: ProjectId;
   readonly workspaceRoot: string;
+  /** The folder the thread works in, when that is not the project's own. */
+  readonly folder?: string;
   /** The thread a workflow continues; absent for a new thread and for issues and pull requests. */
   readonly threadId?: ThreadId;
 }

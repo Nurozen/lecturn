@@ -21,6 +21,11 @@ export const formatAppSubject = (appId: AppId): string => `${APP_PREFIX}${appId}
 export const formatEmbedSubject = (appId: AppId, projectId: ProjectId): string =>
   `${EMBED_PREFIX}${appId}:${projectId}`;
 
+/** A session that was meant for an app but names none: no caller may treat it as the owner's. */
+export const isMalformedAppSubject = (subject: string): boolean =>
+  (subject.startsWith(APP_PREFIX) || subject.startsWith(EMBED_PREFIX)) &&
+  parseAppSubject(subject) === null;
+
 /** `null` for every other session; a malformed app-looking subject is not an app either. */
 export const parseAppSubject = (subject: string): AppSubject | null => {
   if (subject.startsWith(APP_PREFIX)) {

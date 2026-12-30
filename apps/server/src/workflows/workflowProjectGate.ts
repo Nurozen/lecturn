@@ -6,23 +6,33 @@ import * as Option from "effect/Option";
 
 import { LecturnOrchestrationHooks } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { isProjectPath } from "./WorkflowAgents.ts";
+import { isProjectPath, WorkflowAgentError } from "./WorkflowAgents.ts";
 import { WorkflowForge, WorkflowForgeError } from "./WorkflowForge.ts";
 
-/** Fails with the reason a workflow may not work in the project. An unknown project passes. */
+/** Fails with the reason a workflow may not work in the project; an unknown one is refused too. */
 export const make = Effect.gen(function* () {
   // Required, not `resolve`d: with no hooks every project would pass.
   const hooks = yield* LecturnOrchestrationHooks;
   const projects = yield* ProjectService.ProjectService;
-  return Effect.fn("workflowProjectGate.admit")(function* (project: string, threadId?: ThreadId) {
+  return Effect.fn("workflowProjectGate.admit")(function* (
+    project: string,
+    thread?: { readonly id: ThreadId; readonly worktreePath: string | null },
+  ) {
     const found = yield* isProjectPath(project)
       ? projects.getByWorkspaceRoot(project)
       : projects.getById(ProjectId.make(project));
-    if (Option.isNone(found)) return;
+    if (Option.isNone(found)) {
+      return yield* new WorkflowAgentError({
+        reason: isProjectPath(project)
+          ? `No project is registered at ${project}.`
+          : `Project ${project} was not found.`,
+      });
+    }
     yield* hooks.beforeWorkflowUse({
       projectId: found.value.id,
       workspaceRoot: found.value.workspaceRoot,
-      ...(threadId === undefined ? {} : { threadId }),
+      ...(thread === undefined ? {} : { threadId: thread.id }),
+      ...(thread?.worktreePath == null ? {} : { folder: thread.worktreePath }),
     });
   });
 });

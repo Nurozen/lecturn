@@ -193,7 +193,7 @@ function layerFor(input: {
   readonly config?: RelayConfiguration.RelayConfiguration["Service"];
   readonly activityStates?: ReadonlyArray<RelayAgentActivityState>;
   readonly currentActivityStates?: ReadonlyArray<RelayAgentActivityState>;
-  readonly activityRecheckFails?: boolean;
+  readonly activityReadFails?: () => boolean;
   readonly execute?: (
     request: HttpClientRequest.HttpClientRequest,
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse>;
@@ -213,12 +213,19 @@ function layerFor(input: {
           upsert: () => Effect.void,
           remove: () => Effect.void,
           pruneTerminal: () => Effect.void,
-          listForUser: () =>
-            input.activityStates !== undefined
-              ? Effect.succeed([...input.activityStates])
-              : Effect.succeed([state]),
+          listForUser: ({ userId }) =>
+            input.activityReadFails?.()
+              ? Effect.fail(
+                  new AgentActivityRows.AgentActivityRowListPersistenceError({
+                    userId,
+                    cause: new Error("database unavailable"),
+                  }),
+                )
+              : input.activityStates !== undefined
+                ? Effect.succeed([...input.activityStates])
+                : Effect.succeed([state]),
           getForUserThread: ({ userId, environmentId, threadId }) =>
-            input.activityRecheckFails
+            input.activityReadFails?.()
               ? Effect.fail(
                   new AgentActivityRows.AgentActivityRowListPersistenceError({
                     userId,
@@ -857,10 +864,7 @@ describe("ApnsDeliveries", () => {
     },
   );
 
-  it.effect.each([
-    { name: "records the APNs attempt", activityRecheckFails: false },
-    { name: "skips the job when the activity recheck fails", activityRecheckFails: true },
-  ])("processes signed push notification jobs: $name", ({ activityRecheckFails }) => {
+  it.effect("processes signed push notification jobs and records the APNs attempt", () => {
     let sentBody = "";
     const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
     let apnsRequests = 0;
@@ -901,14 +905,12 @@ describe("ApnsDeliveries", () => {
       const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
       const result = yield* deliveries.processSignedJob(yield* signed);
 
-      if (!activityRecheckFails) {
-        const delivered = yield* decodeAccountPayload(sentBody);
-        expect(delivered.body.accountId).toBe(target.user_id);
-      }
+      const delivered = yield* decodeAccountPayload(sentBody);
+      expect(delivered.body.accountId).toBe(target.user_id);
       expect(sentBody).not.toContain("forged-host-account");
       expect(result.kind).toBe("push_notification");
       expect(result.ok).toBe(true);
-      expect(apnsRequests).toBe(activityRecheckFails ? 0 : 1);
+      expect(apnsRequests).toBe(1);
       expect(attempts).toMatchObject([
         {
           kind: "push_notification",
@@ -917,9 +919,7 @@ describe("ApnsDeliveries", () => {
           environmentId: "env",
           threadId: "thread",
           deviceId: target.device_id,
-          ...(activityRecheckFails
-            ? { apnsReason: "Stale agent activity state skipped." }
-            : { apnsStatus: 200 }),
+          apnsStatus: 200,
         },
       ]);
     }).pipe(
@@ -934,12 +934,78 @@ describe("ApnsDeliveries", () => {
           ],
           config: signingConfig,
           currentActivityStates: [waiting],
-          activityRecheckFails,
           execute,
         }),
       ),
     );
   });
+
+  // Without the read nobody can say whether the content is still the user's, so nothing is sent;
+  // claimed, the job would then be held past the queue's last retry.
+  it.effect.each(["push_notification", "live_activity_update"] as const)(
+    "leaves a %s job unclaimed when the activity read fails, and delivers it on the retry",
+    (kind) => {
+      const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+      let apnsRequests = 0;
+      let unavailable = true;
+      const token = kind === "push_notification" ? "apns-device-token" : "activity-token";
+      const job = {
+        userId: target.user_id,
+        deviceId: target.device_id,
+        token,
+        createdAt: "1970-01-01T00:00:00.000Z",
+        expiresAt: "1970-01-01T00:10:00.000Z",
+        jobId: "job-read-fails",
+      };
+      const signed = signApnsDeliveryJob({
+        secret: config.apnsDeliveryJobSigningSecret,
+        payload:
+          kind === "push_notification"
+            ? makeApnsDeliveryJobPayload({
+                ...job,
+                kind,
+                aggregate: null,
+                notification: {
+                  title: "Thread",
+                  body: "Working",
+                  environmentId: state.environmentId,
+                  threadId: state.threadId,
+                  deepLink: "/",
+                  phase: state.phase,
+                  updatedAt: state.updatedAt,
+                },
+              })
+            : makeApnsDeliveryJobPayload({ ...job, kind, aggregate }),
+      });
+
+      return Effect.gen(function* () {
+        const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+        const error = yield* deliveries.processSignedJob(yield* signed).pipe(Effect.flip);
+        expect(error._tag).toBe("AgentActivityRowListPersistenceError");
+        expect(attempts).toEqual([]);
+        expect(apnsRequests).toBe(0);
+
+        unavailable = false;
+        const result = yield* deliveries.processSignedJob(yield* signed);
+        expect(result).toMatchObject({ kind, ok: true, apnsStatus: 200 });
+        expect(apnsRequests).toBe(1);
+      }).pipe(
+        Effect.provide(
+          layerFor({
+            attempts,
+            currentTargets: [{ ...target, push_token: "apns-device-token" }],
+            config: signingConfig,
+            activityReadFails: () => unavailable,
+            execute: (request) =>
+              Effect.sync(() => {
+                apnsRequests += 1;
+                return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+              }),
+          }),
+        ),
+      );
+    },
+  );
 
   it.effect("delivers to other devices without reordering a device's queued jobs", () =>
     Effect.gen(function* () {
