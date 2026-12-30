@@ -167,6 +167,7 @@ const togglesOf = squireEventTogglesOf;
 const UNREADABLE_TO_OLDER_RELEASES: ReadonlySet<string> = new Set([
   "thread.visit-recorded",
   "thread.issue-synced",
+  "run.output-submitted",
 ]);
 
 // Ignored events are re-read harmlessly after a restart, so the cursor is

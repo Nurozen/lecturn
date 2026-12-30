@@ -815,10 +815,21 @@ const refusedRead = (message: string) =>
 const beforePositionRefusal = refusedRead(
   `Invalid parameters for tool 'lecturn_thread_read': Unknown argument "beforePosition". Accepted arguments: limit, view.`,
 );
+// The whole text 0.0.52 answers with.
+const beforePositionRefusal0052 = refusedRead(
+  `Invalid parameters for tool 'lecturn_thread_read': Expected no excess property\n  at ["beforePosition"]`,
+);
 
 it("recognizes only a validation refusal of beforePosition", () => {
   const cases: Array<[OrchestratorMcpFailure, boolean]> = [
     [beforePositionRefusal, true],
+    [beforePositionRefusal0052, true],
+    [
+      refusedRead(
+        `Invalid parameters for tool 'lecturn_thread_read': Expected no excess property\n  at ["runLimit"]`,
+      ),
+      false,
+    ],
     [
       refusedRead(
         `Invalid parameters for tool 'lecturn_thread_read': Unknown arguments "runLimit", "beforePosition". Accepted arguments: limit.`,
@@ -843,13 +854,16 @@ it("recognizes only a validation refusal of beforePosition", () => {
   }
 });
 
-it.effect("retries a newest-page read without its cursor when the peer refuses the cursor", () =>
+it.effect.each([
+  { peer: "a current build", refusal: beforePositionRefusal },
+  { peer: "0.0.52", refusal: beforePositionRefusal0052 },
+])("retries a newest-page read without its cursor when $peer refuses the cursor", ({ refusal }) =>
   Effect.gen(function* () {
     const sent: Array<unknown> = [];
     const olderPeer = (args: unknown): Effect.Effect<string, OrchestratorMcpFailure> => {
       sent.push(args);
       return "beforePosition" in (args as object)
-        ? Effect.fail(beforePositionRefusal)
+        ? Effect.fail(refusal)
         : Effect.succeed("forward page");
     };
     const params = { threadId: "thread:box-auto", limit: 35 };

@@ -1170,6 +1170,25 @@ describe("SquireReactor deferrals", () => {
           (yield* repository.readCursor).sequence,
           yield* events.latestApplicationSequence,
         );
+
+        const runId = RunId.make("run:output");
+        yield* write([runEvent(worker, runId, "running", now, "run.created")]);
+        yield* drain;
+        yield* write([
+          {
+            id: eventId(),
+            type: "run.output-submitted",
+            threadId: worker,
+            runId,
+            occurredAt: now,
+            payload: { runId, output: { value: 1, submittedAt: DateTime.formatIso(now) } },
+          },
+        ]);
+        yield* drain;
+        assert.strictEqual(
+          (yield* repository.readCursor).sequence,
+          yield* events.latestApplicationSequence,
+        );
       }),
     ),
   );

@@ -1877,6 +1877,8 @@ describe("ClaudeAdapterV2 Squire isolation", () => {
         assert.deepEqual(options.tools, []);
         assert.notProperty(options, "allowDangerouslySkipPermissions");
         assert.notNestedProperty(options, "settings.permissions");
+        assert.notProperty(options, "plugins");
+        assert.notInclude(options.additionalDirectories ?? [], "/");
         assert.deepEqual(Object.keys(options.extraArgs ?? {}).toSorted(), [
           "betas",
           "thinking-display",
@@ -1887,7 +1889,10 @@ describe("ClaudeAdapterV2 Squire isolation", () => {
           path: "start",
           launchArgs: HOSTILE_LAUNCH_ARGS,
         });
-        assert.equal(ordinary.opened[0]!.extraArgs?.tools, "Read");
+        const ordinaryOptions = ordinary.opened[0]!;
+        assert.equal(ordinaryOptions.extraArgs?.tools, "Read");
+        assert.deepEqual(ordinaryOptions.plugins, [{ type: "local", path: "/tmp/plugin" }]);
+        assert.include(ordinaryOptions.additionalDirectories ?? [], "/");
       }),
   );
 

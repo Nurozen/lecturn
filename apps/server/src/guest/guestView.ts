@@ -129,6 +129,21 @@ const GUEST_TURN_ITEM_TYPES: Record<OrchestrationV2TurnItem["type"], boolean> = 
   dynamic_tool: true,
 };
 
+/**
+ * An approval lists the folder a command runs in, or the ones it asks to read or write, a line
+ * each. Those are folders of the host; the command, the files and the reason stay.
+ */
+function withoutApprovalFolders<Item extends object>(item: Item): Item {
+  const prompt = "prompt" in item ? item.prompt : undefined;
+  if (typeof prompt !== "string") return item;
+  const isCommand = "requestKind" in item && item.requestKind === "command";
+  const folderLine = isCommand ? /^cwd / : /^(?:read|write) /;
+  const lines = prompt.split("\n");
+  const kept = lines.filter((line) => !folderLine.test(line));
+  if (kept.length === lines.length) return item;
+  return kept.length === 0 ? withoutFields(item, ["prompt"]) : { ...item, prompt: kept.join("\n") };
+}
+
 /** The other threads a record names, which a guest cannot open. */
 const OTHER_THREAD_FIELDS = ["childThreadId", "sourceThreadId"];
 
@@ -193,6 +208,8 @@ export function guestTurnItem<
       return guestMessage(shared);
     case "subagent":
       return withoutChildThread(shared);
+    case "approval_request":
+      return withoutApprovalFolders(shared);
     // A guest sees that a file changed, never the text of the change, whatever its status.
     case "file_change":
       return withoutFields(shared, ["diffStr", "oldStr", "newStr"]);

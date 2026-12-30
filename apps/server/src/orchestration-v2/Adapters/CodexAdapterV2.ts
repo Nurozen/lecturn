@@ -9812,7 +9812,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 });
               }
               // thread/revert requires the thread loaded in this app-server; resume after restart or idle release.
-              // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's.
+              // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's,
+              // and name a Squire's policy again.
               if (!loaded) {
                 const squireParams = yield* squireMcpParams(input.runtimePolicy);
                 yield* resumeNativeThread(threadId, {
@@ -9823,6 +9824,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     stdioMcpServers: yield* readStdioMcpServers(undefined),
+                    ...(squireSession
+                      ? { modelSelection: input.modelSelection, runtimePolicy: input.runtimePolicy }
+                      : {}),
                   }),
                 });
               }

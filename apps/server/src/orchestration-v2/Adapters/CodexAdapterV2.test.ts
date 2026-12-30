@@ -14585,9 +14585,9 @@ describe("CodexAdapterV2 Squire isolation", () => {
       }),
   );
 
-  // Every path that hands Codex thread config: start, resume, and native fork.
+  // Every path that hands Codex thread config: start, resume, native fork, and the reloads.
   it.effect.each(["home", "probe"] as const)(
-    "gives a %s's start, resume, and fork only Lecturn's server or none",
+    "gives a %s's start, resume, fork, and reloads only Lecturn's server or none",
     (role) =>
       Effect.gen(function* () {
         const nativeThreadId = `squire-${role}-thread`;
@@ -14725,6 +14725,51 @@ describe("CodexAdapterV2 Squire isolation", () => {
               { result: { thread: { id: nativeThreadId, updatedAt: 1782622450, turns: [] } } },
             ),
             ...exchange(11, "mcpServer/resource/read", resourceRead, { result: { contents: [] } }),
+            // A rollback after Codex unloaded the thread.
+            ...exchange(
+              12,
+              "thread/read",
+              { threadId: nativeThreadId, includeTurns: false },
+              {
+                result: {
+                  thread: {
+                    id: nativeThreadId,
+                    historyMode: "paginated",
+                    status: { type: "notLoaded" },
+                  },
+                },
+              },
+            ),
+            ...configRead(13),
+            ...exchange(
+              14,
+              "thread/resume",
+              { threadId: nativeThreadId, excludeTurns: true, ...threadParams },
+              { result: { thread: { id: nativeThreadId, updatedAt: 1782622450, turns: [] } } },
+            ),
+            ...exchange(
+              15,
+              "thread/turns/list",
+              {
+                threadId: nativeThreadId,
+                cursor: null,
+                limit: 1,
+                sortDirection: "desc",
+                itemsView: "summary",
+              },
+              {
+                result: {
+                  data: [{ id: "squire-turn", items: [], status: "completed", error: null }],
+                  nextCursor: null,
+                },
+              },
+            ),
+            ...exchange(
+              16,
+              "thread/revert",
+              { threadId: nativeThreadId, beforeTurnId: "squire-turn" },
+              { result: startResult },
+            ),
           ],
         });
         const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
@@ -14811,6 +14856,32 @@ describe("CodexAdapterV2 Squire isolation", () => {
           server: resourceRead.server,
           uri: resourceRead.uri,
         });
+        const now = yield* DateTime.now;
+        yield* runtime.rollbackThread({
+          providerThread,
+          target: {
+            type: "thread_start",
+            checkpointId: CheckpointId.make(`checkpoint-squire-${role}`),
+            appRunOrdinal: 0,
+          },
+          providerThreadTurns: [
+            {
+              id: ProviderTurnId.make(`provider-turn-squire-${role}`),
+              providerThreadId: providerThread.id,
+              nodeId: NodeId.make(`node-squire-${role}`),
+              runAttemptId: RunAttemptId.make(`run-attempt-squire-${role}`),
+              nativeTurnRef: {
+                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                nativeId: "squire-turn",
+                strength: "strong",
+              },
+              ordinal: 1,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+            },
+          ],
+        });
         assert.isFalse(staveMemoryResolved, "a Squire session never resolves Stave memory");
         // The Squire session runs in the Squire CODEX_HOME, so an ordinary
         // thread is refused before Codex sees a request.
@@ -14844,6 +14915,29 @@ describe("CodexAdapterV2 Squire isolation", () => {
               params: { threadId: nativeThreadId, excludeTurns: true, ...threadParams },
             },
             { method: "mcpServer/resource/read", params: resourceRead },
+            {
+              method: "thread/read",
+              params: { threadId: nativeThreadId, includeTurns: false },
+            },
+            { method: "config/read", params: { cwd: SQUIRE_CWD } },
+            {
+              method: "thread/resume",
+              params: { threadId: nativeThreadId, excludeTurns: true, ...threadParams },
+            },
+            {
+              method: "thread/turns/list",
+              params: {
+                threadId: nativeThreadId,
+                cursor: null,
+                limit: 1,
+                sortDirection: "desc",
+                itemsView: "summary",
+              },
+            },
+            {
+              method: "thread/revert",
+              params: { threadId: nativeThreadId, beforeTurnId: "squire-turn" },
+            },
           ],
         );
       }).pipe(
