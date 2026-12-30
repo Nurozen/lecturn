@@ -147,9 +147,10 @@ async function stopProfile(name) {
   }
 }
 
-// Native stacks of the app. Never tried on a developer's Mac: there it waits for a permission.
+// Native stacks of the app. Off: "sample" stops the app while it works, on a full Mac for many seconds, and so makes
+// the very stall that this script looks for.
 async function sample(pid, file) {
-  if (TEST) return "[left out in the test]";
+  if (process.env.F9_SAMPLE !== "1") return "[off: it stops the app]";
   const said = await run("sudo", ["-n", "/usr/bin/sample", String(pid), "2", "10", "-file", file], 40_000);
   return existsSync(file) ? "saved" : said.trim().slice(0, 300);
 }
