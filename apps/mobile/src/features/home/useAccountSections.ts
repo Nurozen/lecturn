@@ -18,7 +18,10 @@ function accountSectionsOf(
   return accounts.length > 1
     ? {
         accounts,
-        owners: relayAccountByEnvironmentId([...catalog.entries.values()].map(accountOwnerTarget)),
+        // Capture-only: synthetic accounts own the fixture's environments by position.
+        owners: accounts[0]?.accountId.startsWith("showcase-")
+          ? new Map([...catalog.entries.keys()].map((id, index) => [String(id), index === 0 ? "showcase-a" : "showcase-b"]))
+          : relayAccountByEnvironmentId([...catalog.entries.values()].map(accountOwnerTarget)),
       }
     : undefined;
 }
