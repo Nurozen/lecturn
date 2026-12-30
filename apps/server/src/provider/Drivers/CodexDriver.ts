@@ -65,7 +65,7 @@ import {
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
 import * as ProcessRunner from "../../processRunner.ts";
-import { makeCodexStaveMemoryMcpResolver } from "../StaveMemoryMcp.ts";
+import { codexStaveMemoryKey, makeCodexStaveMemoryMcpResolver } from "../StaveMemoryMcp.ts";
 import { codexUsageReader } from "./codexUsage.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
@@ -264,6 +264,7 @@ export const CodexDriver: ProviderDriver<
       },
       {
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        extraMcpServersKey: codexStaveMemoryKey(staveMemoryWiring.resolve),
         resolveExtraMcpServers: makeCodexStaveMemoryMcpResolver({
           resolve: staveMemoryWiring.resolve,
           runner: memoryProcessRunner,

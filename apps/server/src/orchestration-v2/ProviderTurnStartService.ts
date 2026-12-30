@@ -1165,7 +1165,12 @@ export const layer: Layer.Layer<
               }),
             );
             if (forked._tag === "Success") return forked.success;
-            if (input.willRetry === true) return yield* forked.failure;
+            // Lecturn: a session that could not open says nothing about the source, so no fallback.
+            if (
+              input.willRetry === true ||
+              forked.failure._tag === "ProviderAdapterOpenSessionError"
+            )
+              return yield* loadFromProvider(Effect.fail(forked.failure));
             if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
             // Retries are spent (e.g. the source's native session is gone): start fresh with portable history.
             yield* Effect.logWarning("Starting a native fork in a fresh native session", {
@@ -1386,9 +1391,11 @@ export const layer: Layer.Layer<
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
         // Another client is still writing to the native thread. A fresh
         // session here would silently split the conversation from it.
+        // Lecturn: a session that could not open for this thread left it as it was.
         if (
           resumed._tag === "Failure" &&
-          resumed.failure._tag === "ProviderAdapterThreadInUseError"
+          (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
+            resumed.failure._tag === "ProviderAdapterOpenSessionError")
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
         }
