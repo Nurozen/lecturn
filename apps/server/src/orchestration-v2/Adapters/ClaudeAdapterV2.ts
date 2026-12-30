@@ -10068,18 +10068,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             deliveredAppContext.set(input.context.nativeThreadId, input.context.appContextOffered);
           }
           // A live Claude still runs a steer queued at a completed result, and Stop drops them unread
-          // with a notice below. A steer whose process exited stays pending: nothing can read it now,
-          // so the orchestrator sends it as the next turn.
+          // with a notice below. After a failure or an exited process a steer stays pending, so the
+          // orchestrator queues it, and holds it if the turn failed.
           const droppedSteers = [...input.context.pendingSteers];
           input.context.pendingSteers.clear();
           const currentQuery = yield* Ref.get(queryContext);
           for (const [, { messageId, liveQuery }] of droppedSteers) {
-            if (input.status !== "interrupted" && liveQuery !== currentQuery) continue;
-            yield* emitSteerStatus(
-              input.context,
-              messageId,
-              input.status === "completed" ? "completed" : "cancelled",
-            );
+            if (input.status === "interrupted") {
+              yield* emitSteerStatus(input.context, messageId, "cancelled");
+            } else if (input.status === "completed" && liveQuery === currentQuery) {
+              yield* emitSteerStatus(input.context, messageId, "completed");
+            }
           }
           if (input.context.compaction?.status === "running") {
             const reason = input.result?.subtype === "success" ? input.result.result.trim() : "";
@@ -14954,10 +14953,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 Effect.tap(() => Effect.sync(commitOffer)),
               ),
             ).pipe(
+              // Its status stays "pending". Claude still answers one it already has.
               Effect.onError(() =>
-                currentTurn.pendingSteers.delete(steerUuid)
-                  ? emitSteerStatus(currentTurn, messageId, "completed")
-                  : Effect.void,
+                Effect.sync(() => {
+                  if (!offerCommitted) currentTurn.pendingSteers.delete(steerUuid);
+                }),
               ),
             );
           },

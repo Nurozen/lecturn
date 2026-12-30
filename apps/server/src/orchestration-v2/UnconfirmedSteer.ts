@@ -22,43 +22,83 @@ export function unconfirmedSteerEvents(input: {
   readonly end?: string | undefined;
   readonly now: DateTime.Utc;
 }): ReadonlyArray<SteerItemEvent> {
-  const { run, item, message, now } = input;
-  const event = {
-    type: "turn-item.updated" as const,
-    threadId: run.threadId,
-    runId: run.id,
-    ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-    providerInstanceId: run.providerInstanceId,
-    occurredAt: now,
-  };
+  const { item, message, now } = input;
+  const notice = noticeEvent({
+    ...input,
+    place: item,
+    title: "Steer delivery not confirmed",
+    text: `The agent did not confirm reading your steer${input.end === undefined ? "" : ` before ${input.end}`}. It may not have been delivered. Resend it if needed: "${message.text}"`,
+  });
   return [
     {
-      ...event,
+      ...notice,
       payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
     },
-    {
-      ...event,
-      payload: {
-        id: input.idAllocator.derive.runSignalTurnItem({
-          runId: run.id,
-          signal: `unread-steer:${message.id}`,
-        }),
-        threadId: run.threadId,
-        runId: run.id,
-        nodeId: item.nodeId,
-        providerThreadId: item.providerThreadId ?? null,
-        providerTurnId: item.providerTurnId ?? null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: item.ordinal,
-        type: "system_notice" as const,
-        status: "completed" as const,
-        title: "Steer delivery not confirmed",
-        message: `The agent did not confirm reading your steer${input.end === undefined ? "" : ` before ${input.end}`}. It may not have been delivered. Resend it if needed: "${message.text}"`,
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-      },
-    },
+    notice,
   ];
+}
+
+/** Shows a notice or task result that reached the agent neither in its turn nor through the queue. */
+export function undeliveredNoticeEvent(input: {
+  readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
+  readonly run: OrchestrationV2Run;
+  readonly message: Pick<OrchestrationV2ConversationMessage, "id" | "text">;
+  readonly ordinal: number;
+  readonly now: DateTime.Utc;
+}): SteerItemEvent {
+  return noticeEvent({
+    ...input,
+    place: {
+      nodeId: input.run.rootNodeId,
+      providerThreadId: input.run.providerThreadId,
+      providerTurnId: null,
+      ordinal: input.ordinal,
+    },
+    title: "Notice not delivered",
+    text: `The agent may not have received this notice: "${input.message.text}"`,
+  });
+}
+
+function noticeEvent(input: {
+  readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
+  readonly run: OrchestrationV2Run;
+  readonly message: Pick<OrchestrationV2ConversationMessage, "id">;
+  readonly place: Pick<
+    OrchestrationV2TurnItem,
+    "nodeId" | "providerThreadId" | "providerTurnId" | "ordinal"
+  >;
+  readonly title: string;
+  readonly text: string;
+  readonly now: DateTime.Utc;
+}): SteerItemEvent {
+  const { run, place, now } = input;
+  return {
+    type: "turn-item.updated",
+    threadId: run.threadId,
+    runId: run.id,
+    ...(place.nodeId === null ? {} : { nodeId: place.nodeId }),
+    providerInstanceId: run.providerInstanceId,
+    occurredAt: now,
+    payload: {
+      id: input.idAllocator.derive.runSignalTurnItem({
+        runId: run.id,
+        signal: `unread-steer:${input.message.id}`,
+      }),
+      threadId: run.threadId,
+      runId: run.id,
+      nodeId: place.nodeId,
+      providerThreadId: place.providerThreadId ?? null,
+      providerTurnId: place.providerTurnId ?? null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: place.ordinal,
+      type: "system_notice",
+      status: "completed",
+      title: input.title,
+      message: input.text,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    },
+  };
 }

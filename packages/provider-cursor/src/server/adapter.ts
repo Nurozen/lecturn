@@ -7,6 +7,7 @@ import type {
   SDKModel,
   SDKUserMessage,
   SettingSource,
+  SteerAckOutcome,
   ToolCall,
 } from "@cursor/sdk";
 import { formatReadToolLabel, formatSearchToolLabel } from "@lecturn/shared/toolActivity";
@@ -15,6 +16,7 @@ import {
   isOrchestrationV2WorkActive,
   defaultInstanceIdForDriver,
   type ChatAttachment,
+  type MessageId,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
@@ -36,6 +38,8 @@ import { CursorSettings } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -1048,6 +1052,9 @@ interface ActiveCursorTextStream {
   nextSegment: number;
 }
 
+/** Longer than the SDK waits for its own process to accept a steer. */
+const STEER_REPORT_WAIT = "20 seconds";
+
 interface ActiveCursorTurn {
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
   readonly run: CursorAgentSdk.CursorAgentSdkRun;
@@ -1067,6 +1074,8 @@ interface ActiveCursorTurn {
   compacted: boolean;
   interrupted: boolean;
   finalized: boolean;
+  /** Steers reported unread; each resolves once Cursor's answer is reported too. */
+  readonly waitingSteers: Map<MessageId, Deferred.Deferred<void>>;
   /** The agent's latest turn ended and no new work has started since. */
   turnEnded: boolean;
   readonly session: CursorAgentSdk.CursorAgentSdkSession;
@@ -2675,6 +2684,35 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               }),
         });
 
+        const emitSteerStatus = (
+          context: ActiveCursorTurn,
+          messageId: MessageId,
+          status: "pending" | "completed" | "unconfirmed",
+        ) =>
+          emitProviderEvent({
+            type: "steer.updated",
+            driver: CursorAgentSdk.CURSOR_PROVIDER,
+            threadId: context.input.threadId,
+            runId: context.input.runId,
+            messageId,
+            status,
+          });
+
+        /** One Cursor hands back stays unread: the end of the run queues it. */
+        const settleWaitingSteer = Effect.fnUntraced(function* (
+          context: ActiveCursorTurn,
+          messageId: MessageId,
+          answer: Exit.Exit<SteerAckOutcome, unknown> | undefined,
+        ) {
+          if (!context.waitingSteers.has(messageId)) return;
+          if (answer === undefined || Exit.isFailure(answer)) {
+            yield* emitSteerStatus(context, messageId, "unconfirmed");
+          } else if (answer.value === "complete_delivered") {
+            yield* emitSteerStatus(context, messageId, "completed");
+          }
+          context.waitingSteers.delete(messageId);
+        });
+
         const finalizeTurn = Effect.fnUntraced(function* (input: {
           readonly context: ActiveCursorTurn;
           readonly status: Extract<
@@ -2688,6 +2726,16 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             return;
           }
           input.context.finalized = true;
+          // The end of the run decides about unread steers, so it must see the last reports.
+          yield* Effect.forEach(
+            [...input.context.waitingSteers],
+            ([messageId, reported]) =>
+              Deferred.await(reported).pipe(
+                Effect.timeoutOption("2 seconds"),
+                Effect.andThen(settleWaitingSteer(input.context, messageId, undefined)),
+              ),
+            { concurrency: "unbounded", discard: true },
+          );
           const completedAt = yield* DateTime.now;
           for (const tool of input.context.tools.values()) {
             yield* emitToolArtifacts({
@@ -3264,6 +3312,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               compacted,
               interrupted: false,
               finalized: false,
+              waitingSteers: new Map(),
               turnEnded: false,
               session: agent.session,
               usage: undefined,
@@ -3545,10 +3594,26 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   detail: "Cursor steer requires non-empty text.",
                 });
               }
-              const outcome =
-                context.run.steer === undefined
-                  ? "revert_to_followup"
-                  : yield* context.run.steer(text);
+              const { messageId } = turnInput.message;
+              const answer = yield* (
+                context.run.steer?.(text) ?? Effect.succeed("revert_to_followup" as const)
+              ).pipe(Effect.forkIn(sessionScope));
+              const reported = yield* Deferred.make<void>();
+              const early = yield* Fiber.join(answer).pipe(
+                Effect.timeoutOption(STEER_REPORT_WAIT),
+                Effect.onInterrupt(() => Fiber.interrupt(answer)),
+              );
+              if (Option.isNone(early) && !context.finalized) {
+                context.waitingSteers.set(messageId, reported);
+                yield* emitSteerStatus(context, messageId, "pending");
+                yield* Fiber.await(answer).pipe(
+                  Effect.flatMap((exit) => settleWaitingSteer(context, messageId, exit)),
+                  Effect.andThen(Deferred.succeed(reported, undefined)),
+                  Effect.forkIn(sessionScope),
+                );
+                return;
+              }
+              const outcome = Option.isSome(early) ? early.value : yield* Fiber.join(answer);
               if (outcome === "complete_delivered") {
                 return;
               }

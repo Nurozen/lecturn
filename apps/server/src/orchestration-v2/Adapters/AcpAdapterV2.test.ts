@@ -14493,6 +14493,144 @@ describe("AcpAdapterV2", () => {
         assert.notInclude(prompts.at(-1) ?? "", "external_mcp_app_item-1");
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.live.each([
+    {
+      next: "the agent reads it",
+      steps: ["read", "end"],
+      atOnce: false,
+      reports: ["pending", "completed"],
+    },
+    { next: "the turn ends", steps: ["end"], atOnce: false, reports: ["pending"] },
+    {
+      next: "both happen at once",
+      steps: ["read", "end"],
+      atOnce: true,
+      reports: ["pending", "completed"],
+    },
+  ] as const)("reports a steer the agent has not read after 2 seconds; then $next", (row) =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      const prompted = yield* Deferred.make<void>();
+      const turnEnds = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+      const instanceId = ProviderInstanceId.make("acp-test-unread-steer");
+      const threadId = ThreadId.make("thread-acp-unread-steer");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: {
+            ...AcpProviderCapabilitiesV2,
+            turns: { ...AcpProviderCapabilitiesV2.turns, supportsActiveSteering: true },
+          },
+          steering: {
+            send: () => Effect.succeed("steer-1"),
+            injectedSteerId: ({ update }) =>
+              update.sessionUpdate === "session_info_update"
+                ? (update._meta as { readonly injectedSteerId?: string } | undefined)
+                    ?.injectedSteerId
+                : undefined,
+          },
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner,
+            mockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (handler) =>
+                Effect.sync(() => {
+                  sessionUpdateHandler = handler;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+              prompt: (_payload, promptOptions) =>
+                Effect.gen(function* () {
+                  if (promptOptions?.dispatched) {
+                    yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                  }
+                  yield* Deferred.succeed(prompted, undefined);
+                  return yield* Deferred.await(turnEnds);
+                }),
+            }),
+          }),
+        },
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-unread-steer"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const sessionId = providerThread.nativeThreadRef!.nativeId!;
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal: 1,
+          messageText: "Work",
+        }),
+      );
+      yield* Deferred.await(prompted);
+      const messageId = MessageId.make("unread-steer");
+      yield* runtime.steerTurn({
+        threadId,
+        runId: RunId.make(`run:${threadId}:1`),
+        providerThread,
+        providerTurnId: idAllocator.derive.providerTurn({
+          driver: ACP_TEST_DRIVER,
+          nativeTurnId: acpScopedNativeId(instanceId, `${sessionId}:turn:1`),
+        }),
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId,
+          text: "Steer",
+          attachments: [],
+        },
+      });
+      yield* Effect.forEach(
+        row.steps,
+        (step) =>
+          step === "end"
+            ? Deferred.succeed(turnEnds, { stopReason: "end_turn" })
+            : sessionUpdateHandler!({
+                sessionId,
+                update: {
+                  sessionUpdate: "session_info_update",
+                  _meta: { injectedSteerId: "steer-1" },
+                },
+              }),
+        { concurrency: row.atOnce ? "unbounded" : 1, discard: true },
+      );
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+      );
+      assert.deepEqual(
+        [...events].flatMap((event) =>
+          event.type === "steer.updated" && event.messageId === messageId ? [event.status] : [],
+        ),
+        [...row.reports],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
 });
 
 describe("acpPostSettleContinuationOfferEvidence", () => {

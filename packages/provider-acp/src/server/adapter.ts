@@ -2474,6 +2474,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           steerInjections.set(steerId, created);
           return created;
         };
+        /** Reports of steers the agent had not read within the bound. */
+        const steerReads = new Map<string, Effect.Effect<void>>();
+        const reportSteerRead = (steerId: string) =>
+          Effect.suspend(() => {
+            const report = steerReads.get(steerId);
+            steerReads.delete(steerId);
+            return report ?? Effect.void;
+          });
         let pendingStopCloseTurn: ActiveAcpTurn | null = null;
         let followsAgentWorkState = false;
         let postSettleContinuationEnabled = false;
@@ -7537,6 +7545,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const injectedSteerId = flavor.steering?.injectedSteerId?.(rawNotification);
               if (injectedSteerId !== undefined) {
                 yield* Deferred.succeed(steerInjection(injectedSteerId), undefined);
+                yield* reportSteerRead(injectedSteerId);
               }
               yield* markPromptStarted(rawNotification);
               const embedded = embeddedTerminalIdsFromSessionUpdate(rawNotification);
@@ -9294,6 +9303,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* detachBackgroundCommands(context);
           }
           steerInjections.clear();
+          steerReads.clear();
           if (
             postSettleContinuationEnabled &&
             settledStatus === "completed" &&
@@ -10931,8 +10941,24 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   Deferred.await(injected).pipe(Effect.as("injected" as const)),
                   Deferred.await(context.promptWireSettled).pipe(Effect.as("settled" as const)),
                 ).pipe(Effect.timeoutOption(STEER_DELIVERY_BOUND));
+                const waiting = Option.isNone(outcome) && !context.finalized;
+                if (waiting) {
+                  const report = (status: "pending" | "completed") =>
+                    emitProviderEvent({
+                      type: "steer.updated",
+                      driver,
+                      threadId: turnInput.threadId,
+                      runId: turnInput.runId,
+                      messageId: turnInput.message.messageId,
+                      status,
+                    });
+                  // If the turn ends first, it stays unread and the orchestrator queues it.
+                  yield* report("pending");
+                  steerReads.set(steerId, report("completed"));
+                  if (yield* Deferred.isDone(injected)) yield* reportSteerRead(steerId);
+                }
                 steerInjections.delete(steerId);
-                if (Option.contains(outcome, "settled") && !(yield* Deferred.isDone(injected))) {
+                if (!waiting && !(yield* Deferred.isDone(injected))) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver,
                     detail: `Provider turn ${turnInput.providerTurnId} ended before it read the steering message.`,

@@ -170,14 +170,17 @@ export const ProviderAdapterV2Event = Schema.Union([
     /** Persist recovered activity independently of a run subscription. */
     sessionScoped: Schema.optional(Schema.Boolean),
   }),
-  /** A steer the provider queued stays `pending` until the agent reads it; `cancelled` if dropped unread. */
+  /**
+   * A steer the provider queued stays `pending` until the agent reads it; `cancelled` if dropped
+   * unread; `unconfirmed` if nobody can say, which returns its text to the user in a notice.
+   */
   Schema.Struct({
     type: Schema.Literal("steer.updated"),
     driver: ProviderDriverKind,
     threadId: ThreadId,
     runId: RunId,
     messageId: MessageId,
-    status: Schema.Literals(["pending", "completed", "cancelled"]),
+    status: Schema.Literals(["pending", "completed", "cancelled", "unconfirmed"]),
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.

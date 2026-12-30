@@ -26,11 +26,13 @@ import * as Exit from "effect/Exit";
 import * as ChildProcess from "effect/process/ChildProcess";
 import { spawnAndCollect } from "@lecturn/provider-core/server/snapshotProbe";
 import * as HostProcess from "@lecturn/shared/HostProcess";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
@@ -3973,6 +3975,105 @@ describe("CursorAdapterV2", () => {
       ),
   );
 
+  it.effect.each([
+    { answer: "takes it", last: "the run's end", reports: ["pending", "completed"] },
+    { answer: "takes it", last: "the answer", reports: ["pending", "completed"] },
+    { answer: "hands it back", last: "the run's end", reports: ["pending"] },
+    { answer: "hands it back", last: "the answer", reports: ["pending"] },
+    { answer: "loses it", last: "the run's end", reports: ["pending", "unconfirmed"] },
+    { answer: "loses it", last: "the answer", reports: ["pending", "unconfirmed"] },
+    { answer: "never answers", last: "the run's end", reports: ["pending", "unconfirmed"] },
+    { answer: "hands it back", last: "Stop", reports: ["pending"] },
+    { answer: "never answers", last: "Stop", reports: ["pending", "unconfirmed"] },
+  ] as const)(
+    "reports a steer unread after 20 seconds, then what became of it when Cursor $answer, $last last",
+    ({ answer, last, reports }) =>
+      Effect.gen(function* () {
+        const answered = yield* Deferred.make<
+          "complete_delivered" | "revert_to_followup",
+          CursorAgentSdk.CursorAgentSdkRunnerError
+        >();
+        const finished = yield* Deferred.make<{
+          readonly id: string;
+          readonly requestId: string;
+          readonly status: "finished" | "cancelled";
+          readonly model: { readonly id: string };
+          readonly durationMs: number;
+        }>();
+        const finish = (status: "finished" | "cancelled") =>
+          Deferred.succeed(finished, {
+            id: "native-cursor-run",
+            requestId: "native-request",
+            status,
+            model: { id: "composer-2.5" },
+            durationMs: 1,
+          });
+        const answers =
+          answer === "takes it"
+            ? Deferred.succeed(answered, "complete_delivered")
+            : answer === "hands it back"
+              ? Deferred.succeed(answered, "revert_to_followup")
+              : answer === "loses it"
+                ? Deferred.fail(
+                    answered,
+                    new CursorAgentSdk.CursorAgentSdkRunnerError({
+                      method: "run.steer",
+                      cause: "connection lost",
+                    }),
+                  )
+                : Effect.void;
+        const { runtime, turn, providerTurnId } = yield* startCursorTurn(() =>
+          Effect.succeed({
+            agentId: "native-cursor-agent",
+            runId: "native-cursor-run",
+            wait: Deferred.await(finished),
+            cancel: answers.pipe(Effect.andThen(finish("cancelled")), Effect.asVoid),
+            steer: () => Deferred.await(answered),
+          }),
+        );
+        const steering = yield* runtime
+          .steerTurn({
+            threadId: turn.threadId,
+            runId: turn.runId,
+            providerThread: turn.providerThread,
+            providerTurnId,
+            message: { ...turn.message, messageId: MessageId.make("late-steer") },
+          })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* TestClock.adjust("19 seconds");
+        assert.isUndefined(steering.pollUnsafe());
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(steering);
+        yield* TestClock.adjust("2 minutes");
+        if (last === "Stop") {
+          yield* runtime
+            .interruptTurn({ providerThread: turn.providerThread, providerTurnId })
+            .pipe(Effect.forkScoped({ startImmediately: true }));
+        } else if (last === "the answer") {
+          yield* finish("finished").pipe(Effect.andThen(answers));
+        } else {
+          yield* answers.pipe(Effect.andThen(finish("finished")));
+        }
+        const events = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("2 seconds");
+        assert.deepEqual(
+          (yield* Fiber.join(events)).flatMap((event) =>
+            event.type === "steer.updated" ? [event.status] : [],
+          ),
+          [...reports],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        ),
+      ),
+  );
+
   it.effect("reopens a fresh session when a cached worker session is no longer alive", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -4139,11 +4240,8 @@ type CursorTaskUpdate = Extract<
   { readonly type: "tool-call-delta" }
 >["taskUpdate"];
 
-// Runs one Cursor turn whose only tool is a Task that streams `taskUpdates`, then completes with
-// `conversationSteps` as the saved transcript.
-const runCursorTaskTurn = Effect.fnUntraced(function* (
-  taskUpdates: ReadonlyArray<CursorTaskUpdate>,
-  conversationSteps: ReadonlyArray<unknown>,
+const startCursorTurn = Effect.fnUntraced(function* (
+  send: CursorAgentSdk.CursorAgentSdkSession["send"],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-task-" });
@@ -4155,13 +4253,6 @@ const runCursorTaskTurn = Effect.fnUntraced(function* (
     interactionMode: "default",
     cwd: workspace,
   });
-  const args = {
-    description: "Explore",
-    prompt: "Read package.json.",
-    subagentType: { kind: "unspecified" as const },
-    agentId: "cursor-task-agent",
-    mode: "unspecified" as const,
-  };
   const adapter = yield* makeCursorAdapterV2({
     instanceId,
     environment: { HOME: workspace },
@@ -4173,52 +4264,7 @@ const runCursorTaskTurn = Effect.fnUntraced(function* (
           agentId: "native-cursor-task",
           listMessages: Effect.succeed([]),
           close: Effect.void,
-          send: (input) =>
-            Effect.gen(function* () {
-              yield* input.onDelta!({
-                type: "tool-call-started",
-                modelCallId: "model-call",
-                callId: "task-call",
-                toolCall: { type: "task", args },
-              });
-              for (const taskUpdate of taskUpdates) {
-                yield* input.onDelta!({
-                  type: "tool-call-delta",
-                  modelCallId: "model-call",
-                  callId: "task-call",
-                  taskUpdate,
-                });
-              }
-              yield* input.onDelta!({
-                type: "tool-call-completed",
-                modelCallId: "model-call",
-                callId: "task-call",
-                toolCall: {
-                  type: "task",
-                  args,
-                  result: {
-                    status: "success",
-                    value: {
-                      conversationSteps: [...conversationSteps],
-                      isBackground: false,
-                      backgroundReason: "unspecified",
-                    },
-                  },
-                },
-              });
-              return {
-                agentId: "native-cursor-task",
-                runId: "native-cursor-run",
-                wait: Effect.succeed({
-                  id: "native-cursor-run",
-                  requestId: "native-request",
-                  status: "finished" as const,
-                  model: { id: "composer-2.5" },
-                  durationMs: 1,
-                }),
-                cancel: Effect.void,
-              };
-            }).pipe(Effect.orDie),
+          send,
         }),
     }),
     Effect.provide(TestProviderHost.layer({ cwd: workspace })),
@@ -4231,7 +4277,7 @@ const runCursorTaskTurn = Effect.fnUntraced(function* (
   });
   const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
   const now = yield* DateTime.now;
-  yield* runtime.startTurn({
+  const turn: ProviderAdapter.ProviderAdapterV2TurnInput = {
     threadId,
     providerThread,
     modelSelection,
@@ -4271,7 +4317,75 @@ const runCursorTaskTurn = Effect.fnUntraced(function* (
       text: "Spawn a subagent.",
       attachments: [],
     },
+  };
+  yield* runtime.startTurn(turn);
+  const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+    driver: CursorAgentSdk.CURSOR_PROVIDER,
+    nativeTurnId: "native-cursor-run",
   });
+  return { runtime, turn, providerTurnId };
+});
+
+// Runs one Cursor turn whose only tool is a Task that streams `taskUpdates`, then completes with
+// `conversationSteps` as the saved transcript.
+const runCursorTaskTurn = Effect.fnUntraced(function* (
+  taskUpdates: ReadonlyArray<CursorTaskUpdate>,
+  conversationSteps: ReadonlyArray<unknown>,
+) {
+  const args = {
+    description: "Explore",
+    prompt: "Read package.json.",
+    subagentType: { kind: "unspecified" as const },
+    agentId: "cursor-task-agent",
+    mode: "unspecified" as const,
+  };
+  const { runtime } = yield* startCursorTurn((input) =>
+    Effect.gen(function* () {
+      yield* input.onDelta!({
+        type: "tool-call-started",
+        modelCallId: "model-call",
+        callId: "task-call",
+        toolCall: { type: "task", args },
+      });
+      for (const taskUpdate of taskUpdates) {
+        yield* input.onDelta!({
+          type: "tool-call-delta",
+          modelCallId: "model-call",
+          callId: "task-call",
+          taskUpdate,
+        });
+      }
+      yield* input.onDelta!({
+        type: "tool-call-completed",
+        modelCallId: "model-call",
+        callId: "task-call",
+        toolCall: {
+          type: "task",
+          args,
+          result: {
+            status: "success",
+            value: {
+              conversationSteps: [...conversationSteps],
+              isBackground: false,
+              backgroundReason: "unspecified",
+            },
+          },
+        },
+      });
+      return {
+        agentId: "native-cursor-task",
+        runId: "native-cursor-run",
+        wait: Effect.succeed({
+          id: "native-cursor-run",
+          requestId: "native-request",
+          status: "finished" as const,
+          model: { id: "composer-2.5" },
+          durationMs: 1,
+        }),
+        cancel: Effect.void,
+      };
+    }).pipe(Effect.orDie),
+  );
   const events = yield* runtime.events.pipe(
     Stream.takeUntil((event) => event.type === "turn.terminal"),
     Stream.runCollect,

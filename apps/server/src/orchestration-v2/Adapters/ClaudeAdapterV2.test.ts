@@ -4492,7 +4492,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly freshQueueOnReopen?: boolean;
     readonly forkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
     readonly allocateSessionId?: Effect.Effect<string>;
-    readonly offer?: (message: SDKUserMessage) => Effect.Effect<void>;
+    readonly offer?: (message: SDKUserMessage, onQueued?: () => void) => Effect.Effect<void>;
     readonly promptSuggestions?: boolean;
     readonly promptSuggestionsAllowed?: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
@@ -4634,12 +4634,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               processQueues.push(sdkMessages);
               return {
                 messages,
-                offer: (message) =>
+                offer: (message, onQueued) =>
                   Effect.sync(() => {
                     offeredMessages.push(message);
                   }).pipe(
                     Effect.andThen(changes.notify),
-                    Effect.andThen(options?.offer?.(message) ?? Effect.void),
+                    Effect.andThen(options?.offer?.(message, onQueued) ?? Effect.void),
                   ),
                 setModel: (model) =>
                   Effect.sync(() => {
@@ -7343,6 +7343,85 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepEqual(
         harness.events.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
         ["pending", "completed"],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { offer: "sent", apiErrorStatus: 529, result: "API Error: 529 Overloaded" },
+    { offer: "sent", apiErrorStatus: 429, result: "You've hit your limit" },
+    { offer: "cut after Claude got it", apiErrorStatus: 529, result: "API Error: 529 Overloaded" },
+  ])("leaves a steer unread when it was $offer and the turn fails: $result", (row) =>
+    Effect.gen(function* () {
+      const { offer, apiErrorStatus, result } = row;
+      const offered = yield* Deferred.make<void>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        offer: (message, onQueued) =>
+          message.priority === "next" && offer !== "sent"
+            ? Effect.sync(() => onQueued?.()).pipe(
+                Effect.andThen(Deferred.succeed(offered, undefined)),
+                Effect.andThen(Effect.never),
+              )
+            : Effect.void,
+      });
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const attemptId = RunAttemptId.make("attempt-steer-left-unread");
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId,
+        text: "Run the slow build.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      const steering = yield* harness.runtime
+        .steerTurn({
+          threadId: harness.threadId,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${attemptId}`,
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("message-steer-left-unread"),
+            text: "Steer",
+            attachments: [],
+          },
+        })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      if (offer === "sent") yield* Fiber.join(steering);
+      else yield* Deferred.await(offered).pipe(Effect.andThen(Fiber.interrupt(steering)));
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000002397",
+            result,
+            isError: true,
+            apiErrorStatus,
+            terminalReason: "api_error",
+          }),
+          user_message_uuid: harness.promptUuid(0),
+        }),
+      );
+      yield* harness.awaitTerminal(1);
+      assert.equal(harness.terminalEvents()[0]?.status, "failed");
+      assert.deepEqual(
+        harness.events.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
+        ["pending"],
       );
     }).pipe(
       Effect.scoped,

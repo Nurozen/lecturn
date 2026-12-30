@@ -293,6 +293,10 @@ export const make = Effect.gen(function* () {
       const item = records.turnItems.find(
         (candidate) =>
           candidate.type === "user_message" &&
+          // A steer that already went back to the queue is the prompt of its own run.
+          (restarted !== undefined ||
+            candidate.inputIntent === "steer" ||
+            candidate.inputIntent === "promoted_queued_to_steer") &&
           candidate.messageId === messageId &&
           candidate.runId === run?.id,
       );

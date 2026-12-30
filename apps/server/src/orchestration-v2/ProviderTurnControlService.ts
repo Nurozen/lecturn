@@ -448,12 +448,8 @@ export const layer: Layer.Layer<
           }
           const afterSequence = yield* eventSink.latestSequence({ threadId: input.threadId });
           // The provider gets a message once: a repeat means that the outcome of the first attempt
-          // was lost. Notices and task results are sent again until one arrives.
-          if (
-            input.repeated === true &&
-            context.message?.delegatedCompletion === undefined &&
-            context.message?.notification === undefined
-          ) {
+          // was lost.
+          if (input.repeated === true) {
             return yield* new ProviderTurnControlError({
               threadId: input.threadId,
               operation: "steer",

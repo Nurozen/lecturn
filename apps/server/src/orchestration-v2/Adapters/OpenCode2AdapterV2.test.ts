@@ -7359,6 +7359,125 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  const unreadSteerId = `msg_t3_steer_${SESSION}:message:opencode2-adapter:steer`;
+  const unreadSteer: ReadonlyArray<ProviderReplayEntry> = [
+    out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+    promptAccepted,
+    event("session.execution.started", { sessionID: SESSION }),
+    out("session.prompt", {
+      sessionID: SESSION,
+      id: unreadSteerId,
+      text: "<any>",
+      delivery: "steer",
+    }),
+  ];
+  const steerUnread = (thread: OrchestrationV2ProviderThread) =>
+    Effect.map(providerTurnId, (id) => ({
+      threadId,
+      runId: RunId.make("run:opencode2-adapter"),
+      providerThread: thread,
+      providerTurnId: id,
+      message: {
+        ...turnInput(thread).message,
+        messageId: MessageId.make("message:opencode2-adapter:steer"),
+        text: "Also say STEERED.",
+      },
+    }));
+
+  it.effect.each([
+    { end: "OpenCode reads it", reports: ["pending", "completed"], status: "completed" },
+    { end: "another client takes it back", reports: ["pending"], status: "completed" },
+    { end: "Stop ends the turn", reports: ["pending"], status: "interrupted" },
+  ] as const)("reports a steer as unread until $end", ({ end, reports, status }) =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["answer"]);
+      const inbox = { sessionID: SESSION, inboxID: unreadSteerId };
+      const { runtime, thread } = yield* resumed(
+        [
+          ...unreadSteer,
+          replyData("session.prompt", {
+            id: unreadSteerId,
+            sessionID: SESSION,
+            time: { created: 1790656601500 },
+            type: "user",
+            payload: { text: "Also say STEERED." },
+            delivery: "steer",
+          }),
+          ...(status === "interrupted"
+            ? [
+                out("session.interrupt", { sessionID: SESSION }),
+                reply("session.interrupt", { interrupted: true }),
+                event("session.execution.interrupted", { sessionID: SESSION }),
+              ]
+            : [
+                event(
+                  end === "OpenCode reads it"
+                    ? "session.inbox.delivered"
+                    : "session.inbox.cancelled",
+                  inbox,
+                  "answer",
+                ),
+                event("session.execution.succeeded", { sessionID: SESSION }),
+              ]),
+        ],
+        { replayGate: gate },
+      );
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      yield* runtime.steerTurn(yield* steerUnread(thread));
+      if (status === "interrupted") {
+        yield* runtime.interruptTurn({
+          providerThread: thread,
+          providerTurnId: yield* providerTurnId,
+        });
+      }
+      gate.release("answer");
+      const seen = [...(yield* Fiber.join(events))];
+      assert.deepEqual(
+        seen.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
+        [...reports],
+      );
+      assert.deepInclude(seen.at(-1), { type: "turn.terminal", status });
+    }),
+  );
+
+  it.effect("ends the turn after a steer was cut before OpenCode answered it", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["execution-end"]);
+      const sent = yield* Deferred.make<void>();
+      const { runtime, thread } = yield* resumed(
+        [
+          ...unreadSteer,
+          event("session.execution.succeeded", { sessionID: SESSION }, "execution-end"),
+        ],
+        {
+          replayGate: gate,
+          onPrompt: (input) => {
+            if ((input as { readonly delivery?: string }).delivery === "steer")
+              Deferred.doneUnsafe(sent, Effect.void);
+          },
+        },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      const steer = yield* runtime
+        .steerTurn(yield* steerUnread(thread))
+        .pipe(Effect.exit, Effect.forkScoped);
+      yield* Deferred.await(sent);
+      yield* Fiber.interrupt(steer);
+      gate.release("execution-end");
+      const ended = yield* Fiber.join(terminal).pipe(
+        Effect.timeoutOption("3 seconds"),
+        TestClock.withLive,
+      );
+      assert.equal(Option.getOrUndefined(ended)?.status, "completed");
+    }),
+  );
+
   it.effect("reverts OpenCode at the prompt of the first turn a rollback cuts", () =>
     Effect.gen(function* () {
       const kept = `msg_t3_turn_${SESSION}:attempt:opencode2-adapter`;

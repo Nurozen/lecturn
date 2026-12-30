@@ -1033,10 +1033,11 @@ const make = Effect.gen(function* () {
     const confirmed =
       input.confirmSteer !== true ||
       dispatchMode.type !== "steer_active" ||
-      Option.isSome(
+      Option.contains(
         yield* orchestrator
           .awaitSteerSettled(input.threadId, input.messageId)
           .pipe(Effect.timeoutOption(STEER_CONFIRMATION_WAIT)),
+        true,
       );
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
