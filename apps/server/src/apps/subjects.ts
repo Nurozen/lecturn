@@ -21,7 +21,7 @@ export const formatAppSubject = (appId: AppId): string => `${APP_PREFIX}${appId}
 export const formatEmbedSubject = (appId: AppId, projectId: ProjectId): string =>
   `${EMBED_PREFIX}${appId}:${projectId}`;
 
-/** A session that was meant for an app but names none: no caller may treat it as the owner's. */
+/** Has the prefix of an app or embed subject, but names no valid app. */
 export const isMalformedAppSubject = (subject: string): boolean =>
   (subject.startsWith(APP_PREFIX) || subject.startsWith(EMBED_PREFIX)) &&
   parseAppSubject(subject) === null;

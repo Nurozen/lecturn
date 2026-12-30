@@ -7606,6 +7606,60 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  // Lecturn: another thread opened the session, here with full access.
+  it.effect("rolls back a thread that is not loaded under that thread's own rules", () =>
+    Effect.gen(function* () {
+      const prompted = `msg_t3_turn_${SESSION}:attempt:earlier`;
+      const runtime = yield* openCode2ReplayRuntimeWithInstructions([
+        ...opening,
+        out("session.active"),
+        replyData("session.active", {}),
+        out("session.get", { sessionID: SESSION }),
+        replyData("session.get", sessionInfo()),
+        ...noOpenRequests,
+        out("agent.list", "<any>"),
+        reply("agent.list", agentList),
+        out("session.update", { sessionID: SESSION, permissions: supervisedRules }),
+        reply("session.update", null),
+        out("message.list", "<any>"),
+        reply("message.list", {
+          data: [{ id: prompted, time: { created: 1 }, text: "earlier", type: "user" }],
+          cursor: {},
+        }),
+        out("session.revert.stage", { sessionID: SESSION, messageID: prompted, files: false }),
+        replyData("session.revert.stage", { messageID: prompted, files: [] }),
+        out("session.revert.commit", { sessionID: SESSION }),
+        reply("session.revert.commit", null),
+        out("message.list", "<any>"),
+        reply("message.list", { data: [], cursor: {} }),
+      ]);
+      const now = yield* DateTime.now;
+      const thread = providerThread(now);
+      yield* runtime.rollbackThread({
+        providerThread: thread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("checkpoint:start"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: [
+          {
+            id: ProviderTurnId.make("provider-turn:earlier"),
+            providerThreadId: thread.id,
+            nodeId: NodeId.make("node:earlier"),
+            runAttemptId: RunAttemptId.make("attempt:earlier"),
+            nativeTurnRef: { driver: OPENCODE_PROVIDER, nativeId: prompted, strength: "weak" },
+            ordinal: 1,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+          },
+        ],
+        runtimePolicy: policy("approval-required"),
+      });
+    }),
+  );
+
   it.effect("refuses to fork a session while OpenCode runs a follow-up on it", () =>
     Effect.gen(function* () {
       const offered = yield* Deferred.make<void>();

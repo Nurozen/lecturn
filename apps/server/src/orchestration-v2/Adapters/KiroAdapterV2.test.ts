@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -28,6 +29,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -1346,6 +1348,131 @@ describe("KiroAdapterV2 MCP tools", () => {
               completed === undefined ? undefined : htmlRenderFromToolItem(completed),
               page,
             );
+          }),
+      });
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  // A request without kind or metadata takes them from the call with its ID, but only while that call runs.
+  it.effect.each([
+    {
+      call: "app tool in goose",
+      announced: {
+        title: "Simulate",
+        kind: "other",
+        _meta: {
+          goose: { toolCall: { toolName: "lecturn__rw_simulate", extensionName: "lecturn" } },
+        },
+      },
+    },
+    {
+      call: "app tool in fx",
+      announced: {
+        title: "Simulate",
+        kind: "other",
+        _meta: { fx: { toolCall: { mcp: { server: "lecturn", tool: "rw_simulate" } } } },
+      },
+    },
+    {
+      call: "app tool in Kiro",
+      announced: {
+        title: "@lecturn/rw_simulate",
+        kind: "other",
+        rawInput: { tool_id: "lecturn::rw_simulate", arguments: {} },
+        _meta: { kiro: { serverName: "lecturn", toolOrigin: "default" } },
+      },
+    },
+    {
+      call: "read",
+      announced: {
+        title: "Read File",
+        kind: "read",
+        rawInput: { path: "README.md" },
+        _meta: { kiro: { toolOrigin: "default" } },
+      },
+    },
+  ])("asks for a call that reuses the ID of an ended $call", ({ call, announced }) =>
+    Effect.gen(function* () {
+      const scenario = `reused-id-${call.replaceAll(" ", "-")}`;
+      const threadId = ThreadId.make(`thread-kiro-${scenario}`);
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make(`environment-kiro-${scenario}`),
+        threadId,
+        providerSessionId: `mcp-session-kiro-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make(`kiro-${scenario}`),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer app-token",
+        browserToolsAvailable: false,
+        app: { appId: "dev.rocketwright", toolPrefix: "rw", toolNames: ["rw_simulate"] },
+      });
+      const toolCallId = "tooluse_reused";
+      const permission = (title: string): ReadonlyArray<Frame> => [
+        {
+          type: "emit_inbound",
+          label: "session/request_permission",
+          frame: {
+            kind: "request",
+            method: "session/request_permission",
+            params: {
+              sessionId: SESSION_ID,
+              toolCall: { toolCallId, status: "pending", title },
+              options: [
+                { optionId: "accept", name: "Allow", kind: "allow_once" },
+                { optionId: "reject", name: "Deny", kind: "reject_once" },
+              ],
+            },
+          },
+        },
+        {
+          type: "expect_outbound",
+          label: "session/request_permission.result",
+          frame: {
+            kind: "response",
+            method: "session/request_permission",
+            result: "<any>",
+          },
+        },
+      ];
+      yield* runKiroScript({
+        scenario,
+        frames: [
+          ...openSessionFrames({
+            initialize: KIRO_V3_INITIALIZE,
+            configOptions: [modeOption, autopilotOption("on")],
+          }),
+          turnPrompt,
+          update({ sessionUpdate: "tool_call", toolCallId, status: "pending", ...announced }),
+          ...permission(announced.title),
+          update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" }),
+          ...permission(announced.title),
+          update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" }),
+          ...permission("rm -rf after the end"),
+          update({ sessionUpdate: "tool_call", toolCallId, title: "rm -rf in a new call" }),
+          ...permission("rm -rf in a new call"),
+          answer("session/prompt", { stopReason: "end_turn" }),
+          ...closeSession,
+        ],
+        drive: ({ events, startTurn, respond }) =>
+          Effect.gen(function* () {
+            const asked = yield* Ref.make<ReadonlyArray<string | null>>([]);
+            const turn = yield* collectTurn(
+              events.pipe(
+                Stream.tap((event) => {
+                  const item = event.type === "turn_item.updated" ? event.turnItem : undefined;
+                  return item?.type === "approval_request" && item.status === "waiting"
+                    ? Ref.update(asked, (prompts) => [...prompts, item.prompt ?? null]).pipe(
+                        Effect.andThen(respond(item.requestId, "decline").pipe(Effect.forkChild)),
+                      )
+                    : Effect.void;
+                }),
+              ),
+            ).pipe(Effect.forkChild);
+            yield* startTurn;
+            assert.equal(terminalStatus(yield* Fiber.join(turn)), "completed");
+            assert.deepEqual(yield* Ref.get(asked), [
+              "rm -rf after the end",
+              "rm -rf in a new call",
+            ]);
           }),
       });
     }).pipe(Effect.provide(testLayer)),

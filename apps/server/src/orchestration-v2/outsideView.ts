@@ -442,7 +442,7 @@ export function outsideTurnItem<
     case "error":
       return withPlainFailure(item);
     case "system_notice":
-      return withPlainText(item, "message");
+      return withPlainText(withPlainText(item, "message"), "title");
     default:
       return item;
   }

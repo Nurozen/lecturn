@@ -6398,7 +6398,7 @@ it.effect(
       assert.deepEqual(yield* issueTools(shell({})), { issues: true, app: false });
       const appTools = yield* issueTools(shell({ appBinding: { appId: "dev.fixture" } }));
       assert.deepEqual(appTools, { issues: false, app: true });
-      // An unreadable project may be an app's: a session without its limits would reach further.
+      // Without a readable project nobody can say which limits apply, so there is no session.
       assert.isUndefined(yield* open(() => Effect.die("unreadable")));
       assert.isUndefined(yield* open(() => Effect.succeedNone));
     }),

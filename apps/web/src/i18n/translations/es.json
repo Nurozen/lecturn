@@ -5350,6 +5350,7 @@
   "ded43a280aed9f20": "Abrir hilo",
   "7635dd64bbbe10ec": "Abrir automatización",
   "995db0edfcd4d660": "…y más",
+  "01ff09b14324993f": "La lista de archivos sin seguimiento no está completa. Al revertir los archivos, es posible que se eliminen de forma permanente archivos que no se mencionan aquí.",
   "6327e4ffa0f2366d": "Pull requests no disponibles",
   "936b1fd5d3282bda": "Actualiza el servidor de Lecturn de este entorno para explorar pull requests.",
   "15afbdfe27cf3e34": "Las notas requieren un entorno actualizado.",

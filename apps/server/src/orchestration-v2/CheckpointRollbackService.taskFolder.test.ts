@@ -621,6 +621,30 @@ it.live.each([{ symlinkedWorktrees: false }, { symlinkedWorktrees: true }])(
     ),
 );
 
+it.live("the warning names a file in a repository's submodule once (Lecturn)", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { folders, path, read, run, write } = thread;
+      const allow = ["-c", "protocol.file.allow=always"];
+      yield* run(folders.web, ...allow, "submodule", "add", folders.api, "lib");
+      yield* run(folders.web, "commit", "-m", "lib");
+      const inBoth = (name: string) =>
+        Effect.forEach([folders.web, path.join(folders.web, "lib")], (folder) =>
+          write(path.join(folder, name), name),
+        );
+      yield* thread.turn(1, Effect.asVoid(inBoth("a.txt")));
+      yield* thread.turn(2, Effect.asVoid(inBoth("new.txt")));
+      const preview = yield* thread.preview(1);
+      assert.deepEqual(preview, {
+        removedPaths: ["../web/new.txt", "../web/lib/new.txt"],
+        truncated: false,
+      });
+      yield* thread.rewind(1);
+      assert.isNull(yield* read(path.join(folders.web, "lib", "new.txt")));
+    }),
+  ),
+);
+
 it.live("the warning names a linked project folder's repositories (Lecturn)", () =>
   withThread({ projectIsRepository: false }, (thread) =>
     Effect.gen(function* () {
