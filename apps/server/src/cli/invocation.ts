@@ -35,8 +35,8 @@ export function detectCliRunner(entryPath: string): CliRunner | null {
 
 /**
  * The Node entry script of a build run from source, or the path of a standalone
- * executable, which has none. Lecturn ships no npm launcher, so upstream's
- * launcher path never applies here.
+ * executable, which has none. Lecturn's npm package runs the server itself, not
+ * a launcher for a downloaded runtime, so upstream's launcher path never applies.
  */
 export const resolveEntryPath = Effect.gen(function* () {
   if (yield* HostProcess.IsExecutable) return yield* HostProcess.ExecutablePath;
@@ -44,9 +44,9 @@ export const resolveEntryPath = Effect.gen(function* () {
 });
 
 /**
- * Lecturn has no public npm distribution, so package installs stay unknown: clients must not
- * suggest an update that could download the upstream app. A launcher link into a downloaded
- * runtime is named only once `lecturn update` has release archives to fetch.
+ * Lecturn is on npm, but package installs are not told apart yet: they stay unknown, so clients
+ * suggest no update command for them. A launcher link into a downloaded runtime is named only
+ * once `lecturn update` has release archives to fetch.
  */
 export const resolveServerInstallation = Effect.gen(function* () {
   if (!(yield* RuntimeReleaseArchivesPublished)) return null;
@@ -69,9 +69,9 @@ export const resolveServerInstallation = Effect.gen(function* () {
 }).pipe(Effect.orElseSucceed(() => null));
 
 /**
- * Render a `lecturn <subcommand>` suggestion. Lecturn has no public npm
- * distribution yet, so every launch style suggests the plain binary; the entry
- * path and version are accepted only for call-site compatibility.
+ * Render a `lecturn <subcommand>` suggestion. Lecturn is on npm, but every
+ * launch style still suggests the plain binary; the entry path and version are
+ * accepted only for call-site compatibility.
  */
 export function formatCliCommand(input: {
   readonly subcommand: string;

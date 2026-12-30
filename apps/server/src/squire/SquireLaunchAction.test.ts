@@ -186,7 +186,9 @@ const makeHarness = () => {
     }),
   );
   const launch = ThreadLaunch.layer.pipe(
-    Layer.provide(Layer.mergeAll(external, threads, receipts, IdAllocator.layer)),
+    Layer.provide(
+      Layer.mergeAll(external, threads, receipts, stores, IdAllocator.layer, NodeServices.layer),
+    ),
   );
   const instances = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
     getInstance: (id) => Effect.succeed(ALL_INSTANCES.find((entry) => entry.instanceId === id)),

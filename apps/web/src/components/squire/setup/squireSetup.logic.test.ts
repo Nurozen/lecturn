@@ -14,7 +14,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  SQUIRE_NO_SUPPORTED_PROVIDER,
+  squireHasNoSupportedProvider,
   SQUIRE_PALETTE_CHOICES,
   squireCompanionForRole,
   squireLeadActionRows,
@@ -192,8 +192,11 @@ describe("save state", () => {
   it("blocks with No supported provider only when support is known and none is supported", () => {
     expect(squireSetupSaveState(draft, [option(claude, false), option(cursor, false)])).toEqual({
       canSave: false,
-      reason: SQUIRE_NO_SUPPORTED_PROVIDER,
+      reason: "No supported provider",
     });
+    expect(squireHasNoSupportedProvider([option(claude, false), option(cursor, false)])).toBe(true);
+    expect(squireHasNoSupportedProvider([option(claude, false), option(cursor, null)])).toBe(false);
+    expect(squireHasNoSupportedProvider([])).toBe(false);
     expect(squireSetupSaveState(draft, [option(claude, null), option(cursor, null)])).toEqual({
       canSave: true,
     });

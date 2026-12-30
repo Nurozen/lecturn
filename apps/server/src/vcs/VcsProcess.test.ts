@@ -309,6 +309,44 @@ describe("VcsProcess.run", () => {
       }),
   );
 
+  it.effect.each([
+    { operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION, methods: ["batch", "fsync"] },
+    { operation: baseInput.operation, methods: ["batch"] },
+  ])(
+    "stages again with per-object flushes when a batch loses its pack ($operation)",
+    ({ operation, methods }) =>
+      Effect.gen(function* () {
+        const seen: Array<string | undefined> = [];
+        const service = yield* VcsProcess.make.pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              Effect.sync(() => {
+                seen.push(input.args.at(-2));
+                const failed = input.args.includes("core.fsyncMethod=batch");
+                return {
+                  stdout: "",
+                  stderr: failed
+                    ? "fatal: unable to rename temporary file to '.git/objects/pack/pack-83a3.pack'\n"
+                    : "",
+                  code: ChildProcessSpawner.ExitCode(failed ? 128 : 0),
+                  timedOut: false,
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                };
+              }),
+          }),
+        );
+        const exit = yield* service
+          .run({ ...baseInput, operation, args: ["-c", "core.fsyncMethod=batch", "add"] })
+          .pipe(Effect.exit);
+        expect(seen).toEqual(methods.map((method) => `core.fsyncMethod=${method}`));
+        expect(Exit.isSuccess(exit)).toBe(methods.length === 2);
+      }),
+  );
+
   it.effect("bounds a burst of processes that share a concurrency key", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();

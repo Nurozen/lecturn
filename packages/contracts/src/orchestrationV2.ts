@@ -1403,6 +1403,8 @@ const SquireNotificationSource = Schema.Struct({
   eventCount: NonNegativeInt,
   /** The batch's event kinds in delivery order (`onboarding`, `pr-failed`, ...). */
   eventKinds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  /** Whether `summary` is a handoff line from another Squire, not a count. Absent on older rows. */
+  handoff: Schema.optionalKey(Schema.Boolean),
 });
 const OrchestrationV2NotificationOutcome = Schema.Literals([
   "completed",
@@ -1463,20 +1465,23 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       squireId: SquireId,
       eventCount: NonNegativeInt,
       eventKinds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+      handoff: Schema.optionalKey(Schema.Boolean),
     }).pipe(
       Schema.decodeTo(Schema.toType(SquireNotificationSource), {
-        decode: SchemaGetter.transform(({ squireId, eventCount, eventKinds }) => ({
+        decode: SchemaGetter.transform(({ squireId, eventCount, eventKinds, handoff }) => ({
           kind: "squire" as const,
           squireId,
           eventCount,
           ...(eventKinds === undefined ? {} : { eventKinds }),
+          ...(handoff === undefined ? {} : { handoff }),
         })),
-        encode: SchemaGetter.transform(({ squireId, eventCount, eventKinds }) => ({
+        encode: SchemaGetter.transform(({ squireId, eventCount, eventKinds, handoff }) => ({
           kind: "background_task" as const,
           work: "squire" as const,
           squireId,
           eventCount,
           ...(eventKinds === undefined ? {} : { eventKinds }),
+          ...(handoff === undefined ? {} : { handoff }),
         })),
       }),
     ),
@@ -4239,9 +4244,11 @@ export const OrchestrationV2OlderSettledThreadsPage = Schema.Struct({
 export type OrchestrationV2OlderSettledThreadsPage =
   typeof OrchestrationV2OlderSettledThreadsPage.Type;
 
-/** Active threads on a worktree path, including subagent children a shell may leave out. */
+/** Active and archived threads on a worktree path, including subagent children a shell may leave out. */
 export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
   threadIds: Schema.Array(ThreadId),
+  /** Lecturn: a project or Stave space holds the folder, with or without threads. */
+  heldByWorkspace: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2WorktreeThreadIds = typeof OrchestrationV2WorktreeThreadIds.Type;
 
@@ -4650,6 +4657,8 @@ export type OrchestrationPreviewCheckpointRevertInput =
 export const OrchestrationPreviewCheckpointRevertResult = Schema.Struct({
   removedPaths: Schema.Array(TrimmedNonEmptyString),
   truncated: Schema.Boolean,
+  /** Files the checkpoint lacks that stay, because Git ignores or ignored them. Capped alike. */
+  keptPaths: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type OrchestrationPreviewCheckpointRevertResult =
   typeof OrchestrationPreviewCheckpointRevertResult.Type;

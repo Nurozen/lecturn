@@ -169,6 +169,7 @@ describe("Mac activity alerts while the user is present", () => {
     title: "Thread",
     subtitle: "Project",
     status: "Needs input",
+    visualState: "attention" as const,
     actions: [],
   };
   const change = { rowId: "thread", state: "attention", label: "Thread · Needs attention" };
@@ -299,7 +300,7 @@ describe("Mac activity alerts while the user is present", () => {
     offer(event, change);
     invoke(Channels.ACTIVITY_PUBLISH, eventFor(main), {
       summary: "1 thread",
-      rows: [{ ...blocked, status: "Working" }],
+      rows: [{ ...blocked, status: "Working", visualState: "active" }],
     });
     mainWindow.focused = false;
     mainWindow.emit("blur");

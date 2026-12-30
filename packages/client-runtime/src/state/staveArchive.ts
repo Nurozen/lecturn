@@ -225,7 +225,8 @@ export function staveRestoreSteps(
 }
 
 export interface StaveArchiveUndo {
-  readonly title: "Space archived" | "Saga archived";
+  readonly kind: "space" | "saga";
+  readonly title: string;
   readonly description: string;
   /** Archive entries to restore, saga space first, members in dependency order. */
   readonly paths: ReadonlyArray<string>;
@@ -237,6 +238,7 @@ const STAVE_ARCHIVE_RESTORE_HINT = "Restore it any time from New project → Sta
 export function staveArchiveUndo(result: StaveOperationResult): StaveArchiveUndo | null {
   if (result.kind === "archiveSpace") {
     return {
+      kind: "space",
       title: "Space archived",
       description: STAVE_ARCHIVE_RESTORE_HINT,
       paths: [result.result.archivedPath],
@@ -249,6 +251,7 @@ export function staveArchiveUndo(result: StaveOperationResult): StaveArchiveUndo
       // Teardown ran in reverse dependency order; restore runs forward.
       .reverse();
     return {
+      kind: "saga",
       title: "Saga archived",
       description: STAVE_ARCHIVE_RESTORE_HINT,
       paths: [

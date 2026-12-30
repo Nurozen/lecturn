@@ -114,7 +114,11 @@ const recordTwentyEvents = Effect.gen(function* () {
   }
 });
 
-const analyticsLayerWith = (client: HttpClient.HttpClient, policy?: ManagedPolicyDocument) =>
+const analyticsLayerWith = (
+  client: HttpClient.HttpClient,
+  policy?: ManagedPolicyDocument,
+  key: string | null = "phc_test_key",
+) =>
   AnalyticsService.layer.pipe(
     Layer.provideMerge(
       ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-telemetry-retry-" }),
@@ -123,7 +127,7 @@ const analyticsLayerWith = (client: HttpClient.HttpClient, policy?: ManagedPolic
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           LECTURN_TELEMETRY_ENABLED: true,
-          LECTURN_POSTHOG_KEY: "phc_test_key",
+          ...(key === null ? {} : { LECTURN_POSTHOG_KEY: key }),
           LECTURN_POSTHOG_HOST: "http://localhost",
         }),
       ),
@@ -152,6 +156,7 @@ const sendFor = (
     AnalyticsService.AnalyticsService | Effect.Services<typeof getTelemetryIdentity>
   > = recordTwentyEvents,
   policy?: ManagedPolicyDocument,
+  key?: string | null,
 ) =>
   Effect.gen(function* () {
     const batches: Array<ReadonlyArray<SentEvent>> = [];
@@ -166,7 +171,7 @@ const sendFor = (
         return yield* respond(request);
       }),
     );
-    const runtimeLayer = analyticsLayerWith(client, policy);
+    const runtimeLayer = analyticsLayerWith(client, policy, key);
 
     yield* Effect.gen(function* () {
       yield* record;
@@ -268,6 +273,21 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           limits: { telemetry: false },
         });
         assert.deepEqual(denied, []);
+      }),
+  );
+
+  it.effect.each([{ key: null }, { key: "" }, { key: " " }])(
+    "sends nothing without a Lecturn analytics key ($key)",
+    ({ key }) =>
+      Effect.gen(function* () {
+        const batches = yield* sendFor(
+          1,
+          respondWithStatus(204),
+          recordTwentyEvents,
+          undefined,
+          key,
+        );
+        assert.deepEqual(batches, []);
       }),
   );
 

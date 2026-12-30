@@ -185,10 +185,30 @@ const decodeLogData = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
 
-const logEntryText = (
+/** The moments of a card's life, and what its timeline calls them. */
+const CARD_MOMENT_TEXT = {
+  raised: "raised",
+  "raised-again": "back as a card",
+  updated: "updated",
+  held: "held to run",
+  "held-again": "held again",
+  "hold-updated": "hold updated",
+  "hold-cancelled": "hold cancelled",
+  opened: "opened",
+  accepted: "accepted",
+  executed: "executed",
+  undone: "undone",
+  resolved: "resolved",
+  dismissed: "dismissed",
+  outdated: "outdated",
+  superseded: "replaced by a newer card",
+} as const;
+type CardMoment = keyof typeof CARD_MOMENT_TEXT;
+
+const logEntryMoment = (
   row: Pick<SquireActionLogRow, "kind" | "data_json">,
   raised: boolean,
-): string | null => {
+): CardMoment | null => {
   const data = Option.getOrElse(
     decodeLogData(row.data_json),
     () => ({}) as Record<string, unknown>,
@@ -196,10 +216,10 @@ const logEntryText = (
   switch (row.kind) {
     case "card.created":
       if (data.updated === true) return "updated";
-      return raised ? "back as a card" : "raised";
+      return raised ? "raised-again" : "raised";
     case "action.held":
-      if (data.updated === true) return "hold updated";
-      return raised ? "held again" : "held to run";
+      if (data.updated === true) return "hold-updated";
+      return raised ? "held-again" : "held";
     case "action.executed":
       return data.verb === "accept" ? "accepted" : "executed";
     case "action.undone":
@@ -207,14 +227,14 @@ const logEntryText = (
     case "action.cancelled":
       if (data.to === "dismissed") return "dismissed";
       if (data.to === "outdated") return "outdated";
-      return "hold cancelled";
+      return "hold-cancelled";
     default:
       return null;
   }
 };
 
 /** What the row's status says happened last, for a move no log row records. */
-const terminalText = (card: Pick<SquireCardRow, "status" | "resolution">) => {
+const terminalMoment = (card: Pick<SquireCardRow, "status" | "resolution">): CardMoment | null => {
   switch (card.status) {
     case "resolved":
       return card.resolution === "accepted" ? "accepted" : "resolved";
@@ -223,7 +243,7 @@ const terminalText = (card: Pick<SquireCardRow, "status" | "resolution">) => {
     case "dismissed":
       return "dismissed";
     case "outdated":
-      return card.resolution === "superseded" ? "replaced by a newer card" : "outdated";
+      return card.resolution === "superseded" ? "superseded" : "outdated";
     default:
       return null;
   }
@@ -249,24 +269,27 @@ export function squireCardTimeline(
     readonly extra?: ReadonlyArray<SquireTimelineEntry>;
   } = {},
 ): ReadonlyArray<SquireTimelineEntry> {
-  const entries: Array<SquireTimelineEntry> = [];
+  const entries: Array<{ readonly at: IsoDateTime; readonly moment: CardMoment }> = [];
   let raised = false;
   for (const row of [...rows].sort((a, b) => a.id - b.id)) {
-    const text = logEntryText(row, raised);
-    if (text === null) continue;
+    const moment = logEntryMoment(row, raised);
+    if (moment === null) continue;
     if (row.kind === "card.created" || row.kind === "action.held") raised = true;
     // Two writers can log one execution; it happened once.
-    if (entries.at(-1)?.text === text && text !== "updated" && text !== "hold updated") continue;
-    entries.push({ at: row.created_at as IsoDateTime, text });
+    if (entries.at(-1)?.moment === moment && moment !== "updated" && moment !== "hold-updated")
+      continue;
+    entries.push({ at: row.created_at as IsoDateTime, moment });
   }
-  if (card.opened_at !== null) entries.push({ at: card.opened_at as IsoDateTime, text: "opened" });
-  const settled = terminalText(card);
+  if (card.opened_at !== null)
+    entries.push({ at: card.opened_at as IsoDateTime, moment: "opened" });
+  const settled = terminalMoment(card);
   if (settled !== null) {
-    const logged = new Set(entries.map((entry) => entry.text));
+    const logged = new Set(entries.map((entry) => entry.moment));
     const recorded = logged.has(settled) || (settled === "accepted" && logged.has("executed"));
-    if (!recorded) entries.push({ at: card.updated_at as IsoDateTime, text: settled });
+    if (!recorded) entries.push({ at: card.updated_at as IsoDateTime, moment: settled });
   }
-  return byTime([...entries, ...(options.extra ?? [])]).slice(
+  const own = entries.map(({ at, moment }) => ({ at, text: CARD_MOMENT_TEXT[moment] }));
+  return byTime([...own, ...(options.extra ?? [])]).slice(
     -(options.limit ?? SQUIRE_TIMELINE_LIMIT),
   );
 }

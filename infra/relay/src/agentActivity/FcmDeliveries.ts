@@ -24,7 +24,11 @@ import * as FcmDeliveryQueueSender from "./FcmDeliveryQueueSender.ts";
 import * as FcmClient from "./FcmClient.ts";
 import { androidActivityData, fitFcmData } from "./fcmPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
-import { isExpiredAgentActivityState, notificationForActivity } from "./agentActivityPayloads.ts";
+import {
+  isExpiredAgentActivityState,
+  isTerminalPhase,
+  notificationForActivity,
+} from "./agentActivityPayloads.ts";
 import {
   alertForActivityRows,
   attentionTransitionRows,
@@ -39,6 +43,8 @@ export const FcmDeliveryJob = Schema.Struct({
   state: Schema.NullOr(RelayAgentActivityState),
   queuedAt: Schema.Number,
   replay: Schema.optional(Schema.Boolean),
+  // Published while the user was at a Lecturn client: the card updates, the alert stays owed.
+  userPresent: Schema.optional(Schema.Boolean),
 });
 export type FcmDeliveryJob = typeof FcmDeliveryJob.Type;
 const decodeJob = Schema.decodeUnknownEffect(FcmDeliveryJob);
@@ -74,12 +80,24 @@ export function androidAlertForState(
   };
 }
 
-export function androidAlertForAggregate(input: {
+type ThreadRef = Pick<RelayAgentActivityState, "environmentId" | "threadId">;
+
+const isSameThread = (left: ThreadRef, right: ThreadRef) =>
+  left.environmentId === right.environmentId && left.threadId === right.threadId;
+
+interface AggregateTransition {
   readonly previousAggregate: RelayAgentActivityAggregateState;
   readonly nextAggregate: RelayAgentActivityAggregateState;
   readonly preferences: RelayAgentAwarenessPreferences;
   readonly nowMs: number;
-}) {
+}
+
+const transitionRows = (input: AggregateTransition) => [
+  ...attentionTransitionRows(input),
+  ...terminalTransitionRows({ ...input, includeUnobserved: true }),
+];
+
+export function androidAlertForAggregate(input: AggregateTransition) {
   if (!input.preferences.notificationsEnabled) return null;
   const attention = attentionTransitionRows(input);
   const activities =
@@ -120,6 +138,7 @@ export class FcmDeliveries extends Context.Service<
       readonly target: LiveActivities.TargetRow;
       readonly state: RelayAgentActivityState | null;
       readonly replay?: boolean;
+      readonly userPresent?: boolean;
     }) => Effect.Effect<RelayDeliveryResult | null, FcmDeliveryError>;
     readonly process: (
       body: unknown,
@@ -147,6 +166,16 @@ const make = Effect.gen(function* () {
   const links = yield* EnvironmentLinks.EnvironmentLinks;
   const db = yield* RelayDb.RelayDb;
 
+  const findTarget = (job: FcmDeliveryJob) =>
+    Effect.map(devices.listTargets({ userId: job.userId }), (targets) =>
+      targets.find(
+        (device) =>
+          device.device_id === job.deviceId &&
+          device.platform === "android" &&
+          device.push_token === job.token,
+      ),
+    );
+
   return FcmDeliveries.of({
     enqueue: Effect.fn("relay.fcm.enqueue")(function* (input) {
       if (input.target.platform !== "android" || !input.target.push_token) return null;
@@ -169,6 +198,7 @@ const make = Effect.gen(function* () {
           token: input.target.push_token,
           state: input.state,
           ...(input.replay ? { replay: true } : {}),
+          ...(input.userPresent ? { userPresent: true } : {}),
           queuedAt: now.epochMilliseconds,
         })
         .pipe(Effect.mapError((cause) => new FcmDeliveryError({ operation: "enqueue", cause })));
@@ -186,152 +216,190 @@ const make = Effect.gen(function* () {
       const job = yield* decodeJob(body).pipe(
         Effect.mapError((cause) => new FcmDeliveryError({ operation: "decode-job", cause })),
       );
-      const now = yield* DateTime.now;
-      if (now.epochMilliseconds - job.queuedAt > 5 * 60_000) return;
-      const targets = yield* devices.listTargets({ userId: job.userId });
-      const target = targets.find(
-        (device) =>
-          device.device_id === job.deviceId &&
-          device.platform === "android" &&
-          device.push_token === job.token,
-      );
-      if (!target) return;
-      const preferences = decodePreferences(target.preferences_json);
-      if (Option.isNone(preferences)) return;
+      const candidate = yield* findTarget(job);
+      if (!candidate) return;
+      // Overlapping jobs would overwrite each other's baseline, so they take turns per device.
+      // The lock spans the FCM request, whose stages time out.
+      yield* devices.withPushNotificationLock(candidate, () =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          if (now.epochMilliseconds - job.queuedAt > 5 * 60_000) return;
+          const target = yield* findTarget(job);
+          if (!target) return;
+          const preferences = decodePreferences(target.preferences_json);
+          if (Option.isNone(preferences)) return;
 
-      // Re-read at consumption to honor current links, tokens, preferences, and thread states.
-      const states = preferences.value.liveActivitiesEnabled
-        ? yield* rows.listForUser({ userId: job.userId })
-        : [];
-      const aggregate = makeAggregateState({
-        activeStates: states,
-        terminalState: null,
-        nowMs: now.epochMilliseconds,
-      });
-      const previousAggregate = target.last_aggregate_json
-        ? Option.getOrNull(decodePreviousActivity(target.last_aggregate_json))
-        : null;
-      let alert: ReturnType<typeof androidAlertForState | typeof androidAlertForAggregate> = null;
-      // Deletions update the card but must not consume another thread's pending completion alert.
-      let acknowledgeAggregate = job.state !== null || job.replay === true || aggregate === null;
-      if (job.state && preferences.value.notificationsEnabled) {
-        const state = yield* rows.getForUserThread({
-          userId: job.userId,
-          environmentId: job.state.environmentId,
-          threadId: job.state.threadId,
-        });
-        if (
-          !previousAggregate &&
-          (!state || state.phase !== job.state.phase || state.updatedAt !== job.state.updatedAt)
-        )
-          return;
-        const link = yield* links.getForUser({
-          userId: job.userId,
-          environmentId: job.state.environmentId,
-        });
-        const deliveryUsers = link
-          ? yield* links.listDeliveryUsersForEnvironment({
-              environmentId: job.state.environmentId,
-              environmentPublicKey: link.environmentPublicKey,
-            })
-          : [];
-        const deliveryUser = deliveryUsers.find((user) => user.userId === job.userId);
-        // Notification-only jobs must not acknowledge another environment's pending card transitions.
-        acknowledgeAggregate =
-          deliveryUser?.liveActivitiesEnabled === true || !preferences.value.liveActivitiesEnabled;
-        if (
-          deliveryUser?.liveActivitiesEnabled &&
-          preferences.value.liveActivitiesEnabled &&
-          previousAggregate &&
-          aggregate
-        ) {
-          const environmentIds = [...new Set(aggregate.activities.map((row) => row.environmentId))];
-          const allowedEnvironments = new Set<string>();
-          for (const environmentId of environmentIds) {
-            const environmentLink = yield* links.getForUser({
-              userId: job.userId,
-              environmentId,
-            });
-            if (!environmentLink) continue;
-            const users = yield* links.listDeliveryUsersForEnvironment({
-              environmentId,
-              environmentPublicKey: environmentLink.environmentPublicKey,
-            });
-            if (users.some((user) => user.userId === job.userId && user.notificationsEnabled)) {
-              allowedEnvironments.add(environmentId);
-            }
-          }
-          alert = androidAlertForAggregate({
-            previousAggregate,
-            nextAggregate: {
-              ...aggregate,
-              activities: aggregate.activities.filter((row) =>
-                allowedEnvironments.has(row.environmentId),
-              ),
-            },
-            preferences: preferences.value,
+          // Re-read at consumption to honor current links, tokens, preferences, and thread states.
+          const states = preferences.value.liveActivitiesEnabled
+            ? yield* rows.listForUser({ userId: job.userId })
+            : [];
+          const aggregate = makeAggregateState({
+            activeStates: states,
+            terminalState: null,
             nowMs: now.epochMilliseconds,
           });
-        } else if (
-          deliveryUser?.notificationsEnabled &&
-          state?.phase === job.state.phase &&
-          state.updatedAt === job.state.updatedAt &&
-          !isExpiredAgentActivityState(state, now.epochMilliseconds)
-        ) {
-          alert = androidAlertForState(state, preferences.value, now.epochMilliseconds);
-        }
-      }
-      const displayedAggregate = preferences.value.liveActivitiesEnabled ? aggregate : null;
-      const active = (displayedAggregate?.activeCount ?? 0) > 0;
-      if (!displayedAggregate && !alert && !previousAggregate && job.state !== null) return;
-      const data: Record<string, string> = {
-        t3_kind: "agent_activity",
-        device_id: job.deviceId,
-        user_id: job.userId,
-        updated_at: String(now.epochMilliseconds),
-        ...androidActivityData(displayedAggregate),
-        ...alert,
-      };
-      if (alert) {
-        // Hash the full stable group identity to stay within the payload budget.
-        const digest = yield* crypto.digest(
-          Digest.sha256,
-          new TextEncoder().encode(alert.alert_id),
-        );
-        data.alert_id = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-      }
-      const result = yield* client.send({
-        token: job.token,
-        packageName: target.bundle_id,
-        alert: alert !== null,
-        data: fitFcmData(data),
-      });
-      if (result.unregistered) {
-        yield* db
-          .update(relayMobileDevices)
-          .set({ pushToken: null })
-          .where(
-            and(
-              eq(relayMobileDevices.userId, job.userId),
-              eq(relayMobileDevices.deviceId, job.deviceId),
-              eq(relayMobileDevices.pushToken, job.token),
-            ),
-          )
-          .pipe(
-            Effect.mapError(
-              (cause) => new FcmDeliveryError({ operation: "invalidate-token", cause }),
-            ),
-          );
-      } else if (acknowledgeAggregate) {
-        yield* devices.markDelivery({
-          userId: job.userId,
-          deviceId: job.deviceId,
-          kind: active ? "live_activity_update" : "live_activity_end",
-          // Retain terminal rows as the baseline so finished-card replays cannot alert again.
-          aggregate: preferences.value.liveActivitiesEnabled ? aggregate : null,
-          deliveredAt: DateTime.formatIso(now),
-        });
-      }
+          const previousAggregate = target.last_aggregate_json
+            ? Option.getOrNull(decodePreviousActivity(target.last_aggregate_json))
+            : null;
+          let alert: ReturnType<typeof androidAlertForState | typeof androidAlertForAggregate> =
+            null;
+          let ringsOffCard = false;
+          // Deletions update the card but must not consume another thread's pending completion alert.
+          let acknowledgeAggregate =
+            job.state !== null || job.replay === true || aggregate === null;
+          if (job.state && preferences.value.notificationsEnabled) {
+            const state = yield* rows.getForUserThread({
+              userId: job.userId,
+              environmentId: job.state.environmentId,
+              threadId: job.state.threadId,
+            });
+            if (
+              !previousAggregate &&
+              (!state || state.phase !== job.state.phase || state.updatedAt !== job.state.updatedAt)
+            )
+              return;
+            const link = yield* links.getForUser({
+              userId: job.userId,
+              environmentId: job.state.environmentId,
+            });
+            const deliveryUsers = link
+              ? yield* links.listDeliveryUsersForEnvironment({
+                  environmentId: job.state.environmentId,
+                  environmentPublicKey: link.environmentPublicKey,
+                })
+              : [];
+            const deliveryUser = deliveryUsers.find((user) => user.userId === job.userId);
+            // Notification-only jobs must not acknowledge another environment's pending card transitions.
+            acknowledgeAggregate =
+              deliveryUser?.liveActivitiesEnabled === true ||
+              !preferences.value.liveActivitiesEnabled;
+            if (
+              deliveryUser?.liveActivitiesEnabled &&
+              preferences.value.liveActivitiesEnabled &&
+              previousAggregate &&
+              aggregate
+            ) {
+              // A publish rings only for its own environment, the one whose presence it knows.
+              if (deliveryUser.notificationsEnabled) {
+                // Newer work can push a finished thread off the card before its held alert rings.
+                if (
+                  state &&
+                  isTerminalPhase(state) &&
+                  !state.pullRequest &&
+                  !aggregate.activities.some((row) => isSameThread(row, state))
+                ) {
+                  alert = androidAlertForState(state, preferences.value, now.epochMilliseconds);
+                  ringsOffCard = alert !== null;
+                }
+                alert ??= androidAlertForAggregate({
+                  previousAggregate,
+                  nextAggregate: {
+                    ...aggregate,
+                    activities: aggregate.activities.filter(
+                      (row) => row.environmentId === job.state?.environmentId,
+                    ),
+                  },
+                  preferences: preferences.value,
+                  nowMs: now.epochMilliseconds,
+                });
+              }
+            } else if (
+              deliveryUser?.notificationsEnabled &&
+              state?.phase === job.state.phase &&
+              state.updatedAt === job.state.updatedAt &&
+              !isExpiredAgentActivityState(state, now.epochMilliseconds)
+            ) {
+              alert = androidAlertForState(state, preferences.value, now.epochMilliseconds);
+            }
+          }
+          // Rows this job does not ring stay out of the baseline, so the next publish from their own
+          // environment without presence still sees them change and rings once.
+          const isOwn = (row: ThreadRef) => row.environmentId === job.state?.environmentId;
+          const transitions =
+            previousAggregate && aggregate && preferences.value.notificationsEnabled
+              ? transitionRows({
+                  previousAggregate,
+                  nextAggregate: aggregate,
+                  preferences: preferences.value,
+                  nowMs: now.epochMilliseconds,
+                })
+              : [];
+          const own = transitions.filter(isOwn);
+          // Attention alerts leave out finished rows. They stay owed when this job also rings rows
+          // the baseline lacks, because those may have been held until now.
+          const owesFinished =
+            own.some((row) => !isTerminalPhase(row)) &&
+            own.some((row) => !previousAggregate?.activities.some((old) => isSameThread(old, row)));
+          const heldRows = previousAggregate
+            ? transitions.filter(
+                (row) =>
+                  job.userPresent ||
+                  ringsOffCard ||
+                  !isOwn(row) ||
+                  (owesFinished && isTerminalPhase(row)),
+              )
+            : (aggregate?.activities ?? []).filter(
+                (row) => job.userPresent && alert && job.state && isSameThread(row, job.state),
+              );
+          if (job.userPresent) alert = null;
+          const displayedAggregate = preferences.value.liveActivitiesEnabled ? aggregate : null;
+          const active = (displayedAggregate?.activeCount ?? 0) > 0;
+          if (!displayedAggregate && !alert && !previousAggregate && job.state !== null) return;
+          const data: Record<string, string> = {
+            t3_kind: "agent_activity",
+            device_id: job.deviceId,
+            user_id: job.userId,
+            updated_at: String(now.epochMilliseconds),
+            ...androidActivityData(displayedAggregate),
+            ...alert,
+          };
+          if (alert) {
+            // Hash the full stable group identity to stay within the payload budget.
+            const digest = yield* crypto.digest(
+              Digest.sha256,
+              new TextEncoder().encode(alert.alert_id),
+            );
+            data.alert_id = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
+              "",
+            );
+          }
+          const result = yield* client.send({
+            token: job.token,
+            packageName: target.bundle_id,
+            alert: alert !== null,
+            data: fitFcmData(data),
+          });
+          if (result.unregistered) {
+            yield* db
+              .update(relayMobileDevices)
+              .set({ pushToken: null })
+              .where(
+                and(
+                  eq(relayMobileDevices.userId, job.userId),
+                  eq(relayMobileDevices.deviceId, job.deviceId),
+                  eq(relayMobileDevices.pushToken, job.token),
+                ),
+              )
+              .pipe(
+                Effect.mapError(
+                  (cause) => new FcmDeliveryError({ operation: "invalidate-token", cause }),
+                ),
+              );
+          } else if (acknowledgeAggregate) {
+            yield* devices.markDelivery({
+              userId: job.userId,
+              deviceId: job.deviceId,
+              kind: active ? "live_activity_update" : "live_activity_end",
+              // Retain terminal rows as the baseline so finished-card replays cannot alert again.
+              aggregate: displayedAggregate && {
+                ...displayedAggregate,
+                activities: displayedAggregate.activities.filter((row) => !heldRows.includes(row)),
+              },
+              deliveredAt: DateTime.formatIso(now),
+            });
+          }
+        }),
+      );
     }),
   });
 });

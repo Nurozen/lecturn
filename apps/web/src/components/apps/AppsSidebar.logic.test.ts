@@ -284,6 +284,11 @@ describe("appWorkingBadge", () => {
       makeThread("approval", hopper, { hasPendingApprovals: true }),
     ]);
     expect(appWorkingBadge(approval, "granted")).toEqual({ count: 2, variant: "warning" });
+    // A translated label changes nothing.
+    for (const workspace of approval.workspaces) {
+      Object.assign(workspace.status!, { label: "Genehmigung ausstehend" });
+    }
+    expect(appWorkingBadge(approval, "granted")).toEqual({ count: 2, variant: "warning" });
     const runs = build1([makeThread("working", hopper, { runtime: running })]);
     expect(appWorkingBadge(runs, "granted")).toEqual({ count: 1, variant: "info" });
     expect(appWorkingBadge(build1([makeThread("idle", hopper)]), "granted")).toBeNull();

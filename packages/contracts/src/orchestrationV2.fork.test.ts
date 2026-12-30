@@ -364,7 +364,9 @@ describe("checkpoint revert preview", () => {
     });
     expect(input.checkpointId).toBe("checkpoint-1");
     const result = decodePreviewResult({ removedPaths: ["notes.txt"], truncated: false });
-    expect(result.removedPaths).toEqual(["notes.txt"]);
+    expect(result).toEqual({ removedPaths: ["notes.txt"], truncated: false });
+    const withKept = { removedPaths: [], truncated: false, keptPaths: [".env"] };
+    expect(decodePreviewResult(withKept)).toEqual(withKept);
   });
 });
 
