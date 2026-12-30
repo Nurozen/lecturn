@@ -2342,7 +2342,7 @@ async function captureIos(
         iosTapNode((await iosNodes()).find((n) => /Button/.test(iosKind(n)) && iosBarMenu.test(String(n.AXLabel ?? ""))), "bar-menu-retap");
     }
     // Capture-only (batch-89fa7d v6): "threads" taps Chats so the iPad loop leaves the PRs tab.
-    const iosTabLabel = ({ threads: "Chats", "home-accounts": "Chats", "accounts-working": "Chats", "search-empty": "Chats", apps: "Apps", "apps-search": "Apps", "apps-open": "Apps", "apps-back": "Apps", pulls: "PRs", "usage-tab": "Usage", "filter-project": "Chats", "filter-new": "Chats", "filter-clear": "Chats", "pulls-pill": "PRs", "pulls-pill-closed": "PRs", "pulls-views": "PRs", issues: "PRs", "issues-menu": "PRs", "issues-views": "PRs" } as Record<string, string>)[scene];
+    const iosTabLabel = ({ threads: "Chats", "home-accounts": "Chats", "accounts-working": "Chats", "search-empty": "Chats", apps: "Apps", "apps-search": "Apps", "apps-open": "Apps", "apps-back": "Apps", pulls: "PRs", "usage-tab": "Usage", "filter-project": "Chats", "filter-new": "Chats", "filter-clear": "Chats", "pulls-pill": "PRs", "pulls-pill-closed": "PRs", "pulls-views": "PRs", issues: "PRs", "issues-menu": "PRs", "issues-views": "PRs", "issues-leave": "PRs" } as Record<string, string>)[scene];
     if (iosTabLabel !== undefined) {
       // Capture-only (batch-b2da7f v33, S2): what the tab tap met and where the app stood after it.
       const tabState = async (when: string) => {
@@ -2466,6 +2466,8 @@ async function captureIos(
         const hit = iosPick(beside.length > 0 ? beside : found, step.last);
         NodeProcess.stdout.write(`STEP ios ${iosShot} ${JSON.stringify({ ...step, pattern: String(pattern ?? step.field ?? "") })} hit=${JSON.stringify(hit?.frame ?? null)}\n`);
         if (step.wait) await delay(step.wait);
+        // Does the app work without end behind the Issues list?
+        if (step.wait && (scene as string) === "issues-leave") NodeProcess.stdout.write(`APP-CPU ${JSON.stringify((await commandOutput("ps", ["-Ao", "pcpu,cputime,comm"])).split("\n").filter((row) => row.endsWith("/Lecturn")))}\n`);
         if (step.hostEdit) await editCaptureWorkspace();
         else if (step.link) {
           await runCommand("xcrun", ["simctl", "openurl", simulator.udid, `${APP_SCHEME}://${step.link}`]).catch(() => undefined);
@@ -3630,6 +3632,7 @@ Object.assign(CAPTURE_STEPS, {
   issues: { steps: [{ wait: 3_000 }] },
   // uiautomator reads no labels while the list's footer never rests, so Android taps by position.
   "issues-menu": { steps: [{ tap: /, switch list$/, only: "ios" }, { tapAt: [0.13, 0.085], only: "android" }], close: "dismiss" },
+  "issues-leave": { steps: [{ wait: 6_000 }, { tap: /^Usage$/, last: true }, { wait: 10_000 }] },
   "issues-views": { steps: [{ tap: /^Saved issue views$/, only: "ios" }, { tapAt: [0.12, 0.169], only: "android" }], close: "dismiss" },
   "pulls-views": { steps: [{ tap: /^Saved pull request views$/ }], close: "dismiss" },
   "pr-diff": { steps: [{ wait: 4_000 }] },
