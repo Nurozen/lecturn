@@ -2062,6 +2062,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestionsAllowed?: (threadId: ThreadId) => Effect.Effect<boolean>,
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
+    resolveExtraMcpServers?: CodexAdapterV2.CodexAdapterV2Options["resolveExtraMcpServers"],
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2126,6 +2127,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         clientFactory,
         ...(onUsageLimits ? { onUsageLimits } : {}),
         ...(models ? { models } : {}),
+        ...(resolveExtraMcpServers ? { resolveExtraMcpServers } : {}),
         digest: yield* Digest.Digest,
         fileSystem,
         idAllocator,
@@ -9140,7 +9142,23 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ],
         });
 
-        const harness = yield* makeCodexReplayHarness(transcript);
+        const resumed: Array<unknown> = [];
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          undefined,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/resume") resumed.push(params);
+            }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          () => Effect.succeed({ stave_memory: { command: "stave-memory" } }),
+        );
         const mcpApps = harness.runtime.mcpApps;
         assert.ok(mcpApps, "Codex runtime should expose MCP apps");
 
@@ -9151,6 +9169,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         });
 
         assert.deepEqual(result, resourceResult);
+        // Lecturn: the reloaded thread keeps the session's own servers (Stave memory).
+        assert.lengthOf(resumed, 1);
+        assert.deepInclude((resumed[0] as { config: object }).config, {
+          "mcp_servers.stave_memory": { command: "stave-memory" },
+        });
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -12940,6 +12963,16 @@ describe("CodexAdapterV2 Squire isolation", () => {
           },
         ];
         const threadParams = { cwd: SQUIRE_CWD, model: CODEX_TEST_MODEL_SELECTION.model, config };
+        const resourceRead = { threadId: nativeThreadId, server: "lecturn", uri: "ui://card" };
+        const exchange = (
+          id: number,
+          method: string,
+          params: unknown,
+          reply: { readonly result: unknown } | { readonly error: unknown },
+        ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+          { type: "expect_outbound", label: method, frame: { id, method, params } },
+          { type: "emit_inbound", label: method, frame: { id, ...reply } },
+        ];
         const sent: Array<{ readonly method: string; readonly params: unknown }> = [];
         const transcript = makeCodexReplayTranscript({
           scenario: `codex-squire-${role}`,
@@ -12996,6 +13029,18 @@ describe("CodexAdapterV2 Squire isolation", () => {
                 },
               },
             },
+            // An MCP app card read after Codex unloaded the thread.
+            ...exchange(8, "mcpServer/resource/read", resourceRead, {
+              error: { code: -32600, message: `thread not found: ${nativeThreadId}` },
+            }),
+            ...configRead(9),
+            ...exchange(
+              10,
+              "thread/resume",
+              { threadId: nativeThreadId, excludeTurns: true, ...threadParams },
+              { result: { thread: { id: nativeThreadId, updatedAt: 1782622450, turns: [] } } },
+            ),
+            ...exchange(11, "mcpServer/resource/read", resourceRead, { result: { contents: [] } }),
           ],
         });
         const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
@@ -13077,6 +13122,11 @@ describe("CodexAdapterV2 Squire isolation", () => {
           runtimePolicy,
         });
         assert.equal(forked.nativeThreadRef?.nativeId, forkNativeThreadId);
+        yield* runtime.mcpApps!.readResource({
+          providerThread,
+          server: resourceRead.server,
+          uri: resourceRead.uri,
+        });
         assert.isFalse(staveMemoryResolved, "a Squire session never resolves Stave memory");
         // The Squire session runs in the Squire CODEX_HOME, so an ordinary
         // thread is refused before Codex sees a request.
@@ -13103,6 +13153,13 @@ describe("CodexAdapterV2 Squire isolation", () => {
               method: "thread/fork",
               params: { threadId: nativeThreadId, excludeTurns: true, ...threadParams },
             },
+            { method: "mcpServer/resource/read", params: resourceRead },
+            { method: "config/read", params: { cwd: SQUIRE_CWD } },
+            {
+              method: "thread/resume",
+              params: { threadId: nativeThreadId, excludeTurns: true, ...threadParams },
+            },
+            { method: "mcpServer/resource/read", params: resourceRead },
           ],
         );
       }).pipe(

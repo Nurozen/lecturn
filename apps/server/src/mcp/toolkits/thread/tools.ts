@@ -21,6 +21,7 @@ import {
   ProjectId,
   clampedPositiveInt,
 } from "@lecturn/contracts";
+import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
@@ -232,7 +233,10 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
     threadId: ScheduledTask.fields.threadId,
     link: Schema.optional(Schema.String),
     lastRunStatus: ScheduledTask.fields.lastRunStatus,
-    lastRunError: ScheduledTask.fields.lastRunError,
+    // Linked environments up to 0.0.52 do not answer with it.
+    lastRunError: ScheduledTask.fields.lastRunError.pipe(
+      Schema.withDecodingDefault(Effect.succeed(null)),
+    ),
     runCount: NonNegativeInt,
     nextRunAt: ScheduledTask.fields.nextRunAt,
   }),

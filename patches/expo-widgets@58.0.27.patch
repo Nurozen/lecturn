@@ -12,6 +12,18 @@ index edabde8f51b3bd9162b634e46f2f09686c3a3b8a..1a17f3b12972bff9849d39dc257cf1b6
      val node = evaluateLayout(appContext, layout, props, environment)
  
      return node.toPeekRoot(appContext, InteractionSource.Widget(widgetName), size)
+diff --git a/build/ExpoWidgets.js b/build/ExpoWidgets.js
+index 85f3fbdddade637ed6a96fd0c532a22c675d45c5..05b8dd87f58bfc4acf66652ea04cec777f9be7ca 100644
+--- a/build/ExpoWidgets.js
++++ b/build/ExpoWidgets.js
+@@ -34,6 +34,7 @@ class LiveActivityFactoryStub {
+     getInstances() {
+         return [];
+     }
++    dismissEnded() {}
+ }
+ class CustomNotificationStub {
+     getId() {
 diff --git a/build/Widgets.d.ts b/build/Widgets.d.ts
 index fb37d5dd61d34768907ac397d4a6ddfce675bccb..be9e18c62323b685189cc4336012758eb67c005f 100644
 --- a/build/Widgets.d.ts
@@ -147,6 +159,21 @@ index 29e4f1566d188665e301d32bc1ad85640f83e68c..db87bb648e64476326baaf0f82f466cb
          content: .init(state: initialState, staleDate: staleDate),
          pushType: LiveActivityFactory.pushNotificationsEnabled ? .token : nil
        )
+diff --git a/ios/Widgets/Utils.swift b/ios/Widgets/Utils.swift
+index 76b2199c2d3f879463fed5d2bd49038b0428a2e7..6cb52c3de4ad9696bc0c51ad62401cce96f405e7 100644
+--- a/ios/Widgets/Utils.swift
++++ b/ios/Widgets/Utils.swift
+@@ -125,6 +125,10 @@ func getLiveActivityEnvironment(for environment: EnvironmentValues, in context:
+     "isStale": context.isStale
+   ]
+ 
++  if #available(iOS 26.0, *) {
++    env["isLiquidGlassAvailable"] = true
++  }
++  env["widgetRenderingMode"] = environment.widgetRenderingMode.description
+   if #available(iOS 18.0, *) {
+     env["isActivityUpdateReduced"] = environment.isActivityUpdateReduced
+     env["activityFamily"] = "\(environment.activityFamily)"
 diff --git a/ios/Widgets/WidgetLiveActivity.swift b/ios/Widgets/WidgetLiveActivity.swift
 index 4d135c4e4eb1f846315654ed9d835a935d120d42..88801e6dc35dc7a333bfbbdfad246fadaa4d7fa7 100644
 --- a/ios/Widgets/WidgetLiveActivity.swift
@@ -287,6 +314,18 @@ index 285136b3774e531b35c1a3e832506f93f61654be..3bc3dee23cca668986e634168ec5c539
        Function("getId") { (instance: LiveActivity) in
          instance.id
        }
+diff --git a/src/ExpoWidgets.ts b/src/ExpoWidgets.ts
+index db1500090738cca841ded2967078b8c594bac738..6863dc94a3bb61196920489e3f10f21b77c0cce9 100644
+--- a/src/ExpoWidgets.ts
++++ b/src/ExpoWidgets.ts
+@@ -59,6 +59,7 @@ class LiveActivityFactoryStub {
+   getInstances(): NativeLiveActivity[] {
+     return [];
+   }
++  dismissEnded(): void {}
+ }
+ 
+ class CustomNotificationStub {
 diff --git a/src/Widgets.ts b/src/Widgets.ts
 index 814b3120b254aaea5ccefab0ab52804ca48ecaf8..8ca15b1cda05228a2752a14a9c5eb0f41801ff85 100644
 --- a/src/Widgets.ts

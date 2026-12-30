@@ -48,6 +48,8 @@ export type ThreadRouteControl =
   | "contextual"
   /** The queue sheet, Resume queue, and editing a queued run. */
   | "queued-runs"
+  /** Opening an issue link in the app; without it the link goes to the browser. */
+  | "issue-links"
   | "agents"
   /** Device and browser previews. */
   | "previews"

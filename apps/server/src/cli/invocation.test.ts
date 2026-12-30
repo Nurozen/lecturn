@@ -285,7 +285,7 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
     }),
   );
 
-  it.effect("leaves every install unknown until Lecturn publishes an npm distribution", () =>
+  it.effect("leaves npm, runner, and source installs unknown", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;

@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { refuseClientThreadAppMetadata } from "../apps/threadAppMetadata.ts";
 
@@ -83,7 +84,15 @@ const withGuestAttachments = Effect.fn("ThreadMessageIntake.withGuestAttachments
   const message = projection.thread.guestShare?.messages.find(
     (candidate) => candidate.id === command.guestMessageId && candidate.status === "pending",
   );
-  return { ...command, attachments: message?.attachments ?? [] };
+  const attachments = message?.attachments ?? [];
+  // Read only now that the owner sends them: the parser's slots are shared with the owner's uploads.
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const documents = yield* DocumentText.DocumentText;
+  for (const attachment of attachments) {
+    const path = resolveAttachmentPath({ attachmentsDir, attachment });
+    if (path !== null) yield* documents.ensure(path);
+  }
+  return { ...command, attachments };
 });
 
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (

@@ -86,6 +86,10 @@ const decodeThreadSearchResult = Schema.decodeUnknownEffect(
   ThreadToolkit.tools.lecturn_thread_search.successSchema,
 );
 
+const decodeTaskRun = Schema.decodeUnknownSync(
+  ThreadToolkit.tools.run_scheduled_task_now.successSchema,
+);
+
 const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
   Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
   Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
@@ -702,7 +706,7 @@ const clientScope = (
   thread: undefined,
   client: { sessionId: "session-1", label: "Claude Code", access },
   issuedAt: 0,
-  capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues"]),
+  capabilities: new Set(["orchestration", "worktree", "pull-requests"]),
 });
 
 it.effect("a client caller targets any thread within its ceiling and cannot act as a thread", () =>
@@ -1142,6 +1146,17 @@ it.effect.each([
     ),
   ),
 );
+
+it("reads the run_scheduled_task_now answer of a linked environment on 0.0.52", () => {
+  const answer = {
+    taskId: "task-1",
+    threadId: "thread-1",
+    lastRunStatus: "running",
+    runCount: 1,
+    nextRunAt: null,
+  };
+  expect(decodeTaskRun(answer)).toMatchObject({ threadId: "thread-1", lastRunError: null });
+});
 
 it.effect("run_scheduled_task_now reports why a started run failed to dispatch", () =>
   Effect.gen(function* () {

@@ -1217,16 +1217,15 @@ it.effect("refuses too many files, too many bytes, and images that are not what 
         { type: "file", name: "notes.rtf", mimeType: "application/rtf", sizeBytes: 17 },
       ],
     );
-    // Agents read a guest's documents through the same extracted text as the owner's uploads.
+    // A guest's document is parsed only once the owner sends the message.
     const { attachmentsDir } = yield* ServerConfig.ServerConfig;
     const document = resolveAttachmentPath({
       attachmentsDir,
       attachment: message!.attachments![2]!,
     });
-    assert.equal(
-      yield* (yield* FileSystem.FileSystem).readFileString(`${document}.txt`),
-      "Available",
-    );
+    const fileSystem = yield* FileSystem.FileSystem;
+    assert.isTrue(yield* fileSystem.exists(document!));
+    assert.isFalse(yield* fileSystem.exists(`${document}.txt`));
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -1252,7 +1251,7 @@ it.effect("caps the bytes of files waiting in one share", () =>
       }),
     );
     assert.equal(error.reason, "files_busy");
-    // The refused message keeps neither its files nor their extracted text.
+    // The refused message does not keep its files.
     assert.deepEqual(yield* storedFiles, before);
     // Text alone still goes through.
     yield* guestShares.submit(session, { shareId, text: "One more thing" }, []);

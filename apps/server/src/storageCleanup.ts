@@ -1671,6 +1671,36 @@ const make = Effect.gen(function* () {
   });
 
   const reportRef = yield* SubscriptionRef.make<StorageCleanupReport | null>(null);
+  const checkpointSubmodules = Effect.fn("StorageCleanup.checkpointSubmodules")(
+    function* (cwd: string) {
+      if (!(yield* fs.exists(cwd))) return [];
+      const topLevel = yield* git.execute({
+        operation: "StorageCleanup.checkpointSubmodules",
+        cwd,
+        args: ["rev-parse", "--show-toplevel"],
+        allowNonZeroExit: true,
+      });
+      if (topLevel.exitCode !== 0) return [];
+      const root = topLevel.stdout.replace(/\n$/, "");
+      if (!(yield* fs.exists(path.join(root, ".gitmodules")))) return [];
+      const populated = yield* git.execute({
+        operation: "StorageCleanup.checkpointSubmodules",
+        cwd,
+        args: [
+          "submodule",
+          "foreach",
+          "--recursive",
+          "--quiet",
+          'printf "%s\\0" "$toplevel/$sm_path"',
+        ],
+        maxOutputBytes: 16 * 1024 * 1024,
+      });
+      return populated.stdout.split("\0").filter(Boolean);
+    },
+    Effect.catch((cause) =>
+      Effect.logWarning("checkpoint submodule inspection failed", { cause }).pipe(Effect.as([])),
+    ),
+  );
   const cleanCheckpointRefs = Effect.fn("StorageCleanup.cleanCheckpointRefs")(function* () {
     // Threads deleted before the update that brought this cleanup keep their checkpoints.
     const deletedSince = yield* erasableDeletedSince();
@@ -1729,8 +1759,8 @@ const make = Effect.gen(function* () {
       }
     }
     const repositories = new Map<string, { cwd: string; prefixes: Set<string> }>();
-    for (const [cwd, prefixes] of targets) {
-      yield* Effect.gen(function* () {
+    const addRepository = Effect.fn("StorageCleanup.addCheckpointRepository")(
+      function* (cwd: string, prefixes: ReadonlySet<string>) {
         if (!(yield* fs.exists(cwd))) return;
         const result = yield* git.execute({
           operation: "StorageCleanup.checkpointRepository",
@@ -1743,11 +1773,16 @@ const make = Effect.gen(function* () {
         const repository = repositories.get(commonDir) ?? { cwd, prefixes: new Set<string>() };
         for (const prefix of prefixes) repository.prefixes.add(prefix);
         repositories.set(commonDir, repository);
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("checkpoint repository inspection failed", { cause }),
-        ),
-      );
+      },
+      Effect.catch((cause) =>
+        Effect.logWarning("checkpoint repository inspection failed", { cause }),
+      ),
+    );
+    for (const [cwd, prefixes] of targets) {
+      yield* addRepository(cwd, prefixes);
+      // A capture leaves its ref in each submodule too, and those have their own ref stores.
+      for (const submodule of yield* checkpointSubmodules(cwd))
+        yield* addRepository(submodule, prefixes);
     }
     for (const { cwd, prefixes } of repositories.values()) {
       yield* Effect.gen(function* () {

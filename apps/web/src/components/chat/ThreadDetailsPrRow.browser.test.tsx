@@ -33,7 +33,7 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
     new Map([
       [
         EnvironmentId.make("environment"),
-        { environment: { capabilities: { pullRequests: true } } },
+        { environment: { capabilities: { pullRequests: true, issues: true } } },
       ],
     ])) as never,
   useProjects: (() => state.projects) as never,
@@ -375,6 +375,8 @@ it("names a linked issue row by its kind, number and title, not its URL", async 
   await act(async () => {
     await screen.rerender(
       <ThreadDetailsIssueRows
+        threadRef={threadRef}
+        project={repositoryProject as never}
         links={[
           {
             tracker: IssueTrackerKind.make("github"),

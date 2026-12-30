@@ -166,7 +166,7 @@ it.layer(NodeServices.layer)("lecturn install", (it) => {
   );
 
   it.effect(
-    "never offers to install the lecturn command, since Lecturn ships no npm launcher",
+    "never offers to install the lecturn command, since its npm package is no launcher",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -215,7 +215,7 @@ it.layer(NodeServices.layer)("lecturn install", (it) => {
         assert.equal(asked, 0);
         assert.isFalse(yield* fs.exists(link));
 
-        // Lecturn ships no npm launcher (`resolveEntryPath`), so even an npx run with its
+        // Lecturn's npm package is no launcher (`resolveEntryPath`), so even an npx run with its
         // variable set never asks, writes no decline record, and links nothing.
         const npxBin = path.join(npmPackage, "../.bin");
         yield* fs.makeDirectory(npxBin, { recursive: true });

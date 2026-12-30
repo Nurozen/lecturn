@@ -69,7 +69,8 @@ final class LecturnNativeImageViewer: NSObject {
 
   func dismiss() {
     guard !finished else { return }
-    guard let controller else { finish(); return }
+    // Off screen already, nothing would report back, so the caller would wait forever.
+    guard let controller, controller.presentingViewController != nil else { finish(); return }
     controller.close()
   }
 
@@ -174,6 +175,7 @@ final class LecturnNativeImageViewer: NSObject {
     decodeQueue = nil
     for file in files.compactMap({ $0 }) { Self.remove(file) }
     files.removeAll()
+    controller?.resumeRevealWaiters()
     controller = nil
     DispatchQueue.main.async { [completion] in completion(nil) }
     // After queueing the completion, so a new presentation JS starts on seeing this lands behind it.
@@ -676,6 +678,13 @@ final class LecturnImageViewerController: UIViewController, UIScrollViewDelegate
     await withCheckedContinuation { revealWaiters.append($0) }
   }
 
+  /// Also called when the viewer ends before the open transition does, which never reveals then.
+  func resumeRevealWaiters() {
+    let waiters = revealWaiters
+    revealWaiters.removeAll()
+    for waiter in waiters { waiter.resume() }
+  }
+
   func animateIn() {
     view.layoutIfNeeded()
     let page = pages[currentIndex]
@@ -684,8 +693,7 @@ final class LecturnImageViewerController: UIViewController, UIScrollViewDelegate
       self.pager.isHidden = false
       self.transitioning = false
       self.revealed = true
-      for waiter in self.revealWaiters { waiter.resume() }
-      self.revealWaiters.removeAll()
+      self.resumeRevealWaiters()
       self.setNeedsStatusBarAppearanceUpdate()
       UIAccessibility.post(notification: .screenChanged, argument: page.imageView)
       if self.closeRequested { self.close() }
@@ -767,7 +775,8 @@ final class LecturnImageViewerController: UIViewController, UIScrollViewDelegate
   }
 
   private func finishClose() {
-    presentingViewController?.dismiss(animated: false) { [onDismissed] in onDismissed() }
+    guard let presenter = presentingViewController else { onDismissed(); return }
+    presenter.dismiss(animated: false) { [onDismissed] in onDismissed() }
   }
 
   // MARK: Gestures

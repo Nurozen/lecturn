@@ -589,9 +589,11 @@ export function SourceControlSettingsPanel() {
           onScan={handleScan}
         />
       )}
-      {environmentId === null ? null : (
+      {/* Lecturn: an older server does not know the request, so it is not asked, as on mobile. */}
+      {environmentId !== null &&
+      environment?.serverConfig?.environment.capabilities.issues === true ? (
         <IssueTrackerSettings key={environmentId} environmentId={environmentId} />
-      )}
+      ) : null}
 
       <SourceControlWritingSettingsSection />
     </SettingsPageContainer>

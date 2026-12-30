@@ -364,6 +364,8 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
     readonly cursor: string | null;
   } | null>(null);
   const [busy, setBusy] = useState<"older" | "comment" | "state" | null>(null);
+  // Lecturn: a second tap lands before `busy` renders, and would send the change twice.
+  const running = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [composerHeight, setComposerHeight] = useState(0);
 
@@ -395,10 +397,12 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
     kind: NonNullable<typeof busy>,
     command: () => Promise<AsyncResult.AsyncResult<unknown, unknown>>,
   ) => {
-    if (busy !== null) return false;
+    if (running.current) return false;
+    running.current = true;
     setBusy(kind);
     setError(null);
     const failure = issueCommandError(await command());
+    running.current = false;
     setBusy(null);
     setError(failure);
     // The list beside this issue shows its state and comment count, and reads only when asked.
@@ -408,7 +412,8 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
   // Counts refreshes, so a page asked for before one is not laid over the read that follows it.
   const refreshes = useRef(0);
   const loadOlder = async () => {
-    if (!detail || nextCursor === null || busy !== null) return;
+    if (!detail || nextCursor === null || running.current) return;
+    running.current = true;
     const asked = refreshes.current;
     setBusy("older");
     setError(null);
@@ -416,6 +421,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
       ...target,
       input: { ...target.input, cursor: nextCursor },
     });
+    running.current = false;
     setBusy(null);
     if (asked !== refreshes.current) return;
     if (AsyncResult.isFailure(result)) {
