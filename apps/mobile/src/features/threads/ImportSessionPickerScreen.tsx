@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { resolveProviderInstanceDisplayName } from "@lecturn/client-runtime/state/provider-instance-display";
 import { scopeProject } from "@lecturn/client-runtime/state/shell";
 import type {
   ExternalSessionSummary,
@@ -11,7 +10,7 @@ import { useNavigation } from "@react-navigation/native";
 import { T, useGT, useMessages } from "gt-react-native";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -24,10 +23,8 @@ import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/time";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { environmentProjects } from "../../state/projects";
-import { externalSessionsEnvironment } from "../../state/externalSessions";
 import { environmentThreadShells } from "../../state/threads";
 import { getComposerDraftSnapshot } from "../../state/use-composer-drafts";
-import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { replaceNewTaskFlowWithThread } from "../projects/replaceNewTaskFlowWithThread";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import {
@@ -38,18 +35,15 @@ import {
   externalSessionTitle,
   filterSessionRows,
   IMPORT_SESSION_COST_NOTE,
-  IMPORT_SESSION_LIST_LIMIT,
   IMPORT_SESSION_OTHER_FOLDER_REASON,
-  IMPORT_SESSION_TRUNCATED_NOTE,
   IMPORT_SESSION_UNMATCHED_FOLDER_REASON,
-  mergeExternalSessionResults,
   resolveImportThreadModes,
   sessionRanOutsideFolder,
   THREAD_IMPORT_UNAVAILABLE_MESSAGES,
-  type ExternalSessionsInstanceResult,
   type ImportTarget,
 } from "./thread-import";
-import { useImportThread, useThreadImportAvailability } from "./use-import-thread";
+import { useImportThread } from "./use-import-thread";
+import { useExternalSessionListing } from "./useExternalSessionListing";
 
 // Atom families are keyed by environment id, so a screen without a project
 // reads these rather than minting a junk entry under an empty key.
@@ -161,68 +155,22 @@ export function ImportSessionPickerRouteScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const importThread = useImportThread();
-  const listSessions = useAtomQueryRunner(externalSessionsEnvironment.list, {
-    reportFailure: false,
-    reportDefect: false,
-  });
-
   const project = flow.selectedProject;
   const { draftKey, runtimeMode } = flow;
   const environmentId = project?.environmentId ?? null;
-  const availability = useThreadImportAvailability(environmentId);
-  const instances = availability.available ? availability.providers : null;
-
   const [searchQuery, setSearchQuery] = useState("");
   const [allFolders, setAllFolders] = useState(false);
   const [importingKey, setImportingKey] = useState<string | null>(null);
   const importingRef = useRef(false);
 
   const listCwd = allFolders ? null : (project?.workspaceRoot ?? null);
-  const instanceIds = instances?.map((instance) => instance.instanceId) ?? null;
-  const providerLabelById = new Map(
-    instances?.map(
-      (instance) => [instance.instanceId, resolveProviderInstanceDisplayName(instance)] as const,
-    ),
-  );
-  const requestKey =
-    environmentId === null || instanceIds === null || instanceIds.length === 0
-      ? null
-      : JSON.stringify([environmentId, listCwd, instanceIds]);
-
-  const [loaded, setLoaded] = useState<{
-    readonly key: string;
-    readonly merged: ReturnType<typeof mergeExternalSessionResults>;
-  } | null>(null);
-
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- lists provider sessions from the server for the request key and drops superseded replies
-  useEffect(() => {
-    if (requestKey === null || environmentId === null || instanceIds === null) return;
-    let cancelled = false;
-    void Promise.all(
-      instanceIds.map(async (providerInstanceId): Promise<ExternalSessionsInstanceResult> => {
-        const result = await listSessions({
-          environmentId,
-          input: {
-            providerInstanceId,
-            ...(listCwd === null ? {} : { cwd: listCwd }),
-            limit: IMPORT_SESSION_LIST_LIMIT,
-          },
-        }).catch(() => null);
-        return result?._tag === "Success"
-          ? { providerInstanceId, ok: true, ...result.value }
-          : { providerInstanceId, ok: false };
-      }),
-    ).then((results) => {
-      if (!cancelled) {
-        setLoaded({ key: requestKey, merged: mergeExternalSessionResults(results) });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId, instanceIds, listCwd, listSessions, requestKey]);
-
-  const merged = loaded !== null && loaded.key === requestKey ? loaded.merged : null;
+  const {
+    availability,
+    requestKey,
+    merged,
+    notes: listingNotes,
+    providerLabelById,
+  } = useExternalSessionListing(environmentId, listCwd);
   const environmentProjectShells = useAtomValue(
     environmentId === null
       ? EMPTY_PROJECT_SHELLS
@@ -270,18 +218,10 @@ export function ImportSessionPickerRouteScreen() {
 
   const rows = filterSessionRows(allRows, searchQuery);
 
-  const notes = ((): ReadonlyArray<string> => {
-    if (merged === null) return [];
-    return [
-      ...(merged.sessions.length === 0 ? [] : [m(IMPORT_SESSION_COST_NOTE)]),
-      ...merged.failedInstanceIds.map((instanceId) =>
-        gt("Could not load sessions from {provider}.", {
-          provider: providerLabelById.get(instanceId) ?? instanceId,
-        }),
-      ),
-      ...(merged.truncated ? [m(IMPORT_SESSION_TRUNCATED_NOTE)] : []),
-    ];
-  })();
+  const notes =
+    merged === null || merged.sessions.length === 0
+      ? listingNotes
+      : [m(IMPORT_SESSION_COST_NOTE), ...listingNotes];
 
   const selectSession = async (row: SessionRow) => {
     // The ref, not the state, is what rejects a second row tapped in the

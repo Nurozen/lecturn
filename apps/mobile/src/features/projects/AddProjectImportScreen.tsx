@@ -13,7 +13,6 @@ import {
   sessionsInFolder,
   type ExternalSessionFolder,
 } from "@lecturn/client-runtime/external-session-import";
-import { resolveProviderInstanceDisplayName } from "@lecturn/client-runtime/state/provider-instance-display";
 import {
   DEFAULT_RUNTIME_MODE,
   ProjectId,
@@ -21,7 +20,6 @@ import {
   type ExternalSessionSummary,
   type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
-  ProviderInstanceId,
 } from "@lecturn/contracts";
 import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, usePreventRemove } from "@react-navigation/native";
@@ -40,22 +38,17 @@ import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/time";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useProject } from "../../state/entities";
-import { externalSessionsEnvironment } from "../../state/externalSessions";
 import { environmentProjects } from "../../state/projects";
 import { environmentThreadShells } from "../../state/threads";
-import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import {
   collectImportedSessionIds,
   externalSessionMetadataParts,
   externalSessionTitle,
   IMPORT_SESSION_COST_NOTE,
-  IMPORT_SESSION_LIST_LIMIT,
-  IMPORT_SESSION_TRUNCATED_NOTE,
-  mergeExternalSessionResults,
   THREAD_IMPORT_UNAVAILABLE_MESSAGES,
-  type ExternalSessionsInstanceResult,
 } from "../threads/thread-import";
-import { useImportThreadAttempt, useThreadImportAvailability } from "../threads/use-import-thread";
+import { useImportThreadAttempt } from "../threads/use-import-thread";
+import { useExternalSessionListing } from "../threads/useExternalSessionListing";
 import {
   bulkImportFailureDetails,
   folderProviderCountsLabel,
@@ -75,96 +68,6 @@ const EMPTY_THREAD_SHELLS = Atom.make<ReadonlyArray<OrchestrationV2ThreadShell>>
 function stringParam(value: string | string[] | undefined): string | null {
   if (Array.isArray(value)) return value[0] ?? null;
   return value ?? null;
-}
-
-/**
- * Lists every import-capable instance's sessions once per screen visit (a
- * Codex list spawns a process server-side), scoped to `cwd` or machine-wide.
- */
-function useExternalSessionListing(environmentId: EnvironmentId | null, cwd: string | null) {
-  const gt = useGT();
-  const m = useMessages();
-  const availability = useThreadImportAvailability(environmentId);
-  const listSessions = useAtomQueryRunner(externalSessionsEnvironment.list, {
-    reportFailure: false,
-    reportDefect: false,
-  });
-  const instances = availability.available ? availability.providers : null;
-  // Server config updates hand back fresh provider arrays; only a changed
-  // instance set warrants listing again.
-  const instanceIdsKey = instances?.map((instance) => instance.instanceId).join("\n") ?? "";
-  const instanceIds = useMemo(
-    () =>
-      instanceIdsKey === ""
-        ? []
-        : instanceIdsKey.split("\n").map((instanceId) => ProviderInstanceId.make(instanceId)),
-    [instanceIdsKey],
-  );
-  const providerLabelById = useMemo(
-    () =>
-      new Map<ProviderInstanceId, string>(
-        instances?.map(
-          (instance) =>
-            [instance.instanceId, resolveProviderInstanceDisplayName(instance)] as const,
-        ),
-      ),
-    [instances],
-  );
-  const requestKey =
-    environmentId === null || instanceIds.length === 0
-      ? null
-      : JSON.stringify([environmentId, cwd, instanceIds]);
-  const [loaded, setLoaded] = useState<{
-    readonly key: string;
-    readonly merged: ReturnType<typeof mergeExternalSessionResults>;
-  } | null>(null);
-
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- lists provider sessions from the server for the request key and drops superseded replies
-  useEffect(() => {
-    if (requestKey === null || environmentId === null) return;
-    let cancelled = false;
-    void Promise.all(
-      instanceIds.map(async (providerInstanceId): Promise<ExternalSessionsInstanceResult> => {
-        return (async (): Promise<ExternalSessionsInstanceResult> => {
-          const result = await listSessions({
-            environmentId,
-            input: {
-              providerInstanceId,
-              ...(cwd === null ? {} : { cwd }),
-              limit: IMPORT_SESSION_LIST_LIMIT,
-            },
-          });
-          return result._tag === "Success"
-            ? { providerInstanceId, ok: true, ...result.value }
-            : { providerInstanceId, ok: false };
-        })().catch((): ExternalSessionsInstanceResult => ({ providerInstanceId, ok: false }));
-      }),
-    ).then((results) => {
-      if (!cancelled) {
-        setLoaded({ key: requestKey, merged: mergeExternalSessionResults(results) });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [cwd, environmentId, instanceIds, listSessions, requestKey]);
-
-  const merged = loaded !== null && loaded.key === requestKey ? loaded.merged : null;
-  const notes = useMemo(
-    (): ReadonlyArray<string> =>
-      merged === null
-        ? []
-        : [
-            ...merged.failedInstanceIds.map((instanceId) =>
-              gt("Could not load sessions from {provider}.", {
-                provider: providerLabelById.get(instanceId) ?? instanceId,
-              }),
-            ),
-            ...(merged.truncated ? [m(IMPORT_SESSION_TRUNCATED_NOTE)] : []),
-          ],
-    [gt, m, merged, providerLabelById],
-  );
-  return { availability, merged, notes, providerLabelById };
 }
 
 function Notes(props: { readonly notes: ReadonlyArray<string> }) {

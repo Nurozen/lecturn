@@ -34,6 +34,7 @@ import {
   isThreadListV2ListItem,
 } from "../threads/threadListV2";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
+import { homeHierarchyRowsAreEqual, placeHomeHierarchyRows } from "./homeHierarchyRows";
 import { buildHomeThreadGroups, type HomeThreadGroup } from "./homeThreadList";
 import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 
@@ -1119,5 +1120,97 @@ describe("draft ownership through the mobile hierarchy", () => {
         .filter((row) => row.type === "v2-pending")
         .map((row) => row.pendingTask.environmentId),
     ).not.toContain(environments[0]);
+  });
+});
+
+describe("rows the list draws again", () => {
+  const alpha = makeGroup("alpha", 2);
+  const beta = makeGroup("beta", 1);
+  const gamma = makeGroup("gamma", 1);
+  const place = (
+    groups: ReadonlyArray<HomeThreadGroup>,
+    collapsed: ReadonlyArray<string> = [],
+    colors: ReadonlyMap<string, string> = new Map(),
+  ) =>
+    placeHomeHierarchyRows(
+      buildHomeHierarchyV2Items(
+        {
+          groups,
+          items: v2Rows(groups),
+          displayStates: displayStates(
+            Object.fromEntries(
+              collapsed.map((key) => [key, { ...DEFAULT_GROUP_DISPLAY_STATE, collapsed: true }]),
+            ),
+          ),
+        },
+        m,
+      ),
+      colors,
+    );
+  type Rows = ReturnType<typeof place>;
+  const keptRows = (before: Rows, after: Rows) =>
+    after.flatMap((item) => {
+      const previous = before.find((row) => row.key === item.key);
+      return previous === undefined ? [] : [{ previous, item }];
+    });
+  const redrawn = (before: Rows, after: Rows) =>
+    keptRows(before, after)
+      .filter(({ previous, item }) => !homeHierarchyRowsAreEqual(previous, item))
+      .map(({ item }) => item.key);
+
+  const withThread = (group: HomeThreadGroup, patch: Partial<EnvironmentThreadShell>) => {
+    const threads = group.threads.map((thread) => ({ ...thread, ...patch }));
+    return { ...group, threads, recentThreads: threads };
+  };
+  const newest = { createdAt: "2026-06-02T00:00:00.000Z" };
+  it.each([
+    { end: "a thread", type: "v2-thread", last: beta, collapsed: [] },
+    { end: "a folded project", type: "header", last: beta, collapsed: ["beta"] },
+    {
+      end: "a settled shelf",
+      type: "v2-settled-shelf",
+      last: withThread(beta, { settledOverride: "settled" }),
+      collapsed: [],
+    },
+  ])("reopens the account frame that ended with $end, and draws only that row", (scenario) => {
+    const { type, last, collapsed } = scenario;
+    const before = place([alpha, last], collapsed);
+    const after = place([alpha, last, withThread(gamma, newest)], collapsed);
+    const end = before.at(-1)!;
+    expect(end).toMatchObject({ type, placement: { frame: { first: false, last: true } } });
+    expect(after.find((row) => row.key === end.key)).toMatchObject({
+      placement: { frame: { first: false, last: false } },
+    });
+    expect(redrawn(before, after)).toEqual([end.key]);
+    expect(redrawn(after, before)).toEqual([end.key]);
+  });
+
+  it("continues the branch line above a row that arrives", () => {
+    const items = place([alpha]);
+    const before = placeHomeHierarchyRows(items.slice(0, 2), new Map());
+    const after = placeHomeHierarchyRows(items, new Map());
+    expect(before[1]!.placement.guides).toEqual([{ level: 0, continues: false }]);
+    expect(after[1]!.placement.guides).toEqual([{ level: 0, continues: true }]);
+    expect(redrawn(before, after)).toEqual([before[1]!.key]);
+  });
+
+  it("draws a row again when its account color changes", () => {
+    const [header] = place([beta]);
+    const before = place([beta], [], new Map([[header!.key, "#14b8a6"]]));
+    const after = place([beta], [], new Map([[header!.key, "#a78bfa"]]));
+    expect(redrawn(before, after)).toEqual([header!.key]);
+  });
+
+  it("draws no row again when the items are rebuilt unchanged", () => {
+    const before = place([alpha, beta]);
+    const after = place([alpha, beta]);
+    expect(keptRows(before, after)).toHaveLength(before.length);
+    expect(redrawn(before, after)).toEqual([]);
+  });
+
+  it("draws only the folded header again while rows below it leave", () => {
+    const before = place([alpha, beta, gamma]);
+    const after = place([alpha, beta, gamma], ["beta"]);
+    expect(redrawn(before, after)).toEqual(["v2-active-header:beta"]);
   });
 });
