@@ -41,9 +41,14 @@ export function useNativeReviewDiffBridge(input: {
     () => createNativeReviewDiffTheme(scheme, themeId, appTheme),
     [appTheme, scheme, themeId],
   );
-  const collapsedFileIdsSet = useMemo(() => new Set(collapsedFileIds), [collapsedFileIds]);
   const rowsJson = useMemo(() => JSON.stringify(data.rows), [data.rows]);
   const collapsedFileIdsJson = useMemo(() => JSON.stringify(collapsedFileIds), [collapsedFileIds]);
+  // Keyed by content: highlighting restarts with a new set, and its patches re-render the caller,
+  // so a caller that builds an equal array on each render would never let it finish.
+  const collapsedFileIdsSet = useMemo(
+    () => new Set<string>(JSON.parse(collapsedFileIdsJson)),
+    [collapsedFileIdsJson],
+  );
   const viewedFileIdsJson = useMemo(() => JSON.stringify(viewedFileIds), [viewedFileIds]);
   const selectedRowIdsJson = useMemo(() => JSON.stringify(selectedRowIds), [selectedRowIds]);
   const collapsedCommentIdsJson = useMemo(
