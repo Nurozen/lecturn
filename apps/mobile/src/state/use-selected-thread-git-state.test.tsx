@@ -9,6 +9,7 @@ import { expect, it, vi } from "vite-plus/test";
 const harness = vi.hoisted(() => ({
   root: "",
   cwd: "",
+  loaded: true,
 }));
 
 vi.mock("./use-thread-selection", () => ({
@@ -31,31 +32,34 @@ vi.mock("./sourceControl", () => ({
 }));
 vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
 vi.mock("./queries", () => ({
+  // The branch list is a live stream, so it stays pending after it answers.
   useBranches: ({ cwd }: { cwd: string }) => ({
-    data: {
-      refs: NodeChildProcess.execFileSync(
-        "git",
-        ["for-each-ref", "--format=%(refname:short) %(HEAD)", "refs/heads"],
-        {
-          cwd,
-          encoding: "utf8",
-        },
-      )
-        .trim()
-        .split("\n")
-        .map((line) => ({
-          name: line.split(" ")[0],
-          current: line.endsWith("*"),
-          isRemote: false,
-        })),
-    },
-    isPending: false,
+    data: harness.loaded
+      ? {
+          refs: NodeChildProcess.execFileSync(
+            "git",
+            ["for-each-ref", "--format=%(refname:short) %(HEAD)", "refs/heads"],
+            {
+              cwd,
+              encoding: "utf8",
+            },
+          )
+            .trim()
+            .split("\n")
+            .map((line) => ({
+              name: line.split(" ")[0],
+              current: line.endsWith("*"),
+              isRemote: false,
+            })),
+        }
+      : null,
+    isPending: true,
   }),
 }));
 
 import { useSelectedThreadGitState } from "./use-selected-thread-git-state";
 
-it("marks the selected checkout's branch current when switching threads in one project", () => {
+it("marks the selected checkout's branch current, and loads only until branches arrive", () => {
   const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mobile-branches-"));
   const git = (...args: string[]) =>
     NodeChildProcess.execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
@@ -66,13 +70,15 @@ it("marks the selected checkout's branch current when switching threads in one p
   const root = createRoot(document.createElement("div"));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let currentBranches: string[] = [];
+  let loading: boolean | undefined;
   function Consumer() {
-    const { selectedThreadBranches } = useSelectedThreadGitState();
+    const { selectedThreadBranches, selectedThreadBranchesLoading } = useSelectedThreadGitState();
     useLayoutEffect(() => {
+      loading = selectedThreadBranchesLoading;
       currentBranches = selectedThreadBranches
         .filter((branch) => branch.current)
         .map((branch) => branch.name);
-    }, [selectedThreadBranches]);
+    }, [selectedThreadBranches, selectedThreadBranchesLoading]);
     return null;
   }
 
@@ -92,8 +98,14 @@ it("marks the selected checkout's branch current when switching threads in one p
     git("worktree", "add", "-b", "feature/mobile", worktree);
     harness.root = directory;
     harness.cwd = directory;
+    harness.loaded = false;
+    act(() => root.render(<Consumer />));
+    expect(loading).toBe(true);
+
+    harness.loaded = true;
     act(() => root.render(<Consumer />));
     expect(currentBranches).toEqual(["main"]);
+    expect(loading).toBe(false);
 
     harness.cwd = worktree;
     act(() => root.render(<Consumer />));
