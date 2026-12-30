@@ -8,10 +8,11 @@ const headerOf = (file) => {
   return JSON.parse(json.toString("utf8"));
 };
 // Whole keys: the code itself has the bare words pk_live_ and pk_test_ where it checks a key.
-const keys = { "Clerk keys": /pk_(?:live|test)_[A-Za-z0-9+/=$]{16,}/g, "PostHog keys": /phc_[A-Za-z0-9]{20,}/g };
-const markers = ["relay.cloudgatherer.net", "relay.lecturn.cloudgatherer.net", "clerk.lecturn.cloudgatherer.net", "t3.codes", "ingest.t3"];
+// The privacy page names the relay in a sentence, "... and relay.cloudgatherer.net"; that is no setting.
+const keys = { "relay.cloudgatherer.net": /(?<!and )relay\.cloudgatherer\.net/g, "Clerk keys": /pk_(?:live|test)_[A-Za-z0-9+/=$]{16,}/g, "PostHog keys": /phc_[A-Za-z0-9]{20,}/g };
+const markers = ["relay.lecturn.cloudgatherer.net", "clerk.lecturn.cloudgatherer.net", "t3.codes", "ingest.t3"];
 const inside = (resources) => {
-  const packages = new Map(); const programs = []; const marks = {};
+  const packages = new Map(); const folders = new Map(); const programs = []; const marks = {};
   for (const archive of ["app.asar", "server.asar"]) {
     const file = join(resources, archive);
     if (!existsSync(file)) continue;
@@ -26,6 +27,10 @@ const inside = (resources) => {
           else if (name !== ".pnpm") packages.set(name, (packages.get(name) ?? 0) + sizeOf(child));
         }
         if (child.files) walk(child, next);
+        else if (!next.includes("/node_modules/")) {
+          const group = `${archive}${next.split("/").slice(0, 7).slice(0, -1).join("/")}/*${/\.[a-z0-9]+$/i.exec(name)?.[0] ?? ""}`;
+          folders.set(group, (folders.get(group) ?? 0) + (child.size ?? 0));
+        }
       }
     };
     walk(root, "");
@@ -34,7 +39,7 @@ const inside = (resources) => {
     for (const [name, pattern] of Object.entries(keys)) marks[name] = (marks[name] ?? 0) + (text.match(pattern)?.length ?? 0);
     for (const marker of markers) { let n = 0; for (let i = bytes.indexOf(marker); i >= 0; i = bytes.indexOf(marker, i + 1)) n++; marks[marker] = (marks[marker] ?? 0) + n; }
   }
-  return { packages, programs, marks };
+  return { packages, folders, programs, marks };
 };
 const mb = (bytes) => (bytes / 1e6).toFixed(1);
 const a = inside(now);
@@ -44,6 +49,9 @@ console.log("addresses and keys inside:", JSON.stringify(a.marks));
 if (b) console.log("the same in the older version:", JSON.stringify(b.marks));
 for (const file of ["app-update.yml"]) console.log(file, existsSync(join(now, file)) ? JSON.stringify(readFileSync(join(now, file), "utf8")) : "is not there");
 if (b) {
+  const all = [...new Set([...a.folders.keys(), ...b.folders.keys()])].map((name) => ({ name, now: a.folders.get(name) ?? 0, was: b.folders.get(name) ?? 0 })).sort((x, y) => Math.abs(y.now - y.was) - Math.abs(x.now - x.was));
+  console.log("files outside the packages that changed most (MB, 0.0.52 -> now):");
+  for (const row of all.slice(0, 15)) console.log(`  ${row.name} ${mb(row.was)} -> ${mb(row.now)}`);
   const names = new Set([...a.packages.keys(), ...b.packages.keys()]);
   const list = [...names].map((name) => ({ name, now: a.packages.get(name) ?? 0, was: b.packages.get(name) ?? 0 })).filter((row) => Math.abs(row.now - row.was) > 100_000 || !row.now || !row.was).sort((x, y) => Math.abs(y.now - y.was) - Math.abs(x.now - x.was));
   console.log("packages that differ by more than 0.1 MB, or came or went (MB, 0.0.52 -> now):");

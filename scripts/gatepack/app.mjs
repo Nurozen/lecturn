@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { _electron } from "playwright-core";
 import { FEED_PORT, PORT, check, cli, connect, countsOf, dbOf, envOf, environment, finish, here, homeOf, lastMigration, mac, makeHome, makeRepo, outDir, packedVersion, portOwner, processTree, processesFrom, query, read, readJson, say, sleep, stateOf, until, win, writeJson } from "./lib.mjs";
+import { passWelcome, showsThread } from "./window.mjs";
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   exe: { type: "string" }, "node-exe": { type: "string" }, resources: { type: "string" }, home: { type: "string" },
@@ -83,12 +84,6 @@ const serverUp = async (session, expect) => {
   if (page.status !== 200) throw new Error(result);
   return result;
 };
-const showsThread = async (page, text) => {
-  const row = page.locator("[data-thread-item]", { hasText: TITLE }).first();
-  await row.waitFor({ timeout: 60_000 });
-  await row.click({ timeout: 15_000 });
-  await page.getByText(text).first().waitFor({ timeout: 60_000 });
-};
 
 if (mode === "use") {
   makeHome(name);
@@ -103,6 +98,7 @@ if (mode === "use") {
       return JSON.stringify((await textOf(page)).slice(0, 300));
     });
     await picture(page, "1-started");
+    await check("the first-start page ends with Start", async () => { if (!(await passWelcome(page))) throw new Error("it did not come"); });
     await check("nothing in the profile is signed in, updater state", async () => JSON.stringify(await page.evaluate(() => window.desktopBridge.getUpdateState())).slice(0, 500));
     const threadId = randomUUID();
     await check("project, thread and a run with the made-up agent", async () => {
@@ -115,7 +111,7 @@ if (mode === "use") {
       api.close();
       return JSON.stringify(answer);
     });
-    await check("the window shows the thread and its message", () => showsThread(page, FIRST));
+    await check("the window shows the thread and its message", () => showsThread(page, TITLE, FIRST));
     await picture(page, "2-thread");
     await page.evaluate(([key]) => localStorage.setItem(key, "kept"), [PROBE]).catch((error) => say("no localStorage probe", error.message));
     if (process.platform === "linux") say("process launcher running:", processTree(portOwner().pid).some((row) => row.command.includes("process-launcher")));
@@ -192,7 +188,8 @@ if (mode === "after") {
   try {
     const up = await check("app opens on the old data and its server answers", () => serverUp(session, values.expect));
     if (up.ok) {
-      await check("the window shows the old thread and its message", () => showsThread(page, FIRST));
+      await check("the first-start page does not come again", async () => { if (await passWelcome(page, { seconds: 10 })) throw new Error("it came again: the app settings were not kept"); });
+      await check("the window shows the old thread and its message", () => showsThread(page, TITLE, FIRST));
       await picture(page, "1-old-thread");
       await check("the page keeps its address and stored values", async () => {
         const value = await page.evaluate((key) => localStorage.getItem(key), PROBE);

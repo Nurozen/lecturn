@@ -62,7 +62,7 @@ export const envOf = (name, extra = {}) => {
 /** An empty home whose only provider is the made-up agent. */
 export const makeHome = (name) => {
   for (const dir of ["claude", "codex", "config", "data", "lecturn/userdata"]) mkdirSync(join(homeOf(name), dir), { recursive: true });
-  const off = ["codex", "claudeAgent", "cursor", "grok", "opencode", "pi", "fx", "kiro", "muse", "copilot", "antigravity", "droid", "gemini"];
+  const off = ["codex", "claudeAgent", "cursor", "grok", "opencode", "pi", "fx", "kiro", "muse", "antigravity"];
   writeFileSync(join(stateOf(name), "settings.json"), JSON.stringify({
     addProjectBaseDirectory: join(homeOf(name), "made-up-base"),
     providerInstances: {
