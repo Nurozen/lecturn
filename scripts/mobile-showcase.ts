@@ -2366,7 +2366,10 @@ async function captureIos(
       // Capture-only (batch-d4000a): pull requests and issues share a tab; its title menu picks one.
       if (/^(?:issues|pulls)/.test(scene as string)) {
         const wantIssues = (scene as string).startsWith("issues");
-        const title = (await iosNodes()).find((n) => /(?:switch list|Liste wechseln|リストを切り替え)$/.test(String(n.AXLabel ?? "")));
+        const findTitle = async () => (await iosNodes()).find((n) => /(?:switch list|Liste wechseln|リストを切り替え)$/.test(String(n.AXLabel ?? "")));
+        let title = await findTitle();
+        // main has no shared tab; elsewhere a slow start draws the title late.
+        for (let look = 0; wantIssues && title === undefined && look < 15; look += 1) { await delay(3_000); title = await findTitle(); }
         NodeProcess.stdout.write(`ios ${scene} shared title=${JSON.stringify(title?.AXLabel ?? null)}\n`);
         if (title !== undefined && /^Issues?[,、]/.test(String(title.AXLabel)) !== wantIssues) {
           await iosTapNode(title, "switch-list");
@@ -2374,6 +2377,7 @@ async function captureIos(
           const items = (await iosNodes()).filter((n) => word.test(String(n.AXLabel ?? "")) && midY(n) < 500);
           await iosTapNode(items.at(-1), "switch-item");
           await delay(3_000);
+          NodeProcess.stdout.write(`ios ${scene} shared title now=${JSON.stringify((await findTitle())?.AXLabel ?? null)}\n`);
         }
       }
       await tabState("after");
