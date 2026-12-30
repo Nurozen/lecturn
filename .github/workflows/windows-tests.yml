@@ -1,81 +1,453 @@
-# On-demand Windows test lane. Manual only: nothing in the suite passes on
-# Windows yet, so this exists to give contributors (and agents) a cloud Windows
-# box to iterate against. Once the suite is green here, fold it into ci.yml.
-#
-#   gh workflow run windows-tests.yml --ref <branch> -f package=packages/shared
-#   gh workflow run windows-tests.yml --ref <branch> -f package=apps/server \
-#     -f files="src/process/externalLauncher.test.ts src/cli/theme.test.ts"
-#   gh run watch && gh run view --log-failed
+# Throwaway capture branch: test installers, built, installed, started and updated on hosted runners.
+# Publishes nothing: no secrets, no environment, a read-only token, no caches. The app built here has no
+# Connect, relay or analytics address inside, is not signed, and knows only an update feed on localhost.
 name: Windows Tests
+run-name: "package gate ${{ inputs.leg }}"
 
 on:
   workflow_dispatch:
     inputs:
-      package:
-        description: "Workspace directory to test, e.g. apps/server or packages/shared. Empty runs every package except apps/server."
-        type: string
-        default: ""
-      files:
-        description: "Space-separated test files relative to the package directory. Empty runs the package's whole suite. Requires package."
-        type: string
-        default: ""
+      leg:
+        description: "Which platforms to build and check"
+        type: choice
+        default: win-linux
+        options: [win-linux, linux, windows, mac-arm64, mac-x64]
 
 permissions:
   contents: read
 
+env:
+  # Not a release version, and not a name any update channel looks for.
+  BUILD_VERSION: 0.0.53-gate.1
+  OLD_VERSION: 0.0.52
+  LECTURN_TELEMETRY_CHANNEL: dev
+
 jobs:
-  test:
-    name: Test (${{ inputs.package || 'all non-server' }})
-    runs-on: windows-2025
-    timeout-minutes: 45
+  plan:
+    name: Plan and dry checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            scripts/gatepack
+            .github
+      - name: What will run, before it costs a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git log -1 --format="BUILDING %H parents %P"
+          echo "changed against the parent:"; git diff --name-only HEAD^ HEAD
+          echo "leg ${{ inputs.leg }}, version $BUILD_VERSION, update from $OLD_VERSION"
+          for file in scripts/gatepack/*.mjs scripts/gatepack/*.cjs; do node --check "$file" && echo "ok $file"; done
+          gh release view "v$OLD_VERSION" -R "$GITHUB_REPOSITORY" --json assets,isDraft -q '.assets[]|"\(.size) \(.name)"' | tee old.txt
+          for name in Lecturn-$OLD_VERSION-x64.exe Lecturn-$OLD_VERSION-x86_64.AppImage Lecturn-$OLD_VERSION-amd64.deb Lecturn-$OLD_VERSION-arm64.dmg Lecturn-$OLD_VERSION-x64.dmg; do
+            grep -q " $name\$" old.txt || { echo "::error::$name is not in the release"; exit 1; }
+          done
+
+  linux_cli:
+    name: Command line archive (linux-x64)
+    needs: plan
+    if: inputs.leg == 'win-linux' || inputs.leg == 'windows'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
-
-      # setup-vp's own cache restores a Linux-shaped store on Windows, which is
-      # slower than no cache (see #7975). Cache pnpm's Windows store directly.
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
           node-version-file: package.json
           cache: false
           run-install: false
-
-      - name: Resolve package cache path
-        id: package_cache_path
-        shell: pwsh
-        run: '"path=$(vp pm cache dir)" >> $env:GITHUB_OUTPUT'
-
-      - name: Cache packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - run: vp install --filter=lecturn... --filter=@lecturn/web... --filter=@lecturn/scripts...
+      - run: node scripts/update-release-package-versions.ts "$BUILD_VERSION"
+      - run: vp run --filter lecturn build
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          path: ${{ steps.package_cache_path.outputs.path }}
-          key: windows-tests-packages-v1-${{ hashFiles('pnpm-lock.yaml') }}
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+      - name: Build resource monitor
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
+          mkdir -p "$RUNNER_TEMP/cli-resource-monitor/linux-x64"
+          cp native/resource-monitor/target/x86_64-unknown-linux-gnu/release/lecturn-resource-monitor "$RUNNER_TEMP/cli-resource-monitor/linux-x64/"
+      - name: Fetch Stave binary
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/fetch-stave.ts --platform-key linux-x64 --version latest --out "$GITHUB_WORKSPACE/stave-bin"
+      - run: node apps/server/scripts/cli.ts build-exe --verbose
+      - uses: ./.github/actions/setup-apt-mirrors
+      - name: Install patchelf
+        run: command -v patchelf || { sudo apt-get update && sudo apt-get install -y patchelf; }
+      - name: Build CLI archive
+        run: |
+          node scripts/build-cli-archive.ts --platform linux --arch x64 --version "$BUILD_VERSION" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --stave-binary "$GITHUB_WORKSPACE/stave-bin/linux-x64/stave" \
+            --output-dir release-cli
+          ls -l release-cli
+      - name: Smoke-test CLI archive
+        run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$BUILD_VERSION"
+      # The Windows job packs this archive into its installer, as the release does.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-linux-x64
+          path: release-cli/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
-      - name: Install
-        run: vp install
-
-      - name: Ensure Electron runtime is installed
-        if: inputs.package == '' || inputs.package == 'apps/desktop'
-        run: vp run --filter "@lecturn/desktop" ensure:electron
-
-      # `vp run ... test -- <files>` does not forward positional args to vitest,
-      # so file-scoped runs call `vp test run` inside the package instead.
-      - name: Test
+  desktop:
+    name: ${{ matrix.label }}
+    needs: [plan, linux_cli]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(
+            inputs.leg == 'mac-arm64' && '[{"label":"macOS arm64","runner":"macos-26","platform":"mac","target":"dmg","arch":"arm64","rust_target":"aarch64-apple-darwin","resource_key":"darwin-arm64","cli_archive":true}]' ||
+            inputs.leg == 'mac-x64' && '[{"label":"macOS x64","runner":"macos-26-intel","platform":"mac","target":"dmg","arch":"x64","rust_target":"x86_64-apple-darwin","resource_key":"darwin-x64","cli_archive":false}]' ||
+            inputs.leg == 'linux' && '[{"label":"Linux x64","runner":"ubuntu-24.04","platform":"linux","target":"AppImage","arch":"x64","rust_target":"x86_64-unknown-linux-gnu","resource_key":"linux-x64","cli_archive":false}]' ||
+            inputs.leg == 'windows' && '[{"label":"Windows x64","runner":"windows-2025","platform":"win","target":"nsis","arch":"x64","rust_target":"x86_64-pc-windows-msvc","resource_key":"win32-x64","cli_archive":true}]' ||
+            '[{"label":"Linux x64","runner":"ubuntu-24.04","platform":"linux","target":"AppImage","arch":"x64","rust_target":"x86_64-unknown-linux-gnu","resource_key":"linux-x64","cli_archive":false},{"label":"Windows x64","runner":"windows-2025","platform":"win","target":"nsis","arch":"x64","rust_target":"x86_64-pc-windows-msvc","resource_key":"win32-x64","cli_archive":true}]'
+          ) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_LEGACY_INSTALLER_URL: ${{ matrix.platform == 'win' && 'https://raw.githubusercontent.com/voidzero-dev/vite-plus/9fd0d0ae6e775db361d3d5f9f3a18b47bc195420/packages/cli/install-legacy.ps1' || '' }}
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+      - run: vp install --filter=@lecturn/desktop... --filter=lecturn... --filter=@lecturn/scripts...
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_target }}
+      - name: Align package versions
+        shell: bash
+        run: node scripts/update-release-package-versions.ts "$BUILD_VERSION"
+      - name: Download Linux CLI archive for WSL
+        if: matrix.platform == 'win'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-linux-x64
+          path: wsl-runtime
+      - name: Fetch Stave binary
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/fetch-stave.ts --platform-key "${{ matrix.resource_key }}" --version latest --out "$GITHUB_WORKSPACE/stave-bin"
+      - name: Install Spectre-mitigated MSVC libs
+        if: matrix.platform == 'win'
         shell: pwsh
         run: |
-          $package = '${{ inputs.package }}'
-          $files = '${{ inputs.files }}'
-          if ($package -eq '') {
-            vp run --parallel --concurrency-limit 4 --filter '!lecturn' --filter '!@lecturn/monorepo' test
-          } elseif ($files -eq '') {
-            vp run --filter "./$package" test
-          } else {
-            Set-Location $package
-            vp test run $files.Split(' ')
-          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installPath = & $vswhere -products * -latest -property installationPath
+          $setupExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+          $proc = Start-Process -FilePath $setupExe `
+            -ArgumentList "modify", "--installPath", "`"$installPath`"", "--add", `
+            "Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre", "--quiet", "--norestart" `
+            -Wait -PassThru -NoNewWindow
+          if ($null -eq $proc -or $proc.ExitCode -ne 0) { exit 1 }
+      - uses: ./.github/actions/setup-apt-mirrors
+        if: matrix.platform == 'linux'
+      - name: Install Linux desktop build libraries
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 xvfb fuse3 lsof
+          if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get install -y imagemagick
+          fi
+      - name: Build desktop artifact
+        id: build
+        shell: bash
+        run: |
+          args=(
+            --platform "${{ matrix.platform }}"
+            --target "${{ matrix.target }}"
+            --arch "${{ matrix.arch }}"
+            --build-version "$BUILD_VERSION"
+            --verbose
+            --keep-stage
+            --mock-updates
+            --mock-update-server-port 47711
+          )
+          if [[ "${{ matrix.platform }}" == "win" ]]; then
+            args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/lecturn-*-linux-x64.tar.gz)
+            args+=(--stave-binary "$GITHUB_WORKSPACE/stave-bin/${{ matrix.resource_key }}/stave.exe")
+          else
+            args+=(--stave-binary "$GITHUB_WORKSPACE/stave-bin/${{ matrix.resource_key }}/stave")
+          fi
+          # Without the repository's name the app gets the feed on localhost, not the release feed.
+          env -u GITHUB_REPOSITORY vp run dist:desktop:artifact "${args[@]}"
+
+      - name: Sizes, manifests, and the live addresses blocked
+        id: ready
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "GATE_WORK=$RUNNER_TEMP/gate" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/gate/out" "$RUNNER_TEMP/gate/feed" "$RUNNER_TEMP/gate/old"
+          echo "--- built"; for file in release/*; do echo "$(wc -c < "$file" | tr -d ' ') $(basename "$file")"; done | tee "$RUNNER_TEMP/gate/out/sizes.txt"
+          echo "--- release $OLD_VERSION"; gh release view "v$OLD_VERSION" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[]|"\(.size) \(.name)"' | tee "$RUNNER_TEMP/gate/out/sizes-old.txt"
+          for file in release/*.yml; do echo "## $file"; cat "$file"; done
+          shopt -s nullglob
+          for file in release/*.exe release/*.AppImage release/*.deb release/*.zip release/*.dmg; do cp "$file" "$RUNNER_TEMP/gate/feed/"; done
+          # electron-builder names the manifest after the version's word; the app asks for "latest".
+          for suffix in "" -linux -mac; do
+            for word in gate latest; do [[ -f "release/$word$suffix.yml" ]] && cp "release/$word$suffix.yml" "$RUNNER_TEMP/gate/feed/latest$suffix.yml" || true; done
+          done
+          ls -l "$RUNNER_TEMP/gate/feed"
+          case "${{ matrix.platform }}" in
+            win) hosts=/c/Windows/System32/drivers/etc/hosts; put() { cat >> "$hosts"; } ;;
+            *) hosts=/etc/hosts; put() { sudo tee -a "$hosts" > /dev/null; } ;;
+          esac
+          for name in relay.cloudgatherer.net relay.lecturn.cloudgatherer.net lecturn.cloudgatherer.net nightly.lecturn.cloudgatherer.net clerk.lecturn.cloudgatherer.net us.i.posthog.com eu.i.posthog.com us-assets.i.posthog.com; do
+            printf '\n0.0.0.0 %s' "$name"
+          done | put
+          echo | put
+          tail -9 "$hosts"
+          case "${{ matrix.platform }}" in
+            win) patterns=(-p "Lecturn-$OLD_VERSION-x64.exe") ;;
+            linux) patterns=(-p "Lecturn-$OLD_VERSION-amd64.deb" -p "Lecturn-$OLD_VERSION-x86_64.AppImage") ;;
+            mac) patterns=(-p "Lecturn-$OLD_VERSION-${{ matrix.arch }}.dmg") ;;
+          esac
+          gh release download "v$OLD_VERSION" -R "$GITHUB_REPOSITORY" "${patterns[@]}" -D "$RUNNER_TEMP/gate/old"
+          ls -l "$RUNNER_TEMP/gate/old"
+
+      # ---------------------------------------------------------------- Linux
+      - name: "Linux deb: 0.0.52, then this build over it, start and use"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'linux' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y "$GATE_WORK"/old/*.deb
+          dpkg-query -W -f '${Package} ${Version}\n' lecturn '*lecturn*' 2>/dev/null | sort -u
+          cp -a /opt/Lecturn/resources "$GATE_WORK/old-resources"
+          sudo apt-get install -y "$GATE_WORK"/feed/*.deb || echo "::error::the deb does not install over 0.0.52"
+          dpkg-query -W -f '${Package} ${Version}\n' lecturn '*lecturn*' 2>/dev/null | sort -u
+          dpkg-deb -I "$GATE_WORK"/feed/*.deb | grep -E "Version|Depends|Installed-Size"
+          ls -l /opt/Lecturn | head -40
+          (Xvfb :99 -screen 0 1280x860x24 > "$GATE_WORK/out/xvfb.log" 2>&1 &)
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"; export DISPLAY=:99; sleep 2
+          node scripts/gatepack/app.mjs use --exe /opt/Lecturn/lecturn --resources /opt/Lecturn/resources --home deb --expect "$BUILD_VERSION" --sandbox
+      - name: "Linux deb: every helper program"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'linux' }}
+        shell: bash
+        run: node scripts/gatepack/probe.mjs --exe /opt/Lecturn/lecturn --resources /opt/Lecturn/resources
+      - name: "Linux: what is inside, against 0.0.52"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'linux' }}
+        shell: bash
+        run: node scripts/gatepack/scan.mjs /opt/Lecturn/resources "$GATE_WORK/old-resources"
+      - name: "Linux AppImage: use 0.0.52"
+        id: linux_old
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Ubuntu 24.04 keeps programs outside /opt from making the browser sandbox; an ordinary desktop asks its user.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          mkdir -p "$GATE_WORK/apps" "$GATE_WORK/old-extracted"
+          cp "$GATE_WORK"/old/*.AppImage "$GATE_WORK/apps/"; chmod +x "$GATE_WORK"/apps/*.AppImage
+          cd "$GATE_WORK/old-extracted" && "$GATE_WORK"/apps/*.AppImage --appimage-extract > /dev/null; cd "$GITHUB_WORKSPACE"
+          node scripts/gatepack/app.mjs use --exe "$(ls "$GATE_WORK"/apps/*.AppImage)" --node-exe "$GATE_WORK/old-extracted/squashfs-root/lecturn" --resources "$GATE_WORK/old-extracted/squashfs-root/resources" --home upd --expect "$OLD_VERSION"
+      - name: "Linux AppImage: 0.0.52 updates itself to this build"
+        if: ${{ !cancelled() && steps.linux_old.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/app.mjs update --exe "$(ls "$GATE_WORK"/apps/*.AppImage)" --node-exe "$GATE_WORK/old-extracted/squashfs-root/lecturn" --resources "$GATE_WORK/old-extracted/squashfs-root/resources" --home upd --expect "$OLD_VERSION" --to "$BUILD_VERSION" --feed "$GATE_WORK/feed"
+      - name: "Linux AppImage: the data after the update"
+        id: linux_after
+        if: ${{ !cancelled() && steps.linux_old.outcome == 'success' }}
+        shell: bash
+        run: |
+          ls -l "$GATE_WORK/apps"
+          image="$(ls "$GATE_WORK"/apps/*.AppImage | head -1)"
+          node scripts/gatepack/app.mjs after --exe "$image" --node-exe /opt/Lecturn/lecturn --resources /opt/Lecturn/resources --home upd --expect "$BUILD_VERSION"
+      - name: "Linux: 0.0.52 on the newer database (for information)"
+        if: ${{ !cancelled() && steps.linux_after.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          cp -a "$GATE_WORK/homes/upd" "$GATE_WORK/homes/back"
+          node scripts/gatepack/app.mjs older --exe "$GATE_WORK/old-extracted/squashfs-root/lecturn" --resources "$GATE_WORK/old-extracted/squashfs-root/resources" --home back
+
+      # -------------------------------------------------------------- Windows
+      - name: "Windows: signatures and the feed inside"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'win' }}
+        shell: pwsh
+        run: |
+          $stage = (Get-ChildItem "$env:TEMP\lecturn-desktop-*-stage-*\app\dist\win-unpacked", "$([IO.Path]::GetTempPath())lecturn-desktop-*-stage-*\app\dist\win-unpacked" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          "STAGE=$stage" >> $env:GITHUB_ENV
+          Get-AuthenticodeSignature "release\*.exe", "$stage\Lecturn.exe", "$env:GATE_WORK\old\*.exe" | Format-Table Status, @{n="Signer";e={$_.SignerCertificate.Subject}}, Path -AutoSize -Wrap | Out-String -Width 220
+          (Get-ChildItem $stage -Recurse -File | Measure-Object -Property Length -Sum) | Format-List Count, Sum
+      - name: "Windows without an installer: the program folder"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'win' }}
+        shell: bash
+        run: |
+          node scripts/gatepack/app.mjs use --exe "$STAGE\\Lecturn.exe" --resources "$STAGE\\resources" --home folder --expect "$BUILD_VERSION"
+      - name: "Windows installer: install this build"
+        id: win_install
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'win' }}
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem "$env:GATE_WORK\feed\*.exe").FullName
+          $watch = [Diagnostics.Stopwatch]::StartNew()
+          $proc = Start-Process $exe -ArgumentList "/S" -Wait -PassThru
+          "installer ended $($proc.ExitCode) after $([int]$watch.Elapsed.TotalSeconds) s"
+          $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "Lecturn*" }
+          $entry | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon, UninstallString, EstimatedSize
+          $app = ($entry.DisplayIcon -split ",")[0]
+          "APP=$app" >> $env:GITHUB_ENV
+          "APP_RES=$(Join-Path (Split-Path $app) 'resources')" >> $env:GITHUB_ENV
+          Get-ChildItem (Split-Path $app) | Format-Table Length, Name
+          if (-not (Test-Path $app)) { exit 1 }
+      - name: "Windows installer: start and use"
+        if: ${{ !cancelled() && steps.win_install.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/app.mjs use --exe "$APP" --resources "$APP_RES" --home fresh --expect "$BUILD_VERSION"
+      - name: "Windows installer: every helper program"
+        if: ${{ !cancelled() && steps.win_install.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/probe.mjs --exe "$APP" --resources "$APP_RES"
+      - name: "Windows: uninstall this build, install 0.0.52"
+        id: win_old
+        if: ${{ !cancelled() && steps.win_install.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $folder = Split-Path $env:APP
+          $remove = (Get-ChildItem "$folder\Uninstall*.exe" | Select-Object -First 1).FullName
+          Start-Process $remove -ArgumentList "/S", "/currentuser" -Wait
+          foreach ($i in 1..60) { if (-not (Test-Path $env:APP)) { break }; Start-Sleep 1 }
+          "left after uninstalling: $((Get-ChildItem $folder -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count) files"
+          $proc = Start-Process (Get-ChildItem "$env:GATE_WORK\old\*.exe").FullName -ArgumentList "/S" -Wait -PassThru
+          "0.0.52 installer ended $($proc.ExitCode)"
+          $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "Lecturn*" }
+          $entry | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon
+          $app = ($entry.DisplayIcon -split ",")[0]
+          $res = Join-Path (Split-Path $app) "resources"
+          "APP=$app" >> $env:GITHUB_ENV
+          "APP_RES=$res" >> $env:GITHUB_ENV
+          if (-not (Test-Path $app)) { exit 1 }
+          $feed = Join-Path $res "app-update.yml"
+          "--- app-update.yml of 0.0.52"; Get-Content $feed
+          # 0.0.52 takes only updates its publisher signed. This build is unsigned on purpose, so the name goes, here only.
+          $text = Get-Content $feed -Raw
+          Set-Content $feed ($text -replace "(?m)^publisherName:.*(\r?\n)(?:[ -].*(\r?\n))*", "")
+          "--- as used here"; Get-Content $feed
+      - name: "Windows: what is inside, against 0.0.52"
+        if: ${{ !cancelled() && steps.win_old.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/scan.mjs "$STAGE\\resources" "$APP_RES"
+      - name: "Windows: use 0.0.52"
+        id: win_used
+        if: ${{ !cancelled() && steps.win_old.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/app.mjs use --exe "$APP" --resources "$APP_RES" --home upd --expect "$OLD_VERSION"
+      - name: "Windows: 0.0.52 updates itself to this build"
+        if: ${{ !cancelled() && steps.win_used.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/app.mjs update --exe "$APP" --resources "$APP_RES" --home upd --expect "$OLD_VERSION" --to "$BUILD_VERSION" --feed "$GATE_WORK\\feed"
+      - name: "Windows: the data after the update"
+        if: ${{ !cancelled() && steps.win_used.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/app.mjs after --exe "$APP" --resources "$APP_RES" --home upd --expect "$BUILD_VERSION"
+
+      # ---------------------------------------------------------------- macOS
+      - name: "macOS: install from the disk image"
+        id: mac_install
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'mac' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers; uname -m; xcrun --sdk macosx --show-sdk-version
+          hdiutil verify release/*.dmg
+          install_dmg() { local at; at="$(mktemp -d)"; hdiutil attach -nobrowse -readonly -mountpoint "$at" "$1" > /dev/null; ls -l "$at"; rm -rf /Applications/Lecturn.app; ditto "$at/Lecturn.app" /Applications/Lecturn.app; hdiutil detach "$at" > /dev/null; }
+          declare -f install_dmg > "$GATE_WORK/install.sh"
+          install_dmg "$GATE_WORK"/old/*.dmg
+          codesign -dv /Applications/Lecturn.app 2>&1 | grep -E "Identifier|Authority|TeamIdentifier|Signature|flags" || true
+          cp -R /Applications/Lecturn.app/Contents/Resources "$GATE_WORK/old-resources"
+          install_dmg "$GATE_WORK"/feed/*.dmg
+          echo "--- signature of this build"; codesign -dv /Applications/Lecturn.app 2>&1 | grep -E "Identifier|Authority|TeamIdentifier|Signature|flags|not signed" || true
+          if ! codesign --verify --deep --strict /Applications/Lecturn.app; then
+            echo "NOTE the unsigned app does not verify; this copy gets a local signature without any key"
+            codesign --force --deep --sign - /Applications/Lecturn.app
+          fi
+          echo "--- programs that are not for ${{ matrix.arch }}"
+          want="${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}"
+          find /Applications/Lecturn.app -type f -print0 | xargs -0 file --mime-type | sed -n 's/:[[:space:]]*application\/x-mach-binary$//p' | { grep -v ' (for architecture' || true; } > "$GATE_WORK/out/macho.txt"
+          while IFS= read -r file; do [[ " $(lipo -archs "$file") " == *" $want "* ]] || echo "$file: $(lipo -archs "$file")"; done < "$GATE_WORK/out/macho.txt"
+          echo "$(wc -l < "$GATE_WORK/out/macho.txt") programs and libraries"
+      - name: "macOS: start and use"
+        if: ${{ !cancelled() && steps.mac_install.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/app.mjs use --exe /Applications/Lecturn.app/Contents/MacOS/Lecturn --resources /Applications/Lecturn.app/Contents/Resources --home fresh --expect "$BUILD_VERSION"
+      - name: "macOS: every helper program"
+        if: ${{ !cancelled() && steps.mac_install.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/probe.mjs --exe /Applications/Lecturn.app/Contents/MacOS/Lecturn --resources /Applications/Lecturn.app/Contents/Resources
+      - name: "macOS: what is inside, against 0.0.52"
+        if: ${{ !cancelled() && steps.mac_install.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/scan.mjs /Applications/Lecturn.app/Contents/Resources "$GATE_WORK/old-resources"
+      # macOS lets an app replace itself only with one signed by the same team, so the update is done by hand here.
+      - name: "macOS: use 0.0.52, put this build in its place, look at the data"
+        if: ${{ !cancelled() && steps.mac_install.outcome == 'success' }}
+        shell: bash
+        run: |
+          source "$GATE_WORK/install.sh"
+          app=(--exe /Applications/Lecturn.app/Contents/MacOS/Lecturn --resources /Applications/Lecturn.app/Contents/Resources --home upd)
+          install_dmg "$GATE_WORK"/old/*.dmg
+          node scripts/gatepack/app.mjs use "${app[@]}" --expect "$OLD_VERSION" || echo "::error::0.0.52 itself did not pass"
+          install_dmg "$GATE_WORK"/feed/*.dmg
+          codesign --verify --deep --strict /Applications/Lecturn.app || codesign --force --deep --sign - /Applications/Lecturn.app
+          node scripts/gatepack/app.mjs after "${app[@]}" --expect "$BUILD_VERSION"
+
+      # ------------------------------------------------------ command line archive
+      - name: Build and start the command line archive
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.cli_archive }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          suffix=""
+          if [[ "${{ matrix.platform }}" == "win" ]]; then suffix=".exe"; fi
+          node apps/server/scripts/cli.ts build-exe --verbose
+          monitor_dir="$RUNNER_TEMP/cli-resource-monitor/${{ matrix.resource_key }}"
+          mkdir -p "$monitor_dir"
+          cp "native/resource-monitor/target/${{ matrix.rust_target }}/release/lecturn-resource-monitor$suffix" "$monitor_dir/"
+          node scripts/build-cli-archive.ts \
+            --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}" --version "$BUILD_VERSION" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --stave-binary "$GITHUB_WORKSPACE/stave-bin/${{ matrix.resource_key }}/stave$suffix" \
+            --output-dir release-cli
+          ls -l release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$BUILD_VERSION"
+
+      # Logs, numbers and small pictures. No installers.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        with:
+          name: gate-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/gate/out/
+          retention-days: 3
