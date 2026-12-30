@@ -96,7 +96,10 @@ function checkGroupLabel(
     case "failure":
       return gt("{count} failed", { count, $context: "CI jobs" });
     case "action-required":
-      return gt("{count} needs attention", { count, $context: "CI jobs" });
+      return gt("{count, plural, one {{count} needs attention} other {{count} need attention}}", {
+        count,
+        $context: "CI jobs",
+      });
     case "pending":
       return gt("{count} running or queued", { count, $context: "CI jobs" });
     case "success":
@@ -157,7 +160,7 @@ export function ActivityCheckBar({
           </Tooltip>
         ))}
         <span className="ml-auto text-muted-foreground">
-          {gt("{count, plural, other {{count} jobs}}", {
+          {gt("{count, plural, one {{count} job} other {{count} jobs}}", {
             count: checks.length,
             $context: "CI jobs",
           })}

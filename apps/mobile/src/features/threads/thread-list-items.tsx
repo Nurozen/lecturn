@@ -166,10 +166,13 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt("{title}, {count, plural, other {{count} threads}}", {
-            title: props.title,
-            count: props.threadCount,
-          })}
+          accessibilityLabel={gt(
+            "{title}, {count, plural, one {{count} thread} other {{count} threads}}",
+            {
+              title: props.title,
+              count: props.threadCount,
+            },
+          )}
           accessibilityHint={
             props.firstThread
               ? gt("Opens the most recent project thread")

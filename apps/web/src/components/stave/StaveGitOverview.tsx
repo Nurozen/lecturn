@@ -118,7 +118,7 @@ function RepoRow({
             </span>
             <span>
               {data.workingTree.files.length
-                ? gt("{count, plural, one {{count} changed files} other {{count} changed files}}", {
+                ? gt("{count, plural, one {{count} changed file} other {{count} changed files}}", {
                     count: data.workingTree.files.length,
                   })
                 : gt("Clean", { $context: "git working tree without changes" })}
@@ -140,7 +140,7 @@ function RepoRow({
             ) : null}
             {conflicts > 0 ? (
               <span className="text-error">
-                {gt("{count, plural, one {{count} conflicts} other {{count} conflicts}}", {
+                {gt("{count, plural, one {{count} conflict} other {{count} conflicts}}", {
                   count: conflicts,
                 })}
               </span>

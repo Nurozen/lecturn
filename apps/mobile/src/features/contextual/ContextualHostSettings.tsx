@@ -61,9 +61,9 @@ const CAPTURE_STATE_LABELS: Readonly<Record<ContextualCaptureStatusResult["state
 };
 const CONVERSATION_TYPE_LABELS: Readonly<Record<ContextualSource["conversationType"], string>> = {
   channel: msg("channel", { $context: "Slack conversation type" }),
-  "private-channel": msg("private-channel", { $context: "Slack conversation type" }),
-  dm: msg("dm", { $context: "Slack conversation type, direct message" }),
-  "group-dm": msg("group-dm", { $context: "Slack conversation type, group direct message" }),
+  "private-channel": msg("private channel", { $context: "Slack conversation type" }),
+  dm: msg("direct message", { $context: "Slack conversation type" }),
+  "group-dm": msg("group direct message", { $context: "Slack conversation type" }),
   unknown: msg("unknown", { $context: "Slack conversation type" }),
   decisions: msg("decisions", { $context: "source type, saved Decisions" }),
 };
@@ -96,8 +96,10 @@ const FUNDING_STATE_LABELS: Readonly<Record<ExtensionFundingStatusResult["state"
   unavailable: msg("unavailable", { $context: "membership state" }),
 };
 const CHALLENGE_STATE_LABELS: Readonly<Record<ExtensionFundingObserveResult["state"], string>> = {
-  "awaiting-approval": msg("awaiting-approval", { $context: "approval request state" }),
-  "approved-awaiting-host": msg("approved-awaiting-host", { $context: "approval request state" }),
+  "awaiting-approval": msg("awaiting approval", { $context: "approval request state" }),
+  "approved-awaiting-host": msg("approved, waiting for the host", {
+    $context: "approval request state",
+  }),
   linked: msg("linked", { $context: "approval request state" }),
   expired: msg("expired", { $context: "approval request state" }),
   revoked: msg("revoked", { $context: "approval request state" }),
@@ -178,19 +180,28 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
         {capture.data ? (
           <Text className="text-foreground-muted">
             {capture.data.coverage === "complete-for-observed-cache"
-              ? gt("{count, plural, other {{records} cached records}} · Observed cache only", {
-                  count: capture.data.capturedRecords,
-                  records: capture.data.capturedRecords.toLocaleString(),
-                })
+              ? gt(
+                  "{count, plural, one {{records} cached record} other {{records} cached records}} · Observed cache only",
+                  {
+                    count: capture.data.capturedRecords,
+                    records: capture.data.capturedRecords.toLocaleString(),
+                  },
+                )
               : capture.data.coverage === "partial"
-                ? gt("{count, plural, other {{records} cached records}} · Partial coverage", {
-                    count: capture.data.capturedRecords,
-                    records: capture.data.capturedRecords.toLocaleString(),
-                  })
-                : gt("{count, plural, other {{records} cached records}} · Coverage unknown", {
-                    count: capture.data.capturedRecords,
-                    records: capture.data.capturedRecords.toLocaleString(),
-                  })}
+                ? gt(
+                    "{count, plural, one {{records} cached record} other {{records} cached records}} · Partial coverage",
+                    {
+                      count: capture.data.capturedRecords,
+                      records: capture.data.capturedRecords.toLocaleString(),
+                    },
+                  )
+                : gt(
+                    "{count, plural, one {{records} cached record} other {{records} cached records}} · Coverage unknown",
+                    {
+                      count: capture.data.capturedRecords,
+                      records: capture.data.capturedRecords.toLocaleString(),
+                    },
+                  )}
           </Text>
         ) : null}
         {admin ? (
@@ -617,7 +628,7 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
       {receipt ? (
         <View className="gap-2">
           <Text className="text-foreground">
-            {gt("{status} · {count, plural, other {{count} records}}", {
+            {gt("{status} · {count, plural, one {{count} record} other {{count} records}}", {
               status: m(ARCHIVE_JOB_LABELS[receipt.operation][receipt.state]),
               count: receipt.affectedRecords,
             })}
@@ -648,14 +659,14 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
           <Text className="text-foreground-muted">
             {!inspect.data.coverage.complete || inspect.data.coverage.truncated
               ? gt(
-                  "{count, plural, other {{count} exchanges, up to 24.}} Narrow the search for other records. Partial coverage. {unexamined, plural, other {{unexamined} candidates unexamined.}}",
+                  "{count, plural, one {{count} exchange, up to 24.} other {{count} exchanges, up to 24.}} Narrow the search for other records. Partial coverage. {unexamined, plural, one {{unexamined} candidate unexamined.} other {{unexamined} candidates unexamined.}}",
                   {
                     count: inspect.data.candidates.length,
                     unexamined: inspect.data.coverage.unexaminedCount,
                   },
                 )
               : gt(
-                  "{count, plural, other {{count} exchanges, up to 24.}} Narrow the search for other records. {unexamined, plural, other {{unexamined} candidates unexamined.}}",
+                  "{count, plural, one {{count} exchange, up to 24.} other {{count} exchanges, up to 24.}} Narrow the search for other records. {unexamined, plural, one {{unexamined} candidate unexamined.} other {{unexamined} candidates unexamined.}}",
                   {
                     count: inspect.data.candidates.length,
                     unexamined: inspect.data.coverage.unexaminedCount,
@@ -1023,12 +1034,15 @@ function Funding({
         <View className="gap-1">
           <Text className="text-foreground">
             {funding.data.state === "active" && funding.data.eligible && !funding.error
-              ? gt("{count, plural, other {{tokens} tokens remaining}}", {
-                  count: funding.data.allowance.remainingInputTokens,
-                  tokens: funding.data.allowance.remainingInputTokens.toLocaleString(),
-                })
+              ? gt(
+                  "{count, plural, one {{tokens} token remaining} other {{tokens} tokens remaining}}",
+                  {
+                    count: funding.data.allowance.remainingInputTokens,
+                    tokens: funding.data.allowance.remainingInputTokens.toLocaleString(),
+                  },
+                )
               : gt(
-                  "{count, plural, other {{tokens} tokens last reported}} · refresh membership status to confirm",
+                  "{count, plural, one {{tokens} token last reported} other {{tokens} tokens last reported}} · refresh membership status to confirm",
                   {
                     count: funding.data.allowance.remainingInputTokens,
                     tokens: funding.data.allowance.remainingInputTokens.toLocaleString(),

@@ -88,7 +88,7 @@ const REQUIRED_CHECKS_LABELS: Readonly<Record<PullRequestWatchObservation["check
   };
 const CHECK_STATUS_LABELS: Readonly<Record<PullRequestCheck["status"], string>> = {
   pending: msg("pending", { $context: "CI check status" }),
-  "action-required": msg("action-required", { $context: "CI check status" }),
+  "action-required": msg("action required", { $context: "CI check status" }),
   success: msg("success", { $context: "CI check status" }),
   failure: msg("failure", { $context: "CI check status" }),
   skipped: msg("skipped", { $context: "CI check status" }),
@@ -106,7 +106,7 @@ const AUTOMATIC_MERGE_LABELS: Readonly<Record<PullRequestWatchAuthorization["sta
   waiting: msg("Automatic merge: waiting"),
   armed: msg("Automatic merge: armed"),
   merged: msg("Automatic merge: merged"),
-  "needs-authorization": msg("Automatic merge: needs-authorization"),
+  "needs-authorization": msg("Automatic merge: needs authorization"),
   blocked: msg("Automatic merge: blocked"),
 };
 

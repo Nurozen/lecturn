@@ -14,7 +14,11 @@ import { uuidv4 } from "../../lib/uuid";
 import { squireEnvironment } from "../../state/squire";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RequestActionButton } from "../threads/RequestActionButton";
-import { squireOfferRuleInput, type SquireRuleOfferPromptView } from "./squireApproval.logic";
+import {
+  squireOfferRuleInput,
+  squireRuleOfferSwitchLabel,
+  type SquireRuleOfferPromptView,
+} from "./squireApproval.logic";
 
 /**
  * "Always allow this" after an accept, or "Always ask first for this" after an Undo: the
@@ -79,7 +83,7 @@ export function SquireRuleOfferPrompt(props: {
         ) : null}
         {prompt.alternative === null ? null : (
           <RequestActionButton
-            label={target === "offer" ? gt("Widen to the container") : gt("Only this thread")}
+            label={squireRuleOfferSwitchLabel(props.offer, target, m)}
             tone="secondary"
             disabled={saving}
             onPress={() => setTarget(target === "offer" ? "alternative" : "offer")}

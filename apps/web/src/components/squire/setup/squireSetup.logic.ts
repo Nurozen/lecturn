@@ -645,7 +645,11 @@ export function squireLeadActionText(
         : resolve(msg("Forwarded an item to {name}", { name }));
     case "merge":
       return row.cardCount > 0
-        ? resolve(msg("{count, plural, other {Merged {count} items}}", { count: row.cardCount }))
+        ? resolve(
+            msg("{count, plural, one {Merged {count} item} other {Merged {count} items}}", {
+              count: row.cardCount,
+            }),
+          )
         : resolve(msg("Merged items"));
   }
 }

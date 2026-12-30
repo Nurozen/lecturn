@@ -26,7 +26,7 @@ import { connectPairingUrl as connectPairingUrlCommand } from "../connection/onb
 
 const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration, string> = {
   registered: msg(
-    "It stays on your {connect} account and keeps its host space. Deregister it under Settings → Manage account → {connect} to free it.",
+    "It stays on your {connect} account and keeps using a host space. To free that space, deregister it under Settings → Manage account → {connect}.",
     { connect: "Lecturn Connect" },
   ),
   unregistered: msg("It's no longer on your {connect} account.", { connect: "Lecturn Connect" }),

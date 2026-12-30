@@ -183,8 +183,8 @@ export function sagaInactiveMemberNotice(state: string, resolve: MessageResolver
 
 /** `msg()` labels; resolve them where they render. */
 export const SAGA_REQUIREMENT_KIND_LABELS: Record<SagaWorkbenchRequirement["kind"], string> = {
-  "pull-request": msg("pull-request", { $context: "kind of delivery requirement" }),
-  "no-changes": msg("no-changes", { $context: "kind of delivery requirement" }),
+  "pull-request": msg("pull request", { $context: "kind of delivery requirement" }),
+  "no-changes": msg("no changes", { $context: "kind of delivery requirement" }),
   unknown: msg("unknown", { $context: "kind of delivery requirement" }),
 };
 export const SAGA_LOCAL_CHANGES_LABELS: Record<SagaWorkbenchRequirement["localChanges"], string> = {

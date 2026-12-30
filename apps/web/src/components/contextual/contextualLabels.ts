@@ -12,7 +12,7 @@ export const SLACK_NAME = "Slack";
 /** `msg()` labels; resolve them where they render. */
 export const EVIDENCE_AVAILABILITY_LABELS: Record<ContextualEvidence["availability"], string> = {
   available: msg("available", { $context: "availability of the source of a quote" }),
-  "stored-only": msg("stored-only", { $context: "availability of the source of a quote" }),
+  "stored-only": msg("stored copy only", { $context: "availability of the source of a quote" }),
   changed: msg("changed", { $context: "availability of the source of a quote" }),
   missing: msg("missing", { $context: "availability of the source of a quote" }),
   forgotten: msg("forgotten", { $context: "availability of the source of a quote" }),

@@ -268,7 +268,7 @@ function RetentionControl({
 
 // Nothing can bring a No project folder's files back, so the server only removes an empty one.
 const NO_PROJECT_FOLDER_NOTE = msg(
-  "Empty No project folders are removed too. One with anything in it is always kept.",
+  "Empty “No project” folders are removed too. One with anything in it is always kept.",
 );
 
 const KEEP_WHEN_LABELS = {

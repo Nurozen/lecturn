@@ -292,14 +292,14 @@ export function squireEventBatchLabel(
   if (kinds.length === 0) {
     return resolve(
       msg(
-        "{count, plural, one {Squire update · {count} events} other {Squire update · {count} events}}",
+        "{count, plural, one {Squire update · {count} event} other {Squire update · {count} events}}",
         { count: eventCount },
       ),
     );
   }
   return resolve(
     msg(
-      "{count, plural, one {Squire update · {count} events: {kinds}} other {Squire update · {count} events: {kinds}}}",
+      "{count, plural, one {Squire update · {count} event: {kinds}} other {Squire update · {count} events: {kinds}}}",
       { count: eventCount, kinds: kinds.join(", ") },
     ),
   );

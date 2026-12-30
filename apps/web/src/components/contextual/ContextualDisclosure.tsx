@@ -115,7 +115,7 @@ export function ContextualDisclosureCard({
               ...(disclosure.coverage.unexaminedCount
                 ? [
                     gt(
-                      "{count, plural, one {{count} candidates were not examined.} other {{count} candidates were not examined.}}",
+                      "{count, plural, one {{count} candidate was not examined.} other {{count} candidates were not examined.}}",
                       { count: disclosure.coverage.unexaminedCount },
                     ),
                   ]
@@ -136,7 +136,7 @@ export function ContextualDisclosureCard({
         {!packet ? (
           <p>
             {gt(
-              "{retention, select, available {Evidence is available. It may still be present in the agent’s conversation.} forgotten {Evidence is forgotten. It may still be present in the agent’s conversation.} expired {Evidence is expired. It may still be present in the agent’s conversation.} other {Evidence is source-deleted. It may still be present in the agent’s conversation.}}",
+              "{retention, select, available {Evidence is available. It may still be present in the agent’s conversation.} forgotten {Evidence is forgotten. It may still be present in the agent’s conversation.} expired {Evidence is expired. It may still be present in the agent’s conversation.} other {The source of this evidence was deleted. The evidence may still be present in the agent’s conversation.}}",
               { retention: disclosure.retention },
             )}
           </p>

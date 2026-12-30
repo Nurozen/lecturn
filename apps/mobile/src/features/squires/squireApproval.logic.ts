@@ -38,6 +38,7 @@ export {
   squireOffersFollowUp,
   squireOfferRuleInput,
   squireQuestionRepeatsTitle,
+  squireRuleOfferSwitchLabel,
   squireUndoOffer,
   type SquireKnownPayload,
 } from "@lecturn/client-runtime/state/squire";

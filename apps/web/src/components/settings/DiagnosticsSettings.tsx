@@ -224,7 +224,14 @@ function StaveDiagnosticsSection({ status }: { status: StaveStatusView }) {
         <T>Last Stave failure</T>
       </div>
       {data?.lastFailure ? (
-        <DiagnosticsTable headers={[gt("Verb"), gt("Code"), gt("Message"), gt("When")]}>
+        <DiagnosticsTable
+          headers={[
+            gt("Verb"),
+            gt("Code"),
+            gt("Message"),
+            gt("When", { $context: "table heading, time of a past failure" }),
+          ]}
+        >
           <tr>
             <td className="px-4 py-3 align-top font-mono text-foreground first:sm:pl-5">
               {data.lastFailure.verb}

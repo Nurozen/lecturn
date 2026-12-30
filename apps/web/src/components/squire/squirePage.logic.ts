@@ -138,7 +138,7 @@ const ACTIVITY_LABELS: Readonly<
   "room.reopened": msg("Room reopened"),
   "room.routed": msg("Room routed"),
   "room.rerouted": msg("Room rerouted"),
-  "room.routing-fallback": msg("Room routing fallback"),
+  "room.routing-fallback": msg("Room post went to the Lead by default"),
   unknown: msg("unknown", { $context: "Squire activity" }),
 };
 

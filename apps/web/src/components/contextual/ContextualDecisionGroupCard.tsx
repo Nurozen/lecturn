@@ -81,7 +81,7 @@ export function ContextualDecisionGroupCard({
           onClick={() => setOpen((value) => !value)}
         >
           {gt(
-            "{count, plural, one {Combined matching decisions · {count} sources} other {Combined matching decisions · {count} sources}}",
+            "{count, plural, one {Combined matching decisions · {count} source} other {Combined matching decisions · {count} sources}}",
             { count: metadata.occurrenceCount },
           )}
         </Button>

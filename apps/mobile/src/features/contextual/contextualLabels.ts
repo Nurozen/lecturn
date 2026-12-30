@@ -5,7 +5,7 @@ export const EVIDENCE_AVAILABILITY_LABELS: Readonly<
   Record<ContextualEvidence["availability"], string>
 > = {
   available: msg("available", { $context: "evidence availability" }),
-  "stored-only": msg("stored-only", { $context: "evidence availability" }),
+  "stored-only": msg("stored copy only", { $context: "evidence availability" }),
   changed: msg("changed", { $context: "evidence availability" }),
   missing: msg("missing", { $context: "evidence availability" }),
   forgotten: msg("forgotten", { $context: "evidence availability" }),

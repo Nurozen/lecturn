@@ -27,7 +27,13 @@ export function accountAttention(
   const inputs = threads.filter((thread) => thread.hasPendingUserInput).length;
   const plans = threads.filter((thread) => thread.hasActionableProposedPlan).length;
   return [
-    plans ? resolve(msg("{count, plural, other {{count} plans ready}}", { count: plans })) : "",
+    plans
+      ? resolve(
+          msg("{count, plural, one {{count} plan ready} other {{count} plans ready}}", {
+            count: plans,
+          }),
+        )
+      : "",
     approvals
       ? resolve(msg("{count} awaiting approval", { count: approvals, $context: "threads" }))
       : "",

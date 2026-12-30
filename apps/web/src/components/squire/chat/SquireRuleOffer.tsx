@@ -2,9 +2,10 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   squireOfferRuleInput,
   type squireRuleOfferPrompt,
+  squireRuleOfferSwitchLabel,
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireCardRow, SquireRuleOffer } from "@lecturn/contracts";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { randomUUID } from "../../../lib/utils";
@@ -25,6 +26,7 @@ export function SquireRuleOfferPrompt(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const canCreate = useAtomValue(squireEnvironment.ruleCreate.permissionAtom(props.environmentId));
   const create = useAtomCommand(squireEnvironment.ruleCreate);
   const [target, setTarget] = useState<"offer" | "alternative">("offer");
@@ -60,7 +62,7 @@ export function SquireRuleOfferPrompt(props: {
           variant="ghost"
           onClick={() => setTarget(target === "offer" ? "alternative" : "offer")}
         >
-          {target === "offer" ? gt("Widen to the container") : gt("Only this thread")}
+          {squireRuleOfferSwitchLabel(props.offer, target, m)}
         </Button>
       )}
       {prompt.canSave ? (

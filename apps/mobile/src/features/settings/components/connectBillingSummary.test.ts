@@ -27,6 +27,10 @@ describe("Connect companion status", () => {
     expect(result.expiry).toContain("2027");
     expect(result.features).toContain("Live Activities");
   });
+  it("reads a quota of one in the singular", () => {
+    const single = { ...status, quota: { used: 0, limit: 1 } };
+    expect(connectBillingSummary(single, m, now).quota).toBe("0 of 1 managed environment used");
+  });
   it("does not present expired cached access as active", () => {
     const result = connectBillingSummary(
       { ...status, accessUntil: new Date(now).toISOString() },

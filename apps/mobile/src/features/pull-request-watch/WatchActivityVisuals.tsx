@@ -110,7 +110,10 @@ function segmentLabel(
       );
     case "attention":
       return resolve(
-        msg("{count, plural, other {{count} need attention}}", { count, $context: "CI jobs" }),
+        msg("{count, plural, one {{count} needs attention} other {{count} need attention}}", {
+          count,
+          $context: "CI jobs",
+        }),
       );
     case "failed":
       return resolve(

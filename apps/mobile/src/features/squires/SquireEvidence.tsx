@@ -65,7 +65,7 @@ export function SquireEvidenceMeta(props: {
               className="flex-row items-center gap-2"
               accessible
               accessibilityLabel={gt(
-                "{additions, plural, other {{additions} additions}}, {deletions, plural, other {{deletions} deletions}}, {count, plural, one {{count} file} other {{count} files}}",
+                "{additions, plural, one {{additions} addition} other {{additions} additions}}, {deletions, plural, one {{deletions} deletion} other {{deletions} deletions}}, {count, plural, one {{count} file} other {{count} files}}",
                 { additions: stats.insertions, deletions: stats.deletions, count: stats.files },
               )}
             >

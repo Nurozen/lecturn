@@ -385,7 +385,11 @@ function SnoozePresetFields(props: {
           onChange(next);
         }}
       >
-        <SelectTrigger size="sm" className="w-32" aria-label={gt("When")}>
+        <SelectTrigger
+          size="sm"
+          className="w-32"
+          aria-label={gt("When", { $context: "when a snooze ends" })}
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectPopup>

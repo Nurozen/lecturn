@@ -14,7 +14,7 @@ export const PULL_REQUEST_STATE_LABELS: Readonly<Record<PullRequestState, string
 
 export const CHECK_STATUS_LABELS: Readonly<Record<PullRequestCheckStatus, string>> = {
   pending: msg("pending", { $context: "CI check status" }),
-  "action-required": msg("action-required", { $context: "CI check status" }),
+  "action-required": msg("action required", { $context: "CI check status" }),
   success: msg("success", { $context: "CI check status" }),
   failure: msg("failure", { $context: "CI check status" }),
   skipped: msg("skipped", { $context: "CI check status" }),

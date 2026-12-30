@@ -133,13 +133,10 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
         </p>
         {capture.data && (
           <p className="mt-3 text-xs tabular-nums">
-            {gt(
-              "{count, plural, one {{records} cached records} other {{records} cached records}}",
-              {
-                count: capture.data.capturedRecords,
-                records: capture.data.capturedRecords.toLocaleString(),
-              },
-            )}{" "}
+            {gt("{count, plural, one {{records} cached record} other {{records} cached records}}", {
+              count: capture.data.capturedRecords,
+              records: capture.data.capturedRecords.toLocaleString(),
+            })}{" "}
             ·{" "}
             {capture.data.coverage === "complete-for-observed-cache"
               ? gt("Observed cache only")

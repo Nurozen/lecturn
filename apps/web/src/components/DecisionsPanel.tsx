@@ -481,7 +481,7 @@ function AvailableDecisionsPanel({
             {status.data.activeScans.map((active) => (
               <div key={active.scanId} className="mt-2 flex items-center gap-2">
                 <span className="mr-auto">
-                  {gt("{count, plural, other {{count} messages}} · {state}", {
+                  {gt("{count, plural, one {{count} message} other {{count} messages}} · {state}", {
                     count: active.messageCount,
                     state: resolveMessage(DECISION_WORK_STATE_LABELS[active.state]),
                   })}
@@ -571,7 +571,10 @@ function AvailableDecisionsPanel({
               }));
             }}
           >
-            {gt("Show {count} new decisions", { count: newCount })}
+            {gt(
+              "{count, plural, one {Show {count} new decision} other {Show {count} new decisions}}",
+              { count: newCount },
+            )}
           </Button>
         ) : null}
       </div>
@@ -1123,13 +1126,15 @@ function AvailableDecisionsPanel({
                 <p>
                   {scan.state === "preview"
                     ? gt(
-                        "{count, plural, other {{count} messages}} · approximately {tokens} detection input tokens.",
+                        "{count, plural, one {{count} message} other {{count} messages}} · approximately {tokens} detection input tokens.",
                         {
                           count: scan.messageCount,
                           tokens: scan.estimatedInputTokens.toLocaleString(),
                         },
                       )
-                    : gt("{count, plural, other {{count} messages}}", { count: scan.messageCount })}
+                    : gt("{count, plural, one {{count} message} other {{count} messages}}", {
+                        count: scan.messageCount,
+                      })}
                 </p>
                 <p className="text-sm">
                   {settings?.fundingAccountLabel

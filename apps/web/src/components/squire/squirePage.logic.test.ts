@@ -154,7 +154,7 @@ describe("Activity", () => {
       squireActivityLabel({ kind: "notification.delivery", data: { outcome: "no_transport" } }, m),
     ).toBe("Notification: no transport");
     expect(squireActivityLabel({ kind: "room.routing-fallback", data: {} }, m)).toBe(
-      "Room routing fallback",
+      "Room post went to the Lead by default",
     );
   });
 });

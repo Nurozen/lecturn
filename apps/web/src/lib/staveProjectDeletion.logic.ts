@@ -53,7 +53,7 @@ export function staveSagaReviewLines(
       participant.projectId
         ? resolve(
             msg(
-              '• {spaceId}: {path} (project "{project}", {count, plural, other {{count} threads}})',
+              '• {spaceId}: {path} (project "{project}", {count, plural, one {{count} thread} other {{count} threads}})',
               {
                 spaceId: participant.spaceId,
                 path: participant.workspaceRoot,

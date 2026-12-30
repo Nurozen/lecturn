@@ -65,9 +65,7 @@ export function ContextualMessageDisclosure({
             : item.retention === "expired"
               ? gt("Context expired")
               : item.retention === "source-deleted"
-                ? gt("Context source-deleted", {
-                    $context: "the source of the added context was deleted",
-                  })
+                ? gt("The source of this context was deleted")
                 : item.receipt.acceptance === "accepted" && item.receipt.evidenceIncluded
                   ? gt("Context added to this message")
                   : item.receipt.disposition === "skipped"

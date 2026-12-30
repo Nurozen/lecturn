@@ -63,12 +63,18 @@ export function DecisionGroupPanel({
       <Button
         label={
           expanded
-            ? gt("{count, plural, other {Hide {count} consolidated occurrences}}", {
-                count: consolidation.occurrenceCount,
-              })
-            : gt("{count, plural, other {Inspect {count} consolidated occurrences}}", {
-                count: consolidation.occurrenceCount,
-              })
+            ? gt(
+                "{count, plural, one {Hide {count} consolidated occurrence} other {Hide {count} consolidated occurrences}}",
+                {
+                  count: consolidation.occurrenceCount,
+                },
+              )
+            : gt(
+                "{count, plural, one {Inspect {count} consolidated occurrence} other {Inspect {count} consolidated occurrences}}",
+                {
+                  count: consolidation.occurrenceCount,
+                },
+              )
         }
         onPress={() => setExpanded(!expanded)}
       />

@@ -119,9 +119,12 @@ export function RepositoryPullRequestOverview({
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
       <summary className="cursor-pointer text-xs text-muted-foreground">
-        {gt("{count, plural, other {Pull requests across {count} repositories}}", {
-          count: targets.length,
-        })}
+        {gt(
+          "{count, plural, one {Pull requests across {count} repository} other {Pull requests across {count} repositories}}",
+          {
+            count: targets.length,
+          },
+        )}
       </summary>
       {expanded ? (
         <div className="pt-2">

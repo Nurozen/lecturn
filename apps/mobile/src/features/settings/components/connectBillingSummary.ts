@@ -32,10 +32,13 @@ export function connectBillingSummary(
     quota: unavailable
       ? null
       : resolve(
-          msg("{used} of {limit, plural, other {{limit} managed environments used}}", {
-            used: status.quota.used,
-            limit: status.quota.limit,
-          }),
+          msg(
+            "{used} of {limit, plural, one {{limit} managed environment used} other {{limit} managed environments used}}",
+            {
+              used: status.quota.used,
+              limit: status.quota.limit,
+            },
+          ),
         ),
     expiry:
       active && Number.isFinite(expiry)

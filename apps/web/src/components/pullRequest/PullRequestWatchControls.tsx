@@ -81,7 +81,7 @@ const AUTOMATIC_MERGE_LABELS: Readonly<Record<PullRequestWatchAuthorization["sta
   waiting: msg("Automatic merge: waiting"),
   armed: msg("Automatic merge: armed"),
   merged: msg("Automatic merge: merged"),
-  "needs-authorization": msg("Automatic merge: needs-authorization"),
+  "needs-authorization": msg("Automatic merge: needs authorization"),
   blocked: msg("Automatic merge: blocked"),
 };
 

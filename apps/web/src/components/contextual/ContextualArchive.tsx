@@ -272,7 +272,7 @@ export function ContextualArchive({ environmentId }: { environmentId: Environmen
         <div role="status" className="space-y-2 rounded-lg bg-muted/40 p-3">
           <p>
             {messages(DATA_JOB_LABELS[receipt.operation][receipt.state])} ·{" "}
-            {gt("{count, plural, one {{records} records} other {{records} records}}", {
+            {gt("{count, plural, one {{records} record} other {{records} records}}", {
               count: receipt.affectedRecords,
               records: receipt.affectedRecords.toLocaleString(),
             })}
@@ -307,7 +307,7 @@ export function ContextualArchive({ environmentId }: { environmentId: Environmen
           <p className="text-muted-foreground">
             {[
               gt(
-                "{count, plural, one {{count} exchanges returned, up to 24 per search. Narrow your search to inspect other records.} other {{count} exchanges returned, up to 24 per search. Narrow your search to inspect other records.}}",
+                "{count, plural, one {{count} exchange returned, up to 24 per search. Narrow your search to inspect other records.} other {{count} exchanges returned, up to 24 per search. Narrow your search to inspect other records.}}",
                 { count: inspect.data.candidates.length },
               ),
               ...(!inspect.data.coverage.complete || inspect.data.coverage.truncated
@@ -316,7 +316,7 @@ export function ContextualArchive({ environmentId }: { environmentId: Environmen
               ...(inspect.data.coverage.unexaminedCount > 0
                 ? [
                     gt(
-                      "{count, plural, one {{count} candidates were not examined.} other {{count} candidates were not examined.}}",
+                      "{count, plural, one {{count} candidate was not examined.} other {{count} candidates were not examined.}}",
                       { count: inspect.data.coverage.unexaminedCount },
                     ),
                   ]

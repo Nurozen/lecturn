@@ -93,7 +93,7 @@ const RETENTION_LABELS: Readonly<Record<ContextualDisclosure["retention"], strin
   available: msg("available", { $context: "supplied context, still stored" }),
   forgotten: msg("forgotten", { $context: "supplied context, no longer stored" }),
   expired: msg("expired", { $context: "supplied context, no longer stored" }),
-  "source-deleted": msg("source-deleted", { $context: "supplied context, no longer stored" }),
+  "source-deleted": msg("source deleted", { $context: "supplied context, no longer stored" }),
 };
 const REASON_LABELS: Readonly<Record<ContextualReason, string>> = {
   constraint: msg("Constraint", { $context: "why context was supplied" }),
@@ -103,7 +103,7 @@ const REASON_LABELS: Readonly<Record<ContextualReason, string>> = {
 };
 const CONFLICT_STATE_LABELS: Readonly<Record<ContextualConflict["state"], string>> = {
   possible: msg("possible", { $context: "state of conflicting guidance" }),
-  "awaiting-review": msg("awaiting-review", { $context: "state of conflicting guidance" }),
+  "awaiting-review": msg("awaiting review", { $context: "state of conflicting guidance" }),
   resolved: msg("resolved", { $context: "state of conflicting guidance" }),
   invalidated: msg("invalidated", { $context: "state of conflicting guidance" }),
 };

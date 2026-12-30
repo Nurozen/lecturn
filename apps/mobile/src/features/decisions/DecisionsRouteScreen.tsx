@@ -38,9 +38,9 @@ import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage
 
 const SOURCE_AVAILABILITY_LABELS: Readonly<Record<DecisionEvidence["availability"], string>> = {
   available: msg("available", { $context: "source of a saved decision" }),
-  "message-missing": msg("message-missing", { $context: "source of a saved decision" }),
-  "thread-deleted": msg("thread-deleted", { $context: "source of a saved decision" }),
-  "thread-archived": msg("thread-archived", { $context: "source of a saved decision" }),
+  "message-missing": msg("message missing", { $context: "source of a saved decision" }),
+  "thread-deleted": msg("thread deleted", { $context: "source of a saved decision" }),
+  "thread-archived": msg("thread archived", { $context: "source of a saved decision" }),
   changed: msg("changed", { $context: "source of a saved decision" }),
 };
 const REPLACEMENT_LABELS: Readonly<

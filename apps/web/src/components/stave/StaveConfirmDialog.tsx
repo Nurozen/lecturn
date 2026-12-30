@@ -316,7 +316,7 @@ export function StaveConfirmDialog({
           {membership && (refusal === "saga_member" || sagaConfirmed) ? (
             <p className="text-sm text-destructive-foreground">
               {gt(
-                "{count, plural, one {This space belongs to saga {saga}. Removing it also drops {count} dependent ordering edges. If destruction fails, use the reported edges to repair membership manually.} other {This space belongs to saga {saga}. Removing it also drops {count} dependent ordering edges. If destruction fails, use the reported edges to repair membership manually.}}",
+                "{count, plural, one {This space belongs to saga {saga}. Removing it also drops {count} dependent ordering edge. If destruction fails, use the reported edge to repair membership manually.} other {This space belongs to saga {saga}. Removing it also drops {count} dependent ordering edges. If destruction fails, use the reported edges to repair membership manually.}}",
                 { count: membership.dependentEdges.length, saga: membership.sagaId },
               )}
             </p>
