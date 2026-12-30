@@ -38,6 +38,7 @@ const openSnapshot = (history: string): TerminalSessionSnapshot => ({
 });
 
 const makeHarness = Effect.fn(function* (options: {
+  readonly canWriteCommand?: Effect.Effect<boolean>;
   readonly command?: string;
   readonly history?: string;
   readonly opening?: Deferred.Deferred<void>;
@@ -81,6 +82,7 @@ const makeHarness = Effect.fn(function* (options: {
   const start = runner.runForThread({
     threadId,
     worktreePath: "/repo/.lecturn/worktrees/feature",
+    ...(options.canWriteCommand ? { canWriteCommand: options.canWriteCommand } : {}),
     observeCompletion: { onOutputLine: (line) => Queue.offer(outputLines, line) },
     project: {
       id: ProjectId.make("project-1"),
@@ -103,6 +105,7 @@ const makeHarness = Effect.fn(function* (options: {
 
 const setup = Effect.fn(function* (
   options: {
+    readonly canWriteCommand?: Effect.Effect<boolean>;
     readonly command?: string;
     readonly history?: string;
     readonly shell?: string | null;
@@ -165,6 +168,19 @@ describe("ProjectSetupScriptRunner", () => {
       yield* emit({ ...event, type: "activity", hasRunningSubprocess: false, label: "zsh" });
       yield* emit({ ...event, type: "output", data: "\r\n% \x1b[?2004h" });
       expect(yield* Queue.take(writes)).toMatch(/^ \( vp i\r\);/);
+    }),
+  );
+
+  it.effect("skips the setup command if permission changes while the shell starts", () =>
+    Effect.gen(function* () {
+      let permitted = true;
+      const { completion, writes, emit } = yield* setup({
+        canWriteCommand: Effect.sync(() => permitted),
+      });
+      permitted = false;
+      yield* emit({ ...event, type: "output", data: "% \x1b[?2004h" });
+      expect(yield* completion).toMatchObject({ exitCode: null, skipped: true });
+      expect(yield* Queue.size(writes)).toBe(0);
     }),
   );
 

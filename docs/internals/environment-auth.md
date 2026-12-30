@@ -65,6 +65,18 @@ above its ceiling. Inside MCP the credential sets the limits and tool
 parameters only pick targets; see
 [threadAccess](../../apps/server/src/mcp/threadAccess.ts).
 
+An agent also asks Lecturn to act for it: start a thread, hand off to a worktree, settle a thread.
+The project's saved scripts and the repository's Git hooks that this work would start run outside
+every approval, so [`ProjectCommands`](../../apps/server/src/workspace/ProjectCommands.ts) decides
+from who asked: a person's request, and an agent in Full access within the administrator's limit
+and outside plan mode, may run them; any other agent, and work from a fenced link, may not. An
+asker that cannot be read counts as not permitted. The answer is read again right before a script's
+command is typed. Git then runs with its hooks off
+([`RepositoryHooks`](../../apps/server/src/vcs/RepositoryHooks.ts)), and a push from a repository
+that has a push hook is refused, not sent without its hook, which can carry part of the push (Git
+LFS). A script left out is reported in the thread, in the setup stage and to the agent
+([`ProjectScriptNotice`](../../apps/server/src/orchestration-v2/ProjectScriptNotice.ts)).
+
 Issuer and resource URLs come from the request's Host and
 `X-Forwarded-Proto`, so one server answers over loopback, Tailscale Serve and a
 Lecturn Connect tunnel. A proxy that rewrites Host or drops the protocol header

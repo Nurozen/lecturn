@@ -49,6 +49,7 @@ import {
   windowsLongPathConfigEnv,
 } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { RepositoryHooks } from "./RepositoryHooks.ts";
 import { gitConfigEnv } from "./VcsProcess.ts";
 
 const encodeGitCommandError = Schema.encodeEffect(Schema.fromJsonString(GitCommandError));
@@ -5509,6 +5510,57 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         );
         assert.isTrue(Result.isSuccess(result), "worktree creation failed in the hook");
       }),
+    );
+    it.effect(
+      "starts no repository hook where hooks are off, and refuses a push that has one",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const remote = yield* makeTmpDir("git-remote-");
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* git(remote, ["init", "--bare"]);
+          yield* git(cwd, ["remote", "add", "origin", remote]);
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const ran = path.join(yield* makeTmpDir("git-hook-ran-"), "ran");
+          const writeHook = Effect.fnUntraced(function* (name: string) {
+            yield* writeTextFile(cwd, `hooks/${name}`, `#!/bin/sh\necho ${name} >> '${ran}'\n`);
+            yield* fs.chmod(path.join(cwd, "hooks", name), 0o755);
+          });
+          yield* writeHook("post-checkout");
+          yield* git(cwd, ["config", "core.hooksPath", path.join(cwd, "hooks")]);
+          // Older Git ignores these; newer Git starts them beside the hook files.
+          yield* git(cwd, ["config", "hook.agent.command", `echo configured >> '${ran}'`]);
+          yield* git(cwd, ["config", "hook.agent.event", "post-checkout"]);
+          const off = Effect.provideService(RepositoryHooks, "off");
+          const add = Effect.fnUntraced(function* (name: string) {
+            const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), name);
+            return yield* driver.createWorktree({
+              cwd,
+              path: worktreePath,
+              refName: initialBranch,
+              newRefName: name,
+            });
+          });
+
+          yield* add("hooks-off").pipe(off);
+          assert.isFalse(yield* fs.exists(ran));
+          yield* add("hooks-on");
+          assert.include(yield* fs.readFileString(ran), "post-checkout");
+
+          yield* git(cwd, ["config", "--remove-section", "hook.agent"]);
+          yield* fs.remove(ran);
+          yield* writeHook("pre-push");
+          const refused = yield* driver.pushCurrentBranch(cwd, null).pipe(off, Effect.flip);
+          assert.include(refused.message, "has a push hook");
+          assert.isFalse(yield* fs.exists(ran));
+          assert.equal(yield* git(remote, ["--git-dir=.", "branch", "--list"]), "");
+
+          yield* fs.remove(path.join(cwd, "hooks", "pre-push"));
+          const pushed = yield* driver.pushCurrentBranch(cwd, null).pipe(off);
+          assert.equal(pushed.status, "pushed");
+        }),
     );
     // regression: #25367 a checkout that writes over 1 MB to stderr failed on the output cap
     it.effect.each([false, true])(

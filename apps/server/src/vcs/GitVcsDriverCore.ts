@@ -43,6 +43,7 @@ import { parseLecturnProjectFile } from "@lecturn/shared/lecturnProjectFile";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
+import * as RepositoryHooks from "./RepositoryHooks.ts";
 import {
   explicitBareRepositoryEnv,
   gitConfigEnv,
@@ -1036,6 +1037,65 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const statusFetches = new Map<string, Fiber.Fiber<void, GitCommandError>>();
   const statusFetchProcesses = yield* Semaphore.make(4);
 
+  /** The hooks Git's configuration names, which newer Git starts beside the hook files. */
+  const configuredHooks = (cwd: string): Effect.Effect<ReadonlyArray<string>, GitCommandError> => {
+    const command = {
+      operation: "GitVcsDriver.configuredHooks",
+      cwd,
+      args: ["config", "--null", "--name-only", "--get-regexp", "^hook\\..+\\.(command|event)$"],
+      // Alone, `git config` reads only the file GIT_CONFIG names; other commands read them all.
+      env: { GIT_CONFIG: undefined },
+      allowNonZeroExit: true,
+    };
+    return executeRaw(command).pipe(
+      Effect.provideService(RepositoryHooks.RepositoryHooks, "run"),
+      Effect.flatMap(({ exitCode, stdout, stdoutTruncated }) =>
+        // Git exits 1 when no key matches.
+        (exitCode === 0 || (exitCode === 1 && stdout === "")) && !stdoutTruncated
+          ? Effect.succeed([
+              ...new Set(
+                stdout
+                  .split("\0")
+                  .filter((key) => key !== "")
+                  .map((key) => key.slice("hook.".length, key.lastIndexOf("."))),
+              ),
+            ])
+          : Effect.fail(
+              new GitCommandError({
+                ...gitCommandContext(command),
+                detail: "Could not read the hooks in Git's configuration.",
+                exitCode,
+              }),
+            ),
+      ),
+    );
+  };
+
+  /** With hooks off a push without its hook could be incomplete, so it does not start. */
+  const refusePushHook = Effect.fnUntraced(function* (
+    input: GitVcsDriver.ExecuteGitInput,
+    configured: ReadonlyArray<string>,
+  ) {
+    const { stdout } = yield* executeRaw({
+      operation: "GitVcsDriver.hooksDirectory",
+      cwd: input.cwd,
+      args: ["rev-parse", "--git-path", "hooks/pre-push"],
+    }).pipe(Effect.provideService(RepositoryHooks.RepositoryHooks, "run"));
+    const hook = path.resolve(input.cwd, stdout.replace(/\r?\n$/, ""));
+    const absent =
+      configured.length === 0 &&
+      (yield* fileSystem.stat(hook).pipe(
+        Effect.as(false),
+        Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound")),
+      ));
+    if (absent) return;
+    return yield* new GitCommandError({
+      ...gitCommandContext(input),
+      detail:
+        "This repository has a push hook, which Lecturn does not start for a thread below Full access. Push the branch with `git push` yourself, then try again.",
+    });
+  });
+
   const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
     function* (input) {
       const commandInput = {
@@ -1070,7 +1130,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...ceilingEnv,
           ...trace2Monitor.env,
         };
-        const env = { ...baseEnv, ...explicitBareRepositoryEnv(baseEnv, hostPlatform) };
+        const env: NodeJS.ProcessEnv = {
+          ...baseEnv,
+          ...explicitBareRepositoryEnv(baseEnv, hostPlatform),
+        };
+        const hooksOff = (yield* RepositoryHooks.RepositoryHooks) === "off";
+        if (hooksOff) {
+          const configured = yield* configuredHooks(commandInput.cwd);
+          if (commandInput.args[0] === "push") yield* refusePushHook(commandInput, configured);
+          for (const name of configured) {
+            Object.assign(env, gitConfigEnv(env, `hook.${name}.enabled`, "false", hostPlatform));
+          }
+        }
+        // On the command line it wins over every configuration file.
+        const spawnArgs = hooksOff
+          ? ["-c", "core.hooksPath=/dev/null", ...commandInput.args]
+          : commandInput.args;
         const spawnEnv = { ...env, ...windowsLongPathConfigEnv(hostPlatform, env) };
         const resolved = yield* resolveSpawnCommand("git", [], { env: spawnEnv });
         const spawnError = (cause: unknown) =>
@@ -1083,7 +1158,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const executable = resolved.shell ? "git" : resolved.command;
         const child = yield* commandSpawner
           .spawn(
-            ChildProcess.make(executable, commandInput.args, {
+            ChildProcess.make(executable, spawnArgs, {
               cwd: commandInput.cwd,
               env: spawnEnv,
               // SIGTERM first lets git remove its lock files; SIGKILL ends one that ignores it.

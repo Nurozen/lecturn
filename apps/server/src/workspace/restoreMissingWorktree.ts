@@ -1,4 +1,9 @@
-import { ThreadId, type ProjectId, type TerminalCwdNotFoundError } from "@lecturn/contracts";
+import {
+  type OrchestrationV2LinkOrigin,
+  type ProjectId,
+  type TerminalCwdNotFoundError,
+  ThreadId,
+} from "@lecturn/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -13,6 +18,8 @@ import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
+import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
+import { type ProjectCommands, projectCommandsForLink } from "./ProjectCommands.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 import { TerminalCwdRecovery } from "../terminal/Manager.ts";
 
@@ -46,6 +53,7 @@ interface WorktreeThread {
   readonly projectId: ProjectId;
   readonly worktreePath: string | null;
   readonly branch: string | null;
+  readonly linkOrigin?: OrchestrationV2LinkOrigin | undefined;
 }
 
 export const makeRestoreMissingWorktree = Effect.gen(function* () {
@@ -165,7 +173,11 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     });
   });
 
-  return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
+  /** `projectCommands` answers for who asked; below "permitted" the repository's hooks stay off. */
+  return Effect.fn("restoreMissingWorktree")(function* (
+    thread: WorktreeThread,
+    projectCommands: Effect.Effect<ProjectCommands>,
+  ) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
     if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
@@ -184,7 +196,11 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     });
     // `git worktree add` refuses a non-empty target.
     yield* (leftover ? fileSystem.remove(worktreePath, { recursive: true }) : Effect.void).pipe(
-      Effect.andThen(recreateMissingWorktree({ cwd: project.workspaceRoot, worktreePath, branch })),
+      Effect.andThen(
+        recreateMissingWorktree({ cwd: project.workspaceRoot, worktreePath, branch }).pipe(
+          withRepositoryHooksFor(projectCommands),
+        ),
+      ),
       Effect.mapError((cause) =>
         cause._tag === "WorktreeRecreateNoBaseError"
           ? cause
@@ -199,6 +215,7 @@ export class ThreadWorktreeRestore extends Context.Service<
   {
     readonly restore: (
       thread: WorktreeThread,
+      projectCommands: Effect.Effect<ProjectCommands>,
     ) => Effect.Effect<void, WorktreeRecreateError | WorktreeRecreateNoBaseError>;
   }
 >()("lecturn/workspace/restoreMissingWorktree/ThreadWorktreeRestore") {}
@@ -210,10 +227,14 @@ export const layerThreadWorktreeRestore = Layer.effect(
     const path = yield* Path.Path;
     const restore = yield* makeRestoreMissingWorktree;
     return {
-      restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (thread: WorktreeThread) {
+      restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (
+        thread: WorktreeThread,
+        projectCommands: Effect.Effect<ProjectCommands>,
+      ) {
+        const restored = restore(thread, projectCommands);
         return yield* thread.worktreePath === null
-          ? restore(thread)
-          : withWorkspaceLease(path.resolve(thread.worktreePath), restore(thread));
+          ? restored
+          : withWorkspaceLease(path.resolve(thread.worktreePath), restored);
       }),
     };
   }),
@@ -246,7 +267,11 @@ export const makePrepareTerminalLaunch = Effect.fn(
       return { input, recover: TerminalCwdRecovery.defaultValue() };
     }
     const recover = (error: TerminalCwdNotFoundError) =>
-      restoreMissingWorktree(thread).pipe(
+      // A person opens a terminal, so only the thread's link can keep the hooks off.
+      restoreMissingWorktree(
+        thread,
+        Effect.succeed(projectCommandsForLink(thread.linkOrigin)),
+      ).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("failed to recreate missing worktree", {
             threadId: thread.id,

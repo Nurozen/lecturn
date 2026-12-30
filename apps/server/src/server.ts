@@ -874,6 +874,7 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
   Layer.provide(StaveSettlement.layer.pipe(Layer.provide(layerPullRequestService))),
   Layer.provide(layerPullRequestService),
   Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(RuntimeLayer.layerEventSink),
 );
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
@@ -1159,6 +1160,8 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+    // A worktree handoff writes in the thread that its setup script was left out.
+    Layer.provide(RuntimeLayer.layerEventSink),
   ),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
