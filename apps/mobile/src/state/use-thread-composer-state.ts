@@ -329,6 +329,7 @@ export function useThreadComposerState(input: {
       sequence: selectedThreadSequence,
       projectedMessages: selectedThreadMessages,
     });
+    if (pendingCreation.length === 0 && pendingAcknowledgments.length === 0) return feed;
     return appendAcceptedThreadMessages(
       feed,
       pendingAcknowledgments,
