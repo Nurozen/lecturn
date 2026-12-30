@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Capture-only (not for merge): iOS jobs that keep what they made. This variant builds and watches a RELEASE app (F9).
+# select-xcode | app-get <run id> | app-pack | capture <part>. CAPTURE_SCENES may hold the word PART between groups.
+# A group may name its own device and appearance with a word such as ipad-13:dark; the word file-error:1 makes the
+# made-up GitHub fail each time the app asks for a full file.
+set -euo pipefail
+PRODUCTS=apps/mobile/.showcase/ios-derived-data/Build/Products
+DIR=$PRODUCTS/Release-iphonesimulator
+plist() { /usr/libexec/PlistBuddy -c "Print $2" "$1/Info.plist"; }
+
+select_xcode() {
+  echo "LECTURN_SHOWCASE_RELEASE=1" >> "$GITHUB_ENV" # all later steps
+  echo "G1 image macOS $(sw_vers -productVersion) $(uname -m), $(xcodebuild -version | tr '\n' ' '), image ${ImageOS:-} ${ImageVersion:-}"
+  echo "G1 processors and memory $(sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string | tr '\n' ' ')"
+  df -h / | tail -1; date -u
+  xcrun simctl list runtimes -j | node -e '
+    const all = JSON.parse(require("fs").readFileSync(0, "utf8")).runtimes.filter((r) => r.identifier.includes("iOS"));
+    for (const r of all) console.log("G1 runtime", r.version, r.buildversion, "available", r.isAvailable, (r.supportedArchitectures ?? []).join("+"));
+    const mine = process.arch === "x64" ? "x86_64" : "arm64";
+    if (!all.some((r) => r.isAvailable && (!r.supportedArchitectures || r.supportedArchitectures.includes(mine)))) { console.log("G1 no iOS simulator for", mine); process.exit(1); }'
+}
+
+app_get() { # reuse the app of an earlier run. Its JavaScript is inside, so everything but the scripts must be equal.
+  local t="$RUNNER_TEMP/showcase-app" from changed
+  rm -rf "$t"; mkdir -p "$t"
+  gh run download "$1" -R "$GITHUB_REPOSITORY" -n ios-showcase-app -D "$t" || { echo "APP no artifact in run $1"; return 1; }
+  (cd "$t" && shasum -a 256 -c app.sha256) || return 1
+  cat "$t/APP"; grep -qx "release $(uname -m)" "$t/APP" || { echo "APP is not a release app for $(uname -m)"; return 1; }
+  from=$(sed -n 's/^commit //p' "$t/APP")
+  git fetch --depth 1 origin "$from" || return 1
+  changed=$(git diff --name-only "$from" "$GITHUB_SHA" -- . ':(exclude)scripts' ':(exclude).github')
+  [ -z "$changed" ] || { echo "APP sources differ from $from:"; echo "$changed"; return 1; }
+  mkdir -p "$DIR"; rm -rf "$DIR/Lecturn.app"; tar -xzf "$t/app.tgz" -C "$DIR"
+  ln -sfn Release-iphonesimulator "$PRODUCTS/Debug-iphonesimulator" # a later step reads the version there
+  echo "APP reused from run $1 (commit $from)"
+}
+
+app_pack() {
+  local t="$RUNNER_TEMP/showcase-app-out"; rm -rf "$t"; mkdir -p "$t"
+  [ -s "$DIR/Lecturn.app/main.jsbundle" ] || { echo "APP has no JavaScript inside"; ls -la "$DIR/Lecturn.app" | head -40; return 1; }
+  ln -sfn Release-iphonesimulator "$PRODUCTS/Debug-iphonesimulator"
+  tar -czf "$t/app.tgz" -C "$DIR" Lecturn.app
+  (cd "$t" && shasum -a 256 app.tgz > app.sha256)
+  { echo "commit $GITHUB_SHA"; echo "run $GITHUB_RUN_ID"; echo "release $(uname -m)"; for k in MinimumOSVersion DTXcode DTSDKName; do echo "$k $(plist "$DIR/Lecturn.app" "$k")"; done; } > "$t/APP"
+  cat "$t/APP" "$t/app.sha256"; ls -la "$t"
+}
+
+capture() { # one group of scenes; groups after the first start from the thread list
+  # The fixture has no GitHub login; the job's token would load real pull requests.
+  unset GH_TOKEN GITHUB_TOKEN
+  local n=1 s list=() flags=() devices=$SHOWCASE_IOS_DEVICES look=$APPEARANCE
+  for s in $CAPTURE_SCENES; do if [ "$s" = PART ]; then n=$((n+1)); elif [ "$n" = "$1" ]; then case "$s" in file-error:*) export CAPTURE_FILE_ERROR=1 ;; *:*) devices="--device ${s%%:*}"; look=${s##*:} ;; *) list+=("$s") ;; esac; fi; done
+  [ ${#list[@]} -gt 0 ] || { echo "PART $1 is empty"; return 0; }
+  [[ "${list[0]}" =~ ^(threads|device-approval)$ ]] || list=("threads~9$1" "${list[@]}")
+  for s in "${list[@]}"; do flags+=(--scene "$s"); done
+  # Fixtures are seeded for every scene named in CAPTURE_SCENES; the approval prompt would cover all other parts.
+  case " ${list[*]} " in *" device-approval "*) ;; *) export CAPTURE_SCENES="${CAPTURE_SCENES//device-approval/}" ;; esac
+  echo "PART $1 ($devices, $look, file error ${CAPTURE_FILE_ERROR:-0}): ${list[*]}"; echo "ran=1" >> "$GITHUB_OUTPUT"; date -u
+  # A running job has no readable log; the check lines go up with the frames.
+  local shots=artifacts/app-store/screenshots/apple log f9 code=0; log=$shots/log-part$1.txt; f9=$shots/f9-part$1; mkdir -p "$f9"
+  node scripts/capture-f9-beat.mjs "$f9" > "$f9/stdout.txt" 2>&1 &
+  WATCHER=$!; trap 'kill "$WATCHER" 2>/dev/null || true' EXIT
+  # shellcheck disable=SC2086
+  LECTURN_SHOWCASE_KEEP_OUTPUT=1 pnpm screenshots:mobile $devices --skip-build "${flags[@]}" --appearance "$look" --theme "$THEME" 2>&1 | tee "$log" |
+    perl -MPOSIX -ne 'BEGIN { $| = 1 } print strftime("%H:%M:%S ", gmtime), $_' | tee "$f9/output.txt" || code=$?
+  # The next part of the same device writes over the pictures.
+  mkdir -p "$f9/pictures"; cp -R "$shots/$(sed 's/.*--device //' <<< "$devices")" "$f9/pictures/" || true
+  return "$code"
+}
+
+case "$1" in
+  select-xcode) select_xcode ;;
+  app-get) app_get "$2" ;;
+  app-pack) app_pack ;;
+  capture) capture "$2" ;;
+esac
