@@ -265,18 +265,46 @@ const LECTURN_QUALIFIED_TOOL = [
   /^@lecturn\/(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*)$/i,
 ];
 
+/**
+ * The MCP call codex-acp describes in `rawInput`. Other agents put the tool's own arguments there,
+ * some under the same tag (Antigravity), so the agent's title must name the same call.
+ */
+function codexAcpMcpCall(toolCall: EffectAcpSchema.RequestPermissionRequest["toolCall"]) {
+  const rawInput = unknownRecord(toolCall.rawInput);
+  if (unknownRecord(toolCall._meta)?.is_mcp_tool_call !== true) return undefined;
+  if (typeof rawInput?.server !== "string" || typeof rawInput.tool !== "string") return undefined;
+  const { server, tool } = rawInput;
+  const title = toolCall.title?.trim();
+  return title === `mcp.${server}.${tool}` || title === `${server}: ${tool}`
+    ? { server, tool }
+    : undefined;
+}
+
+/** The tool's name in the agent's own metadata, for agents that put it there. */
+function acpMetadataToolNames(request: EffectAcpSchema.RequestPermissionRequest) {
+  const meta = unknownRecord(request.toolCall._meta);
+  const grokTool = unknownRecord(meta?.["x.ai/tool"])?.name;
+  return [
+    meta?.toolName,
+    unknownRecord(meta?.claudeCode)?.toolName,
+    unknownRecord(unknownRecord(meta?.goose)?.toolCall)?.toolName,
+    // Grok calls every MCP tool through `use_tool` and names the tool in the title.
+    grokTool === "use_tool" ? undefined : grokTool,
+    // Kiro's permission request names the tool in `_meta.kiro.toolId` beside the call.
+    unknownRecord(unknownRecord(request._meta)?.kiro)?.toolId,
+  ].filter((name) => typeof name === "string");
+}
+
 function acpLecturnToolNames(request: EffectAcpSchema.RequestPermissionRequest) {
   const { toolCall } = request;
   const rawInput = unknownRecord(toolCall.rawInput);
   const meta = unknownRecord(toolCall._meta);
   const names: Array<string> = [];
-  // codex-acp tags MCP calls structurally.
-  if (typeof rawInput?.server === "string" && /^lecturn$/i.test(rawInput.server.trim())) {
-    if (typeof rawInput.tool === "string") names.push(rawInput.tool.trim());
-  }
-  if (typeof meta?.serverId === "string" && /^lecturn$/i.test(meta.serverId.trim())) {
-    if (typeof meta.toolName === "string") names.push(meta.toolName.trim());
-  }
+  const codexCall = codexAcpMcpCall(toolCall);
+  if (codexCall !== undefined && /^lecturn$/i.test(codexCall.server)) names.push(codexCall.tool);
+  const onLecturnServer =
+    typeof meta?.serverId === "string" && /^lecturn$/i.test(meta.serverId.trim());
+  if (onLecturnServer && typeof meta.toolName === "string") names.push(meta.toolName.trim());
   // Kiro: `_meta.kiro.serverName` plus `rawInput.tool_id` "<server>::<tool>".
   const kiroServer = unknownRecord(meta?.kiro)?.serverName;
   if (typeof kiroServer === "string" && /^lecturn$/i.test(kiroServer.trim())) {
@@ -286,11 +314,13 @@ function acpLecturnToolNames(request: EffectAcpSchema.RequestPermissionRequest) 
   }
   // A command's title is free text the agent wrote, so it never names an app tool.
   if (toolCall.kind === "execute") return names;
-  const claudeCode = unknownRecord(meta?.claudeCode);
-  // Kiro's permission request names the tool in `_meta.kiro.toolId` beside the call.
-  const kiroToolId = unknownRecord(unknownRecord(request._meta)?.kiro)?.toolId;
-  for (const candidate of [meta?.toolName, claudeCode?.toolName, toolCall.title, kiroToolId]) {
-    if (typeof candidate !== "string") continue;
+  // Other titles can be the model's words too (a subagent's description), so a title
+  // counts only while the agent's metadata names no tool of its own.
+  const candidates = acpMetadataToolNames(request);
+  if ((candidates.length === 0 || onLecturnServer) && typeof toolCall.title === "string") {
+    candidates.push(toolCall.title);
+  }
+  for (const candidate of candidates) {
     for (const pattern of LECTURN_QUALIFIED_TOOL) {
       const tool = pattern.exec(candidate.trim())?.groups?.tool;
       if (tool !== undefined) names.push(tool);
@@ -300,9 +330,10 @@ function acpLecturnToolNames(request: EffectAcpSchema.RequestPermissionRequest) 
 }
 
 /**
- * Kiro's permission request carries only the call's id, title and status; its
- * kind, input and metadata arrived on the `tool_call` under the same id. Fill
- * what the request leaves out, so identity and the mutation check see them.
+ * Kiro's permission request carries only the call's id, title and status, and
+ * codex-acp's only its id, kind and status; the rest arrived on the `tool_call`
+ * under the same id. Fill what the request leaves out, so identity and the
+ * mutation check see them.
  */
 export function acpPermissionWithKnownToolCall(
   request: EffectAcpSchema.RequestPermissionRequest,
@@ -317,6 +348,9 @@ export function acpPermissionWithKnownToolCall(
     ...request,
     toolCall: {
       ...toolCall,
+      ...(toolCall.title == null && typeof known.data.title === "string"
+        ? { title: known.data.title }
+        : {}),
       ...(toolCall.kind == null && known.kind !== undefined ? { kind: known.kind } : {}),
       ...(toolCall.rawInput == null && known.data.rawInput !== undefined
         ? { rawInput: known.data.rawInput }

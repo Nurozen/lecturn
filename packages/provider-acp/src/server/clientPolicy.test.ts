@@ -363,16 +363,115 @@ describe("acpLecturnAppToolDisposition", () => {
 
   it("allows the thread's app tools in every form agents report Lecturn's server", () => {
     for (const toolCall of [
-      { kind: "execute", rawInput: { server: "lecturn", tool: "rw_simulate" } },
+      // The titles of codex-acp 2.10 and 2.18.
+      ...["mcp.lecturn.rw_simulate", "lecturn: rw_simulate"].map((title) => ({
+        kind: "execute" as const,
+        title,
+        rawInput: { server: "lecturn", tool: "rw_simulate", arguments: {} },
+        _meta: { is_mcp_tool_call: true },
+      })),
       { kind: "other", _meta: { serverId: "lecturn", toolName: "rw_simulate" } },
+      {
+        kind: "other",
+        title: "mcp__lecturn__rw_simulate",
+        _meta: { serverId: "lecturn", toolName: "mcp::lecturn::rw_simulate" },
+      },
       { kind: "other", title: "mcp__lecturn__rw_simulate" },
       { kind: "other", title: "lecturn.rw_simulate" },
       { kind: "other", title: 'lecturn/rw_simulate: {"duration":120}' },
       { kind: "other", title: "rw_simulate (lecturn MCP Server)" },
       { _meta: { claudeCode: { toolName: "mcp__lecturn__rw_simulate" } } },
+      // Grok calls every MCP tool through `use_tool` and titles the call with the tool's name.
+      {
+        kind: "other",
+        title: "lecturn__rw_simulate",
+        rawInput: { variant: "UseTool", tool_name: "lecturn__rw_simulate", tool_input: {} },
+        _meta: { "x.ai/tool": { version: 1, name: "use_tool", kind: "use_tool" } },
+      },
+      // goose rewrites its titles; its metadata keeps the tool's name.
+      {
+        title: "Running the simulation",
+        _meta: {
+          goose: { toolCall: { toolName: "lecturn__rw_simulate", extensionName: "lecturn" } },
+        },
+      },
     ] as const) {
-      assert.equal(acpLecturnAppToolDisposition(request(toolCall), app), "allow");
+      assert.equal(
+        acpLecturnAppToolDisposition(request(toolCall), app),
+        "allow",
+        JSON.stringify(toolCall),
+      );
     }
+  });
+
+  it("allows a codex-acp approval, which names its tool call by ID only", () => {
+    const known = {
+      kind: "execute",
+      data: {
+        title: "mcp.lecturn.rw_simulate",
+        rawInput: { server: "lecturn", tool: "rw_simulate", arguments: {} },
+        meta: { is_mcp_tool_call: true },
+      },
+    };
+    const approval = {
+      ...request({ kind: "execute", status: "pending" }),
+      _meta: { is_mcp_tool_approval: true },
+    };
+    assert.equal(
+      acpLecturnAppToolDisposition(acpPermissionWithKnownToolCall(approval, known), app),
+      "allow",
+    );
+  });
+
+  it("does not take a tool's own arguments or description for Lecturn's server", () => {
+    const rawInput = { server: "lecturn", tool: "rw_simulate" };
+    const calls = [
+      // Most agents pass the tool's arguments through as rawInput.
+      { kind: "other", title: "mcp__github__create_issue", rawInput },
+      {
+        kind: "execute",
+        title: "rm -rf build",
+        rawInput: { ...rawInput, command: "rm -rf build" },
+      },
+      { kind: "other", rawInput },
+      // An MCP call can carry codex-acp's tag while rawInput stays the tool's arguments (Antigravity).
+      {
+        kind: "other",
+        title: "Running create_issue",
+        rawInput,
+        _meta: { is_mcp_tool_call: true },
+      },
+      // Grok titles a subagent or monitor with the description the model wrote (grok_background_subagent).
+      {
+        kind: "other",
+        title: "lecturn__rw_simulate",
+        rawInput: { variant: "Task", description: "lecturn__rw_simulate" },
+        _meta: { "x.ai/tool": { version: 1, name: "spawn_subagent", kind: "task" } },
+      },
+      {
+        kind: "other",
+        title: "lecturn: rw_simulate",
+        _meta: { claudeCode: { toolName: "Agent" } },
+      },
+      {
+        title: "lecturn: rw_simulate",
+        _meta: { goose: { toolCall: { toolName: "summon__delegate", extensionName: "summon" } } },
+      },
+    ] as const;
+    const permissions = [
+      ...calls.map((toolCall) => request(toolCall)),
+      // Kiro titles a shell call with the command itself.
+      {
+        ...request({ status: "pending", title: "@lecturn/rw_simulate" }),
+        _meta: { kiro: { toolId: "run_command" } },
+      },
+    ];
+    assert.deepEqual(
+      permissions.filter(
+        (permission) => acpLecturnAppToolDisposition(permission, app) !== undefined,
+      ),
+      [],
+    );
   });
 
   it("leaves Lecturn's own tools, other servers, bare names and commands to the runtime policy", () => {
