@@ -919,6 +919,17 @@ async function seedStatusRows(baseDir: string): Promise<void> {
       run_id: runId, thread_id: last.thread_id, ordinal: 1, provider: "codex", provider_thread_id: null, status: run.status, requested_at: at, completed_at: at, payload_json: JSON.stringify(run),
     });
     database.prepare("UPDATE orchestration_v2_projection_turn_items SET run_id = ?, payload_json = json_set(payload_json, '$.runId', ?) WHERE thread_id = ?").run(runId, runId, last.thread_id);
+    // Capture-only (batch-d4000a): two files the run changed, for the card under the answer.
+    database.prepare("UPDATE orchestration_v2_projection_messages SET run_id = ?, payload_json = json_set(payload_json, '$.runId', ?) WHERE thread_id = ?").run(runId, runId, last.thread_id);
+    const checkpoint = {
+      id: "capture-checkpoint", threadId: last.thread_id, scopeId: "capture-scope", runId, nodeId: "capture-scope-node", parentCheckpointId: null, ordinalWithinScope: 1, appRunOrdinal: 1,
+      ref: "refs/lecturn/capture", status: "ready", capturedAt: at,
+      files: [{ path: "kernel/sched/trace.c", kind: "modified", additions: 42, deletions: 7 }, { path: "docs/delayed-work.md", kind: "added", additions: 18, deletions: 0 }],
+    };
+    insertCaptureRow(database, "orchestration_v2_projection_checkpoints", {
+      checkpoint_id: checkpoint.id, thread_id: last.thread_id, scope_id: checkpoint.scopeId, run_id: runId, node_id: checkpoint.nodeId, parent_checkpoint_id: null,
+      ordinal_within_scope: 1, app_run_ordinal: 1, status: "ready", captured_at: at, payload_json: JSON.stringify(checkpoint),
+    });
     const id = "capture-status-command";
     const ordinal = last.ordinal + 1;
     insertCaptureRow(database, "orchestration_v2_projection_turn_items", {
@@ -2862,6 +2873,9 @@ async function captureAndroid(
       await delay(4_000);
     }
     let coldStart: Buffer | null = null;
+    const androidFrame = () => new Promise<Buffer>((resolve, reject) => {
+      NodeChildProcess.execFile(androidSdkTool("platform-tools/adb"), ["-s", serial, "exec-out", "screencap", "-p"], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    });
     let freshProcess = (scene as string) === "dpop-relaunch" || (scene as string) === "cold-start";
     if ((scene as string).endsWith("-large") !== androidLarge) {
       androidLarge = !androidLarge;
@@ -2889,14 +2903,11 @@ async function captureAndroid(
         "--es", "showcasePairingUrl", encodeAndroidPairingUrls(fresh), "--es", "showcaseScene", scene,
         "--es", "showcaseTheme", capture.theme, ANDROID_PACKAGE]);
       if ((scene as string) === "cold-start") {
-        coldStart = await captureColdStart(`${capture.device.id} ${capture.appearance}`, () =>
-          new Promise<Buffer>((resolve, reject) => {
-            NodeChildProcess.execFile(androidSdkTool("platform-tools/adb"), ["-s", serial, "exec-out", "screencap", "-p"], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
-              error ? reject(error) : resolve(stdout));
-          }));
+        coldStart = await captureColdStart(`${capture.device.id} ${capture.appearance}`, androidFrame);
       }
     }
     await waitForAndroidShowcaseScene(serial, scene);
+    if ((scene as string) === "feed-time") coldStart = await captureColdStart(`feed-time ${capture.device.id}`, androidFrame, 24_000);
     if (scene === "agent-activity") {
       await snoozeAndroidSystemNotifications(serial);
       await runAdb(serial, ["shell", "cmd", "statusbar", "expand-notifications"]);
@@ -3307,7 +3318,8 @@ async function captureAndroid(
         }
       }
       NodeProcess.stdout.write(`STEP ${shot} ${capture.device.id} ${JSON.stringify({ ...step, pattern: pattern ? String(pattern) : undefined })} at=${JSON.stringify(at ?? null)}\n`);
-      if (step.wait) await delay(step.wait);
+      if (step.wait && (scene as string) === "home-search-late") coldStart = await captureColdStart(`home-search-late ${capture.device.id}`, androidFrame, 24_000);
+      else if (step.wait) await delay(step.wait);
       if (step.hostEdit) await editCaptureWorkspace();
       else if (step.link) await runAdb(serial, ["shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", `'${APP_SCHEME}://${step.link}'`, ANDROID_PACKAGE]);
       else if (step.back) await runAdb(serial, ["shell", "input", "keyevent", "4"]);
@@ -3451,11 +3463,11 @@ async function restoreCaptureWorkspace(): Promise<void> {
   captureHostEdit = null;
 }
 // Capture-only (batch-b2da7f): the distinct frames of a cold start as one 4 by 4 grid with the device's aspect ratio.
-async function captureColdStart(what: string, take: () => Promise<Buffer>): Promise<Buffer | null> {
+async function captureColdStart(what: string, take: () => Promise<Buffer>, forMs = 75_000): Promise<Buffer | null> {
   const kept: Array<{ readonly at: number; readonly png: PNG }> = [];
   const start = Date.now();
   let last: Buffer | null = null;
-  while (Date.now() - start < 75_000) {
+  while (Date.now() - start < forMs) {
     const at = Date.now() - start;
     const bytes = await take().catch(() => null);
     if (bytes !== null && (last === null || !screenshotsMatch(last, bytes))) {
@@ -3513,7 +3525,8 @@ const CAPTURE_STEPS: Partial<
   "thread-kb-closed": { steps: [{ field: /.*/, last: true }, { back: true, only: "android" }, { tapAt: [0.02, 0.3], only: "ios" }] },
   "terminal-menu": { steps: [{ pressAt: [0.6, 0.3] }], close: "dismiss" },
   "terminal-select": { steps: [{ pressAt: [0.6, 0.3] }, { tap: /^Select Text$/ }], close: /^Done$/ },
-  "home-search": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "hand" }] },
+  "home-search": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "hand" }] },
+  "home-search-late": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "hand" }, { wait: 15_000 }] },
   "thread-menu": { steps: [], close: "dismiss" },
   "thread-snooze": { steps: [{ press: CAPTURE_THREAD_ROW }, { tap: /^Snooze$/, last: true }], close: "dismiss" },
   "thread-autosettle": {
@@ -3557,7 +3570,7 @@ Object.assign(CAPTURE_STEPS, {
   "settings-search": { steps: [], close: /^(?:Close search|Cancel|Close)$/ },
   "question-preview-end": { steps: [{ swipe: [0.3, 0.6, 0.3, 0.3], only: "ios" }, { swipe: [0.3, 0.6, 0.3, 0.3], only: "ios" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
   "terminal-long-up": { steps: Array.from({ length: 10 }, () => ({ swipe: [0.6, 0.3, 0.6, 0.75] as const })) },
-  "search-empty": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
+  "search-empty": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "command-palette-end": { steps: [{ swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }] },

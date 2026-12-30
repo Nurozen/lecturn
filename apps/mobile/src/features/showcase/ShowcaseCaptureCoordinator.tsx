@@ -102,6 +102,7 @@ function setCaptureEnvironments(environmentIds: ReadonlyArray<string>, enabled: 
 }
 const SHOWCASE_SEARCH_TABS: Partial<Record<string, string>> = {
   "home-search": "threads",
+  "home-search-late": "threads",
   "settings-search": "settings",
   "search-empty": "threads",
 };
@@ -402,6 +403,7 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
   "image-open": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "md-media" } }]),
   feed: homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
   "feed-up": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
+  "feed-time": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
   "feed-expand": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
   "feed-collapse": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
   "composer-model": homeAnd((c) => [threadRoute(c)]),
@@ -421,6 +423,7 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
     { name: "ThreadTerminal", params: { ...threadRoute(c).params, terminalId: "term-1" } },
   ]),
   "home-search": homeAnd(() => []),
+  "home-search-late": homeAnd(() => []),
   "dpop-upgrade": homeAnd(() => []),
   "dpop-relaunch": homeAnd(() => []),
   "thread-snooze": homeAnd(() => []),
