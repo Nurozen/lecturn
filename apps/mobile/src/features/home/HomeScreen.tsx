@@ -34,7 +34,9 @@ import { threadSearchMatchKey } from "@lecturn/client-runtime/state/thread-searc
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@lecturn/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, type Atom } from "effect/reactivity";
+import { probeRow } from "../../lib/captureProbe";
 import {
+  Profiler,
   use,
   useEffect,
   useLayoutEffect,
@@ -843,7 +845,9 @@ export function HomeScreen(props: HomeScreenProps) {
         frame={sectionFrames.get(props.item.key)}
         guides={hierarchyGuides.get(props.item.key)}
       >
-        {renderV2Row(props)}
+        <Profiler id={props.item.type} onRender={probeRow}>
+          {renderV2Row(props)}
+        </Profiler>
       </HierarchyRow>
     </AccountSurfaceColorContext.Provider>
   );
