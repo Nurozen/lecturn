@@ -3076,9 +3076,11 @@ it.effect("cancels tracked setup before provider work is released", () =>
 const withLayoutProject = <A, E>(
   test: (context: {
     readonly ran: Effect.Effect<string>;
+    readonly git: (...args: ReadonlyArray<string>) => Effect.Effect<string>;
     readonly harness: ReturnType<typeof makeHarness>;
   }) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof makeHarness>["layer"]>>,
   options: Omit<HarnessOptions, "taskFolders"> = {},
+  worktreeAdd = 'git worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH"',
 ) => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   const layerGit = GitVcsDriver.layer.pipe(
@@ -3111,7 +3113,7 @@ const withLayoutProject = <A, E>(
       path.join(shop, "lecturn.json"),
       JSON.stringify({
         worktreeLayout: {
-          create: `echo create >> "${ran}" && git worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH"`,
+          create: `echo create >> "${ran}" && ${worktreeAdd}`,
         },
       }),
     );
@@ -3125,6 +3127,11 @@ const withLayoutProject = <A, E>(
       });
       return yield* test({
         ran: fileSystem.readFileString(ran).pipe(Effect.orElseSucceed(() => "")),
+        git: (...args) =>
+          git.execute({ operation: "launch-test", cwd: shop, args }).pipe(
+            Effect.map((result) => result.stdout.trim()),
+            Effect.orDie,
+          ),
         harness,
       }).pipe(Effect.provide(harness.layer));
     }).pipe(Effect.provide(layerTaskFolders));
@@ -3537,6 +3544,39 @@ it.effect(
     }).pipe(Effect.provide(harness.layer));
   },
 );
+
+it.live("a cancelled setup keeps a branch the project's layout command found there", () => {
+  let entered = Deferred.makeUnsafe<void>();
+  return withLayoutProject(
+    ({ git }) =>
+      Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        yield* git("branch", "feature/kept");
+        for (const name of ["kept", "made"]) {
+          const launched = yield* launches.launch(
+            launchInput({
+              command: `launch:layout-${name}`,
+              thread: `thread:layout-${name}`,
+              message: "Start",
+              workspace: { type: "worktree", baseRef: "main", branch: `feature/${name}` },
+            }),
+          );
+          yield* Deferred.await(entered);
+          entered = Deferred.makeUnsafe<void>();
+          assert.isTrue(yield* tracker.cancel(launched.threadId));
+        }
+        assert.equal(yield* git("branch", "--format=%(refname:short)"), "feature/kept\nmain");
+      }),
+    {
+      runSetup: () =>
+        Effect.suspend(() => Deferred.succeed(entered, undefined)).pipe(
+          Effect.andThen(Effect.never),
+        ),
+    },
+    'git worktree add -q "$LECTURN_WORKTREE_PROJECT_PATH" "$LECTURN_WORKTREE_BRANCH" || git worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH"',
+  );
+});
 
 it.live("launches into a task folder and leaves nothing behind when its setup is cancelled", () => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };

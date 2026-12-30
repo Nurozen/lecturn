@@ -641,6 +641,7 @@ const make = Effect.gen(function* () {
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
+    let keepBranchIn: ReadonlySet<string> | undefined;
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
     let runReleased = false;
@@ -956,10 +957,10 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(
                   withHooksNow,
-                  Effect.map((created) => ({
-                    path: created.taskFolder.projectPath,
-                    refName: created.branch,
-                  })),
+                  Effect.map((created) => {
+                    keepBranchIn = created.existingBranchIn;
+                    return { path: created.taskFolder.projectPath, refName: created.branch };
+                  }),
                   Effect.mapError(mapError(input, "provision-worktree", threadId)),
                 );
         worktreePath = worktree.path;
@@ -1285,6 +1286,7 @@ const make = Effect.gen(function* () {
                         forget: true,
                         projectCommands: projectCommandsNow,
                         deleteBranch: removedBranch ?? undefined,
+                        keepBranchIn,
                       })
                       .pipe(
                         Effect.flatMap(({ kept }) =>

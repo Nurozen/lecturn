@@ -136,6 +136,8 @@ export class TaskFolders extends Context.Service<
         readonly branch: string;
         /** The project's own command made the checkouts, from whatever start it chose. */
         readonly laidOutByProject: boolean;
+        /** Repositories that already had the branch before the layout command ran. */
+        readonly existingBranchIn?: ReadonlySet<string>;
         /** A repository's worktree starts from the commit just fetched from its remote. */
         readonly repositoriesStartedFromOrigin: boolean;
       },
@@ -174,6 +176,8 @@ export class TaskFolders extends Context.Service<
       /** Anything but permitted leaves the project's teardown command out. */
       readonly projectCommands: ProjectCommandsNow;
       readonly deleteBranch?: string | undefined;
+      /** Repositories whose `deleteBranch` is not this folder's to delete. */
+      readonly keepBranchIn?: ReadonlySet<string> | undefined;
       readonly inspect?: (
         checkout: TaskFolderCheckout,
       ) => Effect.Effect<{ readonly keep: string | null; readonly force: boolean }>;
@@ -893,8 +897,6 @@ const make = Effect.gen(function* () {
   const removeLocked = Effect.fn("TaskFolders.remove")(function* (
     taskFolder: TaskFolder,
     input: Omit<Parameters<TaskFolders["Service"]["remove"]>[0], "root">,
-    /** Repositories whose `deleteBranch` is not this folder's to delete. */
-    keepBranchIn: ReadonlySet<string> = new Set(),
     /** False when the folder's layout command never started: nothing to tear down. */
     laidOut = !neverLaidOut.has(taskFolder.root),
   ) {
@@ -974,7 +976,7 @@ const make = Effect.gen(function* () {
       return yield* removeCheckout(
         checkout,
         force,
-        keepBranchIn.has(checkout.repositoryPath) ? undefined : input.deleteBranch,
+        input.keepBranchIn?.has(checkout.repositoryPath) ? undefined : input.deleteBranch,
       ).pipe(
         Effect.as(true),
         Effect.tap(() => Effect.sync(() => removed.push(checkout.worktreePath))),
@@ -1266,6 +1268,7 @@ const make = Effect.gen(function* () {
             taskFolder,
             branch,
             laidOutByProject: true,
+            existingBranchIn: hadBranch,
             repositoriesStartedFromOrigin: false,
           };
         }
@@ -1359,9 +1362,9 @@ const make = Effect.gen(function* () {
                   force: true,
                   forget: true,
                   deleteBranch: branch,
+                  keepBranchIn: hadBranch,
                   projectCommands: input.projectCommands,
                 },
-                hadBranch,
                 layoutStarted,
               ),
             ),
