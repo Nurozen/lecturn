@@ -99,7 +99,7 @@ await check("resource monitor says hello", async () => {
   return result.out.split("\n")[0].slice(0, 160);
 });
 await check("Stave", async () => {
-  const result = await run(program("stave", "stave"), ["--version"]);
+  const result = await run(program("stave", "stave"), ["version"]);
   need(result.code === 0, result);
   return (result.out || result.err).trim().split("\n")[0];
 });
@@ -111,7 +111,7 @@ await check("native parts load", async () => {
 if (process.platform === "linux") {
   for (const folder of ["browser-secret", "kde-capture", "hyprland-capture"]) {
     await check(`Linux helper ${folder}`, async () => {
-      const files = readdirSync(join(resources, folder)).filter((file) => statSync(join(resources, folder, file)).mode & 0o100);
+      const files = readdirSync(join(resources, folder)).filter((file) => { const stat = statSync(join(resources, folder, file)); return stat.isFile() && stat.mode & 0o100; });
       if (files.length === 0) throw new Error("no program inside");
       const notes = [];
       for (const file of files) {

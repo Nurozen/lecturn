@@ -7,7 +7,9 @@ const headerOf = (file) => {
   const json = Buffer.alloc(size.readUInt32LE(12)); readSync(fd, json, 0, json.length, 16);
   return JSON.parse(json.toString("utf8"));
 };
-const markers = ["pk_live_", "pk_test_", "phc_", "relay.cloudgatherer.net", "relay.lecturn.cloudgatherer.net", "clerk.lecturn.cloudgatherer.net", "t3.codes", "ingest.t3"];
+// Whole keys: the code itself has the bare words pk_live_ and pk_test_ where it checks a key.
+const keys = { "Clerk keys": /pk_(?:live|test)_[A-Za-z0-9+/=$]{16,}/g, "PostHog keys": /phc_[A-Za-z0-9]{20,}/g };
+const markers = ["relay.cloudgatherer.net", "relay.lecturn.cloudgatherer.net", "clerk.lecturn.cloudgatherer.net", "t3.codes", "ingest.t3"];
 const inside = (resources) => {
   const packages = new Map(); const programs = []; const marks = {};
   for (const archive of ["app.asar", "server.asar"]) {
@@ -28,6 +30,8 @@ const inside = (resources) => {
     };
     walk(root, "");
     const bytes = readFileSync(file);
+    const text = bytes.toString("latin1");
+    for (const [name, pattern] of Object.entries(keys)) marks[name] = (marks[name] ?? 0) + (text.match(pattern)?.length ?? 0);
     for (const marker of markers) { let n = 0; for (let i = bytes.indexOf(marker); i >= 0; i = bytes.indexOf(marker, i + 1)) n++; marks[marker] = (marks[marker] ?? 0) + n; }
   }
   return { packages, programs, marks };

@@ -239,27 +239,39 @@ jobs:
           ls -l "$RUNNER_TEMP/gate/old"
 
       # ---------------------------------------------------------------- Linux
-      - name: "Linux deb: 0.0.52, then this build over it, start and use"
+      - name: "Linux: a display"
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'linux' }}
         shell: bash
         run: |
-          set -uo pipefail
-          sudo apt-get install -y "$GATE_WORK"/old/*.deb
-          dpkg-query -W -f '${Package} ${Version}\n' lecturn '*lecturn*' 2>/dev/null | sort -u
-          cp -a /opt/Lecturn/resources "$GATE_WORK/old-resources"
-          sudo apt-get install -y "$GATE_WORK"/feed/*.deb || echo "::error::the deb does not install over 0.0.52"
-          dpkg-query -W -f '${Package} ${Version}\n' lecturn '*lecturn*' 2>/dev/null | sort -u
-          dpkg-deb -I "$GATE_WORK"/feed/*.deb | grep -E "Version|Depends|Installed-Size"
-          ls -l /opt/Lecturn | head -40
           (Xvfb :99 -screen 0 1280x860x24 > "$GATE_WORK/out/xvfb.log" 2>&1 &)
-          echo "DISPLAY=:99" >> "$GITHUB_ENV"; export DISPLAY=:99; sleep 2
-          node scripts/gatepack/app.mjs use --exe /opt/Lecturn/lecturn --resources /opt/Lecturn/resources --home deb --expect "$BUILD_VERSION" --sandbox
-      - name: "Linux deb: every helper program"
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+      - name: "Linux deb: 0.0.52, then this build over it"
+        id: deb_install
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y "$GATE_WORK"/old/*.deb
+          dpkg-query -W -f '${Package} ${Version}\n' lecturn
+          echo "0.0.52: $(sudo find /opt/Lecturn -type f ! -perm -o=r | wc -l) files only root can read"
+          sudo cp -a /opt/Lecturn/resources "$GATE_WORK/old-resources"
+          sudo chown -R "$(id -u)" "$GATE_WORK/old-resources"
+          sudo apt-get install -y "$GATE_WORK"/feed/*.deb
+          dpkg-query -W -f '${Package} ${Version}\n' lecturn
+          [[ "$(dpkg-query -W -f '${Version}' lecturn)" == 0.0.53* ]]
+          echo "this build: $(sudo find /opt/Lecturn -type f ! -perm -o=r | wc -l) files only root can read"
+          dpkg-deb -I "$GATE_WORK"/feed/*.deb | grep -E "Version|Depends|Installed-Size"
+          ls -l /opt/Lecturn
+      - name: "Linux deb: start and use"
+        if: ${{ !cancelled() && steps.deb_install.outcome == 'success' }}
+        shell: bash
+        run: node scripts/gatepack/app.mjs use --exe /opt/Lecturn/lecturn --resources /opt/Lecturn/resources --home deb --expect "$BUILD_VERSION" --sandbox
+      - name: "Linux deb: every helper program"
+        if: ${{ !cancelled() && steps.deb_install.outcome == 'success' }}
         shell: bash
         run: node scripts/gatepack/probe.mjs --exe /opt/Lecturn/lecturn --resources /opt/Lecturn/resources
       - name: "Linux: what is inside, against 0.0.52"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'linux' }}
+        if: ${{ !cancelled() && steps.deb_install.outcome == 'success' }}
         shell: bash
         run: node scripts/gatepack/scan.mjs /opt/Lecturn/resources "$GATE_WORK/old-resources"
       - name: "Linux AppImage: use 0.0.52"
