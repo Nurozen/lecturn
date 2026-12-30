@@ -2325,7 +2325,7 @@ async function captureIos(
         iosTapNode((await iosNodes()).find((n) => /Button/.test(iosKind(n)) && iosBarMenu.test(String(n.AXLabel ?? ""))), "bar-menu-retap");
     }
     // Capture-only (batch-89fa7d v6): "threads" taps Chats so the iPad loop leaves the PRs tab.
-    const iosTabLabel = ({ threads: "Chats", "home-accounts": "Chats", "accounts-working": "Chats", "search-empty": "Chats", apps: "Apps", "apps-search": "Apps", "apps-open": "Apps", "apps-back": "Apps", pulls: "PRs", "usage-tab": "Usage", "filter-project": "Chats", "filter-new": "Chats", "filter-clear": "Chats", "pulls-pill": "PRs", "pulls-pill-closed": "PRs", "pulls-views": "PRs" } as Record<string, string>)[scene];
+    const iosTabLabel = ({ threads: "Chats", "home-accounts": "Chats", "accounts-working": "Chats", "search-empty": "Chats", apps: "Apps", "apps-search": "Apps", "apps-open": "Apps", "apps-back": "Apps", pulls: "PRs", "usage-tab": "Usage", "filter-project": "Chats", "filter-new": "Chats", "filter-clear": "Chats", "pulls-pill": "PRs", "pulls-pill-closed": "PRs", "pulls-views": "PRs", issues: "PRs", "issues-menu": "PRs", "issues-views": "PRs" } as Record<string, string>)[scene];
     if (iosTabLabel !== undefined) {
       // Capture-only (batch-b2da7f v33, S2): what the tab tap met and where the app stood after it.
       const tabState = async (when: string) => {
@@ -2334,10 +2334,31 @@ async function captureIos(
         NodeProcess.stdout.write(`TABSTATE ${iosShot} ${when} tabs=${JSON.stringify(nodes.filter((n) => /^(?:Chats|PRs|Apps|Usage|Settings)$/.test(String(n.AXLabel ?? ""))).map((n) => `${String(n.AXLabel)}|${iosKind(n).trim()}|${String(n.AXValue ?? "")}|${JSON.stringify(n.frame ?? null)}`))} labels=${JSON.stringify(nodes.map((n) => String(n.AXLabel ?? "")).filter(Boolean).slice(0, 25))}\n`);
       };
       await tabState("before");
-      await runAxe(simulator.udid, ["tap", "--label", iosTabLabel]).catch((error: unknown) =>
-        NodeProcess.stdout.write(`ios tab tap ${iosTabLabel} failed: ${String(error)}\n`),
-      );
+      const midY = (n: Record<string, unknown>) => {
+        const f = n.frame as { y: number; height: number } | undefined;
+        return f === undefined ? 0 : f.y + f.height / 2;
+      };
+      await runAxe(simulator.udid, ["tap", "--label", iosTabLabel]).catch(async (error: unknown) => {
+        NodeProcess.stdout.write(`ios tab tap ${iosTabLabel} failed: ${String(error)}\n`);
+        // The tab is translated, or pull requests' slot holds issues.
+        const words = ({ Chats: /^(?:Chats|チャット)$/, Apps: /^(?:Apps|アプリ)$/, PRs: /^(?:PRs?|Issues?)$/, Usage: /^(?:Usage|Nutzung|使用量)$/ } as Record<string, RegExp>)[iosTabLabel];
+        const found = (await iosNodes()).filter((n) => words?.test(String(n.AXLabel ?? "")) && midY(n) > 600);
+        await iosTapNode(found.at(-1), "tab-by-word");
+      });
       await delay(3_000);
+      // Capture-only (batch-d4000a): pull requests and issues share a tab; its title menu picks one.
+      if (/^(?:issues|pulls)/.test(scene as string)) {
+        const wantIssues = (scene as string).startsWith("issues");
+        const title = (await iosNodes()).find((n) => /(?:switch list|Liste wechseln|リストを切り替え)$/.test(String(n.AXLabel ?? "")));
+        NodeProcess.stdout.write(`ios ${scene} shared title=${JSON.stringify(title?.AXLabel ?? null)}\n`);
+        if (title !== undefined && /^Issues?[,、]/.test(String(title.AXLabel)) !== wantIssues) {
+          await iosTapNode(title, "switch-list");
+          const word = wantIssues ? /^Issues?$/ : /^(?:Pull requests|Pull Requests|プルリクエスト)$/;
+          const items = (await iosNodes()).filter((n) => word.test(String(n.AXLabel ?? "")) && midY(n) < 500);
+          await iosTapNode(items.at(-1), "switch-item");
+          await delay(3_000);
+        }
+      }
       await tabState("after");
     }
     // Capture-only (batch-89fa7d): long-press the Markdown image, switch the review section and back,
