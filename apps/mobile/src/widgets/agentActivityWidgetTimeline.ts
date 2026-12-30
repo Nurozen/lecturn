@@ -127,6 +127,44 @@ export function agentActivityText(
   };
 }
 
+// ActivityKit refuses to start an activity whose state is over 4 KB.
+const LIVE_ACTIVITY_STATE_MAX_BYTES = 4_000;
+
+/**
+ * Lecturn: a Live Activity's props with the translated copy they can show. The state is small, so
+ * each count table keeps only its count, and rows that fill the state show the English fallback.
+ */
+export function withLiveActivityText(
+  props: AgentActivityProps,
+  resolve: MessageResolver = m,
+): AgentActivityProps {
+  const { activeCount, activities } = props;
+  const attentionCount = activities.filter(
+    (row) => row.phase === "waiting_for_approval" || row.phase === "waiting_for_input",
+  ).length;
+  const all = agentActivityText(Math.max(activeCount, attentionCount), resolve);
+  const only = (table: Readonly<Record<string, string>>, count: number) => {
+    const entry = table[String(count)];
+    return entry === undefined ? {} : { [String(count)]: entry };
+  };
+  const translated: AgentActivityProps = {
+    ...props,
+    text: {
+      ...all,
+      activeAgents: only(all.activeAgents, activeCount),
+      activeActivities: only(all.activeActivities, activeCount),
+      active: only(all.active, activeCount),
+      needAttention: only(all.needAttention, attentionCount),
+      needYou: {},
+    },
+  };
+  // expo-widgets stores the props as one JSON string inside the state.
+  const state = JSON.stringify({ name: "AgentActivity", props: JSON.stringify(translated) });
+  return new TextEncoder().encode(state).byteLength > LIVE_ACTIVITY_STATE_MAX_BYTES
+    ? props
+    : translated;
+}
+
 export function agentActivityWidgetTimeline(
   source: AgentActivityWidgetSource,
   now: number,

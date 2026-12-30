@@ -84,17 +84,18 @@ function diffRangeLabel(
   }
   if (end === undefined) {
     return before
-      ? resolve(msg("L{start} (before)", { $context: "line in the old version of a diff" }), {
-          start,
-        })
+      ? resolve(msg("L{start} (before)", { $context: "line in the old version of a diff", start }))
       : `L${start}`;
   }
   return before
     ? resolve(
-        msg("L{start} to L{end} (before)", { $context: "line range in the old version of a diff" }),
-        { start, end },
+        msg("L{start} to L{end} (before)", {
+          $context: "line range in the old version of a diff",
+          start,
+          end,
+        }),
       )
-    : resolve(msg("L{start} to L{end}", { $context: "line range in a diff" }), { start, end });
+    : resolve(msg("L{start} to L{end}", { $context: "line range in a diff", start, end }));
 }
 
 /** Without `resolve` the label stays English, for records sent to the agent. */
@@ -133,10 +134,13 @@ export function reviewCommentRangeText(rangeLabel: string, resolve: MessageResol
   const range = /^([+-]?L?\d+) to ([+-]?L?\d+)$/u.exec(rangeLabel);
   return range === null
     ? rangeLabel
-    : resolve(msg("{start} to {end}", { $context: "a range of lines in a file or diff" }), {
-        start: range[1]!,
-        end: range[2]!,
-      });
+    : resolve(
+        msg("{start} to {end}", {
+          $context: "a range of lines in a file or diff",
+          start: range[1]!,
+          end: range[2]!,
+        }),
+      );
 }
 
 /** A preview annotation record's `targetSummary` rebuilt in the UI language when it has counts. */

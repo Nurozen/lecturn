@@ -198,7 +198,7 @@ function SettingsList(props: {
   // (sign in, connect) keeps them.
   const showAccounts =
     props.accounts !== undefined &&
-    filterSettingsSections([{ rows: [{ id: "account", label: gt("Lecturn Account") }] }], query)
+    filterSettingsSections([{ rows: [{ id: "account", label: gt("Lecturn Account") }] }], query, m)
       .length > 0;
   const accountsIndex = showAccounts
     ? sections.findIndex((section) => section.title !== undefined)

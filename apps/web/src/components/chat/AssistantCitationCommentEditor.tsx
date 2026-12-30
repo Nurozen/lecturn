@@ -88,7 +88,9 @@ export function AssistantCitationCommentEditor({
         aria-label={gt("Comment on selected text")}
         aria-description={
           onSubmitAndSend
-            ? gt("Enter to save; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.")
+            ? gt(
+                "Enter to save the citation comment; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",
+              )
             : gt("Enter to save; Shift+Enter for a new line.")
         }
         aria-invalid={commentTooLong || undefined}

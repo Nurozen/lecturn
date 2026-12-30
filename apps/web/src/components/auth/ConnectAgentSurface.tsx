@@ -266,11 +266,13 @@ export function McpConsent({
   // A code from "Use Lecturn in another app" names its level, so the page does not ask again.
   const codeAccess = parseMcpApprovalCode(pairingCode)?.access;
   const approveLevel = codeAccess ?? access;
+  // Lecturn: the app picks its own name, so quotes show where that name begins and ends.
+  const quotedName = `“${details.clientName}”`;
 
   return (
     <AuthSurfaceShell>
       <ConnectAgentHeading
-        title={gt("Connect “{app}”", { app: details.clientName })}
+        title={gt("Connect {app}", { app: quotedName })}
         description={
           environmentLabel ? (
             <T>
@@ -296,10 +298,10 @@ export function McpConsent({
           <T context="the app requesting access">App</T>
         </dt>
         <dd className="min-w-0 break-words">
-          “{details.clientName}”{" "}
-          <span className="text-muted-foreground">
-            <T>· name set by the app</T>
-          </span>
+          <T>
+            <Var>{quotedName}</Var>{" "}
+            <span className="text-muted-foreground">· name set by the app</span>
+          </T>
         </dd>
         <dt className="text-muted-foreground">
           <T>Access goes to</T>

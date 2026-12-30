@@ -211,13 +211,9 @@ export function UsagePriceOverrides({
   };
   const matchesSaved = (
     row: UsagePriceDraft,
-    cell: { value: string; placeholder: string },
+    cell: { value: string; noSharedValue?: boolean },
     value: string,
-  ) =>
-    !row.isNew &&
-    cell.placeholder !== gt("Mixed") &&
-    cell.placeholder !== gt("Unavailable") &&
-    value === cell.value;
+  ) => !row.isNew && cell.noSharedValue !== true && value === cell.value;
   const updateOrDropDraft = (draft: UsagePriceDraft) => {
     if (!draft.isNew && Object.keys(draft.values).length === 0 && draft.alias === undefined)
       setDrafts((previous) => previous.filter((entry) => entry.id !== draft.id));

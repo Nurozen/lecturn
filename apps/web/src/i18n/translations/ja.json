@@ -478,7 +478,6 @@
   "f489a8ac81c2f3e8": "添付画像",
   "9cad397f779cc665": "添付画像",
   "cc8d3962de35e0ec": "ファイル: {name}",
-  "7e37b307eeb4c94e": "新しいスレッド",
   "40151560e0450bf1": "読み取り専用",
   "92e5d1ec0388c21e": "あなたが操作中",
   "8c0cec5a99f134f0": "エージェントが操作中",
@@ -1210,10 +1209,7 @@
   "c47ebef856c52c5f": "{duration}後にリセット",
   "aeac6844ac2cde59": "プレーンテキスト",
   "d1d2b3130458bf2e": "アセンブリ",
-  "7dcdbd03c5ed25bb": "Ask for changes, send follow-ups, or attach images",
-  "66a58cb6bc69b3f3": "Ask anything, @tag files/folders, $use skills, or / for commands",
-  "34ab656decb2af21": "Ask for changes, send follow-ups, or attach files",
-  "6d6d36986dc7a0b4": "Ask for changes or send a follow-up",
+  "06ca993fa4236249": "何でも聞いてください。@ でファイル、$ でスキル、/ でコマンド",
   "8d0624dfb40e537f": "Ask the Lead to route a task or check on your Squires…",
   "1a85fab48ef13671": "Ask {name} about anything it watches…",
   "279a7589a1c78b0d": "コンテキストメニュー",
@@ -1659,6 +1655,7 @@
   "fd23be9321ece596": "エージェントがこのブラウザーを操作中です。閉じると現在のブラウザー操作が中断される可能性があります。",
   "b9b8b0c03b4e48f0": "{count, plural, other {エージェントが使用中のブラウザー {count} 個を閉じますか？}}",
   "cd506d22b84d22d3": "エージェントがこれらのブラウザーを操作中です。閉じると現在のブラウザー操作が中断される可能性があります。",
+  "7e37b307eeb4c94e": "新しいスレッド",
   "e9b3ef6d3da72e69": "送信する前に、プロバイダー設定で Antigravity をインストールしてください。",
   "6ae10d33cdb855d8": "送信する前に、プロバイダー設定で Antigravity にサインインしてください。",
   "af000ba6205913d3": "送信する前に Antigravity のモデルを選択してください。",
@@ -2810,6 +2807,7 @@
   "defc13aaa8300e5f": "{total, plural, other {{total} 件中 {kept} 件のタイトルを維持しました}}",
   "f2c78c403cd0b45d": "現在のタイトルはすでにこれらのスレッドに合っています。",
   "80e26bf40e263cbc": "それらのタイトルはすでに各スレッドに合っています。",
+  "cb29696333b5e5f5": "Lecturn Connect のセッションを利用できません。",
   "e171ad5dd254389e": "SSH 環境を準備できませんでした: {message}",
   "e0465384c9425d24": "SSH 環境がペアリング用の資格情報を発行しませんでした。",
   "69c97cece949d88c": "そのホストは別のマシンである {label} に接続されます。代わりに独立した環境として追加してください。",
@@ -3137,7 +3135,7 @@
   "04358a5e0d679d69": "サインインリクエストを確認しています",
   "5decc5fd8dc3f6a7": "この環境がエージェントのリクエストを検証しています。しばらくお待ちください。",
   "95627df254e33301": "このサインインは続行できません",
-  "efa5544a2f28ee89": "Connect “{app}”",
+  "7c0fc818832927f4": "{app} を接続",
   "20ea7c78f1ea9a1e": "コードを貼り付け",
   "d8749fb92ea75365": "承認しています…",
   "23b22da3b60feff0": "許可する操作を選択",
@@ -3180,7 +3178,19 @@
     " 上のすべてのプロジェクトのスレッドを使用しようとしています。"
   ],
   "06c894eff8be1d35": "アプリ",
-  "1503e000f3ee2edc": "· name set by the app",
+  "4fbde10ab07d40dd": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": "· アプリが設定した名前"
+    }
+  ],
   "47d3ba1a39016131": "アクセス先",
   "d121a97a3e275036": [
     {
@@ -3271,7 +3281,7 @@
   "bc8c06fc6e15744d": "引用のコメントを編集",
   "3461664615eadd38": "引用にコメントを追加",
   "0fe5a2bc51368d37": "選択したテキストにコメント",
-  "c688cb7941ce02f9": "Enter to save; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",
+  "65f7fd6a7f3a586e": "Enter で引用のコメントを保存、Command/Ctrl+Enter で保存して送信、Shift+Enter で改行します。",
   "a380dfcca9ff92e5": "Enter to save; Shift+Enter for a new line.",
   "e3903eb8bb6b0731": "コメントを追加 (省略可)...",
   "8de42885ab740951": "コメントを短くしてください",
@@ -3287,7 +3297,7 @@
     " 文字までです。"
   ],
   "3c525a86d491bdc6": "Could not open the selected message",
-  "bcbde0db57bebb61": "Click the saved selection to try again.",
+  "2d52b83b33b6d842": "引用をクリックして再試行してください。",
   "2ca2afa77f34b992": "Source message",
   "270fa72b3bc2e771": "Exact raw evidence is preserved in the Decisions source view.",
   "a1b2db80983184df": "引用されたテキストが変更されています",
@@ -8276,7 +8286,7 @@
   "ead636d5ac1ea127": "{signal} を送信できませんでした。",
   "ce61f2be38d43077": "{signal} を送信できませんでした",
   "497c6dcfe55b312e": "プロセスはすでに終了しています",
-  "84656057d6756a76": "The process is not a child of the Lecturn server. It might already have exited.",
+  "fe1eae61e322dca5": "このプロセスは Lecturn Server の子プロセスではありません。すでに終了している可能性があります。",
   "34129a7937593351": "診断を表示するには環境に接続してください。",
   "d36455bbdd68ca55": "診断へのアクセスを確認しています…",
   "8285f89d29299305": "実行中のプロセス",

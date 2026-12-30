@@ -44,7 +44,7 @@ import type { AgentActivityProps } from "../../widgets/AgentActivity";
 import {
   combineAgentActivityWidgetSources,
   type AgentActivityWidgetSource,
-  agentActivityText,
+  withLiveActivityText,
 } from "../../widgets/agentActivityWidgetTimeline";
 import { publishAgentActivityWidget } from "../../widgets/publishAgentActivityWidget";
 import {
@@ -156,12 +156,15 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     const identity = scopeAccountId ?? relayTokenProviderIdentity;
     const appearance = identity ? accountAppearances.get(identity) : undefined;
     const activity = startAgentLiveActivity(
-      {
-        ...props,
-        ...(identity ? { accountId: identity } : {}),
-        ...appearance,
-        iosMajorVersion: iosMajorVersion(),
-      },
+      withLiveActivityText(
+        {
+          ...props,
+          ...(identity ? { accountId: identity } : {}),
+          ...appearance,
+          iosMajorVersion: iosMajorVersion(),
+        },
+        m,
+      ),
       liveActivityStaleDate(),
     );
     if (!activity) return null;
@@ -739,7 +742,6 @@ function makeAccountRegistration(scopeAccountId: string | null) {
       }
       const nowIso = new Date(Date.now()).toISOString();
       const activity = startAccountActivity({
-        text: agentActivityText(1, m),
         title: "Lecturn",
         subtitle: m(msg("Agent work in progress")),
         activeCount: 1,
@@ -1356,10 +1358,6 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           const primed = yield* Effect.try({
             try: () =>
               startAccountActivity({
-                text: agentActivityText(
-                  Math.max(aggregate.activeCount, aggregate.activities.length),
-                  m,
-                ),
                 title: aggregate.title,
                 subtitle: aggregate.subtitle,
                 activeCount: aggregate.activeCount,

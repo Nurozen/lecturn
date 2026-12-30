@@ -345,6 +345,8 @@ describe("ThreadTitleRegenerationService", () => {
         for (const [key, title, expectedTitle, generates] of [
           ["preset", "[API] #4821 — retry webhook deliveries after a timeout", undefined, false],
           ["placeholder", placeholderThreadTitle("Parent", 0), seed, true],
+          // Clients in every app language send this title for a thread nobody named.
+          ["unnamed", "New thread", seed, true],
         ] as const) {
           const threadId = ThreadId.make(`thread:title:${key}`);
           yield* threads.dispatch({

@@ -478,7 +478,6 @@
   "f489a8ac81c2f3e8": "첨부된 이미지",
   "9cad397f779cc665": "첨부된 이미지",
   "cc8d3962de35e0ec": "파일: {name}",
-  "7e37b307eeb4c94e": "새 스레드",
   "40151560e0450bf1": "읽기 전용",
   "92e5d1ec0388c21e": "내가 제어 중",
   "8c0cec5a99f134f0": "에이전트가 제어 중",
@@ -1210,10 +1209,7 @@
   "c47ebef856c52c5f": "{duration} 후 초기화",
   "aeac6844ac2cde59": "일반 텍스트",
   "d1d2b3130458bf2e": "어셈블리",
-  "7dcdbd03c5ed25bb": "Ask for changes, send follow-ups, or attach images",
-  "66a58cb6bc69b3f3": "Ask anything, @tag files/folders, $use skills, or / for commands",
-  "34ab656decb2af21": "Ask for changes, send follow-ups, or attach files",
-  "6d6d36986dc7a0b4": "Ask for changes or send a follow-up",
+  "06ca993fa4236249": "무엇이든 물어보세요. @ 파일, $ 스킬, / 명령",
   "8d0624dfb40e537f": "Ask the Lead to route a task or check on your Squires…",
   "1a85fab48ef13671": "Ask {name} about anything it watches…",
   "279a7589a1c78b0d": "컨텍스트 메뉴",
@@ -1659,6 +1655,7 @@
   "fd23be9321ece596": "에이전트가 이 브라우저를 제어하고 있습니다. 닫으면 현재 브라우저 작업이 중단될 수 있습니다.",
   "b9b8b0c03b4e48f0": "{count, plural, other {에이전트가 사용 중인 브라우저 {count}개를 닫을까요?}}",
   "cd506d22b84d22d3": "에이전트가 이 브라우저들을 제어하고 있습니다. 닫으면 현재 브라우저 작업이 중단될 수 있습니다.",
+  "7e37b307eeb4c94e": "새 스레드",
   "e9b3ef6d3da72e69": "보내기 전에 제공자 설정에서 Antigravity를 설치하세요.",
   "6ae10d33cdb855d8": "보내기 전에 제공자 설정에서 Antigravity에 로그인하세요.",
   "af000ba6205913d3": "보내기 전에 Antigravity 모델을 선택하세요.",
@@ -2811,6 +2808,7 @@
   "defc13aaa8300e5f": "{total, plural, other {제목 {total}개 중 {kept}개 유지함}}",
   "f2c78c403cd0b45d": "현재 제목이 이미 이 스레드들에 적합합니다.",
   "80e26bf40e263cbc": "해당 제목이 이미 각 스레드에 적합합니다.",
+  "cb29696333b5e5f5": "Lecturn Connect 세션을 사용할 수 없습니다.",
   "e171ad5dd254389e": "SSH 환경을 준비할 수 없습니다: {message}",
   "e0465384c9425d24": "SSH 환경에서 페어링 자격 증명을 발급하지 않았습니다.",
   "69c97cece949d88c": "해당 호스트는 다른 머신인 {label}에 연결됩니다. 별도의 환경으로 추가하세요.",
@@ -3138,7 +3136,7 @@
   "04358a5e0d679d69": "로그인 요청을 확인하는 중",
   "5decc5fd8dc3f6a7": "이 환경에서 에이전트의 요청을 확인하는 동안 잠시 기다려 주세요.",
   "95627df254e33301": "이 로그인을 계속할 수 없습니다",
-  "efa5544a2f28ee89": "Connect “{app}”",
+  "7c0fc818832927f4": "{app} 연결",
   "20ea7c78f1ea9a1e": "코드 붙여 넣기",
   "d8749fb92ea75365": "승인하는 중…",
   "23b22da3b60feff0": "허용할 작업 선택",
@@ -3181,7 +3179,19 @@
     "의 모든 프로젝트에 있는 스레드를 사용하려고 합니다."
   ],
   "06c894eff8be1d35": "앱",
-  "1503e000f3ee2edc": "· name set by the app",
+  "4fbde10ab07d40dd": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": "· 앱에서 설정한 이름"
+    }
+  ],
   "47d3ba1a39016131": "액세스 대상",
   "d121a97a3e275036": [
     {
@@ -3272,7 +3282,7 @@
   "bc8c06fc6e15744d": "인용 댓글 편집",
   "3461664615eadd38": "인용에 댓글 추가",
   "0fe5a2bc51368d37": "선택한 텍스트에 댓글 달기",
-  "c688cb7941ce02f9": "Enter to save; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",
+  "65f7fd6a7f3a586e": "Enter로 인용 댓글 저장, Command/Ctrl+Enter로 저장 후 보내기, Shift+Enter로 줄 바꿈.",
   "a380dfcca9ff92e5": "Enter to save; Shift+Enter for a new line.",
   "e3903eb8bb6b0731": "선택 사항으로 댓글 추가...",
   "8de42885ab740951": "댓글 줄이기",
@@ -3288,7 +3298,7 @@
     "자까지 입력할 수 있습니다."
   ],
   "3c525a86d491bdc6": "Could not open the selected message",
-  "bcbde0db57bebb61": "Click the saved selection to try again.",
+  "2d52b83b33b6d842": "인용을 클릭하여 다시 시도하세요.",
   "2ca2afa77f34b992": "Source message",
   "270fa72b3bc2e771": "Exact raw evidence is preserved in the Decisions source view.",
   "a1b2db80983184df": "인용된 텍스트가 변경되었습니다",
@@ -8279,7 +8289,7 @@
   "ead636d5ac1ea127": "{signal}을(를) 보내지 못했습니다.",
   "ce61f2be38d43077": "{signal}을(를) 보낼 수 없습니다",
   "497c6dcfe55b312e": "프로세스가 이미 종료되었습니다",
-  "84656057d6756a76": "The process is not a child of the Lecturn server. It might already have exited.",
+  "fe1eae61e322dca5": "이 프로세스는 Lecturn Server의 자식 프로세스가 아닙니다. 이미 종료되었을 수 있습니다.",
   "34129a7937593351": "진단을 보려면 환경을 연결하세요.",
   "d36455bbdd68ca55": "진단 액세스 확인 중…",
   "8285f89d29299305": "실행 중인 프로세스",

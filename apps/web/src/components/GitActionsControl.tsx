@@ -281,7 +281,6 @@ function GitQuickActionIcon({
   className?: string;
   SourceControlIcon: ReturnType<typeof getSourceControlPresentation>["Icon"];
 }) {
-  const messages = useMessages();
   if (quickAction.kind === "open_publish") return <CloudUploadIcon className={className} />;
   if (quickAction.kind === "run_pull") return <CloudDownloadIcon className={className} />;
   if (quickAction.kind === "run_action") {
@@ -291,14 +290,9 @@ function GitQuickActionIcon({
     }
     return <SourceControlIcon className={className} />;
   }
-  // show_hint carries no action, so match the label resolveQuickAction gave it.
-  if (quickAction.label === messages(msg("Commit", { $context: "verb, git action" }))) {
-    return <GitCommitIcon className={className} />;
-  }
-  if (quickAction.label === messages(msg("Push", { $context: "verb, git action" }))) {
-    return <CloudUploadIcon className={className} />;
-  }
-  return <InfoIcon className={className} />;
+  if (quickAction.hintIcon === "push") return <CloudUploadIcon className={className} />;
+  if (quickAction.hintIcon === "info") return <InfoIcon className={className} />;
+  return <GitCommitIcon className={className} />;
 }
 
 function GitActionElapsedTime({

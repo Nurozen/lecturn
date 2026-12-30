@@ -141,7 +141,7 @@ export const webCloudSession = ClientCapabilities.CloudSession.of({
     if (session === undefined) {
       return yield* new ConnectionBlockedError({
         reason: "authentication",
-        detail: "Sign in to Lecturn Connect to connect this environment.",
+        detail: m(msg("Sign in to Lecturn Connect to connect this environment.")),
       });
     }
     const token = yield* session.readClerkToken().pipe(
@@ -156,7 +156,7 @@ export const webCloudSession = ClientCapabilities.CloudSession.of({
     if (token === null) {
       return yield* new ConnectionBlockedError({
         reason: "authentication",
-        detail: "The Lecturn Connect session is unavailable.",
+        detail: m(msg("The Lecturn Connect session is unavailable.")),
       });
     }
     return token;

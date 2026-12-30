@@ -175,7 +175,7 @@ function EmbedComposer({ labels }: { labels: Labels }) {
                   contextRecords={new Map()}
                   skills={[]}
                   disabled={false}
-                  placeholder="Ask anything, @tag files/folders, $use skills, or / for commands"
+                  placeholder="Ask anything. @ files, $ skills, / commands"
                   onChange={() => {}}
                   onPaste={() => {}}
                 />

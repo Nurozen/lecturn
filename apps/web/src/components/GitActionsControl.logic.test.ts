@@ -2,6 +2,7 @@ import { SourceControlProviderKind, type VcsStatusResult } from "@lecturn/contra
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
 import { resolveAutoFeatureBranchName } from "@lecturn/shared/git";
 import { assert, describe, it } from "vite-plus/test";
+import type { MessageResolver } from "~/i18n/messages";
 import {
   buildMenuItems,
   type DefaultBranchConfirmableAction,
@@ -42,6 +43,18 @@ function pushDisabledReason(gitStatus: VcsStatusResult): string | null {
 }
 
 describe("when: ref is clean, ahead, and has an open PR", () => {
+  it("names the icon of a hint, so no label has to be read for it", () => {
+    const translated = ((message: string) => `x ${message.length}`) as MessageResolver;
+    const icon = (gitStatus: VcsStatusResult | null) => {
+      const quick = resolveQuickAction(gitStatus, false, false, true, translated);
+      assert.equal(quick.kind, "show_hint");
+      return quick.hintIcon;
+    };
+    assert.isUndefined(icon(null));
+    assert.equal(icon(status({ hasUpstream: false, aheadCount: 0, pr: null })), "push");
+    assert.equal(icon(status({ aheadCount: 1, behindCount: 1 })), "info");
+  });
+
   it("resolveQuickAction prefers push", () => {
     const quick = resolveQuickAction(
       status({

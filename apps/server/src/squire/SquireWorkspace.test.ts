@@ -35,6 +35,7 @@ import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { makeScriptedAdapterV2 } from "../orchestration-v2/Adapters/ScriptedAdapterV2.ts";
 import { isCheckpointRestoreIsolated } from "../orchestration-v2/CheckpointRestoreSafety.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -114,6 +115,15 @@ const serverLayer = (dbPath: string, options: { readonly restart: boolean }) => 
   );
 };
 
+// The restarted server's own worker claims effects too, so `drain` can return while
+// one still runs, and cleanup skips a deleted thread's checkpoints until all are done.
+const commandSettled = Effect.fn("test.commandSettled")(function* (commandId: CommandId) {
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  for (const effect of yield* outbox.listByCommandId(commandId)) {
+    yield* outbox.awaitSettled(effect.id);
+  }
+});
+
 // Worst case for generic cleanup: the managed worktree folder is the Lecturn
 // home itself, so the scratch path sits inside it, and every rule is on.
 const sweepStorage = (baseDir: string) =>
@@ -149,7 +159,8 @@ const sweepStorage = (baseDir: string) =>
       } as unknown as TerminalManager.TerminalManager["Service"]),
     );
     return yield* Context.get(context, StorageCleanup.StorageCleanup).runNow;
-  });
+    // Left open, a later automatic sweep would reopen the stopped server's database.
+  }).pipe(Effect.scoped);
 
 const layouts = [
   {
@@ -328,7 +339,6 @@ describe("SquireWorkspace", () => {
         const scratchRefs = refs(scratch);
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           assert.equal(yield* workspaces.ensure(squireId), scratch);
           assert.equal(refs(scratch), scratchRefs);
           assert.equal(
@@ -346,7 +356,7 @@ describe("SquireWorkspace", () => {
             commandId: CommandId.make("thread:archive"),
             threadId,
           });
-          yield* worker.drain();
+          yield* commandSettled(CommandId.make("thread:archive"));
           sweeps.push(keptBy(yield* sweepStorage(config.baseDir)));
           assert.isTrue(yield* fs.exists(scratch));
           assert.equal(refs(scratch), scratchRefs);
@@ -355,7 +365,7 @@ describe("SquireWorkspace", () => {
             commandId: CommandId.make("thread:delete"),
             threadId,
           });
-          yield* worker.drain();
+          yield* commandSettled(CommandId.make("thread:delete"));
           sweeps.push(keptBy(yield* sweepStorage(config.baseDir)));
           // Cleanup sees the live and archived thread and keeps the path (a
           // branchless thread is never a cleanup candidate); deleted threads

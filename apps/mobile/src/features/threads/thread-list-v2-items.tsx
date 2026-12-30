@@ -1586,7 +1586,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                   numberOfLines={1}
                   style={{ fontSize: 11 }}
                 >
-                  {[snoozedRow ? null : "Settled", providerNameLabel].filter(Boolean).join(" · ")}
+                  {[
+                    snoozedRow ? null : gt("Settled", { $context: "thread state" }),
+                    providerNameLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </Text>
               ) : null}
               {props.searchMatch ? (

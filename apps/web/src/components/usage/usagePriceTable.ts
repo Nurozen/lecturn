@@ -45,10 +45,10 @@ export function usageAliasCell(
   resolve: MessageResolver = m,
 ) {
   if (targets.some((target) => target.aliases === null))
-    return { value: "", placeholder: resolve(msg("Unavailable")) };
+    return { value: "", placeholder: resolve(msg("Unavailable")), noSharedValue: true };
   const values = targets.map((target) => modelAlias(target, model) ?? "");
   if (values.some((value) => value !== values[0]))
-    return { value: "", placeholder: resolve(msg("Mixed")) };
+    return { value: "", placeholder: resolve(msg("Mixed")), noSharedValue: true };
   return { value: values[0] ?? "", placeholder: resolve(msg("None")) };
 }
 
@@ -63,9 +63,9 @@ export function usagePriceCell(
     modelPrice(target, model) ? usagePriceForm(model, modelPrice(target, model))[field] : null,
   );
   if (targets.some((target) => target.prices === null))
-    return { value: "", placeholder: resolve(msg("Unavailable")) };
+    return { value: "", placeholder: resolve(msg("Unavailable")), noSharedValue: true };
   if (values.some((value) => value !== values[0]))
-    return { value: "", placeholder: resolve(msg("Mixed")) };
+    return { value: "", placeholder: resolve(msg("Mixed")), noSharedValue: true };
   return {
     value: values[0] ?? "",
     placeholder:

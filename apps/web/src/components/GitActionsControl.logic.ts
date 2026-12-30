@@ -41,6 +41,8 @@ export interface GitQuickAction {
   kind: "run_action" | "run_pull" | "open_publish" | "show_hint";
   action?: GitStackedAction;
   hint?: string;
+  /** Lecturn: the icon of a `show_hint`, which carries no action. Without it, the commit icon. */
+  hintIcon?: "push" | "info";
 }
 
 export interface GitActionProgressPresentation {
@@ -394,6 +396,7 @@ export function resolveQuickAction(
         disabled: true,
         kind: "show_hint",
         hint: resolve(msg("No local commits to push.")),
+        hintIcon: "push",
       };
     }
     if (hasOpenPr || isDefaultRef) {
@@ -422,6 +425,7 @@ export function resolveQuickAction(
       disabled: true,
       kind: "show_hint",
       hint: resolve(msg("Branch has diverged from upstream. Rebase/merge first.")),
+      hintIcon: "info",
     };
   }
 

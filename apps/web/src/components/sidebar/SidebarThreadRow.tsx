@@ -1254,6 +1254,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     headRef: "",
                   },
                   linkedPullRequestStatus?.sourceControlProvider,
+                  messages,
                 );
           const context = request.repository || request.url;
           return (

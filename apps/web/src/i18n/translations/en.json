@@ -478,7 +478,6 @@
   "f489a8ac81c2f3e8": "Attached image",
   "9cad397f779cc665": "Attached images",
   "cc8d3962de35e0ec": "File: {name}",
-  "7e37b307eeb4c94e": "New thread",
   "40151560e0450bf1": "Read-only",
   "92e5d1ec0388c21e": "You have control",
   "8c0cec5a99f134f0": "Agent has control",
@@ -1210,10 +1209,7 @@
   "c47ebef856c52c5f": "resets in {duration}",
   "aeac6844ac2cde59": "Plain text",
   "d1d2b3130458bf2e": "Assembly",
-  "7dcdbd03c5ed25bb": "Ask for changes, send follow-ups, or attach images",
-  "66a58cb6bc69b3f3": "Ask anything, @tag files/folders, $use skills, or / for commands",
-  "34ab656decb2af21": "Ask for changes, send follow-ups, or attach files",
-  "6d6d36986dc7a0b4": "Ask for changes or send a follow-up",
+  "06ca993fa4236249": "Ask anything. @ files, $ skills, / commands",
   "8d0624dfb40e537f": "Ask the Lead to route a task or check on your Squires…",
   "1a85fab48ef13671": "Ask {name} about anything it watches…",
   "279a7589a1c78b0d": "Context menu",
@@ -1660,6 +1656,7 @@
   "fd23be9321ece596": "The agent is actively controlling this browser. Closing it may interrupt the current browser action.",
   "b9b8b0c03b4e48f0": "{count, plural, one {Close {count} browsers while the agent is using them?} other {Close {count} browsers while the agent is using them?}}",
   "cd506d22b84d22d3": "The agent is actively controlling these browsers. Closing them may interrupt the current browser actions.",
+  "7e37b307eeb4c94e": "New thread",
   "e9b3ef6d3da72e69": "Install Antigravity in provider settings before sending.",
   "6ae10d33cdb855d8": "Sign in to Antigravity in provider settings before sending.",
   "af000ba6205913d3": "Choose an Antigravity model before sending.",
@@ -2812,6 +2809,7 @@
   "defc13aaa8300e5f": "{total, plural, one {Kept {kept} of {total} titles} other {Kept {kept} of {total} titles}}",
   "f2c78c403cd0b45d": "The current titles already fit these threads.",
   "80e26bf40e263cbc": "Those titles already fit their threads.",
+  "cb29696333b5e5f5": "The Lecturn Connect session is unavailable.",
   "e171ad5dd254389e": "Could not prepare the SSH environment: {message}",
   "e0465384c9425d24": "The SSH environment did not issue a pairing credential.",
   "69c97cece949d88c": "That host reaches {label}, a different machine. Add it as its own environment instead.",
@@ -3139,7 +3137,7 @@
   "04358a5e0d679d69": "Checking the sign-in request",
   "5decc5fd8dc3f6a7": "One moment while this environment verifies the agent's request.",
   "95627df254e33301": "This sign-in cannot continue",
-  "efa5544a2f28ee89": "Connect “{app}”",
+  "7c0fc818832927f4": "Connect {app}",
   "20ea7c78f1ea9a1e": "Paste a code",
   "d8749fb92ea75365": "Approving…",
   "23b22da3b60feff0": "Choose what it may do",
@@ -3182,7 +3180,19 @@
     "."
   ],
   "06c894eff8be1d35": "App",
-  "1503e000f3ee2edc": "· name set by the app",
+  "4fbde10ab07d40dd": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": "· name set by the app"
+    }
+  ],
   "47d3ba1a39016131": "Access goes to",
   "d121a97a3e275036": [
     {
@@ -3273,7 +3283,7 @@
   "bc8c06fc6e15744d": "Edit citation comment",
   "3461664615eadd38": "Add comment to citation",
   "0fe5a2bc51368d37": "Comment on selected text",
-  "c688cb7941ce02f9": "Enter to save; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",
+  "65f7fd6a7f3a586e": "Enter to save the citation comment; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",
   "a380dfcca9ff92e5": "Enter to save; Shift+Enter for a new line.",
   "e3903eb8bb6b0731": "Add an optional comment...",
   "8de42885ab740951": "Shorten comment",
@@ -3289,7 +3299,7 @@
     " characters."
   ],
   "3c525a86d491bdc6": "Could not open the selected message",
-  "bcbde0db57bebb61": "Click the saved selection to try again.",
+  "2d52b83b33b6d842": "Click the citation to try again.",
   "2ca2afa77f34b992": "Source message",
   "270fa72b3bc2e771": "Exact raw evidence is preserved in the Decisions source view.",
   "a1b2db80983184df": "The quoted text has changed",
@@ -8323,7 +8333,7 @@
   "ead636d5ac1ea127": "Failed to send {signal}.",
   "ce61f2be38d43077": "Could not send {signal}",
   "497c6dcfe55b312e": "Process already exited",
-  "84656057d6756a76": "The process is not a child of the Lecturn server. It might already have exited.",
+  "fe1eae61e322dca5": "The process is not a child of the Lecturn Server. It might already have exited.",
   "34129a7937593351": "Connect an environment to see diagnostics.",
   "d36455bbdd68ca55": "Checking diagnostics access…",
   "8285f89d29299305": "Live Processes",

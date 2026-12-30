@@ -14,6 +14,7 @@ import {
   formatInlineContextReference,
   removeInlineContextReference,
 } from "./composerContextReferences";
+import { decodeOptions } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -27,6 +28,7 @@ import {
   resolveUserMessageContext,
   responseContextRecord,
   reviewCommentContextLabel,
+  reviewCommentRangeText,
   selectedMessageContextFragment,
   reviewCommentContextRecord,
   terminalContextRecord,
@@ -34,6 +36,7 @@ import {
   terminalContextDraftFromRecord,
   uploadedAttachmentContextRecord,
 } from "./composerContextRecords";
+import { m, type MessageResolver } from "../i18n/messages";
 
 const decodeMessageContext = Schema.decodeUnknownSync(OrchestrationMessageContext);
 
@@ -449,6 +452,31 @@ describe("reviewCommentContextLabel", () => {
   it("names the pull request a selection came from", () => {
     expect(reviewCommentContextLabel(selection("pull-request:42"))).toBe("#42 page.tsx L12 to L18");
     expect(reviewCommentContextLabel(selection("turn-diff"))).toBe("page.tsx L12 to L18");
+  });
+
+  it("puts the line numbers into a label and hands the translation its context", () => {
+    const contexts: unknown[] = [];
+    const resolve = ((message: string, variables) => {
+      contexts.push(decodeOptions(message)?.$context);
+      return m(message, variables);
+    }) as MessageResolver;
+    for (const [rangeLabel, shown] of [
+      ["+12 to +18", "L12 to L18"],
+      ["-12 to -18", "L12 to L18 (before)"],
+      ["-12", "L12 (before)"],
+    ] as const) {
+      const comment = { ...selection("turn-diff"), rangeLabel };
+      expect(reviewCommentContextLabel(comment)).toBe(`page.tsx ${shown}`);
+      expect(reviewCommentContextLabel(comment, resolve)).toBe(`page.tsx ${shown}`);
+    }
+    expect(reviewCommentRangeText("+12 to +18", resolve)).toBe("+12 to +18");
+    // A lost context finds no translation.
+    expect(contexts).toEqual([
+      "line range in a diff",
+      "line range in the old version of a diff",
+      "line in the old version of a diff",
+      "a range of lines in a file or diff",
+    ]);
   });
 });
 

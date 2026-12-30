@@ -4014,12 +4014,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? gt("Enable a provider in Settings to send a message")
                               : (offeredPromptSuggestion ??
                                 idleComposerPlaceholder(
-                                  {
-                                    hostPlaceholder: embedComposerPlaceholder ?? squirePlaceholder,
-                                    hasSession: phase !== "disconnected",
-                                    resting: false,
-                                    canAttach: showComposerAttachAction,
-                                  },
+                                  embedComposerPlaceholder ?? squirePlaceholder,
                                   m,
                                 ))
                     }

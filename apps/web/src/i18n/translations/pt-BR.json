@@ -478,7 +478,6 @@
   "f489a8ac81c2f3e8": "Imagem anexada",
   "9cad397f779cc665": "Imagens anexadas",
   "cc8d3962de35e0ec": "Arquivo: {name}",
-  "7e37b307eeb4c94e": "Nova thread",
   "40151560e0450bf1": "Somente leitura",
   "92e5d1ec0388c21e": "Você tem o controle",
   "8c0cec5a99f134f0": "O agente tem o controle",
@@ -1210,10 +1209,7 @@
   "c47ebef856c52c5f": "renova em {duration}",
   "aeac6844ac2cde59": "Texto simples",
   "d1d2b3130458bf2e": "Assembly",
-  "7dcdbd03c5ed25bb": "Ask for changes, send follow-ups, or attach images",
-  "66a58cb6bc69b3f3": "Ask anything, @tag files/folders, $use skills, or / for commands",
-  "34ab656decb2af21": "Ask for changes, send follow-ups, or attach files",
-  "6d6d36986dc7a0b4": "Ask for changes or send a follow-up",
+  "06ca993fa4236249": "Pergunte qualquer coisa. @ arquivos, $ skills, / comandos",
   "8d0624dfb40e537f": "Ask the Lead to route a task or check on your Squires…",
   "1a85fab48ef13671": "Ask {name} about anything it watches…",
   "279a7589a1c78b0d": "Menu de contexto",
@@ -1660,6 +1656,7 @@
   "fd23be9321ece596": "O agente está controlando este navegador. Fechá-lo pode interromper a ação atual no navegador.",
   "b9b8b0c03b4e48f0": "{count, plural, one {Fechar {count} navegador enquanto o agente o usa?} other {Fechar {count} navegadores enquanto o agente os usa?}}",
   "cd506d22b84d22d3": "O agente está controlando estes navegadores. Fechá-los pode interromper as ações atuais nos navegadores.",
+  "7e37b307eeb4c94e": "Nova thread",
   "e9b3ef6d3da72e69": "Instale o Antigravity nas configurações de provedores antes de enviar.",
   "6ae10d33cdb855d8": "Entre no Antigravity nas configurações de provedores antes de enviar.",
   "af000ba6205913d3": "Escolha um modelo do Antigravity antes de enviar.",
@@ -2812,6 +2809,7 @@
   "defc13aaa8300e5f": "{total, plural, one {Manteve {kept} de {total} título} other {Manteve {kept} de {total} títulos}}",
   "f2c78c403cd0b45d": "Os títulos atuais já combinam com estas threads.",
   "80e26bf40e263cbc": "Esses títulos já combinam com as threads.",
+  "cb29696333b5e5f5": "A sessão do Lecturn Connect não está disponível.",
   "e171ad5dd254389e": "Não foi possível preparar o ambiente SSH: {message}",
   "e0465384c9425d24": "O ambiente SSH não emitiu uma credencial de pareamento.",
   "69c97cece949d88c": "Esse host leva a {label}, outra máquina. Adicione-a como um ambiente próprio.",
@@ -3139,7 +3137,7 @@
   "04358a5e0d679d69": "Verificando a solicitação de login",
   "5decc5fd8dc3f6a7": "Um momento enquanto este ambiente verifica a solicitação do agente.",
   "95627df254e33301": "Este login não pode continuar",
-  "efa5544a2f28ee89": "Connect “{app}”",
+  "7c0fc818832927f4": "Conectar {app}",
   "20ea7c78f1ea9a1e": "Colar um código",
   "d8749fb92ea75365": "Aprovando…",
   "23b22da3b60feff0": "Escolha o que ele pode fazer",
@@ -3182,7 +3180,19 @@
     "."
   ],
   "06c894eff8be1d35": "App",
-  "1503e000f3ee2edc": "· name set by the app",
+  "4fbde10ab07d40dd": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    {
+      "t": "span",
+      "i": 2,
+      "c": "· nome definido pelo app"
+    }
+  ],
   "47d3ba1a39016131": "O acesso vai para",
   "d121a97a3e275036": [
     {
@@ -3273,7 +3283,7 @@
   "bc8c06fc6e15744d": "Editar comentário da citação",
   "3461664615eadd38": "Adicionar comentário à citação",
   "0fe5a2bc51368d37": "Comentar o texto selecionado",
-  "c688cb7941ce02f9": "Enter to save; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",
+  "65f7fd6a7f3a586e": "Enter para salvar o comentário da citação; Command/Ctrl+Enter para salvar e enviar; Shift+Enter para nova linha.",
   "a380dfcca9ff92e5": "Enter to save; Shift+Enter for a new line.",
   "e3903eb8bb6b0731": "Adicione um comentário opcional...",
   "8de42885ab740951": "Encurtar comentário",
@@ -3289,7 +3299,7 @@
     " caracteres."
   ],
   "3c525a86d491bdc6": "Could not open the selected message",
-  "bcbde0db57bebb61": "Click the saved selection to try again.",
+  "2d52b83b33b6d842": "Clique na citação para tentar novamente.",
   "2ca2afa77f34b992": "Source message",
   "270fa72b3bc2e771": "Exact raw evidence is preserved in the Decisions source view.",
   "a1b2db80983184df": "O texto citado mudou",
@@ -8315,7 +8325,7 @@
   "ead636d5ac1ea127": "Falha ao enviar {signal}.",
   "ce61f2be38d43077": "Não foi possível enviar {signal}",
   "497c6dcfe55b312e": "O processo já foi encerrado",
-  "84656057d6756a76": "The process is not a child of the Lecturn server. It might already have exited.",
+  "fe1eae61e322dca5": "O processo não é filho do Lecturn Server. Ele pode já ter sido encerrado.",
   "34129a7937593351": "Conecte um ambiente para ver o diagnóstico.",
   "d36455bbdd68ca55": "Verificando acesso ao diagnóstico…",
   "8285f89d29299305": "Processos ativos",

@@ -202,7 +202,7 @@ export function observeAssistantCitationSource({
             toastManager.add({
               type: "warning",
               title: m(msg("Could not open the selected message")),
-              description: m(msg("Click the saved selection to try again.")),
+              description: m(msg("Click the citation to try again.")),
             });
           },
         );

@@ -3954,6 +3954,7 @@ function ThreadFeedView(props: ThreadFeedProps) {
           m,
         ),
         guestShare,
+        m,
       ),
       squireApprovals,
       props.historyControls?.hasMoreHistory === true,

@@ -1,3 +1,6 @@
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("@expo/ui/swift-ui", () => ({
@@ -39,8 +42,9 @@ import {
   type AgentActivityProps,
   type AgentActivityRowProps,
 } from "./AgentActivity";
-import { agentActivityText } from "./agentActivityWidgetTimeline";
+import { agentActivityText, withLiveActivityText } from "./agentActivityWidgetTimeline";
 import { m, type MessageResolver } from "../i18n/messages";
+import { decodeOptions, gtFallback, msg } from "gt-react-native";
 
 function makeRow(overrides: Partial<AgentActivityRowProps>): AgentActivityRowProps {
   return {
@@ -330,6 +334,66 @@ describe("pull request activity", () => {
     expect(banner({}, 1)).toContain("[1 active activity]");
     expect(banner({ phase: "completed" }, 0)).toContain("[Activity completed]");
     expect(banner({ phase: "failed" }, 0)).toContain("[Activity needs attention]");
+  });
+  describe("Live Activity text", () => {
+    const translations = NodePath.join(__dirname, "../i18n/translations");
+    const catalogs = NodeFS.readdirSync(translations).map(
+      (file): [string, Record<string, unknown>] => [
+        file,
+        JSON.parse(NodeFS.readFileSync(NodePath.join(translations, file), "utf8")),
+      ],
+    );
+    const inLanguage = (catalog: Record<string, unknown>) =>
+      ((message: string) => {
+        const encoded = decodeOptions(message) ?? decodeOptions(msg(message, { marked: "" }));
+        return gtFallback(String(catalog[String(encoded?.$_hash)]), encoded ?? {});
+      }) as MessageResolver;
+    // What ActivityKit counts: expo-widgets stores the props as one JSON string in the state.
+    const stateBytes = (value: AgentActivityProps) =>
+      new TextEncoder().encode(
+        JSON.stringify({ name: "AgentActivity", props: JSON.stringify(value) }),
+      ).byteLength;
+    const agents = (activeCount: number, titleLength: number): AgentActivityProps => ({
+      ...props,
+      accountId: "user_2abcdefghijklmnopqrstuvwxyz",
+      accountLabel: "someone@example.com",
+      accountColor: "#e6bc63",
+      iosMajorVersion: 26,
+      activeCount,
+      activities: Array.from({ length: 5 }, (_, index) => {
+        const environmentId = "94800de8-5fc6-4cef-9290-b3d60f331e3e";
+        const threadId = `8a18b7dc-c614-4df0-8c97-7f99ad7f167${index}`;
+        return makeRow({
+          environmentId,
+          threadId,
+          threadTitle: "x".repeat(titleLength),
+          phase: index < 2 ? "waiting_for_input" : "running",
+          deepLink: `/threads/${environmentId}/${threadId}`,
+        });
+      }),
+    });
+
+    it.each(catalogs)("fits 4 KB with 20 active agents in %s", (_file, catalog) => {
+      const resolve = inLanguage(catalog);
+      const started = withLiveActivityText(agents(20, 40), resolve);
+      expect(started.text?.activeAgents).toEqual({
+        20: agentActivityText(20, resolve).activeAgents[20],
+      });
+      expect(started.text?.needAttention).toEqual({
+        2: agentActivityText(2, resolve).needAttention[2],
+      });
+      expect(stateBytes(started)).toBeLessThanOrEqual(4_000);
+      const banner = JSON.stringify(AgentActivity(started, environment as never).banner);
+      expect(banner).toContain(started.text!.activeAgents[20]);
+      expect(banner).toContain(started.text!.needAttention[2]);
+    });
+
+    it("leaves the text out when the rows alone fill the state", () => {
+      const full = agents(20, 110);
+      expect(stateBytes(withLiveActivityText(full, m))).toBeLessThanOrEqual(4_000);
+      const fuller = agents(20, 400);
+      expect(withLiveActivityText(fuller, m)).toEqual(fuller);
+    });
   });
   it("caps the expanded PR layout at two rows and never links mutation parameters", () => {
     const layout = AgentActivity(

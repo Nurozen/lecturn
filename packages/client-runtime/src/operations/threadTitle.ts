@@ -7,6 +7,12 @@ import { truncate } from "@lecturn/shared/String";
 
 import { collectComposerModelMentions } from "../composerModelMentions.ts";
 
+/**
+ * The title of a thread nobody named, on the wire and in the database. Never translated: the server
+ * compares it (`hasTitleSetBeforeFirstMessage`) and keeps any other title as the user's choice.
+ */
+const DEFAULT_THREAD_TITLE = "New thread";
+
 export interface ThreadTitleSeedInput {
   readonly text: string;
   readonly attachments: ReadonlyArray<Pick<ChatAttachment, "type" | "name">>;
@@ -75,5 +81,5 @@ export function deriveThreadTitleSeed(
     }
   }
 
-  return resolve(msg("New thread"));
+  return DEFAULT_THREAD_TITLE;
 }

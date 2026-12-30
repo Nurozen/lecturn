@@ -1146,7 +1146,7 @@ function DiagnosticsSettingsBody() {
           type: "info",
           title: gt("Process already exited"),
           description: gt(
-            "The process is not a child of the Lecturn server. It might already have exited.",
+            "The process is not a child of the Lecturn Server. It might already have exited.",
           ),
         });
         return;
