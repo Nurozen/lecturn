@@ -1,81 +1,107 @@
-# On-demand Windows test lane. Manual only: nothing in the suite passes on
-# Windows yet, so this exists to give contributors (and agents) a cloud Windows
-# box to iterate against. Once the suite is green here, fold it into ci.yml.
-#
-#   gh workflow run windows-tests.yml --ref <branch> -f package=packages/shared
-#   gh workflow run windows-tests.yml --ref <branch> -f package=apps/server \
-#     -f files="src/process/externalLauncher.test.ts src/cli/theme.test.ts"
-#   gh run watch && gh run view --log-failed
+# Throwaway capture branch: the database upgrade test of the sync gate, on a database of a million made-up rows.
+# Publishes nothing: no secrets, no environment, read-only token. Uploads numbers and logs, never a database.
 name: Windows Tests
+run-name: "database upgrade ${{ inputs.items }} items"
 
 on:
   workflow_dispatch:
     inputs:
-      package:
-        description: "Workspace directory to test, e.g. apps/server or packages/shared. Empty runs every package except apps/server."
+      items:
+        description: "Made-up turn items in the large database"
         type: string
-        default: ""
-      files:
-        description: "Space-separated test files relative to the package directory. Empty runs the package's whole suite. Requires package."
-        type: string
-        default: ""
+        default: "1000000"
 
 permissions:
   contents: read
 
+env:
+  HEAD_SHA: 3a758f2a6e8d1091d8dc8e1f7ea5a3e5c71bd435
+  MAIN_SHA: 65b6cca34de6b4354a8c35c1d96a8c5e80d9b8cd
+  V52_SHA: 32d2fc28bf7f0162b1f74b218b2c688901be24ad
+
 jobs:
-  test:
-    name: Test (${{ inputs.package || 'all non-server' }})
-    runs-on: windows-2025
-    timeout-minutes: 45
+  upgrade:
+    name: Upgrade from ${{ matrix.start }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [main, v52]
     steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Make room
+        run: |
+          df -h / /mnt || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h / /mnt || true
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          path: tool
+          sparse-checkout: dbtest
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          path: head
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
-
-      # setup-vp's own cache restores a Linux-shaped store on Windows, which is
-      # slower than no cache (see #7975). Cache pnpm's Windows store directly.
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          node-version-file: package.json
+          ref: ${{ env.MAIN_SHA }}
+          path: main
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.V52_SHA }}
+          path: v52
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: head/package.json
           cache: false
           run-install: false
-
-      - name: Resolve package cache path
-        id: package_cache_path
-        shell: pwsh
-        run: '"path=$(vp pm cache dir)" >> $env:GITHUB_OUTPUT'
-
-      - name: Cache packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.package_cache_path.outputs.path }}
-          key: windows-tests-packages-v1-${{ hashFiles('pnpm-lock.yaml') }}
-
-      - name: Install
-        run: vp install
-
-      - name: Ensure Electron runtime is installed
-        if: inputs.package == '' || inputs.package == 'apps/desktop'
-        run: vp run --filter "@lecturn/desktop" ensure:electron
-
-      # `vp run ... test -- <files>` does not forward positional args to vitest,
-      # so file-scoped runs call `vp test run` inside the package instead.
-      - name: Test
-        shell: pwsh
+      - name: Install each version's own packages
         run: |
-          $package = '${{ inputs.package }}'
-          $files = '${{ inputs.files }}'
-          if ($package -eq '') {
-            vp run --parallel --concurrency-limit 4 --filter '!lecturn' --filter '!@lecturn/monorepo' test
-          } elseif ($files -eq '') {
-            vp run --filter "./$package" test
-          } else {
-            Set-Location $package
-            vp test run $files.Split(' ')
-          }
+          for tree in head main v52; do (cd "$tree" && vp install --filter=lecturn...); done
+      - name: Paths
+        run: |
+          work=$RUNNER_TEMP/dbtest
+          mkdir -p "$work/homes" "$work/out" "$work/logs"
+          {
+            echo "WORK=$work"
+            echo "D=$GITHUB_WORKSPACE/tool/dbtest"
+            echo "TREE_HEAD=$GITHUB_WORKSPACE/head"
+            echo "TREE_MAIN=$GITHUB_WORKSPACE/main"
+            echo "TREE_V52=$GITHUB_WORKSPACE/v52"
+            echo "NODE=$(cd head && node -p process.execPath)"
+            echo "MIN_FREE_GB=3"
+          } >> "$GITHUB_ENV"
+          (cd head && node --version)
+          nproc; free -g; df -h "$work"
+      - name: Small database, every case
+        run: sh "$D/small.sh" ${{ matrix.start }} 2>&1 | tee "$WORK/out/small-${{ matrix.start }}.txt"
+      - name: Large database
+        if: ${{ !cancelled() }}
+        env:
+          POINTS: m,b
+          QUICK: "0"
+          WATCH: "1200"
+          ITEMS: ${{ inputs.items }}
+        run: sh "$D/whole.sh" ${{ matrix.start }} "$ITEMS" 4096 100 100 2>&1 | tee "$WORK/out/large-${{ matrix.start }}.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: dbtest-${{ matrix.start }}
+          path: |
+            ${{ runner.temp }}/dbtest/out/*.txt
+            ${{ runner.temp }}/dbtest/out/*-upgrade.json
+            ${{ runner.temp }}/dbtest/logs/*.log
+          if-no-files-found: error
+          retention-days: 3
