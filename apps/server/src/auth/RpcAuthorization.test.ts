@@ -35,6 +35,7 @@ import {
 } from "@lecturn/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
@@ -233,6 +234,7 @@ describe("RPC scope middleware", () => {
         WS_METHODS.serverListTextGeneratorModels,
         WS_METHODS.guestShareCreate,
         WS_METHODS.secretsAnswerRequest,
+        WS_METHODS.serverCheckSecretSource,
       ]);
       // Only a prompt that signs a provider out asks more of these two; a test below sends one.
       const prompts = new Set<string>([
@@ -259,6 +261,26 @@ describe("RPC scope middleware", () => {
         }
       }
     }),
+  );
+
+  it.effect(
+    "checks a secret source only for who may both write settings and manage providers",
+    () =>
+      Effect.gen(function* () {
+        const rpc = WsRpcGroup.requests.get(WS_METHODS.serverCheckSecretSource)!;
+        const both = [AuthSettingsWriteScope, AuthProvidersManageScope];
+        for (const scopes of [both.slice(0, 1), both.slice(1), both]) {
+          const middleware = yield* Effect.service(RpcScopeAuthorization).pipe(
+            Effect.provide(RpcAuthorization.layer(scopes)),
+          );
+          type MiddlewareArgs = Parameters<typeof middleware>;
+          const outcome = yield* middleware(
+            Effect.succeed("handled") as unknown as MiddlewareArgs[0],
+            { rpc, payload: {} } as unknown as MiddlewareArgs[1],
+          ).pipe(Effect.exit);
+          expect(Exit.isSuccess(outcome)).toBe(scopes === both);
+        }
+      }),
   );
 
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;
