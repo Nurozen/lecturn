@@ -332,13 +332,6 @@ describe("webhook scheduled tasks", () => {
     expect(scheduleFromDraft({ ...draft, filters: draft.filters.slice(0, 1) })).toMatchObject({
       filters: filters.slice(0, 1),
     });
-    // On an agent's task the form states them, so that the save takes the task back.
-    const agentDraft = taskToDraft({
-      ...webhookTask,
-      createdBy: "agent",
-      schedule: { type: "webhook", signature, filters },
-    });
-    expect(scheduleFromDraft(agentDraft)).toMatchObject({ filters });
     // Removing every row is a change, so it clears the stored filters.
     expect(scheduleFromDraft({ ...draft, filters: [] })).toMatchObject({ filters: [] });
     expect(
@@ -347,6 +340,27 @@ describe("webhook scheduled tasks", () => {
         filters: [{ id: "f1", path: "body.action", op: "in", value: " , " }],
       }),
     ).toBeNull();
+  });
+
+  it("states an agent's unchanged filters, unless another client changed them meanwhile", () => {
+    const filters = [{ path: "body.action", op: "equals", value: "opened" }] as const;
+    const opened: ScheduledTask = {
+      ...webhookTask,
+      createdBy: "agent",
+      schedule: { type: "webhook", signature, filters },
+    };
+    const added: ScheduledTask = {
+      ...opened,
+      schedule: {
+        type: "webhook",
+        signature,
+        filters: [...filters, { path: "body.draft", op: "exists" }],
+      },
+    };
+    const draft = { ...taskToDraft(opened), title: "Renamed" };
+    expect(scheduleFromDraft(draft, opened)).toMatchObject({ filters });
+    expect(scheduleFromDraft(draft, added)).not.toHaveProperty("filters");
+    expect(scheduleFromDraft(draft, { ...added, createdBy: "user" })).not.toHaveProperty("filters");
   });
 });
 

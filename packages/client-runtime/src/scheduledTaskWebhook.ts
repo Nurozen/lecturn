@@ -1,6 +1,7 @@
 import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
+  type ScheduledTask,
   ScheduledTaskWebhookFilter,
   type ScheduledTaskWebhookFilterOp,
 } from "@lecturn/contracts";
@@ -114,17 +115,30 @@ export function parseWebhookFilterDrafts(
 }
 
 /**
- * Whether a form's filter rows differ from the ones it opened with. A save
- * leaves `filters` out unless they did, so editing only the title can't
- * overwrite filters another device changed in the meantime. A form on an
- * agent's task has null for `saved`: it states them all to take the task back.
+ * Whether a save sends the form's filter rows. It leaves unchanged ones out, so
+ * editing only the title can't overwrite filters another device changed in the
+ * meantime. An agent's task is taken back only by a save that states them, so
+ * there they are sent as long as the stored ones are still those of `saved`.
  */
-export function webhookFilterDraftsChanged(
-  saved: ReadonlyArray<WebhookFilterDraft> | null,
+export function sendsWebhookFilters(
+  saved: ReadonlyArray<WebhookFilterDraft>,
+  current: ReadonlyArray<WebhookFilterDraft>,
+  liveTask: Pick<ScheduledTask, "schedule" | "createdBy"> | null | undefined,
+): boolean {
+  if (webhookFilterDraftsChanged(saved, current)) return true;
+  if (liveTask?.createdBy !== "agent") return false;
+  const { schedule } = liveTask;
+  return (
+    schedule.type !== "webhook" ||
+    !webhookFilterDraftsChanged(saved, webhookFilterDrafts(schedule.filters))
+  );
+}
+
+function webhookFilterDraftsChanged(
+  saved: ReadonlyArray<WebhookFilterDraft>,
   current: ReadonlyArray<WebhookFilterDraft>,
 ): boolean {
   return (
-    saved === null ||
     saved.length !== current.length ||
     saved.some(
       (filter, index) =>

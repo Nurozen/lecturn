@@ -35,14 +35,16 @@ it does, such as its prompt, time, project or webhook settings, and a subagent t
 because an agent settled its parent.
 
 To make such a task yours again, open it, check what it does and save it. A webhook task with a
-signature needs its signing secret entered again for this, in the web or desktop app. Switching a
-task on or off does not change whose it is.
+signature needs its signing secret entered again for this. The mobile app cannot enter a secret, so
+save such a task in the web or desktop app; the mobile app tells you when this is the case.
+Webhook requests that arrived before you saved still run as the agent's. Switching a task on or off
+does not change whose it is.
 
 Commits, pushes, pulls, branch switches and pull requests you start in the app still run the
-repository's hooks in every mode, and so does the automatic pull of a project. An agent that uses `git` in its own shell goes through the
-approvals above, and the hooks run. What Lecturn does with Git for itself starts no hooks for
-anyone: checkpoints, diffs, review guides, commit message drafts, the background check of the remote
-and storage cleanup.
+repository's hooks in every mode, and so does the automatic pull of a project. An agent that uses
+`git` in its own shell goes through the approvals above, and the hooks run. What Lecturn does with
+Git for itself starts no hooks for anyone: checkpoints, diffs, review guides, commit message drafts,
+the background check of the remote and storage cleanup.
 
 Approve or reject requests in the conversation to let the agent continue. Permission modes do
 not prevent the agent from asking questions about the task. Subagent approval requests appear in

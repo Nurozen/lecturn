@@ -20,8 +20,8 @@ import { DEFAULT_SERVER_SETTINGS } from "@lecturn/contracts";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
+  sendsWebhookFilters,
   webhookFilterDrafts,
-  webhookFilterDraftsChanged,
   type WebhookFilterDraft,
 } from "@lecturn/client-runtime/scheduled-task-webhook";
 import {
@@ -70,8 +70,8 @@ export type ScheduleDraft = {
   readonly coalesceKey: string;
   readonly coalesceWindowSeconds: string;
   readonly filters: ReadonlyArray<WebhookFilterDraft>;
-  /** The filter rows the form opened with; null for an agent's task, whose save states them all. */
-  readonly savedFilters: ReadonlyArray<WebhookFilterDraft> | null;
+  /** The filter rows the form opened with. */
+  readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
 };
 
 export const DEFAULT_SCHEDULE: ScheduleDraft = {
@@ -89,31 +89,27 @@ export const DEFAULT_SCHEDULE: ScheduleDraft = {
   savedFilters: [],
 };
 
-export function scheduleDraftForTask(
-  task: Pick<ScheduledTask, "schedule"> & Partial<Pick<ScheduledTask, "createdBy">>,
-): ScheduleDraft {
-  const byAgent = task.createdBy === "agent";
-  const defaults = byAgent ? { ...DEFAULT_SCHEDULE, savedFilters: null } : DEFAULT_SCHEDULE;
+export function scheduleDraftForTask(task: Pick<ScheduledTask, "schedule">): ScheduleDraft {
   switch (task.schedule.type) {
     case "fixed_time":
       return {
-        ...defaults,
+        ...DEFAULT_SCHEDULE,
         timeOfDay: task.schedule.timeOfDay,
         weekdays: task.schedule.weekdays?.length
           ? [...new Set(task.schedule.weekdays)].sort((a, b) => a - b)
           : [0, 1, 2, 3, 4, 5, 6],
       };
     case "once":
-      return { ...defaults, mode: "once", runAt: task.schedule.runAt };
+      return { ...DEFAULT_SCHEDULE, mode: "once", runAt: task.schedule.runAt };
     case "interval":
       return {
-        ...defaults,
+        ...DEFAULT_SCHEDULE,
         mode: "interval",
         intervalMinutes: String(Math.max(1, task.schedule.everyMs / 60_000)),
       };
     case "webhook":
       return {
-        ...defaults,
+        ...DEFAULT_SCHEDULE,
         mode: "webhook",
         signature: task.schedule.signature,
         replayKey: task.schedule.dedupe?.replayKey ?? "",
@@ -127,7 +123,7 @@ export function scheduleDraftForTask(
             ? ""
             : String(task.schedule.maxDeliveryAgeMinutes),
         filters: webhookFilterDrafts(task.schedule.filters),
-        savedFilters: byAgent ? null : webhookFilterDrafts(task.schedule.filters),
+        savedFilters: webhookFilterDrafts(task.schedule.filters),
       };
   }
 }
@@ -147,11 +143,22 @@ export function withCurrentSignature(
     : draft;
 }
 
+/** The server keeps a task the agent's when a save leaves out the secret, which this form cannot enter. */
+export function staysAgentsOnSave(
+  draft: ScheduleDraft,
+  task: Partial<Pick<ScheduledTask, "createdBy">> | null,
+): boolean {
+  return task?.createdBy === "agent" && draft.mode === "webhook" && draft.signature !== null;
+}
+
 export function parseIntervalMinutes(value: string): number {
   return Number(value.trim().replace(",", "."));
 }
 
-export function scheduleFromDraft(draft: ScheduleDraft): ScheduledTaskUpsertSchedule | null {
+export function scheduleFromDraft(
+  draft: ScheduleDraft,
+  liveTask?: Pick<ScheduledTask, "schedule" | "createdBy">,
+): ScheduledTaskUpsertSchedule | null {
   if (draft.mode === "webhook") {
     const maxDeliveryAgeMinutes = parseMaxDeliveryAge(draft.maxDeliveryAgeMinutes);
     if (maxDeliveryAgeMinutes === undefined) return null;
@@ -191,8 +198,8 @@ export function scheduleFromDraft(draft: ScheduleDraft): ScheduledTaskUpsertSche
             },
           }
         : { dedupe: {} }),
-      // On a person's task only edited filters are sent; the server keeps the stored ones otherwise.
-      ...(webhookFilterDraftsChanged(draft.savedFilters, draft.filters)
+      // The server keeps the stored filters when they are left out.
+      ...(sendsWebhookFilters(draft.savedFilters, draft.filters, liveTask)
         ? { filters: parsedFilters.filters }
         : {}),
     };

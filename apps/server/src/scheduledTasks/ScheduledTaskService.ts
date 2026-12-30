@@ -1051,6 +1051,9 @@ export const layer = Layer.effect(
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         const prompt = webhook?.prompt ?? active.prompt;
+        // A delivery accepted by the agent's rules stays the agent's, whoever saved the task since.
+        const createdBy =
+          webhook !== undefined && task.createdBy === "agent" ? "agent" : active.createdBy;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -1071,7 +1074,7 @@ export const layer = Layer.effect(
               attachments: [],
               mode: "queue",
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-              createdBy: active.createdBy,
+              createdBy,
               creationSource: active.creationSource,
             })
             .pipe(
@@ -1109,7 +1112,7 @@ export const layer = Layer.effect(
                       text: prompt,
                       attachments: [],
                     },
-                    createdBy: active.createdBy,
+                    createdBy,
                     creationSource: active.creationSource,
                   })
                   .pipe(
@@ -2615,9 +2618,12 @@ export const layer = Layer.effect(
                 const current = entry.state === "dispatching" ? yield* findTask(taskId) : null;
                 const snapshot = yield* decodePendingTask(entry.task_json);
                 // The snapshot keeps the identity runTask checks; the prompt is the one saved now.
+                // Stored with whose it is, so that a retry does not change either.
+                const createdBy = current?.createdBy === "agent" ? "agent" : snapshot.createdBy;
                 const task =
-                  current?.createdAt === snapshot.createdAt && current.prompt !== snapshot.prompt
-                    ? { ...snapshot, prompt: current.prompt }
+                  current?.createdAt === snapshot.createdAt &&
+                  (current.prompt !== snapshot.prompt || createdBy !== snapshot.createdBy)
+                    ? { ...snapshot, prompt: current.prompt, createdBy }
                     : snapshot;
                 const request = yield* decodePendingRequest(entry.request_json);
                 const frameId = Buffer.from(yield* random.randomBytes(6)).toString("hex");

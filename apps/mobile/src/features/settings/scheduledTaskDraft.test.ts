@@ -12,6 +12,7 @@ import {
   DEFAULT_SCHEDULE,
   scheduleDraftForTask,
   scheduleFromDraft,
+  staysAgentsOnSave,
   withCurrentSignature,
 } from "./scheduledTaskDraft";
 
@@ -84,12 +85,6 @@ describe("scheduleDraftForTask", () => {
     const draft = scheduleDraftForTask({ schedule: { type: "webhook", signature: null, filters } });
     // Untouched rows are left out, so the server keeps whatever is stored now.
     expect(scheduleFromDraft(draft)).not.toHaveProperty("filters");
-    // On an agent's task the form states them, so that the save takes the task back.
-    const agentDraft = scheduleDraftForTask({
-      createdBy: "agent",
-      schedule: { type: "webhook", signature: null, filters },
-    });
-    expect(scheduleFromDraft(agentDraft)).toMatchObject({ filters });
     expect(scheduleFromDraft({ ...draft, filters: [] })).toMatchObject({ filters: [] });
     expect(scheduleFromDraft({ ...draft, filters: draft.filters.slice(1) })).toMatchObject({
       filters: filters.slice(1),
@@ -97,6 +92,37 @@ describe("scheduleDraftForTask", () => {
     expect(
       scheduleFromDraft({ ...draft, filters: [{ id: "f1", path: "", op: "exists", value: "" }] }),
     ).toBeNull();
+  });
+
+  it("states an agent's unchanged filters, unless another client changed them meanwhile", () => {
+    const filters = [{ path: "body.action", op: "equals", value: "opened" }] as const;
+    const opened = {
+      createdBy: "agent",
+      schedule: { type: "webhook", signature: null, filters },
+    } as const;
+    const added = {
+      type: "webhook",
+      signature: null,
+      filters: [...filters, { path: "body.draft", op: "exists" }],
+    } as const;
+    const draft = scheduleDraftForTask(opened);
+    expect(scheduleFromDraft(draft, opened)).toMatchObject({ filters });
+    for (const createdBy of ["agent", "user"] as const)
+      expect(scheduleFromDraft(draft, { schedule: added, createdBy })).not.toHaveProperty(
+        "filters",
+      );
+  });
+
+  it.each([
+    ["an agent's signed webhook", true, { createdBy: "agent" }, {}],
+    ["an agent's webhook without a signature", false, { createdBy: "agent" }, { signature: null }],
+    ["an agent's webhook switched to a timer", false, { createdBy: "agent" }, { mode: "interval" }],
+    ["a person's signed webhook", false, { createdBy: "user" }, {}],
+    ["a signed webhook without a creator", false, {}, {}],
+  ] as const)("a save on the phone leaves %s the agent's: %s", (_, expected, task, change) => {
+    const signature = { header: "x-signature", encoding: "hex", prefix: "" } as const;
+    const draft = scheduleDraftForTask({ schedule: { type: "webhook", signature } });
+    expect(staysAgentsOnSave({ ...draft, ...change }, task)).toBe(expected);
   });
 });
 
