@@ -1,35 +1,61 @@
-# On-demand Windows test lane. Manual only: nothing in the suite passes on
-# Windows yet, so this exists to give contributors (and agents) a cloud Windows
-# box to iterate against. Once the suite is green here, fold it into ci.yml.
+# Throwaway capture branch: the relay's new migrations and routes on a real Postgres server.
+# Takes the name of an existing manual workflow so that it can be started from a branch.
+# No secrets, no environment, read-only token; it deploys and publishes nothing.
 #
-#   gh workflow run windows-tests.yml --ref <branch> -f package=packages/shared
-#   gh workflow run windows-tests.yml --ref <branch> -f package=apps/server \
-#     -f files="src/process/externalLauncher.test.ts src/cli/theme.test.ts"
-#   gh run watch && gh run view --log-failed
+#   gh workflow run windows-tests.yml --ref capture/d4k-relay4
 name: Windows Tests
+run-name: "relay on postgres ${{ github.sha }}"
 
 on:
   workflow_dispatch:
-    inputs:
-      package:
-        description: "Workspace directory to test, e.g. apps/server or packages/shared. Empty runs every package except apps/server."
-        type: string
-        default: ""
-      files:
-        description: "Space-separated test files relative to the package directory. Empty runs the package's whole suite. Requires package."
-        type: string
-        default: ""
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    name: Test (${{ inputs.package || 'all non-server' }})
-    runs-on: windows-2025
-    timeout-minutes: 45
+  relay:
+    name: Relay on ${{ matrix.postgres }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # 17 is what CI uses; the production server's version is not visible from here.
+        postgres: ["postgres:17-alpine", "postgres:18-alpine"]
+    services:
+      postgres:
+        image: ${{ matrix.postgres }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: relay_capture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d relay_capture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SERVER: postgresql://postgres:postgres@127.0.0.1:5432
     steps:
-      - name: Checkout
+      # Without persist-credentials: false, as in main's CI: that option walks the submodules, and both
+      # trees have gitlinks under .repos/ that no .gitmodules names.
+      - name: Checkout main as it is live now
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: 65b6cca34de6b4354a8c35c1d96a8c5e80d9b8cd
+          path: main-tree
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      # Test file names are matched by substring, so main's copy must not sit inside this tree.
+      - name: Move main out of the workspace
+        run: mv main-tree "$RUNNER_TEMP/main-tree"
+
+      - name: Checkout this branch
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
@@ -37,8 +63,6 @@ jobs:
             !/.repos/
           sparse-checkout-cone-mode: false
 
-      # setup-vp's own cache restores a Linux-shaped store on Windows, which is
-      # slower than no cache (see #7975). Cache pnpm's Windows store directly.
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
@@ -46,36 +70,64 @@ jobs:
           cache: false
           run-install: false
 
-      - name: Resolve package cache path
-        id: package_cache_path
-        shell: pwsh
-        run: '"path=$(vp pm cache dir)" >> $env:GITHUB_OUTPUT'
-
-      - name: Cache packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.package_cache_path.outputs.path }}
-          key: windows-tests-packages-v1-${{ hashFiles('pnpm-lock.yaml') }}
-
-      - name: Install
+      - name: Install the new relay
         run: vp install
 
-      - name: Ensure Electron runtime is installed
-        if: inputs.package == '' || inputs.package == 'apps/desktop'
-        run: vp run --filter "@lecturn/desktop" ensure:electron
+      # Main's migrations with rows in them, then the three new ones, then both again; the relay's
+      # routes, its queue and its sweep on the result.
+      - name: Migrate and call the relay
+        env:
+          RELAY_CAPTURE_DATABASE_URL: ${{ env.SERVER }}/relay_capture
+          RELAY_CAPTURE_MAIN_MIGRATIONS: ${{ runner.temp }}/main-tree/infra/relay/migrations/postgres
+        run: vp test run --reporter=verbose --disableConsoleIntercept infra/relay/src/capture/realPostgres.capture.test.ts
 
-      # `vp run ... test -- <files>` does not forward positional args to vitest,
-      # so file-scoped runs call `vp test run` inside the package instead.
-      - name: Test
-        shell: pwsh
+      - name: Create a database with the new tables for each suite
+        if: ${{ !cancelled() }}
+        env:
+          POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
         run: |
-          $package = '${{ inputs.package }}'
-          $files = '${{ inputs.files }}'
-          if ($package -eq '') {
-            vp run --parallel --concurrency-limit 4 --filter '!lecturn' --filter '!@lecturn/monorepo' test
-          } elseif ($files -eq '') {
-            vp run --filter "./$package" test
-          } else {
-            Set-Location $package
-            vp test run $files.Split(' ')
-          }
+          for database in relay_new relay_old_code; do
+            docker exec "$POSTGRES_SERVICE_ID" createdb -U postgres "$database"
+            for migration in infra/relay/migrations/postgres/*/migration.sql; do
+              docker exec -i "$POSTGRES_SERVICE_ID" psql -q -U postgres -d "$database" -v ON_ERROR_STOP=1 < "$migration"
+            done
+          done
+
+      - name: The schema file asks for no further migration
+        if: ${{ !cancelled() }}
+        working-directory: infra/relay
+        run: |
+          cp -R migrations/postgres "$RUNNER_TEMP/migrations"
+          node_modules/.bin/drizzle-kit generate --dialect postgresql --schema ./src/persistence/schema.ts --out "$RUNNER_TEMP/migrations"
+          diff -r migrations/postgres "$RUNNER_TEMP/migrations"
+          node_modules/.bin/drizzle-kit check --dialect postgresql --out "$RUNNER_TEMP/migrations"
+          node_modules/.bin/drizzle-kit push --dialect postgresql --schema ./src/persistence/schema.ts --url "$SERVER/relay_new" --explain | tee "$RUNNER_TEMP/push.txt"
+          grep -q "No changes detected" "$RUNNER_TEMP/push.txt"
+
+      # CI runs the BILLING ones already; the two RELAY_PUSH suites run nowhere else.
+      - name: The new relay's database tests
+        if: ${{ !cancelled() }}
+        env:
+          BILLING_TEST_DATABASE_URL: ${{ env.SERVER }}/relay_new
+          RELAY_PUSH_TEST_DATABASE_URL: ${{ env.SERVER }}/relay_new
+        run: |
+          mapfile -t tests < <(grep -rlE "(BILLING|RELAY_PUSH)_TEST_DATABASE_URL" infra/relay/src --include="*.test.ts")
+          test "${#tests[@]}" -eq 14
+          vp test run --no-file-parallelism "${tests[@]}"
+
+      # Between the migration and the new Worker the live relay runs on the new tables.
+      - name: Install the live relay
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/main-tree
+        run: vp install
+
+      - name: The live relay's database tests on the new tables
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/main-tree
+        env:
+          BILLING_TEST_DATABASE_URL: ${{ env.SERVER }}/relay_old_code
+          RELAY_PUSH_TEST_DATABASE_URL: ${{ env.SERVER }}/relay_old_code
+        run: |
+          mapfile -t tests < <(grep -rlE "(BILLING|RELAY_PUSH)_TEST_DATABASE_URL" infra/relay/src --include="*.test.ts")
+          test "${#tests[@]}" -eq 14
+          vp test run --no-file-parallelism "${tests[@]}"
