@@ -1,7 +1,7 @@
 # Throwaway capture branch: the database upgrade test of the sync gate, on a database of a million made-up rows.
 # Publishes nothing: no secrets, no environment, read-only token. Uploads numbers and logs, never a database.
 name: Windows Tests
-run-name: "database upgrade ${{ inputs.items }} items"
+run-name: "database upgrade from the nightly, ${{ inputs.items }} items"
 
 on:
   workflow_dispatch:
@@ -15,9 +15,9 @@ permissions:
   contents: read
 
 env:
-  HEAD_SHA: 3a758f2a6e8d1091d8dc8e1f7ea5a3e5c71bd435
-  MAIN_SHA: 65b6cca34de6b4354a8c35c1d96a8c5e80d9b8cd
-  V52_SHA: 32d2fc28bf7f0162b1f74b218b2c688901be24ad
+  HEAD_SHA: dbd56af181c571179f48e55072f192ac4dbbf383
+  # v0.0.52-nightly.20261214.173
+  NIGHTLY_SHA: a9708af617c10da50ce0837b25e43f91d0a6ad5a
 
 jobs:
   upgrade:
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        start: [main, v52]
+        start: [nightly]
     steps:
       - name: Make room
         run: |
@@ -48,16 +48,8 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ env.MAIN_SHA }}
-          path: main
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ env.V52_SHA }}
-          path: v52
+          ref: ${{ env.NIGHTLY_SHA }}
+          path: nightly
           sparse-checkout: |
             /*
             !/.repos/
@@ -69,7 +61,7 @@ jobs:
           run-install: false
       - name: Install each version's own packages
         run: |
-          for tree in head main v52; do (cd "$tree" && vp install --filter=lecturn...); done
+          for tree in head nightly; do (cd "$tree" && vp install --filter=lecturn...); done
       - name: Paths
         run: |
           work=$RUNNER_TEMP/dbtest
@@ -78,8 +70,9 @@ jobs:
             echo "WORK=$work"
             echo "D=$GITHUB_WORKSPACE/tool/dbtest"
             echo "TREE_HEAD=$GITHUB_WORKSPACE/head"
-            echo "TREE_MAIN=$GITHUB_WORKSPACE/main"
-            echo "TREE_V52=$GITHUB_WORKSPACE/v52"
+            echo "TREE_NIGHTLY=$GITHUB_WORKSPACE/nightly"
+            echo "OLDER=nightly"
+            echo "OLDER_BIG=nightly"
             echo "NODE=$(cd head && node -p process.execPath)"
             echo "MIN_FREE_GB=3"
           } >> "$GITHUB_ENV"

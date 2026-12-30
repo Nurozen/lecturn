@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 export const here = dirname(fileURLToPath(import.meta.url));
 export const WORK = process.env.WORK;
 if (!WORK || WORK.includes(".lecturn")) throw new Error("Set WORK to a scratch folder");
-export const TREES = { head: process.env.TREE_HEAD, main: process.env.TREE_MAIN, v52: process.env.TREE_V52 };
+export const TREES = { head: process.env.TREE_HEAD, main: process.env.TREE_MAIN, v52: process.env.TREE_V52, nightly: process.env.TREE_NIGHTLY };
 const MIN_FREE_GB = Number(process.env.MIN_FREE_GB ?? 15);
 
 export const say = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);

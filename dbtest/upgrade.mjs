@@ -6,7 +6,7 @@ import { TREES, columnsOf, contentOf, countsOf, dbBytes, dbOf, envOf, freeGb, gu
 
 const [name, tree = "head"] = process.argv.slice(2);
 const path = dbOf(name);
-guardDisk(0.6);
+guardDisk(Number(process.env.NEED_GB ?? 0.6));
 const temp = envOf(name).TMPDIR;
 const folderBytes = (dir) => existsSync(dir) ? readdirSync(dir).reduce((sum, file) => { try { return sum + statSync(join(dir, file)).size; } catch { return sum; } }, 0) : 0;
 export const openWith = async (extra = {}) => {

@@ -20,7 +20,7 @@ try {
     say(" ", key, `${Math.round(performance.now() - started)} ms`, short(value));
     return result;
   };
-  const shape = (p) => { const q = p.projection ?? p; return { title: (q.thread ?? q).title, items: q.turnItems?.length ?? q.visibleTurnItems?.length, messages: q.messages?.length, runs: q.runs?.length, texts: hash(JSON.stringify((q.messages ?? []).map((m) => m.text))) }; };
+  const shape = (p) => { const q = p.projection ?? p; return { title: (q.thread ?? q).title, items: q.turnItems?.length ?? q.visibleTurnItems?.length, shown: q.visibleTurnItems?.length, messages: q.messages?.length, runs: q.runs?.length, texts: hash(JSON.stringify((q.messages ?? []).map((m) => m.text))) }; };
   for (const [key, threadId] of Object.entries(ids.threads)) await ask(`thread ${key}`, "orchestration.getThreadProjection", { threadId }, shape);
   for (const threadId of ids.bulk ?? []) await ask(`thread ${threadId}`, "orchestration.getThreadProjection", { threadId }, shape);
   for (const key of ["live", "app", "forkChild", "stave"]) {

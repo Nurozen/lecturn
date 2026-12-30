@@ -1,4 +1,4 @@
-# whole.sh <main|v52> <items> <bytes> <threads with events> <deleted threads> : one start version from beginning to end
+# whole.sh <main|v52|nightly> <items> <bytes> <threads with events> <deleted threads> : one start version from beginning to end
 set -u
 START=$1; BIG=big$1; RUN="$NODE"
 step() { echo; echo "### $* ($(date +%H:%M:%S), free $(df -k "$WORK" | tail -1 | awk '{printf "%.1f GiB", $4/1048576}'))"; }
@@ -18,6 +18,7 @@ rm -rf "$WORK/homes/$BIG-k"
 step "killed from outside at changing moments"
 $RUN "$D/randomkills.mjs" "$BIG-r" "$BIG" "${LONGEST:-20000}"
 rm -rf "$WORK/homes/$BIG-r"
+for OLD in ${OLDER_BIG:-}; do step "$OLD on the result, a plain start included"; $RUN "$D/older.mjs" "$BIG" "$OLD"; rm -rf "$WORK/homes/$BIG-o"; done
 step "the head's server on the result"
 $RUN "$D/read.mjs" head "$BIG" big act
 step "its cleanup with default settings"

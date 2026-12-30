@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { TREES, contentOf, countsOf, dbOf, envOf, guardDisk, hash, here, integrity, ledgerOf, load, open, say, schemaOf } from "./lib.mjs";
 const [name, reference] = process.argv.slice(2);
 const path = dbOf(name);
-guardDisk(0.6);
+guardDisk(Number(process.env.NEED_GB ?? 0.6));
 const start = ledgerOf(path).at(-1).id;
 const run = (at) => spawnSync(process.execPath, ["--require", join(here, "kill.cjs"), "--import", join(here, "from-tree.mjs"), join(here, "open.mjs"), path], { env: { ...envOf(name), TREE: TREES.head, ...(at ? { KILL_AT: at } : {}) }, encoding: "utf8" });
 const quick = () => { if (process.env.QUICK === "0") return "ok"; const db = open(path); try { return db.prepare("PRAGMA quick_check").get().quick_check; } finally { db.close(); } };

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { TREES, cli, connect, countsOf, dbOf, guardDisk, homeOf, makeHome, makeRepo, open, save, say, serve, sleep } from "./lib.mjs";
 
 const [tree, name] = process.argv.slice(2);
-guardDisk(0.5);
+guardDisk(Number(process.env.NEED_GB ?? 0.5));
 makeHome(name);
 const settingsPath = join(homeOf(name), "lecturn/userdata/settings.json");
 const settings = JSON.parse(readFileSync(settingsPath, "utf8"));

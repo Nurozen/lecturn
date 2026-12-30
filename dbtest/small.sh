@@ -1,4 +1,4 @@
-# small.sh <main|v52> : everything that needs no size, on a home of 2,000 items
+# small.sh <main|v52|nightly> : everything that needs no size, on a home of 2,000 items
 set -u
 S=$1; RUN="$NODE"
 case $S in main) LAST=110 ;; *) LAST=99 ;; esac
@@ -15,7 +15,6 @@ step "answers before and after"
 $RUN "$D/read.mjs" "$S" "r$S" before > "$WORK/out/r$S-before.txt" 2>&1; $RUN "$D/read.mjs" head "r$S" after act; $RUN "$D/diff.mjs" "r$S" before after
 step "erase settings"; $RUN "$D/erase.mjs" "r$S"
 step "covered events"; $RUN "$D/prune.mjs" "ref$S"
-step "0.0.52 on the result"; $RUN "$D/older.mjs" "ref$S" v52
-step "today's main on the result"; $RUN "$D/older.mjs" "ref$S" main
+for OLD in ${OLDER:-v52 main}; do step "$OLD on the result"; $RUN "$D/older.mjs" "ref$S" "$OLD"; rm -rf "$WORK/homes/ref$S-o"; done
 rm -rf "$WORK/homes/ref$S" "$WORK/homes/k$S" "$WORK/homes/up$S" "$WORK/homes/r$S"
 step "end"
