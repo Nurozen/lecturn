@@ -417,6 +417,7 @@ export const layer: Layer.Layer<
               providerThread,
               target: rollbackTarget,
               providerThreadTurns,
+              runtimePolicy: resolvedRuntimePolicy,
             });
       let keptFiles = 0;
       if (input.restoreFiles !== false) {

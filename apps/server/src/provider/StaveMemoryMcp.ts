@@ -40,7 +40,7 @@ export function codexStaveMemoryMcpServers(input: {
   };
 }
 
-/** Launch context the Codex adapter resolves per session. */
+/** Launch context the Codex adapter resolves per session and thread folder. */
 export interface CodexStaveMemoryLaunch {
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
@@ -82,6 +82,15 @@ export function makeCodexStaveMemoryMcpResolver(deps: {
       });
     });
 }
+
+/** Names a folder's memory server by its whole entry, without asking Codex; undefined for none. */
+export const codexStaveMemoryKey = (resolve: StaveMemoryResolver) => (cwd: string) =>
+  resolve(cwd).pipe(
+    Effect.map((resolution) => {
+      const config = configuredStaveMemory(resolution);
+      return config === undefined ? undefined : JSON.stringify(config);
+    }),
+  );
 
 /** Session-local Codex MCP server name for one session's memory server. */
 function codexStaveMemorySessionServerName(uuid: string): string {

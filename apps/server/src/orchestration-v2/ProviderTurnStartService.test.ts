@@ -1532,6 +1532,33 @@ effectIt.effect.each([
     }),
 );
 
+effectIt.effect("fails the run instead of forking without the source when no session opens", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "What is the main thread doing?",
+      sideChat: { contextRun: "current", nativeForkFrom: "idle" },
+    });
+    harness.forkThread.mockReturnValueOnce(
+      Effect.fail(
+        new ProviderAdapter.ProviderAdapterOpenSessionError({
+          driver: ProviderDriverKind.make("codex"),
+          providerSessionId: ProviderSessionId.make("shared-session"),
+          cause: new Error("MCP inventory timed out"),
+        }),
+      ) as never,
+    );
+
+    yield* harness.start;
+
+    expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+    expect(harness.startRootRun).not.toHaveBeenCalled();
+    expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+    expect(harness.projection().contextTransfers).toMatchObject([
+      { id: "side-chat-fork", status: "pending" },
+    ]);
+  }),
+);
+
 effectIt.effect.each([
   { goalDriver: "opencode", nativeGoals: false },
   { goalDriver: "opencode", nativeGoals: true },
@@ -2129,18 +2156,29 @@ effectIt.effect("checks the run's status without loading the thread's history", 
   }),
 );
 
-effectIt.effect("fails the run instead of replacing a native thread another client holds", () =>
+effectIt.effect.each([
+  {
+    name: "another client holds",
+    resumeFailure: new ProviderAdapter.ProviderAdapterThreadInUseError({
+      driver: ProviderDriverKind.make("codex"),
+      providerThreadId: ProviderThreadId.make("new-provider-thread"),
+      detail: "This conversation is open in another Codex client.",
+      cause: new Error("thread native-resume-thread already has an active writer"),
+    }),
+    message: "This conversation is open in another Codex client.",
+  },
+  {
+    name: "its session could not open for",
+    resumeFailure: new ProviderAdapter.ProviderAdapterOpenSessionError({
+      driver: ProviderDriverKind.make("codex"),
+      providerSessionId: ProviderSessionId.make("shared-session"),
+      cause: new Error("MCP inventory timed out"),
+    }),
+    message: "MCP inventory timed out",
+  },
+])("fails the run instead of replacing a native thread $name", ({ resumeFailure, message }) =>
   Effect.gen(function* () {
-    const detail = "This conversation is open in another Codex client.";
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      resumeFailure: new ProviderAdapter.ProviderAdapterThreadInUseError({
-        driver: ProviderDriverKind.make("codex"),
-        providerThreadId: ProviderThreadId.make("new-provider-thread"),
-        detail,
-        cause: new Error("thread native-resume-thread already has an active writer"),
-      }),
-    });
+    const harness = makeLocalCommandHarness({ text: "Continue", resumeFailure });
 
     const exit = yield* Effect.exit(harness.start);
 
@@ -2157,7 +2195,7 @@ effectIt.effect("fails the run instead of replacing a native thread another clie
       {
         type: "error",
         title: "Provider turn failed to start",
-        failure: { class: "provider_error", message: detail },
+        failure: { class: "provider_error", message },
       },
     ]);
   }),
