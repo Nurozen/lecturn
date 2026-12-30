@@ -11,11 +11,11 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { _electron } from "playwright-core";
 import { FEED_PORT, PORT, check, cli, connect, countsOf, dbOf, envOf, environment, finish, here, homeOf, lastMigration, mac, makeHome, makeRepo, outDir, packedVersion, portOwner, processTree, processesFrom, query, read, readJson, say, sleep, stateOf, until, win, writeJson } from "./lib.mjs";
-import { passWelcome, showsThread } from "./window.mjs";
+import { mainWindow, passWelcome, showsThread } from "./window.mjs";
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   exe: { type: "string" }, "node-exe": { type: "string" }, resources: { type: "string" }, home: { type: "string" },
-  expect: { type: "string" }, to: { type: "string" }, feed: { type: "string" }, sandbox: { type: "boolean", default: false },
+  expect: { type: "string" }, to: { type: "string" }, feed: { type: "string" }, sandbox: { type: "boolean", default: false }, "no-first-page": { type: "boolean", default: false },
 } });
 const [mode] = positionals;
 const name = values.home;
@@ -37,8 +37,8 @@ const launch = async (extra = {}) => {
   });
   const lines = [];
   for (const stream of [electron.process().stdout, electron.process().stderr]) stream?.on("data", (part) => lines.push(String(part)));
-  const page = await electron.firstWindow({ timeout: 120_000 });
-  say("first window after", Math.round(performance.now() - started), "ms:", page.url());
+  const page = await mainWindow(electron);
+  say("first window after", Math.round(performance.now() - started), "ms:", page.url().slice(0, 60));
   return { electron, page, lines, started };
 };
 const picture = async (page, what) => {
@@ -98,7 +98,8 @@ if (mode === "use") {
       return JSON.stringify((await textOf(page)).slice(0, 300));
     });
     await picture(page, "1-started");
-    await check("the first-start page ends with Start", async () => { if (!(await passWelcome(page))) throw new Error("it did not come"); });
+    // Versions before the first-start page have none.
+    if (!values["no-first-page"]) await check("the first-start page ends with Start", async () => { if (!(await passWelcome(page))) throw new Error("it did not come"); });
     await check("nothing in the profile is signed in, updater state", async () => JSON.stringify(await page.evaluate(() => window.desktopBridge.getUpdateState())).slice(0, 500));
     const threadId = randomUUID();
     await check("project, thread and a run with the made-up agent", async () => {

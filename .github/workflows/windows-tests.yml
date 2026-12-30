@@ -21,6 +21,8 @@ env:
   BUILD_VERSION: 0.0.53-gate.1
   OLD_VERSION: 0.0.52
   NIGHTLY_VERSION: 0.0.53-nightly.20261229.190
+  # A second start version for the Macs.
+  MAC_NIGHTLY: 0.0.52-nightly.20261214.173
   LECTURN_TELEMETRY_CHANNEL: dev
 
 jobs:
@@ -465,6 +467,27 @@ jobs:
           install_dmg "$GATE_WORK"/feed/*.dmg
           codesign --verify --deep --strict /Applications/Lecturn.app || codesign --force --deep --sign - /Applications/Lecturn.app
           node scripts/gatepack/app.mjs after "${app[@]}" --expect "$BUILD_VERSION"
+      - name: "macOS: use the older nightly, put this build in its place, look at the data"
+        if: ${{ !cancelled() && steps.mac_install.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source "$GATE_WORK/install.sh"
+          gh release download "v$MAC_NIGHTLY" -R "$GITHUB_REPOSITORY" -p "Lecturn-$MAC_NIGHTLY-${{ matrix.arch }}.dmg" -D "$GATE_WORK/older"
+          at="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$at" "$GATE_WORK"/older/*.dmg > /dev/null
+          ls "$at"
+          rm -rf /Applications/Lecturn.app
+          ditto "$at/Lecturn (Nightly).app" "/Applications/Lecturn (Nightly).app"
+          hdiutil detach "$at" > /dev/null
+          older="/Applications/Lecturn (Nightly).app/Contents"
+          codesign -dv "/Applications/Lecturn (Nightly).app" 2>&1 | grep -E "Identifier|TeamIdentifier" || true
+          node scripts/gatepack/app.mjs use --exe "$older/MacOS/Lecturn (Nightly)" --resources "$older/Resources" --home older --expect "$MAC_NIGHTLY" --no-first-page || echo "::error::the older nightly itself did not pass"
+          rm -rf "/Applications/Lecturn (Nightly).app"
+          install_dmg "$GATE_WORK"/feed/*.dmg
+          codesign --verify --deep --strict /Applications/Lecturn.app || codesign --force --deep --sign - /Applications/Lecturn.app
+          node scripts/gatepack/app.mjs after --exe /Applications/Lecturn.app/Contents/MacOS/Lecturn --resources /Applications/Lecturn.app/Contents/Resources --home older --expect "$BUILD_VERSION"
 
       # ------------------------------------------------------ command line archive
       - name: Build and start the command line archive

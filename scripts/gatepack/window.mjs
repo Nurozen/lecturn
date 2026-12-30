@@ -1,4 +1,14 @@
 // What the check does in the app's window.
+/** The app's own window. On macOS a hidden "Lecturn activity" window may come before it. */
+export const mainWindow = async (electron, seconds = 120) => {
+  const end = Date.now() + seconds * 1000;
+  while (Date.now() < end) {
+    const page = electron.windows().find((window) => window.url().startsWith("lecturn://"));
+    if (page) { await page.waitForLoadState("domcontentloaded"); return page; }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`no window of the app within ${seconds} s; windows: ${electron.windows().map((window) => window.url().slice(0, 60)).join(", ") || "none"}`);
+};
 /** The page of the first start. Gives whether it was there. */
 export const passWelcome = async (page, { seconds = 20 } = {}) => {
   const title = page.getByText("Welcome to Lecturn", { exact: true });
@@ -11,19 +21,23 @@ export const passWelcome = async (page, { seconds = 20 } = {}) => {
 export const showsThread = async (page, title, text) => {
   const row = page.locator("[data-thread-item]", { hasText: title }).first();
   await row.waitFor({ timeout: 60_000 });
+  // For half a second the app drops presses on a row that its list just moved (Sidebar.shiftGuard.ts).
+  await page.waitForTimeout(1500);
   await row.click({ timeout: 15_000 });
   // The agent's answer repeats the text, so the first match is enough.
   await page.getByText(text).first().waitFor({ timeout: 60_000 });
 };
 
-const addressOf = (page) => page.evaluate(() => location.pathname + location.hash);
+export const addressOf = (page) => page.evaluate(() => location.pathname + location.hash);
 /** Writes down what the window gets while a row is clicked. */
-const record = (page) => page.evaluate(() => {
+export const record = (page) => page.evaluate(() => {
   window.gateEvents = [];
   if (window.gateRecording) return;
   window.gateRecording = true;
   const start = performance.now();
   const nameOf = (node) => node instanceof Element ? `${node.tagName.toLowerCase()}${node.getAttribute("data-testid") ? `#${node.getAttribute("data-testid")}` : ""}${node.closest("[data-thread-item]") ? " in the row" : ""}` : "window";
+  // Every change of the address, also one that is taken back at once.
+  window.navigation?.addEventListener("currententrychange", () => window.gateEvents.push(`${Math.round(performance.now() - start)} ADDRESS ${location.hash.slice(0, 16)}`));
   for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "mousedown", "mouseup", "click", "blur", "focus", "resize", "pagehide", "visibilitychange", "contextmenu"]) {
     window.addEventListener(type, (event) => {
       if ((type === "blur" || type === "focus") && event.target !== window) return;
