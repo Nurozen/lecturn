@@ -15,6 +15,7 @@ import {
   squireOverlapThreadLine,
   squireOverlapView,
   squirePullRequestChips,
+  squireQuestionReason,
   squireQuestionRecommendation,
   squireQuestionRepeatsTitle,
   squireQuestionWhyFallback,
@@ -356,6 +357,7 @@ function SquireQuestionBody(props: {
   const m = useMessages();
   const { environmentId, card, payload } = props;
   const question = squireQuestionMode(payload, m);
+  const reason = squireQuestionReason(payload, card.title);
   const recommendation = squireQuestionRecommendation(payload, card.title);
   return (
     <>
@@ -364,6 +366,9 @@ function SquireQuestionBody(props: {
         {question?.type === "user-input" ||
         squireQuestionRepeatsTitle(payload.question, card.title) ? null : (
           <p className="whitespace-pre-wrap text-foreground/90">{payload.question}</p>
+        )}
+        {reason === null ? null : (
+          <p className="whitespace-pre-wrap text-xs text-muted-foreground">{reason}</p>
         )}
         {recommendation === null ? null : (
           <div className="flex flex-col gap-1">

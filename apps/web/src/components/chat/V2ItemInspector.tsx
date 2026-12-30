@@ -14,6 +14,7 @@ import { isJavaScriptReplTool } from "@lecturn/shared/toolActivity";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
+import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
 import { resolveDiffThemeName } from "../../lib/diffRendering";
@@ -260,6 +261,8 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
   );
   const item = fetched.item;
   const outputState = fetched.output;
+  // Lecturn: only in the person's own thread view, not in an embed or a read-only one.
+  const showsApprovalReason = useEmbedPresentation() === null && props.source === undefined;
   useInitialOutputReady(streamsOutput || outputState.pending, props.onInitialOutputReady);
   return (
     <div className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
@@ -403,6 +406,11 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       ) : null}
 
       {item.type === "approval_request" ? <StructuredValue value={item.prompt} /> : null}
+      {item.type === "approval_request" && showsApprovalReason && item.reason ? (
+        <div className="whitespace-pre-wrap wrap-break-word text-muted-foreground">
+          {item.reason}
+        </div>
+      ) : null}
       {item.type === "user_input_request" ? (
         <StructuredValue
           value={item.questions

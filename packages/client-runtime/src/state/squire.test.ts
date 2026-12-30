@@ -19,6 +19,7 @@ import {
   type SquireRule,
   type SquireRuleId,
   type SquireRuleOffer,
+  type SquireRuleTargetKind,
   type SquireTaskId,
   type ThreadId,
 } from "@lecturn/contracts";
@@ -50,6 +51,7 @@ import {
   squireCardOrigins,
   squireFollowUpDraft,
   squireOffersFollowUp,
+  squireQuestionReason,
   squireOfferRuleInput,
   squireQuestionPanelQuestions,
   squireQuestionRepeatsTitle,
@@ -70,6 +72,7 @@ import {
   squireRoutingChip,
   squireRowAction,
   squireRuleOfferPrompt,
+  squireRuleOfferSwitchLabel,
   squireRuleText,
   squireScopeLine,
   squireSettledLabel,
@@ -650,6 +653,25 @@ describe("labels", () => {
     });
   });
 
+  it("names the target the offer button switches to", () => {
+    const offer = (targetKind: SquireRuleTargetKind, alternative: SquireRuleTargetKind) => ({
+      effect: "allow" as const,
+      actionClass: "steer" as const,
+      targetKind,
+      targetId: "target-1",
+      text,
+      alternative: { targetKind: alternative, targetId: "target-2", text },
+      capReached: false,
+    });
+    const labels = (targetKind: SquireRuleTargetKind, alternative: SquireRuleTargetKind) =>
+      (["offer", "alternative"] as const).map((target) =>
+        squireRuleOfferSwitchLabel(offer(targetKind, alternative), target, mFallback),
+      );
+    expect(labels("thread", "project")).toEqual(["Widen to the project", "Only this thread"]);
+    expect(labels("project", "staveSpace")).toEqual(["Widen to the space", "Only this project"]);
+    expect(labels("staveSpace", "staveSaga")).toEqual(["Widen to the saga", "Only this space"]);
+  });
+
   it("writes routing chips", () => {
     const names: Record<string, string> = { r: "Research", lead: "Lead" };
     const chip = (via: unknown, recipients: string[]) =>
@@ -994,6 +1016,26 @@ describe("queue cards", () => {
     });
   });
 
+  it("shows why an approval was asked beside its operation, and never twice", () => {
+    const question = {
+      type: "question",
+      threadId: "thread-1" as ThreadId,
+      requestKind: "runtime",
+      requestId: "req-1",
+      question: "npm publish",
+      options: [],
+    } as const;
+    expect(squireQuestionReason({ ...question, reason: " Needs the registry. " }, "npm")).toBe(
+      "Needs the registry.",
+    );
+    // A server from before the field sends none.
+    expect(squireQuestionReason(question, "npm")).toBeNull();
+    expect(squireQuestionReason({ ...question, reason: "  " }, "npm")).toBeNull();
+    expect(squireQuestionReason({ ...question, reason: "npm publish" }, "npm")).toBeNull();
+    // A card raised by an older server took its title from the reason.
+    expect(squireQuestionReason({ ...question, reason: "Publish it" }, "Publish it")).toBeNull();
+  });
+
   it("offers a follow-up only on a question whose request no longer owns the composer", () => {
     const question = {
       type: "question",
@@ -1241,7 +1283,7 @@ describe("queue cards", () => {
         "Plan the explorer has been waiting on you for 8m",
       );
       expect(squireQuestionWhyFallback("Plan the explorer", "now", mFallback)).toBe(
-        "Plan the explorer is waiting on you since just now",
+        "Plan the explorer just started waiting on you",
       );
       expect(squireQuestionWhyFallback(null, { text: "2h" }, mFallback)).toBe(
         "This thread has been waiting on you for 2h",

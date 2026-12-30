@@ -1035,6 +1035,8 @@ const squireCardPayloadMembers = [
     requestKind: Schema.Literals(["runtime", "secret"]),
     requestId: TrimmedNonEmptyString,
     question: Schema.String,
+    /** Why the agent asks for an approval; `question` is the operation. Older servers send none. */
+    reason: Schema.optionalKey(Schema.String),
     options: Schema.Array(SquireAnswerOption),
     /** Runtime requests only, while the request is pending; never for secrets. */
     request: Schema.optionalKey(SquireQuestionRequest),

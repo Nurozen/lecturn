@@ -8,6 +8,7 @@ import {
   type ProjectTrackedFolder,
   TaskFolderError,
   ThreadId,
+  type TaskFolder,
 } from "@lecturn/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -85,6 +86,7 @@ const create = Effect.fnUntraced(function* (
   branch: string,
   repositories?: ReadonlyArray<{ readonly path: string }>,
   baseBranch?: string,
+  onRepository?: (progress: { readonly name: string }) => Effect.Effect<unknown>,
 ) {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const plan = yield* taskFolders.plan({ projectId, repositories });
@@ -96,6 +98,9 @@ const create = Effect.fnUntraced(function* (
     baseBranch,
     startFromOrigin: false,
     projectCommands: "permitted",
+    ...(onRepository === undefined
+      ? {}
+      : { onRepository: (progress) => Effect.asVoid(onRepository(progress)) }),
   });
 });
 
@@ -183,6 +188,39 @@ it.live("lays a plain wrapper out as links around its repositories' worktrees", 
       );
     }),
   ),
+);
+
+it.live.each([{ last: "api" }, { last: "web" }])(
+  "lists the repositories in the project's order when $last finishes last (Lecturn)",
+  ({ last }) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, repository } = yield* fixture;
+        const api = yield* repository("shop/api");
+        const web = yield* repository("web");
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(api, web);
+        const otherDone = yield* Deferred.make<void>();
+        state.onWorktreeCreated = (cwd) =>
+          path.basename(cwd) === last ? Deferred.await(otherDone) : Effect.void;
+        const finished: string[] = [];
+
+        const { taskFolder } = yield* create(
+          "feature",
+          [{ path: web }, { path: api }],
+          undefined,
+          ({ name }) => {
+            finished.push(name);
+            return Deferred.succeed(otherDone, undefined);
+          },
+        );
+        assert.equal(finished.at(-1), last);
+        const names = (folder: TaskFolder | null) => folder?.repositories.map(({ name }) => name);
+        assert.deepEqual(names(taskFolder), ["api", "web"]);
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        assert.deepEqual(names(yield* taskFolders.find(taskFolder.root)), ["api", "web"]);
+      }),
+    ),
 );
 
 const byName = (left: { readonly name: string }, right: { readonly name: string }) =>

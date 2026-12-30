@@ -11,6 +11,7 @@ import {
   squireAllowRuleInput,
   squireOverlapThreadLine,
   squireOverlapView,
+  squireQuestionReason,
   squireQuestionRecommendation,
   type SquireApprovalEntry,
   type SquireApprovalResult,
@@ -339,6 +340,8 @@ function SquireApprovalBody(props: {
   const payload = card.payload instanceof UnknownUnionMember ? null : card.payload;
   const recommendation = payload === null ? null : squireCardRecommendation(payload);
   const question = payload === null ? null : squireQuestionMode(payload, m);
+  const questionReason =
+    payload?.type === "question" ? squireQuestionReason(payload, card.title) : null;
   const questionRecommendation =
     payload === null ? null : squireQuestionRecommendation(payload, card.title);
   const threadId: ThreadId | null =
@@ -369,6 +372,11 @@ function SquireApprovalBody(props: {
           {question?.type === "user-input" ||
           squireQuestionRepeatsTitle(payload.question, card.title) ? null : (
             <Text className="font-sans text-sm leading-5 text-foreground">{payload.question}</Text>
+          )}
+          {questionReason === null ? null : (
+            <Text className="font-sans text-xs leading-4 text-foreground-secondary">
+              {questionReason}
+            </Text>
           )}
           {questionRecommendation === null ? null : (
             <View className="gap-1">

@@ -663,6 +663,15 @@ export function squireQuestionRecommendation(
   return text;
 }
 
+/** Why the agent asks for an approval, shown under its operation unless the card already says it. */
+export function squireQuestionReason(
+  payload: Extract<SquireCardPayload, { readonly type: "question" }>,
+  title: string,
+): string | null {
+  const text = payload.reason?.trim() ?? "";
+  return text === "" || text === payload.question.trim() || text === title.trim() ? null : text;
+}
+
 const MAX_VOCABULARY_HINTS = 100;
 
 /** Transcription hints: "Squire" first, then the server's terms, each once. */
@@ -1017,6 +1026,27 @@ export function squireUndoOffer(offer: SquireRuleOffer | undefined, resolve: MFu
   return offer === undefined || offer.effect !== "ask-first"
     ? null
     : squireRuleOfferPrompt(offer, resolve);
+}
+
+/** The button that swaps the offer's target for its wider alternative, or back. */
+export function squireRuleOfferSwitchLabel(
+  offer: SquireRuleOffer,
+  target: "offer" | "alternative",
+  resolve: MFunctionType,
+): string {
+  return target === "offer"
+    ? resolve(
+        msg(
+          "{kind, select, project {Widen to the project} staveSpace {Widen to the space} staveSaga {Widen to the saga} other {Widen}}",
+          { kind: offer.alternative?.targetKind ?? "other" },
+        ),
+      )
+    : resolve(
+        msg(
+          "{kind, select, thread {Only this thread} project {Only this project} staveSpace {Only this space} other {Only this saga}}",
+          { kind: offer.targetKind },
+        ),
+      );
 }
 
 /** The fields `squire.rule.create` takes for the offer or its one alternative target. */
@@ -1517,11 +1547,11 @@ export function squireQuestionWhyFallback(
   const thread = threadTitle?.trim() ?? "";
   if (thread === "") {
     if (age === null) return resolve(msg("This thread is waiting on you"));
-    if (age === "now") return resolve(msg("This thread is waiting on you since just now"));
+    if (age === "now") return resolve(msg("This thread just started waiting on you"));
     return resolve(msg("This thread has been waiting on you for {time}", { time: age.text }));
   }
   if (age === null) return resolve(msg("{thread} is waiting on you", { thread }));
-  if (age === "now") return resolve(msg("{thread} is waiting on you since just now", { thread }));
+  if (age === "now") return resolve(msg("{thread} just started waiting on you", { thread }));
   return resolve(msg("{thread} has been waiting on you for {time}", { thread, time: age.text }));
 }
 

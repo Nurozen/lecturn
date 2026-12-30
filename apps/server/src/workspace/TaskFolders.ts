@@ -1156,7 +1156,14 @@ const make = Effect.gen(function* () {
       };
       const created: TaskFolderRepository[] = [];
       let repositoriesStartedFromOrigin = false;
-      const current = (): TaskFolder => ({ ...empty, repositories: [...created] });
+      // Lecturn: in the project's order. They finish in any order, and every list of a thread's
+      // repositories, and the warning before a rewind, follows this one.
+      const current = (): TaskFolder => ({
+        ...empty,
+        repositories: taskPlan.trackedRepositories.flatMap((repositoryPath) =>
+          created.filter((repository) => repository.repositoryPath === repositoryPath),
+        ),
+      });
       const checkedOutFrom = [
         ...(taskPlan.projectIsRepository ? [taskPlan.projectRoot] : []),
         ...taskPlan.trackedRepositories,
