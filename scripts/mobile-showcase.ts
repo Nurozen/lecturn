@@ -3524,7 +3524,7 @@ const CAPTURE_STEPS: Partial<
   "thread-kb-closed": { steps: [{ field: /.*/, last: true }, { back: true, only: "android" }, { tapAt: [0.02, 0.3], only: "ios" }] },
   "terminal-menu": { steps: [{ pressAt: [0.6, 0.3] }], close: "dismiss" },
   "terminal-select": { steps: [{ pressAt: [0.6, 0.3] }, { tap: /^Select Text$/ }], close: /^Done$/ },
-  "home-search": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "hand" }] },
+  "home-search": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "hand" }] },
   "thread-menu": { steps: [], close: "dismiss" },
   "thread-snooze": { steps: [{ press: CAPTURE_THREAD_ROW }, { tap: /^Snooze$/, last: true }], close: "dismiss" },
   "thread-autosettle": {
@@ -3568,7 +3568,7 @@ Object.assign(CAPTURE_STEPS, {
   "settings-search": { steps: [], close: /^(?:Close search|Cancel|Close)$/ },
   "question-preview-end": { steps: [{ swipe: [0.3, 0.6, 0.3, 0.3], only: "ios" }, { swipe: [0.3, 0.6, 0.3, 0.3], only: "ios" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
   "terminal-long-up": { steps: Array.from({ length: 10 }, () => ({ swipe: [0.6, 0.3, 0.6, 0.75] as const })) },
-  "search-empty": { steps: [{ field: /^Search(?: threads)?$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
+  "search-empty": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "command-palette-end": { steps: [{ swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }] },
