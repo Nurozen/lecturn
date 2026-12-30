@@ -1250,6 +1250,30 @@ describe("providers and usage in an embed", () => {
     expect(read()).toEqual(shown);
   });
 
+  it("does not say which option is an agent's own mode", () => {
+    const mode = { id: "mode", label: "Mode", type: "boolean", agentMode: true };
+    const models = [{ slug: "m", name: "M", capabilities: { optionDescriptors: [mode] } }];
+    const [shown] = filterProvidersForSubject(embed)([
+      provider("acp", "acp", {
+        models,
+        workspaceSnapshots: [
+          {
+            cwd: "/w",
+            checkedAt,
+            slashCommands: [],
+            skills: [],
+            optionDescriptors: [mode],
+            models,
+          },
+        ],
+      }),
+    ]);
+    expect(JSON.stringify(shown)).not.toContain("agentMode");
+    expect(shown!.models[0]!.capabilities!.optionDescriptors).toEqual([
+      { id: "mode", label: "Mode", type: "boolean" },
+    ]);
+  });
+
   it("counts a provider's banked resets without their ids", () => {
     const [shown] = filterProvidersForSubject(embed)([
       provider("codex", "codex", {
