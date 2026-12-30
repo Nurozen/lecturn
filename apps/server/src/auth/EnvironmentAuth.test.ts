@@ -1212,6 +1212,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
               .consumeMcpApprovalCode(unspentApproval.credential, "read-only")
               .pipe(Effect.exit))._tag,
           ).toBe("Failure");
+          // A request that was checked before the revocation must not leave a new link behind.
+          const lateLink = yield* serverAuth
+            .issuePairingCredential({ label: "late" }, clientSession.sessionId)
+            .pipe(Effect.flip);
+          expect(lateLink._tag).toBe("ServerAuthInvalidCredentialError");
+          expect((yield* serverAuth.listPairingLinks()).map(({ label }) => label)).not.toContain(
+            "late",
+          );
+          yield* serverAuth.issuePairingCredential({}, administrativeSession.sessionId);
 
           expect(listedPairingLinks.map((entry) => entry.id)).toContain(pairingCredential.id);
           expect(listedPairingLinks.find((entry) => entry.id === pairingCredential.id)?.label).toBe(
