@@ -161,6 +161,10 @@ import {
   finalizePromotedDraftThreadByRef,
   useComposerDraftStore,
 } from "../../composerDraftStore";
+import {
+  EmbedPresentationContext,
+  type EmbedPresentation,
+} from "../../embed/EmbedPresentationContext";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -446,7 +450,11 @@ function seedBackgroundCommand() {
   };
 }
 
-async function mount(controls?: ChatViewControls, draftId?: DraftId) {
+async function mount(
+  controls?: ChatViewControls,
+  draftId?: DraftId,
+  embed: EmbedPresentation | null = null,
+) {
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;inset:0;display:flex;";
   const router = createRouter({
@@ -475,7 +483,9 @@ async function mount(controls?: ChatViewControls, draftId?: DraftId) {
   return render(
     <I18nProvider>
       <AppAtomRegistryProvider>
-        <RouterProvider router={router} />
+        <EmbedPresentationContext value={embed}>
+          <RouterProvider router={router} />
+        </EmbedPresentationContext>
       </AppAtomRegistryProvider>
     </I18nProvider>,
     { container: host, router: false },
@@ -590,6 +600,16 @@ describe("ChatView controls", () => {
     expect(document.body.textContent).toContain(
       "2 Squire events: pull-request-changed, turn-finished",
     );
+  });
+
+  it("offers no fork in an embed, where the server refuses it", async () => {
+    seedHomeThread();
+    await using _screen = await mount(undefined, undefined, {
+      projectRef: { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID },
+    });
+    // The same rows still draw their other actions.
+    await vi.waitFor(() => expect(interactiveNames()).toContain("Edit from here"));
+    expect(interactiveNames().filter((name) => name.startsWith("Fork from"))).toEqual([]);
   });
 
   it("leaves the provider's /clear and /compact out of a home thread's slash menu", async () => {

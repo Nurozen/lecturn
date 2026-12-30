@@ -48,9 +48,7 @@ export function useOpenIssueLink(
     if (serverConfigs.get(environmentId)?.environment.capabilities.issues !== true) return false;
     const target = resolveIssueLinkTarget({
       url: targetUrl,
-      projects: allProjects.filter(
-        (project) => project.environmentId === environmentId && project.appBinding === undefined,
-      ),
+      projects: allProjects.filter((project) => project.environmentId === environmentId),
     });
     if (target === null) return false;
     event.preventDefault();

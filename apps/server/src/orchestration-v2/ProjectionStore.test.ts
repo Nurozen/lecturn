@@ -4716,6 +4716,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         { toolName: "mcp__docs__search", output: { next: "Delegate-Task" } },
         { toolName: "view_image", viewedImagePath: "/repo/screenshot.png" },
         { toolName: "mcp__docs__chart", output: { [MCP_APP_OUTPUT_KEY]: { uri: "ui://chart" } } },
+        // Lecturn: a card under upstream's key counts too, as migration 114 has it.
+        { toolName: "mcp__docs__chart", output: { t3McpApp: { uri: "ui://chart" } } },
         { toolName: "mcp__lecturn__send_to_user" },
         // OpenCode Code Mode reports a nested send_to_user call as one `execute` item.
         { toolName: "execute", output: JSON.stringify({ sentMessage: "Draft" }) },

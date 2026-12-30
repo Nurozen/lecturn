@@ -388,6 +388,18 @@ it.effect("sends a guest message with the guest's files, never ones the client n
       NodePath.join(config.attachmentsDir, `${guestFile.id}.png`),
       new Uint8Array([1, 2, 3]),
     );
+    const guestDocument = {
+      type: "file" as const,
+      id: ChatAttachmentId.make(createAttachmentId("thread-guest", ".rtf")!),
+      name: "notes.rtf",
+      mimeType: "application/rtf",
+      sizeBytes: 17,
+    };
+    const documentPath = resolveAttachmentPath({
+      attachmentsDir: config.attachmentsDir,
+      attachment: guestDocument,
+    })!;
+    NodeFS.writeFileSync(documentPath, String.raw`{\rtf1 Available}`);
     const guestMessageId = GuestMessageId.make("guest-message:files");
     const captured: OrchestrationV2ServerCommand[] = [];
     const layerGuestShare = Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -398,7 +410,13 @@ it.effect("sends a guest message with the guest's files, never ones the client n
           projection: {
             thread: {
               guestShare: {
-                messages: [{ id: guestMessageId, status: "pending", attachments: [guestFile] }],
+                messages: [
+                  {
+                    id: guestMessageId,
+                    status: "pending",
+                    attachments: [guestFile, guestDocument],
+                  },
+                ],
               },
             },
           },
@@ -422,9 +440,10 @@ it.effect("sends a guest message with the guest's files, never ones the client n
     }).pipe(Effect.provide(layerGuestShare), Effect.result);
     const command = captured[0];
     if (command?.type !== "message.dispatch") throw new Error("Expected a message dispatch.");
-    expect(command.attachments).toHaveLength(1);
-    // The guest's file, which is already the thread's.
-    expect(command.attachments).toEqual([guestFile]);
+    // The guest's files, which are already the thread's.
+    expect(command.attachments).toEqual([guestFile, guestDocument]);
+    // Agents read a guest's documents through the same extracted text as the owner's uploads.
+    expect(NodeFS.readFileSync(`${documentPath}.txt`, "utf8")).toBe("Available");
   }).pipe(Effect.provide(layerIntakeTest)),
 );
 

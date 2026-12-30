@@ -1,3 +1,5 @@
+import { projectShowsIssues } from "@lecturn/client-runtime/issue-links";
+import type { EnvironmentProject } from "@lecturn/client-runtime/state/shell";
 import { threadIssueKeyOf, type ScopedThreadRef, type ThreadIssueLink } from "@lecturn/contracts";
 import { useGT } from "gt-react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -5,7 +7,7 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import { cn } from "~/lib/utils";
 
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useQuietThreadShell } from "../../state/entities";
+import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
@@ -19,14 +21,20 @@ import {
  * live state.
  */
 export function ThreadDetailsIssueRows({
+  threadRef,
+  project,
   links,
   onOpenLink,
 }: {
+  threadRef: ScopedThreadRef;
+  project: EnvironmentProject | null;
   links: ReadonlyArray<ThreadIssueLink>;
   onOpenLink: (event: ReactMouseEvent<HTMLElement>, link: ThreadIssueLink) => void;
 }) {
   const gt = useGT();
-  if (links.length === 0) return null;
+  const capabilities = useServerConfigs().get(threadRef.environmentId)?.environment.capabilities;
+  // Lecturn: the right panel refuses to show an issue on the same condition.
+  if (links.length === 0 || !projectShowsIssues(capabilities, project)) return null;
   return (
     <>
       {links.map((link) => (
@@ -47,10 +55,18 @@ export function ThreadDetailsIssueRows({
 }
 
 /** Lecturn: the rows for a thread without a branch selector, such as one in a Stave space. */
-export function ThreadDetailsThreadIssueRows({ threadRef }: { threadRef: ScopedThreadRef }) {
+export function ThreadDetailsThreadIssueRows({
+  threadRef,
+  project,
+}: {
+  threadRef: ScopedThreadRef;
+  project: EnvironmentProject | null;
+}) {
   const links = useQuietThreadShell(threadRef)?.issues ?? [];
   return (
     <ThreadDetailsIssueRows
+      threadRef={threadRef}
+      project={project}
       links={links}
       onOpenLink={(event, link) => {
         event.stopPropagation();

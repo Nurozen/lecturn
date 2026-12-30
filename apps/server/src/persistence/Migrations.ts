@@ -339,6 +339,19 @@ const QueuedTurnInputIndexCompatibility = Effect.gen(function* () {
   yield* Migration0105;
 });
 
+// Upstream 92 replaces the index to skip malformed payloads. Builds that recorded 105 without
+// that guard force the index by its old text and cannot list threads with the new one, so keep
+// theirs for a downgrade. This build's queries are answered by either text.
+const QueuedTurnInputIndexJsonValidCompatibility = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const indexes = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_queued_input_idx'
+  `;
+  if (indexes.length > 0) return;
+  yield* Migration0111;
+});
+
 // Upstream 93 creates its index without IF NOT EXISTS. A database that already
 // ran it under upstream's id keeps that index, so only create it when missing.
 const ProviderTurnAttemptIndexCompatibility = Effect.gen(function* () {
@@ -511,8 +524,8 @@ const migrationEntries = [
   [108, "ShellThreadReadIndexes", Migration0108],
   [109, "AuthConnectDevices", Migration0109],
   [110, "AuthConnectDeniedRequests", Migration0110],
-  // Upstream 92. It replaces the index, so a database that already ran it is safe to run again.
-  [111, "QueuedTurnInputIndexJsonValid", Migration0111],
+  // Upstream 92. An index that is already there stays as it is.
+  [111, "QueuedTurnInputIndexJsonValid", QueuedTurnInputIndexJsonValidCompatibility],
   // Upstream 93 to 98. 95 adds its column only when missing and flags rows again; the others
   // only add what is missing or clear stale markers, so all are safe to run again here.
   [112, "ProviderTurnAttemptIndex", ProviderTurnAttemptIndexCompatibility],

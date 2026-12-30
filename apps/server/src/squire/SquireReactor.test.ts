@@ -1091,7 +1091,7 @@ describe("SquireReactor deferrals", () => {
     ),
   );
 
-  it.effect("the stored cursor passes each thread visit, which older releases cannot read", () =>
+  it.effect("the stored cursor passes each event that older releases cannot read", () =>
     runIn(() =>
       Effect.gen(function* () {
         const repository = yield* SquireRepository.SquireRepository;
@@ -1106,6 +1106,24 @@ describe("SquireReactor deferrals", () => {
             threadId: worker,
             occurredAt: now,
             payload: { lastVisitedAt: now },
+          },
+        ]);
+        yield* drain;
+        assert.strictEqual(
+          (yield* repository.readCursor).sequence,
+          yield* events.latestApplicationSequence,
+        );
+
+        const { thread } = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(
+          worker,
+        );
+        yield* write([
+          {
+            id: eventId(),
+            type: "thread.issue-synced",
+            threadId: worker,
+            occurredAt: now,
+            payload: thread,
           },
         ]);
         yield* drain;

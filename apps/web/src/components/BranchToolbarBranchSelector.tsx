@@ -974,6 +974,8 @@ export function BranchToolbarBranchSelector({
         ) : null}
         {displayMode === "panel" ? (
           <ThreadDetailsIssueRows
+            threadRef={threadRef}
+            project={activeProject}
             links={linkedIssues}
             onOpenLink={(event, link) => {
               event.stopPropagation();

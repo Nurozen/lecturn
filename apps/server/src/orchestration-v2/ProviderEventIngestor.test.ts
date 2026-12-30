@@ -19,6 +19,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  SquireId,
+  ThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
@@ -2244,6 +2246,65 @@ layer("ProviderEventIngestorV2", (it) => {
         }),
         [],
       );
+    }),
+  );
+
+  it.effect("a session renames its own thread but changes nothing else on it (Lecturn)", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const rootEvent = yield* threadCreatedEvent(now);
+      if (rootEvent.type !== "thread.created") throw new Error("Expected thread fixture");
+      const startedWith = rootEvent.payload;
+      // The user picked another model while the turn that renames the thread was running.
+      const chosen = { ...modelSelection, model: "gpt-6.1-sol" };
+      const squireId = ThreadId.make("thread:squire-home-rename");
+      yield* eventSink.write({
+        events: [
+          { ...rootEvent, payload: { ...startedWith, modelSelection: chosen } },
+          {
+            ...rootEvent,
+            id: yield* idAllocator.allocate.event({ threadId: squireId }),
+            threadId: squireId,
+            payload: {
+              ...startedWith,
+              id: squireId,
+              squire: { squireId: SquireId.make("squire-rename"), role: "home" },
+            },
+          },
+        ],
+      });
+      const rename = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          return yield* ingestor.ingestNormalized({
+            providerSessionId: yield* idAllocator.allocate.providerSession({
+              providerInstanceId: modelSelection.instanceId,
+              threadId,
+            }),
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+            event: {
+              type: "app_thread.created",
+              driver: CODEX_DRIVER,
+              appThread: { ...startedWith, id: threadId, title: "Native title" },
+            },
+          });
+        });
+
+      yield* rename(startedWith.id);
+      const renamed = yield* projectionStore.getThread(startedWith.id);
+      assert.deepEqual(renamed, {
+        ...startedWith,
+        modelSelection: chosen,
+        title: "Native title",
+        updatedAt: renamed.updatedAt,
+      });
+      // Only Squire names a Squire thread.
+      assert.deepEqual(yield* rename(squireId), []);
+      assert.equal((yield* projectionStore.getThread(squireId)).title, startedWith.title);
     }),
   );
 

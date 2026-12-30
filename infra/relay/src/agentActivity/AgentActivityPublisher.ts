@@ -94,7 +94,11 @@ const make = Effect.gen(function* () {
       targets,
       Effect.fnUntraced(function* (target) {
         if (target.platform === "android") {
-          return yield* fcmDeliveries.enqueue({ target, state: input.state });
+          return yield* fcmDeliveries.enqueue({
+            target,
+            state: input.state,
+            userPresent: input.userPresent,
+          });
         }
         return yield* apnsDeliveries.sendForTarget({
           target,

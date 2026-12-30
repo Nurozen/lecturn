@@ -26,6 +26,7 @@ export function useOpenThreadPullRequests() {
     void navigateToPullRequest(pr.url, {
       environmentId: String(thread.environmentId),
       projectId: String(thread.projectId),
+      squire: thread.squire,
     }).then((opened) => {
       if (!opened)
         Dialog.alert(

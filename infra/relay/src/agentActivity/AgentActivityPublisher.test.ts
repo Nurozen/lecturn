@@ -178,13 +178,14 @@ describe("AgentActivityPublisher", () => {
         environmentPublicKey: "key",
         threadId: state.threadId,
         state,
+        userPresent: true,
       });
       yield* publisher.replayForLiveActivityRegistration({
         userId: android.user_id,
         deviceId: android.device_id,
       });
       expect(fcmCalls).toEqual([
-        { target: android, state },
+        { target: android, state, userPresent: true },
         { target: android, state: null, replay: true },
       ]);
       expect(appleDevices).toEqual(["ios"]);

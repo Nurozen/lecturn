@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
   pullRequests: [] as unknown[],
   issues: [] as unknown[],
   configLoaded: true,
+  issuesSupported: true,
+  appBinding: undefined as object | undefined,
 }));
 
 vi.mock(import("~/state/entities"), async (importOriginal) => ({
@@ -32,6 +34,7 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
           title: state.workspaceRoot === SCRATCH_ROOT ? "No project" : "plain",
           workspaceRoot: state.workspaceRoot,
           scripts: [],
+          ...(state.appBinding ? { appBinding: state.appBinding } : {}),
         }) as never,
   useProjects: (() => []) as never,
   useQuietThreadShell: ((ref: unknown) =>
@@ -54,7 +57,9 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
               EnvironmentId.make("environment"),
               {
                 scratchWorkspaceRoot: SCRATCH_ROOT,
-                environment: { capabilities: { pullRequests: true } },
+                environment: {
+                  capabilities: { pullRequests: true, issues: state.issuesSupported },
+                },
               },
             ],
           ]
@@ -128,8 +133,12 @@ function setup(input: {
   pullRequests?: ThreadPullRequestLink[];
   issues?: ThreadIssueLink[];
   configLoaded?: boolean;
+  issuesSupported?: boolean;
+  appBinding?: object;
 }) {
   state.configLoaded = input.configLoaded ?? true;
+  state.issuesSupported = input.issuesSupported ?? true;
+  state.appBinding = input.appBinding;
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
@@ -232,6 +241,22 @@ it("shows a linked issue once in a thread without a branch selector", async () =
   const row = page.getByRole("button", { name: "Issue #7: Engine stalls" });
   await expect.element(row).toBeVisible();
   expect(row.elements()).toHaveLength(1);
+});
+
+it.each([
+  ["a connected app's thread", { appBinding: { appId: "app", workspaceRoot: "/work/space" } }],
+  ["an environment without issues", { issuesSupported: false }],
+])("shows no linked issue in %s, where the panel could not open it", async (_, input) => {
+  using fixture = setup({
+    workspaceRoot: "/work/space",
+    folder: "/work/space",
+    pullRequests: [linkedPullRequest],
+    issues: [linkedIssue],
+    ...input,
+  });
+  await using _screen = await render(<Panel fixture={fixture} />);
+  await expect.element(page.getByText("#27513")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /^Issue #7/ })).not.toBeInTheDocument();
 });
 
 it("offers no Initialize Git before the server config says where No project lives", async () => {

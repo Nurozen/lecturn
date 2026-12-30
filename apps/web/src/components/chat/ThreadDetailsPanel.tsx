@@ -278,7 +278,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                           project={project}
                           composerTarget={props.composerDraftTarget}
                         />
-                        <ThreadDetailsThreadIssueRows threadRef={activeThreadRef} />
+                        <ThreadDetailsThreadIssueRows
+                          threadRef={activeThreadRef}
+                          project={project}
+                        />
                       </>
                     ) : null}
                     {show.stave && staveOverview ? (

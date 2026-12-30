@@ -1,9 +1,20 @@
-import type { IssueRef } from "@lecturn/contracts";
+import type { ExecutionEnvironmentCapabilities, IssueRef } from "@lecturn/contracts";
 
 import { sourceControlClients } from "./sourceControlClients.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
 
-type LinkProject = Pick<EnvironmentProject, "id" | "environmentId" | "repositoryIdentity">;
+type LinkProject = Pick<
+  EnvironmentProject,
+  "id" | "environmentId" | "repositoryIdentity" | "appBinding"
+>;
+
+/** Lecturn: whether a project's threads show issues. A connected app's project has none. */
+export function projectShowsIssues(
+  capabilities: Pick<ExecutionEnvironmentCapabilities, "issues"> | undefined,
+  project: Pick<EnvironmentProject, "appBinding"> | null | undefined,
+): boolean {
+  return capabilities?.issues === true && project?.appBinding === undefined;
+}
 
 /** The host and scope a project's git-host tracker is bound to, the way the server resolves it. */
 function projectIssueBinding(project: LinkProject): {
@@ -62,10 +73,12 @@ export function resolveIssueLinkTarget<Project extends LinkProject>(input: {
 }): { readonly project: Project; readonly ref: IssueRef } | null {
   // A link names its server's port; a binding does only when its remote or web URL did.
   const authority = linkAuthority(input.url);
-  const parsed = parseIssueLink(input.url, authority, input.projects);
+  // Lecturn: a connected app's project never lends itself to an issue.
+  const projects = input.projects.filter((project) => project.appBinding === undefined);
+  const parsed = parseIssueLink(input.url, authority, projects);
   if (parsed === null) return null;
   const { definition, link } = parsed;
-  const onHost = input.projects.flatMap((project) => {
+  const onHost = projects.flatMap((project) => {
     const binding = projectIssueBinding(project);
     return binding === null ||
       binding.tracker !== definition.kind ||
