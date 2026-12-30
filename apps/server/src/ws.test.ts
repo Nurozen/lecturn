@@ -2878,7 +2878,11 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const browser = yield* ServerBrowser.ServerBrowser;
-      const requested = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+      const removals: string[] = [];
+      const requested = Effect.fnUntraced(function* (
+        scopes: ReadonlyArray<AuthEnvironmentScope>,
+        others: ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string }> = [],
+      ) {
         const seen: TaskFolders.ProjectCommandsNow[] = [];
         const exits = yield* Queue.unbounded<string>();
         const services = Layer.mergeAll(
@@ -2888,12 +2892,22 @@ it.effect(
               Effect.sync(() => seen.push(options.projectCommands)).pipe(
                 Effect.as({ worktree: { path: "/repo-worktrees/feature", refName: "feature" } }),
               ),
+            find: () =>
+              Effect.succeed({
+                root: "/repo-worktrees",
+                projectId: ProjectId.make("project:worktrees"),
+                projectRoot: "/repo",
+                anchor: "/",
+                projectPath: "/repo-worktrees/feature",
+                projectIsWorktree: true,
+                repositories: [],
+              }),
             removeIfTaskFolder: (input) =>
               Effect.sync(() => seen.push(input.projectCommands)).pipe(Effect.as(true)),
           }),
           // Lecturn: a worktree goes only while no other thread or project uses it.
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
-            getThreadWorktreePaths: () => Effect.succeed([]),
+            getThreadWorktreePaths: () => Effect.succeed(others),
           }),
           Layer.mock(ProjectStore.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
           Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
@@ -2946,7 +2960,7 @@ it.effect(
           payload: { cwd: "/repo", path: "/repo-worktrees/feature" },
           headers: Headers.empty,
         });
-        assert.equal(yield* Queue.take(exits), "Success");
+        removals.push(yield* Queue.take(exits));
         return seen;
       }, Effect.scoped);
 
@@ -2962,6 +2976,18 @@ it.effect(
         "permitted",
         "permitted",
       ]);
+      assert.deepEqual(removals, ["Success", "Success", "Success"]);
+
+      // Lecturn: removing the project folder of a task folder removes all of it, so a thread in
+      // another of its checkouts keeps the whole folder.
+      assert.deepEqual(
+        yield* requested(
+          [AuthSourceControlWriteScope, AuthOrchestrationOperateScope],
+          [{ threadId: ThreadId.make("thread:beside"), worktreePath: "/repo-worktrees/api" }],
+        ),
+        ["permitted"],
+      );
+      assert.equal(removals.at(-1), "Failure");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

@@ -3814,9 +3814,12 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
       // Lecturn: never remove a Squire's scratch workspace, or a worktree
       // another thread still works in.
       refuseSquireWorkspacePath(config.stateDir, input.path).pipe(
-        Effect.andThen(
+        Effect.andThen(taskFolders.find(input.path)),
+        Effect.flatMap((taskFolder) =>
           guardWorktreeRemoval(
-            input.path,
+            // A thread at a task folder's root works in every checkout below it, and removing the
+            // project folder removes them all, so the whole folder is looked at.
+            taskFolder?.root ?? input.path,
             // A thread's worktree may be a task folder: its repositories' worktrees go with it.
             taskFolders
               .removeIfTaskFolder({
