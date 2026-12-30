@@ -872,8 +872,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       typeof IntersectionObserver === "undefined"
         ? null
         : new IntersectionObserver(
-            ([entry]) => {
-              visible = entry?.isIntersecting === true;
+            (entries) => {
+              visible = entries.at(-1)?.isIntersecting === true;
               sync();
             },
             { root: borderRow.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') },

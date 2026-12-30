@@ -265,6 +265,8 @@ export interface FakeThread {
   readonly olderUnsettled?: true;
   readonly id: ThreadId;
   readonly title: string;
+  /** Defaults to the fixture project; name one of `extraProjects` for another. */
+  readonly projectId?: ProjectId;
   readonly tags?: ReadonlyArray<string>;
   /** Defaults to build mode. */
   readonly interactionMode?: ProviderInteractionMode;
@@ -354,7 +356,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
@@ -643,7 +645,9 @@ export function installFakeEnvironment(
   options?: {
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
-    readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
+    readonly extraProjects?: ReadonlyArray<
+      Pick<OrchestrationProjectShell, "id" | "title" | "stave">
+    >;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;

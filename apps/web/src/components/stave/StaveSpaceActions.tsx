@@ -1,9 +1,11 @@
 import { useSettingsAccountGlass } from "../settings/useSettingsAccountGlass";
-import type {
-  EnvironmentId,
-  StaveOperation,
-  StaveProjectInfo,
-  StaveRepoEntry,
+import { useEnvironmentScope } from "../../state/session";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type StaveOperation,
+  type StaveProjectInfo,
+  type StaveRepoEntry,
 } from "@lecturn/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
@@ -57,6 +59,8 @@ export function StaveSpaceActions({
   const [referencesOnly, setReferencesOnly] = useState(false);
   const scope = { workspaceRoot, expectedManifestCreatedAt: stave.createdAt };
   const bound = stave.createdAt !== undefined;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const locked = !bound || !canOperate;
   const status = useStaveStatus(environmentId);
   const unsupported = (kind: StaveOperation["kind"]) =>
     staveUnsupportedOperation(status.data, kind) !== null;
@@ -84,7 +88,7 @@ export function StaveSpaceActions({
             <Button
               size="sm"
               variant="outline"
-              disabled={!bound || unsupported("addRepo")}
+              disabled={locked || unsupported("addRepo")}
               onClick={() => setEditor({ kind: "add" })}
             >
               {saga ? gt("Add reference repo") : gt("Add repo")}
@@ -94,7 +98,7 @@ export function StaveSpaceActions({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!bound || unsupported("syncSpace")}
+                  disabled={locked || unsupported("syncSpace")}
                   onClick={() =>
                     confirm(gt("Sync space"), { kind: "syncSpace", ...scope, referencesOnly })
                   }
@@ -125,7 +129,7 @@ export function StaveSpaceActions({
                 <Button
                   size="xs"
                   variant="outline"
-                  disabled={!bound || unsupported("retarget")}
+                  disabled={locked || unsupported("retarget")}
                   onClick={() => setEditor({ kind: "retarget", repo })}
                 >
                   {gt("Retarget", { $context: "verb, changes the base of a repository" })}
@@ -134,7 +138,7 @@ export function StaveSpaceActions({
               <Button
                 size="xs"
                 variant="destructive-outline"
-                disabled={!bound || unsupported("removeRepo")}
+                disabled={locked || unsupported("removeRepo")}
                 onClick={() =>
                   confirm(
                     gt("Remove {repo} ({mode})", {
@@ -160,7 +164,7 @@ export function StaveSpaceActions({
               className="self-start"
               size="sm"
               variant="outline"
-              disabled={!bound || unsupported("memoryAttach")}
+              disabled={locked || unsupported("memoryAttach")}
               onClick={() => setEditor({ kind: "memory" })}
             >
               <T>Attach memory</T>
@@ -171,7 +175,7 @@ export function StaveSpaceActions({
                 <Button
                   size="xs"
                   variant="outline"
-                  disabled={!bound || unsupported("memoryDetach")}
+                  disabled={locked || unsupported("memoryDetach")}
                   onClick={() =>
                     confirm(gt("Detach {memory}", { memory: memory.name }), {
                       kind: "memoryDetach",
@@ -187,7 +191,7 @@ export function StaveSpaceActions({
                   <Button
                     size="xs"
                     variant="destructive-outline"
-                    disabled={!bound || unsupported("memoryDetach")}
+                    disabled={locked || unsupported("memoryDetach")}
                     onClick={() =>
                       confirm(gt("Destroy {memory}", { memory: memory.name }), {
                         kind: "memoryDetach",
@@ -208,7 +212,7 @@ export function StaveSpaceActions({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={!bound || unsupported("archiveSpace")}
+                disabled={locked || unsupported("archiveSpace")}
                 onClick={() =>
                   setConfirmation(staveArchiveSpaceConfirmation(workspaceRoot, stave, m))
                 }
@@ -218,7 +222,7 @@ export function StaveSpaceActions({
               <Button
                 size="sm"
                 variant="destructive-outline"
-                disabled={!bound || unsupported("destroySpace")}
+                disabled={locked || unsupported("destroySpace")}
                 onClick={() =>
                   confirm(gt("Destroy space"), {
                     kind: "destroySpace",

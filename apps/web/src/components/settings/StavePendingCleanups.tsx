@@ -2,13 +2,15 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
 import { staveUnsupportedOperation } from "../stave/staveCompatibility.logic";
 import { useEffect, useState } from "react";
-import type {
-  EnvironmentId,
-  StaveLifecycleActionOperation,
-  StavePendingCleanup,
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type StaveLifecycleActionOperation,
+  type StavePendingCleanup,
 } from "@lecturn/contracts";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { usePrimaryEnvironmentId } from "../../state/environments";
+import { useEnvironmentScope } from "../../state/session";
 import { useStaveFeatureAvailable } from "../../state/stave";
 import { subscribeStaveMutation } from "../../staveMutation";
 import { Button } from "../ui/button";
@@ -38,6 +40,7 @@ export function StavePendingCleanups() {
   const environmentId = usePrimaryEnvironmentId();
   const settings = usePrimarySettings();
   const { status, available, supported } = useStaveFeatureAvailable(environmentId);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [confirmation, setConfirmation] = useState<{
     environmentId: EnvironmentId;
     operation: StaveLifecycleActionOperation;
@@ -132,6 +135,7 @@ export function StavePendingCleanups() {
                   size="sm"
                   variant="outline"
                   disabled={
+                    !canOperate ||
                     !available ||
                     retry === null ||
                     staveUnsupportedOperation(status.data, retry) !== null
@@ -146,7 +150,11 @@ export function StavePendingCleanups() {
                   <Button
                     size="sm"
                     variant="destructive-outline"
-                    disabled={!available || staveUnsupportedOperation(status.data, retry) !== null}
+                    disabled={
+                      !canOperate ||
+                      !available ||
+                      staveUnsupportedOperation(status.data, retry) !== null
+                    }
                     onClick={() => choose(row, "retry", true)}
                   >
                     <T>Review forced cleanup</T>
@@ -155,7 +163,7 @@ export function StavePendingCleanups() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!supported}
+                  disabled={!canOperate || !supported}
                   onClick={() => choose(row, "dismiss")}
                 >
                   <T>Dismiss</T>

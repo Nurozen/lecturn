@@ -251,11 +251,13 @@ function SavedNotesPanel({
             <p className="text-sm">
               {filter ? gt("No matching notes") : gt("Keep the parts that matter")}
             </p>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {filter
-                ? gt("Try another quote or comment.")
-                : gt("Select text in a message, then choose Save note.")}
-            </p>
+            {filter || data.canWrite ? (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {filter
+                  ? gt("Try another quote or comment.")
+                  : gt("Select text in a message, then choose Save note.")}
+              </p>
+            ) : null}
           </div>
         ) : null}
         {groups.map((group) => (
@@ -300,10 +302,10 @@ function SavedNotesPanel({
                               "[data-note-id] > button",
                             );
                           buttons?.[next]?.focus();
-                        } else if (e.key === "e" && !pending) {
+                        } else if (e.key === "e" && data.canWrite && !pending) {
                           e.preventDefault();
                           setEditing(note.id);
-                        } else if (e.key === "Backspace" && !pending) {
+                        } else if (e.key === "Backspace" && data.canWrite && !pending) {
                           e.preventDefault();
                           void data.deleteNote(note);
                         }
@@ -334,7 +336,7 @@ function SavedNotesPanel({
                         <p className="mt-2 text-xs text-muted-foreground">{reason}</p>
                       ) : null}
                     </button>
-                    {editing === note.id ? (
+                    {editing === note.id && data.canWrite ? (
                       <div
                         className="mt-3"
                         inert={saving}
@@ -355,12 +357,14 @@ function SavedNotesPanel({
                       </div>
                     ) : null}
                     <div className="mt-2 flex justify-end gap-1 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                      {action(
-                        gt("Edit comment"),
-                        <PencilIcon className="size-3.5" />,
-                        () => setEditing(note.id),
-                        pending,
-                      )}
+                      {data.canWrite
+                        ? action(
+                            gt("Edit comment"),
+                            <PencilIcon className="size-3.5" />,
+                            () => setEditing(note.id),
+                            pending,
+                          )
+                        : null}
                       {action(
                         note.messageRole === "user"
                           ? gt("Only assistant notes can be inserted into chat")
@@ -387,14 +391,16 @@ function SavedNotesPanel({
                             toastManager.add({ type: "error", title: gt("Could not copy note") }),
                           );
                       })}
-                      {action(
-                        gt("Delete note"),
-                        <Trash2Icon className="size-3.5" />,
-                        () => {
-                          void data.deleteNote(note);
-                        },
-                        pending,
-                      )}
+                      {data.canWrite
+                        ? action(
+                            gt("Delete note"),
+                            <Trash2Icon className="size-3.5" />,
+                            () => {
+                              void data.deleteNote(note);
+                            },
+                            pending,
+                          )
+                        : null}
                     </div>
                   </article>
                 );

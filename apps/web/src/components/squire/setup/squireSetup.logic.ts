@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -391,6 +392,29 @@ export interface SquireScopeProject {
       }
     | null
     | undefined;
+}
+
+/**
+ * The projects the Watches tree offers: no archived Stave space or app project, except one already
+ * watched, so that it can still be unchecked.
+ */
+export function offeredSquireScopeProjects<
+  Project extends SquireScopeProject & Parameters<typeof isHiddenInProjectsMode>[0],
+>(
+  projects: ReadonlyArray<Project>,
+  grants: ReadonlyArray<SquireGrantInput>,
+): ReadonlyArray<Project> {
+  return projects.filter(
+    (project) =>
+      !isHiddenInProjectsMode(project) ||
+      squireScopeHas(grants, "project", project.id) ||
+      (project.stave != null &&
+        squireScopeHas(
+          grants,
+          project.stave.isSaga ? "staveSaga" : "staveSpace",
+          project.stave.spaceId,
+        )),
+  );
 }
 
 /**

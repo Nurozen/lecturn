@@ -2,12 +2,13 @@ import { StaveLifecycleBadge } from "./StaveLifecycleBadge";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { ChevronDownIcon, ChevronRightIcon, MoreHorizontalIcon } from "lucide-react";
-import type { StaveOperation } from "@lecturn/contracts";
+import { AuthOrchestrationOperateScope, type StaveOperation } from "@lecturn/contracts";
 import type {
   SidebarProjectSnapshot,
   SidebarProjectGroupMember,
 } from "../../sidebarProjectGrouping";
 import { readLocalApi } from "../../localApi";
+import { readEnvironmentScope } from "../../state/session";
 import { openStaveWizard } from "../../staveWizard";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
@@ -43,6 +44,7 @@ export function SagaSidebarSection({
     if (!api || !member.stave) return;
     const enabled =
       availableKeys.has(member.physicalProjectKey) &&
+      readEnvironmentScope(member.environmentId, AuthOrchestrationOperateScope) &&
       !!member.stave.createdAt &&
       member.stave.state !== "archived";
     const squireMenu = readSquireContainerTrackMenu(member.environmentId, {

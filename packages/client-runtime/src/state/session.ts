@@ -1,6 +1,8 @@
 import { pipe } from "effect/Function";
 import {
   type AuthEnvironmentScope,
+  AuthRelayConfigureScope,
+  AuthRelayWriteScope,
   AuthSessionState,
   EnvironmentAuthInvalidError,
   type EnvironmentId,
@@ -68,6 +70,24 @@ const isSessionRejectionError = Schema.is(
 const isSessionResponse = Schema.is(AuthSessionState);
 const isUndeclaredStatusError = Schema.is(RemoteEnvironmentAuthUndeclaredStatusError);
 const isAuthFetchError = Schema.is(RemoteEnvironmentAuthFetchError);
+
+/**
+ * Whether this session may link the host to a relay. A host from before `relay:configure` asks for
+ * `relay:write` and never reports the newer permission; `accessTokenRenewal` shipped with it.
+ */
+export function sessionCanConfigureRelay(
+  result: AsyncResult.AsyncResult<AuthSessionState, unknown>,
+  config: Pick<ServerConfig, "environment"> | null,
+): boolean {
+  const session = AsyncResult.getOrElse(result, () => null);
+  if (result._tag === "Failure" || session === null) return false;
+  if (sessionGrantsScope(session, AuthRelayConfigureScope)) return true;
+  return (
+    config !== null &&
+    config.environment.capabilities.accessTokenRenewal !== true &&
+    sessionGrantsScope(session, AuthRelayWriteScope)
+  );
+}
 
 /**
  * True only when the host said no: its session lacks the scope, or it rejected the credential.

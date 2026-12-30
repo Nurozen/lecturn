@@ -1,6 +1,7 @@
-import { EnvironmentId } from "@lecturn/contracts";
+import { EnvironmentId, ForwardCompatibleArray } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
   type ConnectionRegistration,
@@ -17,7 +18,7 @@ export const StoredConnectionCredential = Schema.Struct({
 });
 export type StoredConnectionCredential = typeof StoredConnectionCredential.Type;
 
-export const ConnectionCatalogDocument = Schema.Struct({
+const catalogFields = {
   schemaVersion: Schema.Literal(1),
   targets: Schema.Array(PersistedConnectionTarget),
   profiles: Schema.Array(ConnectionProfile),
@@ -29,8 +30,70 @@ export const ConnectionCatalogDocument = Schema.Struct({
   disabledEnvironmentIds: Schema.Array(EnvironmentId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+};
+const CatalogDocument = Schema.Struct(catalogFields);
+export type ConnectionCatalogDocument = typeof CatalogDocument.Type;
+
+interface StoredCatalog extends ConnectionCatalogDocument {
+  readonly dpopCredentials?: ReadonlyArray<StoredConnectionCredential>;
+}
+
+/**
+ * Clients up to 0.0.52 reject a whole document with a credential kind they do not know. The kinds
+ * added since are stored in `dpopCredentials`, which those clients skip.
+ */
+const splitCredentials = SchemaTransformation.transform<ConnectionCatalogDocument, StoredCatalog>({
+  decode: ({ dpopCredentials = [], ...document }) => {
+    const connectionIds = new Set(document.credentials.map((value) => value.connectionId));
+    return {
+      ...document,
+      credentials: [
+        ...document.credentials,
+        ...dpopCredentials.filter((value) => !connectionIds.has(value.connectionId)),
+      ],
+    };
+  },
+  encode: (document) => {
+    const isBearer = (value: StoredConnectionCredential) =>
+      value.credential._tag === "BearerConnectionCredential";
+    const dpopCredentials = document.credentials.filter((value) => !isBearer(value));
+    return {
+      ...document,
+      credentials: document.credentials.filter(isBearer),
+      ...(dpopCredentials.length === 0 ? {} : { dpopCredentials }),
+    };
+  },
 });
-export type ConnectionCatalogDocument = typeof ConnectionCatalogDocument.Type;
+
+export const ConnectionCatalogDocument = Schema.Struct({
+  ...catalogFields,
+  dpopCredentials: Schema.optionalKey(Schema.Array(StoredConnectionCredential)),
+}).pipe(Schema.decodeTo(Schema.toType(CatalogDocument), splitCredentials));
+
+const SalvagedCatalogDocument = Schema.Struct({
+  schemaVersion: catalogFields.schemaVersion,
+  targets: ForwardCompatibleArray(PersistedConnectionTarget),
+  profiles: ForwardCompatibleArray(ConnectionProfile),
+  credentials: ForwardCompatibleArray(StoredConnectionCredential),
+  dpopCredentials: Schema.optionalKey(ForwardCompatibleArray(StoredConnectionCredential)),
+  remoteDpopTokens: ForwardCompatibleArray(TokenStore.RemoteDpopAccessToken),
+  githubRoutingPermissions: Schema.optionalKey(
+    ForwardCompatibleArray(StoredPullRequestRoutingPermission),
+  ),
+  disabledEnvironmentIds: ForwardCompatibleArray(EnvironmentId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
+}).pipe(Schema.decodeTo(Schema.toType(CatalogDocument), splitCredentials));
+const decodeSalvagedCatalog = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(SalvagedCatalogDocument),
+);
+
+/**
+ * The readable entries of a stored catalog that `ConnectionCatalogDocument` rejects, so one
+ * damaged or newer entry does not cost the other connections. None when nothing can be read.
+ */
+export const salvageConnectionCatalog = (raw: string) =>
+  decodeSalvagedCatalog(raw).pipe(Effect.option);
 
 export const EMPTY_CONNECTION_CATALOG_DOCUMENT: ConnectionCatalogDocument = Object.freeze({
   schemaVersion: 1,

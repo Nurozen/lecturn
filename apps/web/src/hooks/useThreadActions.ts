@@ -601,6 +601,7 @@ export function useThreadActions() {
             m(msg("This thread is the only one linked to this worktree:")),
             displayWorktreePath ?? orphanedWorktreePath,
             "",
+            m(msg("Files in it that are not committed are deleted with it.")),
             m(msg("Delete the worktree too?")),
           ].join("\n"),
           { variant: "destructive" },

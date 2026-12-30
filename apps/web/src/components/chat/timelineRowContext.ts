@@ -138,6 +138,9 @@ export interface TimelineRowActivityState {
 
 export const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);
 
+/** False where a thread is only read, so its request cards show their state without a form. */
+export const RequestCardsAnswerableContext = createContext(true);
+
 export const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
 
 export interface WorkGroupViewState {

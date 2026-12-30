@@ -7,6 +7,7 @@ import { isSvgAttachment } from "@lecturn/shared/image";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { ReadOnlySourcePreview } from "../files/AttachmentFilePreview";
+import { useRightPanelAllowed } from "~/lib/rightPanelAllowed";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { COMPOSER_CONTEXT_KINDS } from "@lecturn/contracts";
 import { formatAttachmentSize } from "@lecturn/client-runtime/state/attachments";
@@ -79,6 +80,7 @@ function UserMessageMentionChip(props: {
   const nativeDrag = useNativeFileDrag(ctx.activeThreadEnvironmentId, () =>
     resolvePathLinkTarget(props.record.path, ctx.workspaceRoot ?? ""),
   );
+  const panelThreadRef = useRightPanelAllowed() ? ctx.threadRef : null;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -86,13 +88,15 @@ function UserMessageMentionChip(props: {
           <ContextChip
             {...nativeDrag}
             kind={documentChipKindForFileName(props.record.path) ?? "mention"}
-            render={<button type="button" />}
-            aria-label={gt("Preview {name}", { name: props.record.path })}
+            {...(panelThreadRef
+              ? {
+                  render: <button type="button" />,
+                  "aria-label": gt("Preview {name}", { name: props.record.path }),
+                  onClick: () =>
+                    useRightPanelStore.getState().openFile(panelThreadRef, props.record.path),
+                }
+              : {})}
             data-markdown-copy={props.copyMarkdown}
-            onClick={() => {
-              if (ctx.threadRef)
-                useRightPanelStore.getState().openFile(ctx.threadRef, props.record.path);
-            }}
           >
             <WorkspaceEntryIcon
               path={props.record.path}
@@ -120,13 +124,14 @@ function UserMessageSkillChip(props: {
   copyMarkdown: string;
 }) {
   const { skills, threadRef } = use(TimelineRowCtx);
+  const panelThreadRef = useRightPanelAllowed() ? threadRef : null;
   const skill = skills.find((candidate) => candidate.name === props.record.name);
   return (
     <SkillChipPopover
       label={props.record.label || props.record.name}
       description={skill ? skillPopoverDescription(skill) : null}
       copyMarkdown={props.copyMarkdown}
-      onViewInstructions={skillInstructionsOpener(threadRef, skill)}
+      onViewInstructions={skillInstructionsOpener(panelThreadRef, skill)}
     />
   );
 }

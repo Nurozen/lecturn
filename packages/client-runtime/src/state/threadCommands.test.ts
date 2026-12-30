@@ -12,6 +12,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ShellSnapshot,
 } from "@lecturn/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -27,6 +28,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { RpcClientError } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
+import * as TestClock from "effect/testing/TestClock";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
@@ -150,6 +152,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   );
   const runtime = Atom.runtime(
     Layer.mergeAll(
+      Layer.succeed(Clock.Clock, yield* Clock.Clock),
       Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
         run: (_environmentId, effect) =>
           Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
@@ -951,6 +954,33 @@ describe("settle and snooze while the environment is offline", () => {
       );
       // The replay re-reads storage before the next change, which drops the cancelled one.
       yield* waitFor(h.registry, h.pendingSyncAtom, (threads) => !threads.has(second.id));
+      yield* expectNothingSent(h);
+    }),
+  );
+
+  it.effect("sends a change again when sending fails while the shell stays live", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      const [entry] = yield* queued(h);
+      yield* h.reconnect();
+      const dropped = new RpcClientError.RpcClientError({
+        reason: new Socket.SocketCloseError({ code: 1006 }),
+      });
+      yield* Deferred.fail((yield* Queue.take(h.requests)).reply, dropped);
+      // The replay starts its wait on its own fiber, so time moves until the resend arrives.
+      yield* TestClock.adjust("2 seconds").pipe(
+        Effect.andThen(Effect.yieldNow),
+        Effect.andThen(Queue.size(h.requests)),
+        Effect.repeat({ until: (size) => size > 0, times: 100 }),
+      );
+      const request = yield* Queue.take(h.requests);
+      expect(request.command).toMatchObject({
+        type: "thread.settle",
+        commandId: entry!.commandId,
+      });
+      yield* Deferred.succeed(request.reply, { sequence: 2 });
+      yield* nothingPending(h);
       yield* expectNothingSent(h);
     }),
   );

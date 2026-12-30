@@ -1,4 +1,5 @@
 import {
+  AppId,
   EnvironmentId,
   ProjectId,
   DEFAULT_SERVER_SETTINGS,
@@ -22,6 +23,7 @@ import {
   scheduledTaskDefaultModel,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
+  offersScheduledTaskProject,
   scheduledTaskDestinationThreads,
   scheduleFromDraft,
   scheduleLabel,
@@ -123,6 +125,19 @@ describe("scheduled task settings scope", () => {
     ).toBe("b");
     expect(defaultScheduledTaskProjectId([project("x", null, at)], all)).toBe("");
     expect(defaultScheduledTaskProjectId([project("x", null, at)], scoped)).toBe("x");
+  });
+
+  it("offers a new task no app project and no archived Stave space", () => {
+    const app = {
+      id: ProjectId.make("app"),
+      appBinding: { appId: AppId.make("com.example.rockets"), workspaceRoot: "/work/rockets" },
+    };
+    const archivedSpace = { id: ProjectId.make("space"), stave: { state: "archived" } };
+    const plain = { id: ProjectId.make("plain"), archivedAt: null };
+    const all = resolveSettingsScope({}, groups, environments);
+    expect([app, archivedSpace, plain].filter(offersScheduledTaskProject)).toEqual([plain]);
+    expect(defaultScheduledTaskProjectId([app, archivedSpace, plain], all)).toBe("plain");
+    expect(defaultScheduledTaskProjectId([app, archivedSpace], all)).toBe("");
   });
 
   it("keeps tasks with removed projects manageable at environment scope", () => {

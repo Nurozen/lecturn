@@ -17,6 +17,7 @@ const entities = vi.hoisted(() => ({
   threads: [] as ReadonlyArray<Thread>,
   activeThread: undefined as Thread | undefined,
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
+  operate: true,
   handleNewThread: vi.fn(async () => undefined),
 }));
 vi.mock("../state/server", async (original) => {
@@ -51,6 +52,11 @@ vi.mock("../state/entities", async (original) => ({
   useDelegatedUnderParent: () => entities.delegatedUnderParent,
 }));
 
+vi.mock("../state/session", async (original) => ({
+  ...(await original<typeof import("../state/session")>()),
+  useEnvironmentsWithScope: () => new Set(entities.operate ? ["local"] : []),
+}));
+
 function setup(state: Partial<typeof entities> = {}) {
   // Earlier browser test files share this origin's localStorage; a remembered project
   // that is not listed here hides the default "New thread in <project>" row.
@@ -59,6 +65,7 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.projects = state.projects ?? [];
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
+  entities.operate = state.operate ?? true;
   entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
   entities.handleNewThread.mockClear();
 }
@@ -307,6 +314,24 @@ describe("CommandPalette open intents", () => {
         projectId: ProjectId.make("lima"),
       }),
     );
+  });
+
+  it("offers a viewer no commands that change the open thread", async () => {
+    const project = makeProject("acme");
+    const activeThread = makeThreadFixture({
+      environmentId: project.environmentId,
+      projectId: project.id,
+      title: "Open thread",
+    });
+    const restart = page.getByRole("option", { name: /Restart agent session/ });
+    for (const operate of [true, false]) {
+      setup({ projects: [project], threads: [activeThread], activeThread, operate });
+      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+      openCommandPalette({ query: ">" });
+      await expect.element(page.getByRole("option", { name: /Go to file/ })).toBeInTheDocument();
+      if (operate) await expect.element(restart).toBeInTheDocument();
+      else await expect.element(restart).not.toBeInTheDocument();
+    }
   });
 
   it("leaves a submenu only on a fresh, unmodified Backspace", async () => {

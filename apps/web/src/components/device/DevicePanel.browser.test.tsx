@@ -23,6 +23,11 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   openDevice: vi.fn(),
   closeSurface: vi.fn(),
+  operate: true,
+}));
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: (() => mocks.operate) as never,
 }));
 const phone = {
   hostId: "local",
@@ -153,6 +158,7 @@ const errors = () => container.querySelectorAll('[role="alert"]');
 
 function setup() {
   vi.resetAllMocks();
+  mocks.operate = true;
   mocks.list.mockResolvedValue({ _tag: "Success", value: { hostId: "local", deviceId: "" } });
   currentState = deviceState;
   container = document.createElement("div");
@@ -197,6 +203,13 @@ describe("DevicePanel thread switches", () => {
       [threadA, phoneTarget],
     ]);
   });
+});
+
+it("lists the devices for a viewer without starting them", async () => {
+  setup();
+  mocks.operate = false;
+  await using _screen = await render(devicePanel(threadA), { container });
+  expect(startButton()?.disabled).toBe(true);
 });
 
 describe("DevicePanel host probe", () => {

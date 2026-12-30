@@ -13,6 +13,7 @@ import {
   SAGA_WORKBENCH_STAGES,
 } from "@lecturn/client-runtime/state/sagaWorkbench";
 import {
+  AuthOrchestrationOperateScope,
   ThreadId,
   type EnvironmentId,
   type ProjectId,
@@ -22,6 +23,7 @@ import {
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
 import { environmentShell } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import * as workbench from "../../state/sagaWorkbench";
@@ -143,6 +145,9 @@ export function SagaWorkbenchPage({
   const summarize = useAtomCommand(workbench.sagaWorkbenchSummarize, { reportFailure: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const boardLocked = busy || disconnected || !canOperate || !!query.error;
+  const actionsLocked = boardLocked || lifecycleReadonly;
   const run = async (operation: ReturnType<typeof setStage>) => {
     setBusy(true);
     setError(null);
@@ -227,18 +232,13 @@ export function SagaWorkbenchPage({
           [member],
           captureSagaStageDrag(member),
           member.workflow?.stage === "spec" ? "plan" : "spec",
-          !busy && !disconnected && !query.error,
+          !boardLocked,
           "check",
         )
       }
       pinned={member.workflow?.stagePinned === true}
       canPin={
-        !busy &&
-        !disconnected &&
-        !query.error &&
-        member.state === "live" &&
-        !!member.workflow &&
-        !member.workflow.completedAt
+        !boardLocked && member.state === "live" && !!member.workflow && !member.workflow.completedAt
       }
       onPin={() => {
         if (member.workflow)
@@ -417,7 +417,7 @@ export function SagaWorkbenchPage({
                     snapshot.members,
                     gesture,
                     stage,
-                    !busy && !disconnected && !query.error,
+                    !boardLocked,
                     randomUUID(),
                   );
                   if (drop) void run(setStage({ environmentId, input: drop }));
@@ -619,7 +619,7 @@ export function SagaWorkbenchPage({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busy || lifecycleReadonly || !!query.error || disconnected}
+                  disabled={actionsLocked}
                   onClick={() => input && void run(summarize({ environmentId, input }))}
                 >
                   <T>Update summary & inferred stage</T>
@@ -630,13 +630,7 @@ export function SagaWorkbenchPage({
                       <input
                         type="checkbox"
                         checked={workflow.automaticStage !== false}
-                        disabled={
-                          busy ||
-                          lifecycleReadonly ||
-                          !!workflow.completedAt ||
-                          !!query.error ||
-                          disconnected
-                        }
+                        disabled={actionsLocked || !!workflow.completedAt}
                         onChange={(event) =>
                           input &&
                           void run(
@@ -653,13 +647,7 @@ export function SagaWorkbenchPage({
                       <input
                         type="checkbox"
                         checked={workflow.stagePinned === true}
-                        disabled={
-                          busy ||
-                          lifecycleReadonly ||
-                          !!workflow.completedAt ||
-                          !!query.error ||
-                          disconnected
-                        }
+                        disabled={actionsLocked || !!workflow.completedAt}
                         onChange={(event) =>
                           input &&
                           void run(
@@ -706,7 +694,7 @@ export function SagaWorkbenchPage({
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={busy || lifecycleReadonly || !!query.error || disconnected}
+                        disabled={actionsLocked}
                         onClick={() => input && void run(reopen({ environmentId, input }))}
                       >
                         <T>Reopen work</T>
@@ -716,10 +704,7 @@ export function SagaWorkbenchPage({
                         <Button
                           size="sm"
                           disabled={
-                            busy ||
-                            lifecycleReadonly ||
-                            !!query.error ||
-                            disconnected ||
+                            actionsLocked ||
                             !evidence.data ||
                             !!evidence.error ||
                             evidence.isPending
@@ -745,13 +730,7 @@ export function SagaWorkbenchPage({
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={
-                            busy ||
-                            lifecycleReadonly ||
-                            !!query.error ||
-                            disconnected ||
-                            !workflow.accepted
-                          }
+                          disabled={actionsLocked || !workflow.accepted}
                           onClick={() => input && void run(complete({ environmentId, input }))}
                         >
                           <T>Verify CI & merge; complete</T>

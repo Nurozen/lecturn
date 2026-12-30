@@ -5,7 +5,11 @@ import { staveUnsupportedOperation } from "../stave/staveCompatibility.logic";
 import { StaveLifecycleSettings } from "./StaveLifecycleSettings";
 import { StavePendingCleanups } from "./StavePendingCleanups";
 import { useAtomValue } from "@effect/atom-react";
-import { DEFAULT_UNIFIED_SETTINGS, type EnvironmentId } from "@lecturn/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  DEFAULT_UNIFIED_SETTINGS,
+  type EnvironmentId,
+} from "@lecturn/contracts";
 import { RefreshCwIcon } from "lucide-react";
 
 import { useEffect, useState } from "react";
@@ -21,6 +25,7 @@ import {
 import { cn, randomUUID } from "../../lib/utils";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { primaryServerConfigAtom } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useStaveStatus, staveStatus } from "../../state/stave";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { Button } from "../ui/button";
@@ -99,6 +104,7 @@ function StaveStatusRow() {
   const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
   const status = useStaveStatus(environmentId);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const summary = summarizeStaveStatus(
     { status: status.data, error: status.error, isPending: status.isPending },
     useMessages(),
@@ -140,6 +146,7 @@ function StaveStatusRow() {
               size="sm"
               variant="outline"
               disabled={
+                !canOperate ||
                 !settings.stave.enabled ||
                 setupBusy ||
                 environmentId === null ||

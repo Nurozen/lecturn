@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProviderInstanceDisplayName } from "@lecturn/client-runtime/state/provider-instance-display";
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { squireDistinctCompanion, type EnvironmentId, type SquireId } from "@lecturn/contracts";
 import { useGT } from "gt-react";
 import { useState } from "react";
@@ -53,9 +54,7 @@ function useSetupContext(environmentId: EnvironmentId) {
   const support = useEnvironmentQuery(
     squireEnvironment.providerSupport({ environmentId, input: {} }),
   );
-  const projects = useAtomValue(environmentProjects.environmentProjectsAtom(environmentId)).map(
-    (project) => ({ id: project.id, title: project.title }),
-  );
+  const projects = useAtomValue(environmentProjects.environmentProjectsAtom(environmentId));
   const providers = (config?.providers ?? []).filter((provider) => provider.enabled);
   // A failed or absent support query offers every provider; the server still refuses one.
   const options = squireProviderOptions(
@@ -94,6 +93,9 @@ function SquireNewSetup(props: {
     entry: null,
     initialDraft,
     ...context,
+    projects: context.projects.filter(
+      (project) => !isHiddenInProjectsMode(project) || project.id === initialDraft.homeProjectId,
+    ),
   };
   return (
     <SquireSetupFrame

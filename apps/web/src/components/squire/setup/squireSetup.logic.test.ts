@@ -1,4 +1,5 @@
 import {
+  AppId,
   DEFAULT_SQUIRE_BUDGETS,
   DEFAULT_SQUIRE_COMPANION,
   DEFAULT_SQUIRE_PERMISSIONS,
@@ -25,6 +26,7 @@ import {
   squireScopeThreadChoices,
   squireScopeToggleContainer,
   squireScopeToggleThread,
+  offeredSquireScopeProjects,
   squireScopeTree,
   squireSetupDraftForCreate,
   squireSetupDraftFromProposal,
@@ -316,6 +318,34 @@ describe("scope tree", () => {
     expect(excluded).toEqual([...space, { kind: "exclusion", targetId: threadA }]);
     expect(squireScopeThreadChecked(excluded, threadA, chain)).toBe(false);
     expect(squireScopeToggleThread(excluded, threadA, chain)).toEqual(space);
+  });
+
+  it("offers no archived Stave space or app project unless it is already watched", () => {
+    const space = (id: string, state: string) => ({
+      id: ProjectId.make(id),
+      title: id,
+      stave: { spaceId: `space-${id}`, isSaga: false, state },
+    });
+    const projects = [
+      space("live", "live"),
+      space("archived", "archived"),
+      {
+        id: ProjectId.make("app"),
+        title: "app",
+        stave: null,
+        appBinding: { appId: AppId.make("com.example.rockets"), workspaceRoot: "/work" },
+      },
+      { id: ProjectId.make("plain"), title: "plain", stave: null },
+    ];
+    const ids = (grants: Parameters<typeof offeredSquireScopeProjects>[1]) =>
+      offeredSquireScopeProjects(projects, grants).map((project) => project.id);
+
+    expect(ids([])).toEqual(["live", "plain"]);
+    expect(ids([{ kind: "staveSpace", targetId: "space-archived" }])).toEqual([
+      "live",
+      "archived",
+      "plain",
+    ]);
   });
 
   it("nests saga, member space, and project once each, with plain projects at the top", () => {

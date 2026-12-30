@@ -8,7 +8,8 @@ export function ThreadStatusLine(props: {
   readonly label: string;
   readonly actionLabel: string;
   readonly actionDisabled?: boolean;
-  readonly onAction: () => void;
+  /** Without one the line only states the status. */
+  readonly onAction?: (() => void) | undefined;
   // Set for clock-dependent labels to trigger updates.
   readonly clockMinute?: string;
 }) {
@@ -21,14 +22,18 @@ export function ThreadStatusLine(props: {
     >
       {props.icon}
       <span className="min-w-0 truncate">{props.label}</span>
-      <span aria-hidden="true">·</span>
-      <InlineButton
-        tone={redesign ? "default" : "muted"}
-        disabled={props.actionDisabled}
-        onClick={props.onAction}
-      >
-        {props.actionLabel}
-      </InlineButton>
+      {props.onAction ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <InlineButton
+            tone={redesign ? "default" : "muted"}
+            disabled={props.actionDisabled}
+            onClick={props.onAction}
+          >
+            {props.actionLabel}
+          </InlineButton>
+        </>
+      ) : null}
     </div>
   );
 }

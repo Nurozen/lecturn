@@ -13,6 +13,7 @@ import { useEnvironments } from "../../state/environments";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../../state/filesystem";
 import { useManagedPolicy } from "../../state/managedPolicy";
 import { useEnvironmentQuery } from "../../state/query";
+import { offersProjectRepositories } from "../../state/projectRepositories";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -32,7 +33,10 @@ export function ProjectWorktreeLayoutSettings({
 }: {
   members: ReadonlyArray<SidebarProjectGroupMember>;
 }) {
-  const checkouts = members.filter((member) => !member.isScratch);
+  // Stave and connected apps make their own worktrees, so these commands never run there.
+  const checkouts = members.filter(
+    (member) => !member.isScratch && offersProjectRepositories(member),
+  );
   return checkouts.map((member) => (
     <CheckoutWorktreeLayout
       key={member.physicalProjectKey}

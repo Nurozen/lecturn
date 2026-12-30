@@ -1,4 +1,5 @@
 import {
+  AppId,
   type ExternalSessionSummary,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -14,6 +15,7 @@ import {
   formatSessionSize,
   IMPORT_SESSION_OTHER_FOLDER_REASON,
   IMPORT_SESSION_UNMATCHED_FOLDER_REASON,
+  importTargetProjects,
   listImportCapableProviders,
   mergeExternalSessionResults,
   resolveImportModelSelection,
@@ -201,6 +203,28 @@ describe("createImportTargetResolver", () => {
       kind: "blocked",
       reason: IMPORT_SESSION_OTHER_FOLDER_REASON,
     });
+  });
+});
+
+describe("importTargetProjects", () => {
+  const appBinding = { appId: AppId.make("com.example.notes"), scope: "work" };
+  const site = { id: "site", workspaceRoot: "/code/site" };
+  const appCopy = { id: "app-copy", workspaceRoot: "/code/site", appBinding };
+  const oldSpace = { id: "space", workspaceRoot: "/code/space", stave: { state: "archived" } };
+
+  it("imports into the listed project when a hidden one has the same folder", () => {
+    const resolve = createImportTargetResolver({
+      projects: importTargetProjects([site, appCopy, oldSpace], "site"),
+      threads: [{ projectId: "space", worktreePath: "/worktrees/space", branch: null }],
+      unmatchedReason: IMPORT_SESSION_UNMATCHED_FOLDER_REASON,
+    });
+    expect(resolve("/code/site")).toMatchObject({ kind: "importable", project: site });
+    expect(resolve("/code/space").kind).toBe("blocked");
+    expect(resolve("/worktrees/space").kind).toBe("blocked");
+  });
+
+  it("keeps the current project even when it is hidden, ahead of another on its folder", () => {
+    expect(importTargetProjects([appCopy, site], "app-copy")).toEqual([site, appCopy]);
   });
 });
 

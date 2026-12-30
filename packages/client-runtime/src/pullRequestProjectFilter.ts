@@ -1,6 +1,10 @@
 import type { EnvironmentId, ProjectId } from "@lecturn/contracts";
 
-interface FilterProject {
+import { isHiddenInProjectsMode } from "./state/appProjects.ts";
+
+type HideableProject = Parameters<typeof isHiddenInProjectsMode>[0];
+
+interface FilterProject extends HideableProject {
   readonly id: ProjectId;
   readonly environmentId: EnvironmentId;
   readonly repositoryIdentity?: { readonly canonicalKey?: string | undefined } | null | undefined;
@@ -30,13 +34,14 @@ export function pullRequestFilterProjects<Project extends FilterProject>(
 ) {
   const byRepository = new Map<string, Project>();
   for (const project of projects) {
+    const selected =
+      project.id === selectedProject?.id && project.environmentId === selectedProject.environmentId;
+    if (!selected && isHiddenInProjectsMode(project)) continue;
     const repository = project.repositoryIdentity?.canonicalKey?.toLowerCase();
     const key = JSON.stringify([
       project.environmentId,
       repository ? ["repository", repository] : ["project", project.id],
     ]);
-    const selected =
-      project.id === selectedProject?.id && project.environmentId === selectedProject.environmentId;
     if (!byRepository.has(key) || selected) byRepository.set(key, project);
   }
 

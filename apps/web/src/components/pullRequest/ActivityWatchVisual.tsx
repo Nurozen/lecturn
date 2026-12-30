@@ -23,8 +23,8 @@ export function ActivityWatchFrame(props: { state: ActivityVisualState; children
     let visible = false;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     const sync = () => setMoving(visible && !document.hidden && !reduced.matches);
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry?.isIntersecting === true;
+    const observer = new IntersectionObserver((entries) => {
+      visible = entries.at(-1)?.isIntersecting === true;
       sync();
     });
     observer.observe(element);

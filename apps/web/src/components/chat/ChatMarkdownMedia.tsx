@@ -16,6 +16,7 @@ import {
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
 import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
+import { useRightPanelAllowed } from "../../lib/rightPanelAllowed";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
@@ -366,6 +367,8 @@ export function assetMediaActionsSource(input: {
   readonly workspaceRoot?: string | undefined;
   readonly originalUrl?: string | undefined;
   readonly downloadable?: boolean | undefined;
+  /** False where nothing draws the file panel, from `useRightPanelAllowed`. */
+  readonly panelAllowed: boolean;
 }): MediaActionSource {
   const { environmentId, resource } = input;
   const path =
@@ -386,7 +389,9 @@ export function assetMediaActionsSource(input: {
     src: input.src,
     ...(input.downloadable === false ? {} : { asset: { environmentId, resource } }),
     ...(reference ? { reference } : {}),
-    ...(relativePath && (resource._tag === "media-file" || resource._tag === "workspace-file")
+    ...(input.panelAllowed &&
+    relativePath &&
+    (resource._tag === "media-file" || resource._tag === "workspace-file")
       ? {
           onOpenFile: () =>
             useRightPanelStore
@@ -458,6 +463,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
         : maxHeightRem !== 30
           ? { maxHeight: `${maxHeightRem}rem` }
           : undefined);
+  const panelAllowed = useRightPanelAllowed();
   const actionsSource = assetMediaActionsSource({
     environmentId: props.environmentId,
     resource,
@@ -467,6 +473,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     workspaceRoot: props.workspaceRoot,
     originalUrl: props.originalUrl,
     downloadable: fallbackSrc === undefined,
+    panelAllowed,
   });
 
   if (props.kind === "video") {

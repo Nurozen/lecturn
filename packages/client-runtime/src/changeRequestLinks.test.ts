@@ -1,4 +1,5 @@
 import {
+  AppId,
   EnvironmentId,
   ProjectId,
   type RepositoryIdentity,
@@ -126,6 +127,26 @@ describe("resolveChangeRequestLinkTarget", () => {
         lendHostProject: true,
       }),
     ).toEqual({ project: sibling, host: "github.com", repository: "acme/app", number: 7 });
+  });
+
+  it("prefers a listed project to an app project on the same repository", () => {
+    const listed = project("listed", local, "github.com/acme/app");
+    const app = {
+      ...project("app", local, "github.com/acme/app"),
+      appBinding: { appId: AppId.make("com.example.rockets"), workspaceRoot: "/work/rockets" },
+    };
+    const target = (candidates: ReadonlyArray<typeof listed>, projectId?: typeof app.id) =>
+      resolveChangeRequestLinkTarget({
+        url,
+        projects: candidates,
+        configLoaded: loaded,
+        environmentId: local,
+        lendHostProject: false,
+        ...(projectId === undefined ? {} : { projectId }),
+      })?.project;
+    expect(target([app, listed])).toBe(listed);
+    expect(target([app, listed], app.id)).toBe(app);
+    expect(target([app])).toBe(app);
   });
 
   it("only borrows a host project for views that can show any repository on the host", () => {

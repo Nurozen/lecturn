@@ -7,12 +7,18 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@lecturn/client-runtime/state/runtime";
+import { useAtomValue } from "@effect/atom-react";
 import { DownloadIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useRemoveClonedProject } from "../../hooks/useRemoveClonedProject";
 import { sourceControlEnvironment } from "../../state/sourceControl";
+import { useEnvironmentScope } from "../../state/session";
 import { useProjectClone } from "../../state/projectClones";
-import { projectCloneDisplayName, type ScopedProjectRef } from "@lecturn/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  projectCloneDisplayName,
+  type ScopedProjectRef,
+} from "@lecturn/contracts";
 import { projectCloneProgressSummary } from "@lecturn/client-runtime/contract-labels";
 import { dismissProjectFileCopy, useProjectFileCopy } from "../../lib/addProjectToMachine";
 import { type ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -32,6 +38,20 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
   const retryProjectClone = useAtomCommand(sourceControlEnvironment.retryProjectClone, {
     reportFailure: false,
   });
+  const canCancel = useAtomValue(
+    sourceControlEnvironment.cancelProjectClone.permissionAtom(
+      activeProjectRef?.environmentId ?? null,
+    ),
+  );
+  const canRetry = useAtomValue(
+    sourceControlEnvironment.retryProjectClone.permissionAtom(
+      activeProjectRef?.environmentId ?? null,
+    ),
+  );
+  const canRemove = useEnvironmentScope(
+    activeProjectRef?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const removeClonedProject = useRemoveClonedProject();
   const runProjectCloneAction = async (
     title: string,
@@ -82,7 +102,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
         icon: <DownloadIcon />,
         title: gt("Cloning {name}", { name }),
         description: projectCloneProgressSummary(activeProjectClone, messages),
-        actions: (
+        actions: canCancel ? (
           <Button
             size="xs"
             variant="ghost"
@@ -94,7 +114,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
           >
             <T>Cancel</T>
           </Button>
-        ),
+        ) : null,
       };
     }
     const cancelled = activeProjectClone.phase === "cancelled";
@@ -108,24 +128,28 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
       description: cancelled ? gt("Retry to bring in the repository.") : activeProjectClone.error,
       actions: (
         <>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => void removeClonedProject({ environmentId, projectId })}
-          >
-            <T>Remove project</T>
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() =>
-              void runProjectCloneActionStable(m(msg("Failed to retry clone")), () =>
-                retryProjectClone({ environmentId, input: { projectId } }),
-              )
-            }
-          >
-            <T context="verb, retries the clone">Retry</T>
-          </Button>
+          {canRemove ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void removeClonedProject({ environmentId, projectId })}
+            >
+              <T>Remove project</T>
+            </Button>
+          ) : null}
+          {canRetry ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                void runProjectCloneActionStable(m(msg("Failed to retry clone")), () =>
+                  retryProjectClone({ environmentId, input: { projectId } }),
+                )
+              }
+            >
+              <T context="verb, retries the clone">Retry</T>
+            </Button>
+          ) : null}
         </>
       ),
     };

@@ -1,5 +1,10 @@
 import { environmentSupportsStave } from "@lecturn/client-runtime/state/stave";
-import type { EnvironmentId, StaveOperation, StaveProjectInfo } from "@lecturn/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type StaveOperation,
+  type StaveProjectInfo,
+} from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { msg } from "gt-react";
 import * as Option from "effect/Option";
@@ -9,6 +14,7 @@ import { m, type MessageResolver } from "../../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProjects } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
+import { readEnvironmentScope } from "../../state/session";
 import { staveStatus } from "../../state/stave";
 import { staveUnsupportedOperation } from "./staveCompatibility.logic";
 import { staveArchiveLandingSaga } from "./staveLifecycle.logic";
@@ -90,6 +96,9 @@ export function readStaveSpaceLifecycleMenuEntry(member: {
   );
   return {
     ...staveArchiveSpaceConfirmation(member.workspaceRoot, stave, m),
-    disabled: !stave.createdAt || staveUnsupportedOperation(status, "archiveSpace") !== null,
+    disabled:
+      !stave.createdAt ||
+      !readEnvironmentScope(member.environmentId, AuthOrchestrationOperateScope) ||
+      staveUnsupportedOperation(status, "archiveSpace") !== null,
   };
 }

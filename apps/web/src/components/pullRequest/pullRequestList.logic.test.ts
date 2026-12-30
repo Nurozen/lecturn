@@ -1089,6 +1089,28 @@ describe("findProjectForRepository", () => {
     ).toBe(payments);
   });
 
+  it("prefers a listed project to an app project on the same repository", () => {
+    const project = (id: string, extra: object = {}) => ({
+      id,
+      environmentId: ENV_1,
+      repositoryIdentity: {
+        canonicalKey: "github.com/acme/app",
+        locator: { source: "git-remote" as const, remoteName: "origin", remoteUrl: "" },
+        provider: SourceControlProviderKind.make("github"),
+        displayName: "acme/app",
+        owner: "acme",
+        name: "app",
+      },
+      ...extra,
+    });
+    const app = project("app", { appBinding: { appId: "rockets", workspaceRoot: "/work" } });
+    const listed = project("listed");
+    const input = { repository: "acme/app" };
+    expect(findProjectForRepository([app, listed], input)).toBe(listed);
+    expect(findProjectForRepository([app], input)).toBe(app);
+    expect(findProjectForRepository([app, listed], { ...input, scopedProjectId: "app" })).toBe(app);
+  });
+
   it("keeps repository matches on the selected environment when project IDs overlap", () => {
     const project = (id: string, environmentId: string, repository: string) => ({
       id,

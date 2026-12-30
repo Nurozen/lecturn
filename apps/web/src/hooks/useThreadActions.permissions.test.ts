@@ -466,6 +466,8 @@ describe("thread action permissions", () => {
     });
     expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
     expect(state.confirm).toHaveBeenCalledOnce();
+    // The removal is forced, so the question names what only exists there.
+    expect(state.confirm.mock.calls[0]![0]).toContain("Files in it that are not committed");
     expect(state.requests.map((request) => request.action)).toEqual([
       "stopSession",
       "delete",

@@ -7,6 +7,7 @@ import {
   AgentFeedbackMode,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+  WORKFLOWS_AVAILABLE,
 } from "@lecturn/contracts";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
@@ -44,8 +45,12 @@ export function LabsSettingsPanel() {
         {/* Clerk is only mounted when this build has Lecturn Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
         <LinkedEnvironmentsRow />
-        <WorkflowsRow />
-        <WorkflowSkippedRunsRow />
+        {WORKFLOWS_AVAILABLE ? (
+          <>
+            <WorkflowsRow />
+            <WorkflowSkippedRunsRow />
+          </>
+        ) : null}
         <PromptSuggestionsRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
@@ -254,7 +259,7 @@ function WorkflowsRow() {
       {...searchableSetting("workflows-beta")}
       settingKeys={["workflowsEnabled"]}
       description={gt(
-        "Run multi-step workflows from files in the workflows folder of this server's Lecturn home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
+        "Run multi-step workflows from files in the workflows folder of this server's Lecturn home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again. Stop running agents in their threads.",
       )}
       control={
         <ScopedSwitch

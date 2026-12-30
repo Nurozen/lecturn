@@ -9,6 +9,7 @@ import type {
   ServerProvider,
 } from "@lecturn/contracts";
 
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { normalizeProjectPathForComparison } from "@lecturn/client-runtime/state/projects";
 import { getDefaultProviderInstanceModel } from "../providerInstances";
 
@@ -136,6 +137,21 @@ export function createImportTargetResolver<TProject extends ImportTargetProject>
   }
   const blocked: ImportTarget<TProject> = { kind: "blocked", reason: input.unmatchedReason };
   return (sessionCwd) => targetByPath.get(normalizeProjectPathForComparison(sessionCwd)) ?? blocked;
+}
+
+/**
+ * The projects a session can be imported into: none that Projects mode hides, except the
+ * current one, which comes last so that it wins over another project on the same folder.
+ */
+export function importTargetProjects<
+  TProject extends ImportTargetProject & Parameters<typeof isHiddenInProjectsMode>[0],
+>(projects: ReadonlyArray<TProject>, currentProjectId: string): ReadonlyArray<TProject> {
+  return [
+    ...projects.filter(
+      (project) => project.id !== currentProjectId && !isHiddenInProjectsMode(project),
+    ),
+    ...projects.filter((project) => project.id === currentProjectId),
+  ];
 }
 
 /** Whether a row should name its folder: the session ran somewhere other than the scoped project's root. */

@@ -2,6 +2,7 @@ import { msg } from "gt-react";
 import { createThreadNoteEnvironmentAtoms } from "@lecturn/client-runtime/state/threadNotes";
 import { executeAtomQuery, runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import {
+  AuthOrchestrationOperateScope,
   ThreadNoteId,
   type AssistantCitation,
   type EnvironmentId,
@@ -16,6 +17,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useServerConfigs, useThreadShell } from "./entities";
 import { useEnvironmentQuery } from "./query";
+import { useEnvironmentScope } from "./session";
 import { m } from "../i18n/messages";
 import { randomUUID } from "../lib/utils";
 import { toastManager } from "../components/ui/toast";
@@ -166,6 +168,8 @@ export function useThreadNotes(ref: ScopedThreadRef | null) {
     !!ref &&
     !!shell &&
     configs.get(ref.environmentId)?.environment.capabilities.threadNotes === true;
+  const canWrite =
+    useEnvironmentScope(ref?.environmentId ?? null, AuthOrchestrationOperateScope) && available;
   const environmentId = available ? ref.environmentId : null;
   const projectId = available ? shell.projectId : null;
   const atom =
@@ -304,6 +308,7 @@ export function useThreadNotes(ref: ScopedThreadRef | null) {
   return {
     ...query,
     available,
+    canWrite,
     notes,
     pending,
     createNote,

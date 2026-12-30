@@ -29,6 +29,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -50,9 +51,16 @@ const fixture = vi.hoisted(() => ({
   providers: new Map<string, unknown>(),
   respondToApproval: (async () => undefined) as unknown,
   forkAtLatestTurn: (async () => true) as unknown,
+  previewRevert: (async () => undefined) as unknown,
   contextual: false,
   threadStatus: "live" as string,
   contextualStatusReads: new Map<string, unknown>(),
+  operate: true,
+  // Each replaces what the thread's own rows would give; undefined keeps that.
+  runtime: undefined as unknown,
+  userInputs: undefined as unknown,
+  worktreeSetup: undefined as unknown,
+  branchMismatch: undefined as unknown,
   annotation: {
     id: "annotation-1",
     pageUrl: "http://localhost:5173/",
@@ -119,9 +127,52 @@ vi.mock(import("../../state/squires"), async (original) => ({
 }));
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
-  useEnvironmentScope: (() => true) as never,
-  readEnvironmentScope: (() => true) as never,
+  useEnvironmentScope: (() => fixture.operate) as never,
+  readEnvironmentScope: (() => fixture.operate) as never,
+  useEnvironmentScopeDenied: (() => !fixture.operate) as never,
 }));
+vi.mock(import("@lecturn/client-runtime/state/thread-execution"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    deriveThreadStructureRuntime: ((
+      projection: Parameters<typeof actual.deriveThreadStructureRuntime>[0],
+    ) => fixture.runtime ?? actual.deriveThreadStructureRuntime(projection)) as never,
+  };
+});
+vi.mock(import("../BranchToolbar.logic"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    resolveLocalCheckoutBranchMismatch: ((
+      input: Parameters<typeof actual.resolveLocalCheckoutBranchMismatch>[0],
+    ) => fixture.branchMismatch ?? actual.resolveLocalCheckoutBranchMismatch(input)) as never,
+  };
+});
+vi.mock(import("./useWorktreeSetup"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useWorktreeSetup: ((input: Parameters<typeof actual.useWorktreeSetup>[0]) => {
+      const setup = actual.useWorktreeSetup(input);
+      return fixture.worktreeSetup === undefined
+        ? setup
+        : { ...setup, worktreeSetup: fixture.worktreeSetup, openSetupTerminal: () => undefined };
+    }) as never,
+  };
+});
+vi.mock(import("../../state/use-atom-command"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomCommand: ((...args: Parameters<typeof actual.useAtomCommand>) => {
+      const run = actual.useAtomCommand(...args);
+      return args[0].label.endsWith(":preview-checkpoint-revert")
+        ? (input: unknown) => (fixture.previewRevert as (input: unknown) => unknown)(input)
+        : run;
+    }) as never,
+  };
+});
 // A sent draft's headline needs machine presentations this harness leaves out.
 vi.mock(import("./DraftHeroHeadline"), () => ({ DraftHeroHeadline: (() => null) as never }));
 vi.mock(import("../../state/contextual"), async (original) => {
@@ -154,6 +205,12 @@ vi.mock(import("./usePendingThreadRequests"), async (original) => {
     usePendingThreadRequests: ((input: Parameters<typeof actual.usePendingThreadRequests>[0]) => ({
       ...actual.usePendingThreadRequests(input),
       onRespondToApproval: fixture.respondToApproval,
+      ...(fixture.userInputs === undefined
+        ? {}
+        : {
+            pendingUserInputs: fixture.userInputs,
+            activePendingUserInput: (fixture.userInputs as unknown[])[0],
+          }),
     })) as never,
   };
 });
@@ -272,6 +329,11 @@ function seedHomeThread() {
   fixture.contextual = false;
   fixture.threadStatus = "live";
   fixture.contextualStatusReads.clear();
+  fixture.operate = true;
+  fixture.runtime = undefined;
+  fixture.userInputs = undefined;
+  fixture.worktreeSetup = undefined;
+  fixture.branchMismatch = undefined;
   const items = [
     turnItem("user-item", 1, RUN_ID, {
       type: "user_message",
@@ -620,6 +682,292 @@ describe("ChatView controls", () => {
     // The same rows still draw their other actions.
     await vi.waitFor(() => expect(interactiveNames()).toContain("Copy message"));
     expect(interactiveNames().filter((name) => /^(Fork|Edit) from/.test(name))).toEqual([]);
+  });
+
+  it("leaves the answers the server refuses out of an embed", async () => {
+    seedHomeThread();
+    fixture.shell = { ...(fixture.shell as object), squire: undefined };
+    const secret = turnItem("secret-item", 8, RUN_2_ID, {
+      type: "secret_request",
+      label: "Stripe API key",
+      reason: "Create it in the dashboard.",
+      fields: [{ name: "key", label: "Restricted key" }],
+      secretStatus: "pending",
+    });
+    fixture.items = [
+      ...fixture.items,
+      {
+        position: fixture.items.length,
+        visibility: "local",
+        sourceThreadId: THREAD_ID,
+        sourceItemId: secret.id,
+        item: secret,
+      },
+    ];
+    const projection = fixture.projection as { thread: object };
+    fixture.projection = {
+      ...projection,
+      visibleTurnItems: fixture.items,
+      thread: {
+        ...projection.thread,
+        guestShare: {
+          id: "share-1",
+          host: "host.example.test",
+          createdAt: "2026-10-01T12:00:00.000Z",
+          expiresAt: "2099-10-01T12:00:00.000Z",
+          guestName: "Sam",
+          messages: [
+            {
+              id: "guest-message-1",
+              text: "Could you rename it?",
+              status: "pending",
+              submittedAt: "2026-10-01T12:00:10.000Z",
+            },
+          ],
+        },
+      },
+    };
+    {
+      await using _screen = await mount();
+      await vi.waitFor(() => expect(interactiveNames()).toContain("Save securely"));
+      expect(document.body.textContent).toContain("Restricted key");
+      expect(document.body.textContent).toContain("Could you rename it?");
+    }
+    await using _screen = await mount(undefined, undefined, EMBED);
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "Stripe API key · Waiting for an answer in the original thread",
+      ),
+    );
+    expect(interactiveNames()).not.toContain("Save securely");
+    expect(interactiveNames()).not.toContain("Decline");
+    expect(document.body.textContent).not.toContain("Restricted key");
+    expect(document.body.textContent).not.toContain("Could you rename it?");
+  });
+
+  /** The views the server refuses a change of the thread's own settings, and a user's own. */
+  const VIEWS = [
+    { view: "own thread", operate: true, mounts: () => mount() },
+    { view: "embed", operate: true, mounts: () => mount(undefined, undefined, EMBED) },
+    { view: "Squire home", operate: true, mounts: () => mount(SQUIRE_THREAD_CONTROLS) },
+    { view: "viewer", operate: false, mounts: () => mount() },
+  ] as const;
+
+  /** Seeds a thread in each view and checks which of `actions` it offers beside `ready`. */
+  async function expectOffered(
+    seed: () => void,
+    ready: string,
+    actions: ReadonlyArray<string>,
+    expected: Partial<Record<(typeof VIEWS)[number]["view"], ReadonlyArray<string>>>,
+  ) {
+    for (const { view, operate, mounts } of VIEWS) {
+      const offered = expected[view];
+      if (offered === undefined) continue;
+      seedHomeThread();
+      if (view !== "Squire home") {
+        fixture.shell = { ...(fixture.shell as object), squire: undefined };
+      }
+      fixture.operate = operate;
+      seed();
+      await using _screen = await mounts();
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(ready);
+        const names = interactiveNames();
+        expect(
+          actions.filter((action) => names.includes(action)),
+          view,
+        ).toEqual(offered);
+      });
+    }
+  }
+
+  it("offers to dismiss a question only where the server takes it", async () => {
+    const dismiss = "Dismiss question without answering";
+    const seed = () => {
+      fixture.userInputs = [
+        {
+          requestId: RuntimeRequestId.make("question-1"),
+          createdAt: "2026-10-01T12:00:08.000Z",
+          responseCapability: "live",
+          dismissible: true,
+          questions: [
+            {
+              id: "q1",
+              header: "Target",
+              question: "Which branch?",
+              options: [],
+              multiSelect: false,
+            },
+          ],
+        },
+      ];
+    };
+    await expectOffered(seed, "Which branch?", [dismiss], {
+      "own thread": [dismiss],
+      embed: [dismiss],
+      "Squire home": [],
+      viewer: [],
+    });
+  });
+
+  it("offers a limit's resume and snooze only where thread settings can change", async () => {
+    const actions = ["Resume at reset", "Snooze until reset"];
+    const seed = () => {
+      fixture.runtime = {
+        status: "failed",
+        activeRunId: null,
+        lastError: "Usage limit reached",
+        lastErrorClass: "usage_limit",
+        lastErrorCode: null,
+        usageLimitResetAt: "2099-10-01T12:00:00.000Z",
+      };
+      fixture.shell = {
+        ...(fixture.shell as object),
+        latestRun: {
+          runId: RUN_2_ID,
+          status: "failed",
+          requestedAt: "2026-10-01T12:00:06.000Z",
+          startedAt: "2026-10-01T12:00:06.000Z",
+          completedAt: "2026-10-01T12:00:08.000Z",
+        },
+      };
+    };
+    await expectOffered(seed, "Usage limit reached", actions, {
+      "own thread": actions,
+      embed: [],
+      "Squire home": [],
+      viewer: [],
+    });
+  });
+
+  it("states a snooze without a wake action where the server refuses one", async () => {
+    const seed = () => {
+      fixture.shell = {
+        ...(fixture.shell as object),
+        snoozedUntil: "2099-10-01T12:00:00.000Z",
+        snoozedAt: "2026-10-01T12:00:09.000Z",
+      };
+    };
+    await expectOffered(seed, "Snoozed,", ["Wake now"], {
+      "own thread": ["Wake now"],
+      embed: [],
+      "Squire home": [],
+      viewer: [],
+    });
+  });
+
+  it("offers to cancel a worktree's setup only where the server takes it", async () => {
+    const seed = () => {
+      fixture.worktreeSetup = {
+        threadId: THREAD_ID,
+        phase: "running",
+        startedAt: "2026-10-01T12:00:08.000Z",
+        endedAt: null,
+        branch: "release",
+        baseRef: "main",
+        worktreePath: "/repo/worktree",
+        setupScript: { name: "Setup", command: "vp install", terminalId: "setup-1" },
+        stages: [
+          {
+            id: "setup-script",
+            status: "running",
+            startedAt: "2026-10-01T12:00:08.000Z",
+            endedAt: null,
+            detail: "Installing packages",
+            percent: null,
+            tail: ["Installing packages"],
+          },
+        ],
+        error: null,
+        sequence: 1,
+      };
+    };
+    await expectOffered(seed, "Installing packages", ["Cancel", "Open terminal"], {
+      "own thread": ["Cancel", "Open terminal"],
+      embed: [],
+      "Squire home": [],
+      viewer: ["Open terminal"],
+    });
+  });
+
+  it("offers to restore a thread's branch only where branches can change", async () => {
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    useComposerDraftStore.getState().setPrompt(threadRef, "Go on");
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().setPrompt(threadRef, ""),
+    };
+    const seed = () => {
+      fixture.branchMismatch = { threadBranch: "release", currentBranch: "main" };
+    };
+    await expectOffered(seed, "Which check failed?", ["Restore branch"], {
+      "own thread": ["Restore branch"],
+      embed: [],
+      "Squire home": [],
+    });
+  });
+
+  it("shows a viewer the goal without its commands", async () => {
+    const seed = () => {
+      fixture.shell = {
+        ...(fixture.shell as object),
+        goal: { objective: "Ship the release", status: "paused" },
+      };
+    };
+    await expectOffered(seed, "Ship the release", ["Resume", "Clear"], {
+      "own thread": ["Resume", "Clear"],
+      viewer: [],
+    });
+  });
+
+  it("offers /feedback in the slash menu except in an embed", async () => {
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().setPrompt(threadRef, ""),
+    };
+    const menuText = async (embed: EmbedPresentation | null) => {
+      seedHomeThread();
+      const [provider] = fixture.providers.get(ENVIRONMENT_ID) as [object];
+      const slashCommands = ["feedback", "review"].map((name) => ({ name }));
+      fixture.providers = new Map([[ENVIRONMENT_ID, [{ ...provider, slashCommands }]]]);
+      useComposerDraftStore.getState().setPrompt(threadRef, "/");
+      await using _screen = await mount(undefined, undefined, embed);
+      await vi.waitFor(() => expect(document.body.textContent).toContain("/review"));
+      return document.body.textContent;
+    };
+    expect(await menuText(null)).toContain("/feedback");
+    expect(await menuText(EMBED)).not.toContain("/feedback");
+  });
+
+  it("reverts files only after the server has named what that deletes", async () => {
+    seedHomeThread();
+    fixture.shell = {
+      ...(fixture.shell as object),
+      squire: undefined,
+      worktreePath: "/repo/worktree",
+    };
+    let answer = Promise.withResolvers<unknown>();
+    fixture.previewRevert = () => answer.promise;
+    await using screen = await mount();
+    await waitForTimeline();
+    const openDialog = () => screen.getByRole("button", { name: "Edit from here" }).last().click();
+    const revertFiles = page.getByRole("button", { name: "Revert files too" });
+    const revertChat = page.getByRole("button", { name: "Revert and keep changes" });
+
+    await openDialog();
+    await expect.element(revertFiles).toBeDisabled();
+    await expect.element(revertChat).toBeEnabled();
+    answer.resolve(AsyncResult.success({ removedPaths: ["notes.txt"], truncated: false }));
+    await expect.element(page.getByText("notes.txt")).toBeVisible();
+    await expect.element(revertFiles).toBeEnabled();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(revertFiles).not.toBeInTheDocument();
+
+    answer = Promise.withResolvers();
+    answer.resolve(AsyncResult.failure(Cause.fail(new Error("The worktree is unreadable."))));
+    await openDialog();
+    await expect.element(page.getByText(/so only the chat can be rewound/)).toBeVisible();
+    await expect.element(revertFiles).toBeDisabled();
+    await expect.element(revertChat).toBeEnabled();
   });
 
   it("lists a reply's changed files in an embed, which has no diff panel", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
+  projectScopeMenuGroups,
   selectEnvironmentAxis,
   selectProjectAxis,
   settingsScopeCheckoutChoices,
@@ -25,6 +26,26 @@ describe("settings scope axes", () => {
       machine: "second",
     });
     expect(selectProjectAxis(checkout, "app")).toEqual({ project: "app", machine: "first" });
+  });
+
+  it("lists no archived Stave space or app project unless a link selected it", () => {
+    const named = (projectKey: string, extra: object) =>
+      ({
+        ...group({ ...member("laptop", projectKey), ...extra }),
+        projectKey,
+      }) as SidebarProjectSnapshot;
+    const groups = [
+      named("plain", {}),
+      named("space", { stave: { state: "live" } }),
+      named("archived", { stave: { state: "archived" } }),
+      named("app", { appBinding: { appId: "rockets", workspaceRoot: "/work" } }),
+    ];
+    const keys = (search: Parameters<typeof projectScopeMenuGroups>[1]) =>
+      projectScopeMenuGroups(groups, search).map((entry) => entry.projectKey);
+
+    expect(keys({})).toEqual(["plain", "space"]);
+    expect(keys({ machine: "laptop" })).toEqual(["plain", "space"]);
+    expect(keys({ project: "archived" })).toEqual(["plain", "space", "archived"]);
   });
 
   it("offers checkouts only where an environment cannot tell them apart", () => {

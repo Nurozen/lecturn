@@ -13,6 +13,7 @@ import {
   setConnectionEnabledInCatalog,
   setRoutesInCatalog,
   replaceCatalogValue,
+  salvageConnectionCatalog,
   Persistence,
   ThreadTriageOutboxStore,
   makeStoredShellSnapshotEncoder,
@@ -655,8 +656,8 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
       catalog = yield* decodeCatalog(raw).pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
-            // Start empty in memory only. The stored blob stays in place until a
-            // later save replaces it.
+            // Start from the readable entries, in memory only. The stored blob stays in place
+            // until a later save replaces it.
             yield* Effect.logWarning("Keeping an undecodable web connection catalog.", {
               error: error.message,
             });
@@ -669,7 +670,10 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
                 ),
               );
             }
-            return EMPTY_CONNECTION_CATALOG_DOCUMENT;
+            return Option.getOrElse(
+              yield* salvageConnectionCatalog(raw),
+              () => EMPTY_CONNECTION_CATALOG_DOCUMENT,
+            );
           }),
         ),
       );

@@ -98,7 +98,8 @@ export function goalNowItem(
     readonly threadId: ThreadId;
     readonly goal: OrchestrationV2ProviderGoal;
     readonly isWorking: boolean;
-    readonly onSendCommand: (text: string, failureMessage: string) => Promise<void>;
+    /** Null for a viewer, who sees the goal without its commands. */
+    readonly onSendCommand: ((text: string, failureMessage: string) => Promise<void>) | null;
   },
   resolve: MessageResolver = m,
 ): ThreadNowItem {
@@ -125,28 +126,29 @@ export function goalNowItem(
     ),
     description: presentation.objective,
     // Clear stops goal work; Resume would stop unrelated work, so it waits.
-    actions: (
-      <>
-        {presentation.canResume && !isWorking ? (
-          <>
-            <InlineButton
-              onClick={() =>
-                void onSendCommand("/goal resume", resolve(msg("Failed to resume goal.")))
-              }
-            >
-              <T context="verb, resumes the goal">Resume</T>
-            </InlineButton>
-            <span aria-hidden>·</span>
-          </>
-        ) : null}
-        <InlineButton
-          tone="muted"
-          onClick={() => void onSendCommand("/goal clear", resolve(msg("Failed to clear goal.")))}
-        >
-          <T context="verb, clears the goal">Clear</T>
-        </InlineButton>
-      </>
-    ),
+    actions:
+      onSendCommand === null ? null : (
+        <>
+          {presentation.canResume && !isWorking ? (
+            <>
+              <InlineButton
+                onClick={() =>
+                  void onSendCommand("/goal resume", resolve(msg("Failed to resume goal.")))
+                }
+              >
+                <T context="verb, resumes the goal">Resume</T>
+              </InlineButton>
+              <span aria-hidden>·</span>
+            </>
+          ) : null}
+          <InlineButton
+            tone="muted"
+            onClick={() => void onSendCommand("/goal clear", resolve(msg("Failed to clear goal.")))}
+          >
+            <T context="verb, clears the goal">Clear</T>
+          </InlineButton>
+        </>
+      ),
   };
 }
 

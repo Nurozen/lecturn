@@ -5,6 +5,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, RunId, ThreadId } from "@lecturn/contracts";
 import { useState } from "react";
 
+import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import {
@@ -22,7 +23,8 @@ export function useForceStopThread(environmentId: EnvironmentId) {
   );
   const supported =
     useServerConfigs().get(environmentId)?.environment.capabilities.threadForceStop === true;
-  const canForceStop = permitted && supported;
+  const embedded = useEmbedPresentation() !== null;
+  const canForceStop = permitted && supported && !embedded;
   const [stoppingThreadId, setStoppingThreadId] = useState<ThreadId | null>(null);
   /** Pass the run that ignored Stop, so a Force stop left open cannot hit a newer run. */
   const forceStopThread = async (threadId: ThreadId, runId?: RunId) => {

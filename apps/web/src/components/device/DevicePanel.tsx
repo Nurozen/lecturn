@@ -1,9 +1,10 @@
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
-import type {
-  DevicePlatform,
-  DeviceServiceState,
-  DeviceSummary,
-  ScopedThreadRef,
+import {
+  AuthOrchestrationOperateScope,
+  type DevicePlatform,
+  type DeviceServiceState,
+  type DeviceSummary,
+  type ScopedThreadRef,
 } from "@lecturn/contracts";
 import { ArrowUpRight, CircleAlert, Play, Smartphone, X } from "lucide-react";
 import { useAtomMount } from "@effect/atom-react";
@@ -31,6 +32,7 @@ import {
   useDeviceState,
 } from "~/state/device";
 import { formatEnvironmentQueryError } from "~/state/query";
+import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import {
@@ -58,6 +60,7 @@ export function DevicePanel(props: {
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
   const open = useAtomCommand(deviceEnvironment.open);
   const close = useAtomCommand(deviceEnvironment.close);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   // The panel stays mounted across thread switches, so an in-flight open or
   // power-off is tagged with the thread it belongs to and only shown there.
   const scope = `${environmentId}\u0000${threadId}`;
@@ -343,7 +346,7 @@ export function DevicePanel(props: {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                disabled={pendingDeviceKey !== null}
+                                disabled={!canOperate || pendingDeviceKey !== null}
                                 aria-label={
                                   device.booted
                                     ? gt("Open {name}", { name: device.name })

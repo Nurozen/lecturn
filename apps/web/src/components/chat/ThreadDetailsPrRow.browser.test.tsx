@@ -16,6 +16,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
   issuesSupported: false,
+  operate: true,
   isDraft: false,
   headSha: "shown-head",
   status: "success" as PullRequestCheck["status"],
@@ -49,6 +50,10 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
   useProjects: (() => state.projects) as never,
   useQuietThreadShell: ((ref: unknown) =>
     ref === null ? null : { branch: null, pullRequests: state.pullRequests }) as never,
+}));
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: (() => state.operate) as never,
 }));
 vi.mock(import("~/state/issues"), () => ({ useLinkedIssueDetail: () => null }));
 
@@ -398,6 +403,39 @@ it("names a linked pull request row by its kind, number and title, not its URL",
       span.closest('[aria-hidden="true"]') === null,
   );
   expect(exposedNumbers).toHaveLength(0);
+});
+
+it("offers to stop watching a pull request to everyone but a viewer", async () => {
+  await using screen = await setup();
+  state.projects = [repositoryProject];
+  state.pullRequests = [1, 2].map((number) => ({
+    host: "github.com",
+    repository: "owner/repo",
+    number,
+    url: `https://github.com/owner/repo/pull/${number}`,
+    source: "manual",
+    linkedAt: "2026-10-30T00:00:00.000Z",
+    snapshot: null,
+    stack: null,
+    watch: { startedAt: "2026-10-30T00:00:00.000Z" },
+  }));
+  using _operate = { [Symbol.dispose]: () => void (state.operate = true) };
+  const stopButtons = async (operate: boolean) => {
+    state.operate = operate;
+    await act(async () => {
+      await screen.rerender(
+        <ThreadDetailsThreadPrRows
+          key={String(operate)}
+          threadRef={threadRef}
+          project={repositoryProject as never}
+        />,
+      );
+    });
+    expect(screen.container.textContent).toContain("Test PR");
+    return screen.container.querySelectorAll('button[aria-label^="Stop watching"]').length;
+  };
+  expect(await stopButtons(true)).toBe(1);
+  expect(await stopButtons(false)).toBe(0);
 });
 
 it("names the first linked issue and reveals more issues on demand", async () => {

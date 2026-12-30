@@ -156,7 +156,11 @@ import { addProjectAndOpenThread } from "../lib/addProject";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment, primaryServerKeybindingsAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
-import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  useEnvironmentsWithScope,
+} from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -840,6 +844,12 @@ function OpenCommandPaletteDialog(props: {
   const browseEnvironmentId = addProjectEnvironmentId ?? defaultAddProjectEnvironmentId;
   // The "add-project" intent lists the default environment's sources without choosing it,
   // so the Stave gate follows the environment the source list is built for.
+  const operableEnvironmentIds = useEnvironmentsWithScope(
+    environments,
+    AuthOrchestrationOperateScope,
+  );
+  const canOperateActiveThread =
+    activeThread != null && operableEnvironmentIds.has(activeThread.environmentId);
   const staveFeature = useStaveFeatureAvailable(browseEnvironmentId);
   const staveAvailable = staveFeature.available;
   const staveUnsupportedOperations = staveFeature.status.data?.features?.unsupportedOperations;
@@ -1359,7 +1369,7 @@ function OpenCommandPaletteDialog(props: {
       },
     ];
 
-    if (newProjectsRootFor(environmentId) !== null) {
+    if (operableEnvironmentIds.has(environmentId) && newProjectsRootFor(environmentId) !== null) {
       sourceItems.unshift({
         kind: "action",
         value: `action:add-project:${environmentId}:new`,
@@ -1394,7 +1404,7 @@ function OpenCommandPaletteDialog(props: {
       ...buildStaveAddProjectItems(
         {
           environmentId,
-          available: staveAvailable,
+          available: staveAvailable && operableEnvironmentIds.has(environmentId),
           ...(staveUnsupportedOperations
             ? { unsupportedOperations: staveUnsupportedOperations }
             : {}),
@@ -1546,7 +1556,10 @@ function OpenCommandPaletteDialog(props: {
     ),
   );
   const newProjectEnvironmentOptions = addProjectEnvironmentOptions.filter(
-    (option) => option.isConnected && newProjectsRootFor(option.environmentId) !== null,
+    (option) =>
+      option.isConnected &&
+      operableEnvironmentIds.has(option.environmentId) &&
+      newProjectsRootFor(option.environmentId) !== null,
   );
 
   const addProjectEnvironmentGroups = [
@@ -1915,7 +1928,7 @@ function OpenCommandPaletteDialog(props: {
   // offer it. Finer gating (provider support, completed turn) toasts at
   // invoke time via the shared fork dispatcher.
   if (
-    activeThread &&
+    canOperateActiveThread &&
     routeThreadRef &&
     readEnvironmentSupportsForking(routeThreadRef.environmentId)
   ) {
@@ -1969,16 +1982,18 @@ function OpenCommandPaletteDialog(props: {
     threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !== "unsupported"
   ) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    actionItems.push({
-      kind: "action",
-      value: "action:link-pull-request",
-      searchTerms: ["link", "pull request", "pr", "attach", "stack"],
-      title: gt("Link pull request to thread"),
-      icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        openLinkPullRequestDialog(threadRef);
-      },
-    });
+    if (canOperateActiveThread) {
+      actionItems.push({
+        kind: "action",
+        value: "action:link-pull-request",
+        searchTerms: ["link", "pull request", "pr", "attach", "stack"],
+        title: gt("Link pull request to thread"),
+        icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          openLinkPullRequestDialog(threadRef);
+        },
+      });
+    }
     actionItems.push({
       kind: "action",
       value: "action:open-thread-pull-requests",
@@ -2008,7 +2023,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThread !== null) {
+  if (activeThread !== null && canOperateActiveThread) {
     const thread = activeThread;
     actionItems.push({
       kind: "action",

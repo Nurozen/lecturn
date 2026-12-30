@@ -53,6 +53,27 @@ describe("ConnectionStorage.makeCatalogStore", () => {
     }),
   );
 
+  it.effect("quarantines a catalog with an unreadable entry and keeps the other connections", () =>
+    Effect.gen(function* () {
+      const relay = { _tag: "RelayConnectionTarget", environmentId: "remote", label: "Remote" };
+      const raw = JSON.stringify({
+        ...emptyCatalog,
+        targets: [relay, { _tag: "FutureConnectionTarget", environmentId: "future" }],
+      });
+      const writes: string[] = [];
+      const quarantined: string[] = [];
+      const store = yield* ConnectionStorage.makeCatalogStore({
+        read: Effect.succeed(raw),
+        write: (next) => Effect.sync(() => writes.push(next)),
+        quarantine: (blob) => Effect.sync(() => quarantined.push(blob)),
+      });
+
+      expect((yield* store.read).targets).toEqual([expect.objectContaining(relay)]);
+      expect(quarantined).toEqual([raw]);
+      expect(writes).toEqual([]);
+    }),
+  );
+
   it.effect("refuses to overwrite an undecodable catalog that has no quarantine copy", () =>
     Effect.gen(function* () {
       const failure = new ConnectionTransientError({

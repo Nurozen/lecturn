@@ -253,6 +253,34 @@ describe("GuestPage", () => {
     await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
   });
 
+  it("shows that the thread waits for a secret, without a form for it", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    const secret = {
+      ...itemBase("secret", 4),
+      type: "secret_request",
+      label: "Stripe API key",
+      reason: "Create it in the dashboard.",
+      secretStatus: "pending",
+    } satisfies OrchestrationV2TurnItem;
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(
+        fakeEventSource(opening([run("run-1", 1, "completed")], [...items, secret])) as never,
+      );
+    const container = document.createElement("div");
+    container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(<GuestPage />, { container });
+
+    await expect
+      .element(screen.getByText("Stripe API key · Waiting for an answer in the original thread"))
+      .toBeVisible();
+    expect(screen.container.querySelector("input[type=password]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Decline" }).elements()).toEqual([]);
+  });
+
   it("shows quoted responses and replies as plain cards, without a link", async () => {
     using _page = visit(`/guest?share=${SHARE_ID}`);
     using _session = vi

@@ -2,11 +2,13 @@ import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { useSettingsAccountGlass } from "../settings/useSettingsAccountGlass";
 import { useStaveStatus } from "../../state/stave";
 import { staveUnsupportedOperation } from "./staveCompatibility.logic";
-import type {
-  EnvironmentId,
-  StaveOperation,
-  StaveProjectInfo,
-  StaveSpaceListRow,
+import { useEnvironmentScope } from "../../state/session";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type StaveOperation,
+  type StaveProjectInfo,
+  type StaveSpaceListRow,
 } from "@lecturn/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
@@ -119,6 +121,8 @@ export function StaveSagaActions({
     ...(stave.createdAt ? { expectedManifestCreatedAt: stave.createdAt } : {}),
   };
   const bound = !!stave.createdAt;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const locked = !bound || !canOperate;
   const compatibility = useStaveStatus(environmentId);
   const unsupported = (kind: StaveOperation["kind"]) =>
     staveUnsupportedOperation(compatibility.data, kind) !== null;
@@ -163,7 +167,7 @@ export function StaveSagaActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={!bound || unsupported("createSpace")}
+            disabled={locked || unsupported("createSpace")}
             onClick={() =>
               openStaveWizard({ environmentId, kind: "space", saga: { root: sagaRoot } })
             }
@@ -173,7 +177,7 @@ export function StaveSagaActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={!bound || unsupported("sagaAdd")}
+            disabled={locked || unsupported("sagaAdd")}
             onClick={() => setEditor({ after: [] })}
           >
             <T>Adopt existing space</T>
@@ -181,7 +185,7 @@ export function StaveSagaActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={!bound || unsupported("sagaSync")}
+            disabled={locked || unsupported("sagaSync")}
             onClick={() => review(gt("Sync saga"), { kind: "sagaSync", ...scope })}
           >
             <T>Sync saga</T>
@@ -224,7 +228,7 @@ export function StaveSagaActions({
               <Button
                 size="xs"
                 variant="outline"
-                disabled={!bound || !stamp || archived || space?.archived || unsupported("sagaAdd")}
+                disabled={locked || !stamp || archived || space?.archived || unsupported("sagaAdd")}
                 onClick={() => {
                   if (space) setEditor({ member: space, after: member.after });
                 }}
@@ -234,7 +238,7 @@ export function StaveSagaActions({
               <Button
                 size="xs"
                 variant="destructive-outline"
-                disabled={!bound || !stamp || archived || unsupported("sagaRemove")}
+                disabled={locked || !stamp || archived || unsupported("sagaRemove")}
                 onClick={() => {
                   if (space && stamp)
                     review(gt("Remove {space} from saga", { space: member.id }), {
@@ -269,7 +273,7 @@ export function StaveSagaActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={!bound || unsupported("sagaArchive")}
+            disabled={locked || unsupported("sagaArchive")}
             onClick={() =>
               review(gt("Archive saga"), {
                 kind: "sagaArchive",
@@ -284,7 +288,7 @@ export function StaveSagaActions({
           <Button
             size="sm"
             variant="destructive-outline"
-            disabled={!bound || unsupported("sagaDestroy")}
+            disabled={locked || unsupported("sagaDestroy")}
             onClick={() =>
               review(gt("Destroy saga"), {
                 kind: "sagaDestroy",
@@ -302,7 +306,7 @@ export function StaveSagaActions({
         <Button
           size="sm"
           className="self-start"
-          disabled={sagaRestore?.status === "running" || unsupported("restoreSpace")}
+          disabled={!canOperate || sagaRestore?.status === "running" || unsupported("restoreSpace")}
           onClick={() => void restoreSaga()}
         >
           <T>Restore saga</T>
@@ -600,6 +604,7 @@ export function StaveSpaceMembership({
       }),
     [environmentId, refreshSpaces],
   );
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [sagaPath, setSagaPath] = useState("");
   const candidates =
     spaces.data?.filter(
@@ -660,7 +665,7 @@ export function StaveSpaceMembership({
               <Button
                 size="sm"
                 className="self-start"
-                disabled={!saga || !stave.createdAt}
+                disabled={!canOperate || !saga || !stave.createdAt}
                 onClick={() => {
                   if (saga)
                     setConfirmation({

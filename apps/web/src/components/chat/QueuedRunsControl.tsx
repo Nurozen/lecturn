@@ -12,6 +12,7 @@ import {
 } from "@lecturn/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@lecturn/shared/composerInlineTokens";
 import {
+  AuthOrchestrationOperateScope,
   parseGoalCommand,
   type ChatAttachment as ContractChatAttachment,
   type EnvironmentId,
@@ -40,6 +41,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useAppPagesLinkable, useThreadLocation } from "../../embed/appLinks";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
 import { cn } from "~/lib/utils";
@@ -107,6 +109,7 @@ export function QueuedRunsControl({
   const projection = useQuietThreadProjection(
     scopeThreadRef(props.environmentId, props.threadId),
   )?.projection;
+  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun);
@@ -126,9 +129,10 @@ export function QueuedRunsControl({
   const activeRun = workflow?.activeRun ?? null;
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
   const canSendRun = (freshContext: boolean) =>
-    workflow?.canSendNow === true ||
-    (workflow?.canPromoteToSteer === true &&
-      (!freshContext || workflow.promoteSkipsCompaction === true));
+    canOperate &&
+    (workflow?.canSendNow === true ||
+      (workflow?.canPromoteToSteer === true &&
+        (!freshContext || workflow.promoteSkipsCompaction === true)));
   const queuedImageUrlById = new Map(
     queuedImageAttachmentUrls.flatMap((url, index) => {
       const resource = queuedImageAttachmentResources[index];
@@ -219,6 +223,7 @@ export function QueuedRunsControl({
     editLatest(repeat) {
       const latest = queued.at(-1);
       if (
+        !canOperate ||
         !latest ||
         latest.context?.guest !== undefined ||
         props.editingRunId !== null ||
@@ -370,7 +375,7 @@ export function QueuedRunsControl({
                       <T>Cancel</T>
                     </Button>
                   </>
-                ) : (
+                ) : canOperate ? (
                   <>
                     <Tooltip>
                       {/* The span keeps the tooltip, and its reason, on a disabled button. */}
@@ -429,7 +434,7 @@ export function QueuedRunsControl({
                       </TooltipPopup>
                     </Tooltip>
                   </>
-                )}
+                ) : null}
               </QueuedMessage>
             </li>
           );

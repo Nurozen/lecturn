@@ -1,3 +1,4 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { fileDisplayName } from "@lecturn/shared/path";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import type { EnvironmentPresentation } from "../../state/environments";
@@ -74,12 +75,15 @@ export function projectAxisValue(search: SettingsScopeSearch): string {
 
 export function projectScopeMenuGroups(
   groups: readonly SidebarProjectSnapshot[],
-  search: Pick<SettingsScopeSearch, "machine">,
+  search: Pick<SettingsScopeSearch, "machine" | "project">,
 ) {
-  const { machine } = search;
-  if (machine === undefined) return groups;
-  return groups.filter((group) =>
-    group.memberProjects.some((member) => member.environmentId === machine),
+  const { machine, project } = search;
+  return groups.filter(
+    (group) =>
+      (machine === undefined ||
+        group.memberProjects.some((member) => member.environmentId === machine)) &&
+      // A link can still select a hidden project, and the menu then keeps naming it.
+      (group.projectKey === project || !group.memberProjects.every(isHiddenInProjectsMode)),
   );
 }
 

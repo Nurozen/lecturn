@@ -1,7 +1,11 @@
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
-import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@lecturn/contracts";
+import {
+  STATIC_KEYBINDING_COMMANDS,
+  type KeybindingCommand,
+  WORKFLOWS_AVAILABLE,
+} from "@lecturn/contracts";
 import type { EnvironmentId } from "@lecturn/contracts";
 import type { EnvironmentConnectionPhase } from "@lecturn/client-runtime/connection";
 import {
@@ -81,6 +85,8 @@ export interface SettingsSearchItem {
   // Lecturn: cloud dictation rows exist only where a server advertises `cloudVoiceTranscription`.
   readonly cloudVoiceOnly?: boolean;
   readonly agentFeedbackOnly?: boolean;
+  // Lecturn: rows this version shows only while it has workflows.
+  readonly workflowsOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
@@ -615,6 +621,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Workflows"),
     to: "/settings/labs",
     scope: "environment",
+    workflowsOnly: true,
     searchTerms: [msg("beta workflow durable runs automation steps schedule webhook folder")],
   },
   {
@@ -624,6 +631,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     // Shown only while workflows are on, so search lands on the switch that turns them on.
     targetId: "workflows-beta",
     scope: "environment",
+    workflowsOnly: true,
     searchTerms: [msg("workflow history retention delete old skipped runs webhook")],
   },
   {
@@ -1913,6 +1921,7 @@ export function filterAvailableSettingsSearchItems(
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.cloudVoiceOnly || availability.hasCloudVoiceEnvironment === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
+      (!item.workflowsOnly || WORKFLOWS_AVAILABLE) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
       // The switch that turns Squires on is reachable before any environment runs them.

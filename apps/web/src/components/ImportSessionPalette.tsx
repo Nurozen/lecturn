@@ -3,11 +3,13 @@ import {
   type ExternalSessionFolder,
   groupExternalSessionsByFolder,
 } from "@lecturn/client-runtime/external-session-import";
-import type {
-  EnvironmentId,
-  ExternalSessionSummary,
-  ProviderDriverKind,
-  ScopedProjectRef,
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ExternalSessionSummary,
+  type ProviderDriverKind,
+  type ScopedProjectRef,
 } from "@lecturn/contracts";
 import { FolderIcon, FolderSearchIcon, GitBranchIcon, MessageSquareIcon } from "lucide-react";
 
@@ -15,6 +17,7 @@ import { externalSessionListNotes, useExternalSessionList } from "../hooks/useEx
 import { useImportThread } from "../hooks/useImportThread";
 import type { ProviderInstanceEntry } from "../providerInstances";
 import { readEnvironmentProviders, readEnvironmentSupportsForking } from "../state/entities";
+import { readEnvironmentScope } from "../state/session";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import type { Project, ThreadShell } from "../types";
 import {
@@ -33,6 +36,7 @@ import {
   IMPORT_SESSION_OTHER_FOLDER_REASON,
   IMPORT_SESSION_TRUNCATED_NOTE,
   IMPORT_SESSION_UNMATCHED_FOLDER_REASON,
+  importTargetProjects,
   listImportCapableProviders,
   sessionRanOutsideFolder,
 } from "./ImportSessionPalette.logic";
@@ -52,6 +56,7 @@ export interface ImportSessionScope {
 export function readImportCapableDriverKinds(
   environmentId: EnvironmentId,
 ): ReadonlyArray<ProviderDriverKind> {
+  if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return [];
   return listImportCapableProviders({
     supportsForking: readEnvironmentSupportsForking(environmentId),
     providers: readEnvironmentProviders(environmentId),
@@ -156,8 +161,9 @@ export function useImportSessionPalette(input: {
 
   const sessionGroups = ((): ReadonlyArray<CommandPaletteGroup> => {
     if (merged === null || scope === null || merged.sessions.length === 0) return [];
-    const environmentProjects = projects.filter(
-      (project) => project.environmentId === scope.projectRef.environmentId,
+    const environmentProjects = importTargetProjects(
+      projects.filter((project) => project.environmentId === scope.projectRef.environmentId),
+      scope.projectRef.projectId,
     );
     const environmentThreads = threads.filter(
       (thread) => thread.environmentId === scope.projectRef.environmentId,
@@ -331,7 +337,9 @@ export function useImportFolderPalette(input: {
     if (merged === null || environmentId === null || merged.sessions.length === 0) return [];
     const folders = groupExternalSessionsByFolder({
       sessions: merged.sessions,
-      projects: projects.filter((project) => project.environmentId === environmentId),
+      projects: projects.filter(
+        (project) => project.environmentId === environmentId && !isHiddenInProjectsMode(project),
+      ),
     });
     const items = folders.map((folder): CommandPaletteActionItem => ({
       kind: "action",

@@ -7,10 +7,13 @@ import type {
 } from "@lecturn/contracts";
 import type { ChangeRequestLink } from "@lecturn/source-control-core/shared/definition";
 
+import { isHiddenInProjectsMode } from "./state/appProjects.ts";
 import { resolveProjectGitTargets } from "./state/projectGit.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 
-interface ChangeRequestProject {
+type HideableProject = Parameters<typeof isHiddenInProjectsMode>[0];
+
+interface ChangeRequestProject extends Pick<HideableProject, "appBinding"> {
   readonly id: ProjectId;
   readonly environmentId: EnvironmentId;
   readonly repositoryIdentity?: RepositoryIdentity | null | undefined;
@@ -140,6 +143,8 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
   ).sort(
     (left, right) =>
       Number(right.id === projectId) - Number(left.id === projectId) ||
+      // What the panel starts from here belongs in a project the user's lists show.
+      Number(isHiddenInProjectsMode(left)) - Number(isHiddenInProjectsMode(right)) ||
       Number(right.environmentId === primaryEnvironmentId) -
         Number(left.environmentId === primaryEnvironmentId),
   );

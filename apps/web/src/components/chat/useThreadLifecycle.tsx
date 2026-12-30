@@ -102,6 +102,8 @@ interface ThreadLifecycleInput {
   readonly routeThreadKey: string;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly canOperateThread: boolean;
+  /** False where the server refuses this view's changes to the thread's own settings. */
+  readonly canChangeThreadSettings: boolean;
   readonly clientSettingsHydrated: boolean;
   readonly activeThread: EnvironmentThreadShell | undefined;
   readonly activeThreadId: ThreadId | null;
@@ -161,6 +163,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     routeThreadKey,
     currentRouteThreadKeyRef,
     canOperateThread,
+    canChangeThreadSettings,
     clientSettingsHydrated,
     activeThread,
     activeThreadId,
@@ -615,7 +618,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
             threadId: activeThread.id,
             goal: activeGoal,
             isWorking,
-            onSendCommand: sendStandaloneCommandStable,
+            onSendCommand: canOperateThread ? sendStandaloneCommandStable : null,
           },
           messages,
         )
@@ -676,7 +679,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         clockMinute={nowMinute}
         actionLabel={isUnsnoozing ? gt("Waking...") : gt("Wake now")}
         actionDisabled={!canTriageThread || isUnsnoozing}
-        onAction={() => void handleUnsnoozeActiveThreadStable()}
+        onAction={
+          canChangeThreadSettings ? () => void handleUnsnoozeActiveThreadStable() : undefined
+        }
       />
     )
   ) : activeThreadWokeVisible ? (

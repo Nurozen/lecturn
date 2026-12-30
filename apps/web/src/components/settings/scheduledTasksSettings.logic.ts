@@ -1,3 +1,4 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import {
   EnvironmentId,
   isListedThreadLineage,
@@ -460,18 +461,26 @@ export function scheduledTaskDefaultModel(
   return fallback ? { instanceId: fallback.instanceId, model: fallback.model.slug } : null;
 }
 
+/** Whether the project picker offers a task's project that is not chosen already. */
+export function offersScheduledTaskProject(
+  project: Parameters<typeof isHiddenInProjectsMode>[0] & {
+    readonly archivedAt?: string | null | undefined;
+  },
+): boolean {
+  return project.archivedAt == null && !isHiddenInProjectsMode(project);
+}
+
 /**
- * A new task's project: a pinned open project, then any open one. An archived
+ * A new task's project: a pinned open project, then any open one. An archived or hidden
  * project only when Settings is scoped to it, so that scope can still save.
  */
 export function defaultScheduledTaskProjectId<
-  TProject extends {
+  TProject extends Parameters<typeof offersScheduledTaskProject>[0] & {
     readonly id: ProjectId;
     readonly pinnedAt?: string | null | undefined;
-    readonly archivedAt?: string | null | undefined;
   },
 >(scopedProjects: ReadonlyArray<TProject>, scope: ResolvedSettingsScope): ProjectId | "" {
-  const open = scopedProjects.filter((project) => project.archivedAt == null);
+  const open = scopedProjects.filter(offersScheduledTaskProject);
   const scopedToProject = scope.kind === "project" || scope.kind === "checkout";
   return (
     (

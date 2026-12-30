@@ -12,6 +12,7 @@ import { Checkbox } from "../../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../ui/collapsible";
 import { Label } from "../../ui/label";
 import {
+  offeredSquireScopeProjects,
   squireScopeCoveringContainer,
   squireScopeHas,
   squireScopeThreadChecked,
@@ -51,7 +52,10 @@ export function SquireScopeSection(
 ) {
   const gt = useGT();
   const { draft, update, disabled, environmentId } = props;
-  const projects = useAtomValue(environmentProjects.environmentProjectsAtom(environmentId));
+  const projects = offeredSquireScopeProjects(
+    useAtomValue(environmentProjects.environmentProjectsAtom(environmentId)),
+    draft.grants,
+  );
   const tree = squireScopeTree(projects);
   const watched = draft.grants.filter((grant) => grant.kind !== "exclusion").length;
   const treeProps: TreeProps = {

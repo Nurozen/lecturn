@@ -28,6 +28,7 @@ import { formatProviderSkillDisplayName } from "@lecturn/shared/inlineSkills";
 
 import type { ComposerTrigger } from "../../composer-logic";
 import type { DraftId } from "../../composerDraftStore";
+import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
 import { basenameOfPath } from "../../pierre-icons";
 import {
   getProviderSkillsForSlashMenu,
@@ -49,6 +50,8 @@ import {
   matchesPullRequestQuery,
   rankPullRequestMatches,
 } from "../pullRequest/pullRequestList.logic";
+import { withoutArchivedStaveProjectThreads } from "../stave/listedProjects.logic";
+import { useListedProjects } from "../stave/useListedProjects";
 import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
@@ -115,6 +118,7 @@ export function useComposerMenuItems({
   const messages = useMessages();
   // Thread mentions rank by recency as of when the composer mounted.
   const [now] = useState(() => Date.now());
+  const embedded = useEmbedPresentation() !== null;
   const composerTriggerKind = composerTrigger?.kind ?? null;
   const pathTriggerQuery = composerTrigger?.kind === "path" ? composerTrigger.query : "";
   const pullRequestTriggerQuery =
@@ -129,7 +133,11 @@ export function useComposerMenuItems({
   const settledPullRequestTextQuery =
     pullRequestTextQuery === debouncedPullRequestTextQuery ? pullRequestTextQuery : null;
   const isPathTrigger = composerTriggerKind === "path";
-  const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
+  const { archivedProjectKeys } = useListedProjects();
+  const environmentThreadShells = withoutArchivedStaveProjectThreads(
+    useVisibleThreadShells(isPathTrigger),
+    archivedProjectKeys,
+  );
   const threadListing = useThreadListingCapabilities();
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
   // may leave out.
@@ -336,13 +344,14 @@ export function useComposerMenuItems({
           (skill.scope ? gt("{scope} skill", { scope: skill.scope }) : ""),
       }));
       // Lecturn's `/clear` replaces the provider's, which would clear a session Lecturn still treats as live.
-      // A Squire's home thread offers neither, as with `/compact`.
+      // A Squire's home thread offers neither, as with `/compact`. An embed cannot send feedback.
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
           (item.command.name !== "compact" ||
             (compactSlashCommandAvailable && allowsChatViewControl(controls, "compact"))) &&
           (item.command.name !== "clear" ||
-            (!freshSessionAvailable && allowsChatViewControl(controls, "fresh-session"))),
+            (!freshSessionAvailable && allowsChatViewControl(controls, "fresh-session"))) &&
+          (item.command.name !== "feedback" || selectedProvider !== "codex" || !embedded),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],

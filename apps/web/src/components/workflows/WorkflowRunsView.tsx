@@ -425,7 +425,7 @@ export function WorkflowRunsView({
             )
           ) : (
             <WorkflowRunFeed
-              key={shown.run.runId}
+              key={`${environmentId}:${shown.run.runId}`}
               environmentId={environmentId}
               node={shown}
               parent={all.find((node) => node.run.runId === shown.run.parentRunId)?.run ?? null}

@@ -1,3 +1,4 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
 import { msg } from "gt-react";
 
@@ -1027,7 +1028,7 @@ export function largestPullRequestReadCount(
 }
 
 export function findProjectForRepository<
-  Project extends {
+  Project extends Parameters<typeof isHiddenInProjectsMode>[0] & {
     readonly id: string;
     readonly environmentId: string;
     readonly repositoryIdentity?: RepositoryIdentity | null | undefined;
@@ -1065,5 +1066,6 @@ export function findProjectForRepository<
   });
   // Azure repository names can collide across projects on the same host.
   const scoped = findScopedProject(candidates, input.scopedEnvironmentId, input.scopedProjectId);
-  return scoped ?? candidates[0];
+  // An app project or archived Stave space on the same repository never answers for a listed one.
+  return scoped ?? candidates.find((project) => !isHiddenInProjectsMode(project)) ?? candidates[0];
 }

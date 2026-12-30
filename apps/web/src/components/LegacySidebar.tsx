@@ -495,8 +495,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       typeof IntersectionObserver === "undefined"
         ? null
         : new IntersectionObserver(
-            ([entry]) => {
-              visible = entry?.isIntersecting === true;
+            (entries) => {
+              visible = entries.at(-1)?.isIntersecting === true;
               sync();
             },
             { root: borderRow.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') },
@@ -1912,6 +1912,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         );
         const disabled =
           !staveFeatureAvailable({ config, settings: config.settings, status }) ||
+          !readEnvironmentScope(member.environmentId, AuthOrchestrationOperateScope) ||
           !member.stave.createdAt;
         actionHandlers.set(addId, () =>
           openStaveWizard({

@@ -8,7 +8,8 @@ export interface ComposerContextActions {
   expandImage: (imageId: string) => void;
   expandVideo: (fileId: string) => void;
   openFile: (fileId: string) => void;
-  openMention: (path: string) => void;
+  /** Null where nothing draws the file panel. */
+  openMention: ((path: string) => void) | null;
   openPullRequest: (event: MouseEvent<HTMLElement>, url: string) => void;
 }
 
@@ -17,6 +18,6 @@ export const ComposerContextActionsContext = createContext<ComposerContextAction
   expandImage: () => {},
   expandVideo: () => {},
   openFile: () => {},
-  openMention: () => {},
+  openMention: null,
   openPullRequest: () => {},
 });

@@ -243,8 +243,8 @@ function GoldThreadBorder() {
   useEffect(() => {
     let intersects = false;
     const update = () => setVisible(intersects && document.visibilityState === "visible");
-    const observer = new IntersectionObserver(([entry]) => {
-      intersects = !!entry?.isIntersecting;
+    const observer = new IntersectionObserver((entries) => {
+      intersects = entries.at(-1)?.isIntersecting === true;
       update();
     });
     if (ref.current) observer.observe(ref.current);
