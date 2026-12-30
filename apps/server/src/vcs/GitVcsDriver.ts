@@ -557,7 +557,6 @@ function parseGitRemoteVerboseOutput(
   return remotes;
 }
 
-// Trace output and deprecation warnings can precede Git's own message, so check every line.
 const batchPathspecs = (paths: ReadonlyArray<string>) => {
   const batches: Array<Array<string>> = [];
   let size = PATHSPEC_BATCH_MAX_CHARACTERS;
@@ -572,6 +571,7 @@ const batchPathspecs = (paths: ReadonlyArray<string>) => {
   return batches;
 };
 
+// Trace output and deprecation warnings can precede Git's own message, so check every line.
 const hasStderrLine = (stderr: string, prefixes: ReadonlyArray<string>) =>
   stderr.split("\n").some((line) => prefixes.some((prefix) => line.startsWith(prefix)));
 
@@ -1798,7 +1798,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       }
 
       let truncated = false;
-      const list = (args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
+      const list = (
+        args: ReadonlyArray<string>,
+        env?: NodeJS.ProcessEnv,
+      ): Effect.Effect<ReadonlyArray<string>, VcsError> =>
         execute({
           operation,
           cwd: input.cwd,
@@ -1813,6 +1816,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           }),
         );
       const listIgnored = ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"];
+      // Git refuses --directory when it would name a folder above the workspace.
+      const listHidden = list([...listIgnored, "--directory"]).pipe(
+        Effect.catchTags({ VcsProcessExitError: () => list(listIgnored) }),
+      );
 
       // `ls-files --others` lists each file; `git status` would collapse a new directory. Of what
       // Git ignores, --directory lists a folder that is ignored as a whole, such as node_modules,
@@ -1820,7 +1827,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const [visible, hidden, restoredList, added, repository, { ignoreCase }] = yield* Effect.all(
         [
           list(["ls-files", "--others", "--exclude-standard", "-z"]),
-          list([...listIgnored, "--directory"]),
+          listHidden,
           list(["ls-tree", "-r", "--name-only", "-z", commitOid]),
           listAddedPaths(operation, input.cwd, commitOid),
           resolveCaptureRepository(input.cwd, operation),
@@ -1884,9 +1891,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         let unchecked: ReadonlyArray<string> = [...folders, ...files];
         while (unchecked.length > 0) {
           for (const entry of yield* ignoredBy(rules, unchecked)) stays.add(entry);
-          const opened = [...folders].filter(
-            (folder) => !stays.has(folder) || rules.hasRulesIn(prefix + folder),
-          );
+          const opened = [...folders].filter((folder) => !stays.has(folder));
           for (const folder of opened) folders.delete(folder);
           const found: Array<string> = [];
           for (const batch of batchPathspecs(opened)) {

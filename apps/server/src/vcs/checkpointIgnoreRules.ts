@@ -348,8 +348,6 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
       const folder = folderOf(file);
       if (savedFiles[folder] === undefined) blobs.set(folder, oid);
     }
-    const folderKey = (folder: string) => (input.ignoreCase ? folder.toLowerCase() : folder);
-    const ruleFolders = new Set([...blobs.keys(), ...Object.keys(savedFiles)].map(folderKey));
 
     // check-ignore reads these copies, with a repository of its own so that the user's present
     // info/exclude does not count.
@@ -422,12 +420,32 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
       }
     });
 
+    // Git compares a path that ends in a slash as a file without a name inside the folder. For the
+    // folder itself it must exist in the copy, and its name goes without the slash.
+    const askAsFolder = Effect.fnUntraced(function* (entry: string) {
+      const name = entry.replace(/\/("?)$/, "$1");
+      const folder = unquoteGitPatchPath(name);
+      if (!folder.split("/").some((part) => part === ".." || part === ".git"))
+        yield* fileSystem
+          .makeDirectory(path.join(rules, folder), { recursive: true })
+          .pipe(Effect.ignore);
+      return name;
+    });
+
+    /** An entry that ends in a slash is a folder, and the answer is for the folder itself. */
     const ignored = Effect.fn("CheckpointIgnoreRules.ignored")(function* (
-      quoted: ReadonlyArray<string>,
+      entries: ReadonlyArray<string>,
     ) {
       const kept = new Set<string>();
-      if (quoted.length === 0) return kept;
-      if (rulesLost) return new Set(quoted);
+      if (entries.length === 0) return kept;
+      if (rulesLost) return new Set(entries);
+      const folders = new Map<string, string>();
+      for (const entry of entries)
+        if (/\/"?$/.test(entry)) folders.set(yield* askAsFolder(entry), entry);
+      const quoted = [
+        ...folders.keys(),
+        ...(folders.size === 0 ? entries : entries.filter((entry) => !/\/"?$/.test(entry))),
+      ];
       const above = quoted.map((entry) => foldersAbove(unquoteGitPatchPath(entry)));
       yield* load(new Set(above.flat()));
       quoted.forEach((entry, index) => {
@@ -445,13 +463,11 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
         { GIT_DIR: gitDir, GIT_WORK_TREE: rules },
       );
       for (const entry of matched) kept.add(entry);
+      for (const [name, entry] of folders) if (kept.delete(name)) kept.add(entry);
       return kept;
     });
 
-    /** Whether a folder has an ignore file of its own, which can match the folder's own path. */
-    const hasRulesIn = (folder: string) => ruleFolders.has(folderKey(folder));
-
-    return { directory, ignored, hasRulesIn };
+    return { directory, ignored };
   });
 
   return { checkIgnore, readTrailer, removeLeftovers, open };
