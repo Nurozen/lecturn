@@ -191,6 +191,7 @@ jobs:
             --keep-stage
             --mock-updates
             --mock-update-server-port 47711
+            --output-dir "$GITHUB_WORKSPACE/release"
           )
           if [[ "${{ matrix.platform }}" == "win" ]]; then
             args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/lecturn-*-linux-x64.tar.gz)
@@ -446,7 +447,7 @@ jobs:
 
       # Logs, numbers and small pictures. No installers.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           name: gate-${{ matrix.platform }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/gate/out/
