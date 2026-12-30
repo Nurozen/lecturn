@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { EnvironmentId, ProjectId } from "@lecturn/contracts";
 import { DecisionsPanel } from "../components/DecisionsPanel";
@@ -18,6 +19,7 @@ export const Route = createFileRoute("/decisions/$environmentId/$projectId")({
   component: ProjectDecisionsPage,
 });
 function ProjectDecisionsPage() {
+  const gt = useGT();
   const params = Route.useParams();
   const environmentId = EnvironmentId.make(params.environmentId),
     projectId = ProjectId.make(params.projectId);
@@ -27,7 +29,11 @@ function ProjectDecisionsPage() {
       <AccountSurface environmentId={environmentId} className="flex min-h-0 flex-1 flex-col">
         <WorkspacePageHeader electron={isElectron}>
           <SidebarTrigger />
-          <h1 className="truncate text-sm font-medium">{project?.title ?? "Project"} decisions</h1>
+          <h1 className="truncate text-sm font-medium">
+            {project
+              ? gt("{project} decisions", { project: project.title })
+              : gt("Project decisions")}
+          </h1>
         </WorkspacePageHeader>
         <DecisionsPanel environmentId={environmentId} projectId={projectId} />
       </AccountSurface>

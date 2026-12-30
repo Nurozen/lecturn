@@ -4,6 +4,7 @@ import {
   type EnvironmentId,
   type ProjectId,
 } from "@lecturn/contracts";
+import { T, useGT } from "gt-react-native";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
@@ -22,6 +23,7 @@ export function ContextualDraftControl({
   projectId: ProjectId;
   draftKey: string;
 }) {
+  const gt = useGT();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const supported = config?.environment.capabilities.contextual === true;
   const settings = useEnvironmentQuery(
@@ -36,7 +38,7 @@ export function ContextualDraftControl({
   return (
     <View className="min-h-11 flex-row items-center gap-2">
       <ThemedSwitch
-        accessibilityLabel="Contextual for new thread"
+        accessibilityLabel={gt("Contextual for new thread")}
         value={draft.contextual?.enabled ?? settings.data?.defaultEnabled ?? false}
         disabled={!canOperate || (!settings.data && !draft.contextual)}
         onValueChange={(enabled) =>
@@ -48,7 +50,9 @@ export function ContextualDraftControl({
           })
         }
       />
-      <Text className="text-foreground">Contextual</Text>
+      <Text className="text-foreground">
+        <T>Contextual</T>
+      </Text>
     </View>
   );
 }

@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { accountTintColor } from "@lecturn/shared/accountTint";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/models";
@@ -95,6 +96,7 @@ function SegmentedLists<Node>(
     readonly segments: ReadonlyArray<SidebarThreadSegmentView<Node>>;
   },
 ) {
+  const gt = useGT();
   const { view, segments, ref, role, className } = props;
   const [renderBody] = props.children;
   const known = useAtomValue(knownConnectAccountsAtom);
@@ -150,7 +152,9 @@ function SegmentedLists<Node>(
                 accountId={segment.accountId}
                 label={
                   profiles.get(segment.accountId)?.email ??
-                  `Lecturn Connect account ${known.accountIds.indexOf(segment.accountId) + 1}`
+                  gt("Lecturn Connect account {number}", {
+                    number: known.accountIds.indexOf(segment.accountId) + 1,
+                  })
                 }
                 labelId={labelId}
                 listId={listId}
@@ -179,7 +183,7 @@ function SegmentedLists<Node>(
                   role={role}
                   id={listId}
                   {...(segment.accountId === null
-                    ? { "aria-label": "Threads outside Lecturn Connect accounts" }
+                    ? { "aria-label": gt("Threads outside Lecturn Connect accounts") }
                     : { "aria-labelledby": labelId })}
                   // A row scrolled to by focus stays clear of the bars stuck over its edges.
                   className={cn(
@@ -218,7 +222,9 @@ function SegmentedLists<Node>(
                         className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                       >
                         <PlusIcon aria-hidden className="size-4 shrink-0" />
-                        Show {Math.min(segment.hiddenSettledCount, view.settledPageCount)} more
+                        {gt("Show {count} more", {
+                          count: Math.min(segment.hiddenSettledCount, view.settledPageCount),
+                        })}
                       </button>
                     </li>
                   ) : null}

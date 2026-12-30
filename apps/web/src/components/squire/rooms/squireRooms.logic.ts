@@ -1,5 +1,8 @@
 import { SQUIRE_ROOM_PORTRAIT_CAP, squireRoomUnread } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireId, SquireRoomId, SquireRoomRow } from "@lecturn/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../../i18n/messages";
 
 const SQUIRE_ROOM_MIN_MEMBERS = 2;
 export const SQUIRE_ROOM_MAX_MEMBERS = 6;
@@ -44,6 +47,7 @@ export function squireRoomPaletteEntries(
     readonly environmentId: EnvironmentId;
     readonly rooms: ReadonlyArray<SquireRoomRow>;
   }>,
+  resolve: MessageResolver,
 ): ReadonlyArray<{
   readonly environmentId: EnvironmentId;
   readonly roomId: SquireRoomId;
@@ -52,7 +56,11 @@ export function squireRoomPaletteEntries(
   return environments.flatMap(({ environmentId, rooms }) =>
     rooms
       .filter((room) => room.status === "open")
-      .map((room) => ({ environmentId, roomId: room.id, title: `Open room: ${room.topic}` })),
+      .map((room) => ({
+        environmentId,
+        roomId: room.id,
+        title: resolve(msg("Open room: {topic}", { topic: room.topic })),
+      })),
   );
 }
 
@@ -77,12 +85,16 @@ export function squireRoomTtlOptions(current: number | null): ReadonlyArray<numb
 }
 
 /** Client-side checks before New room sends; the server's cap errors show as they come. */
-export function squireRoomCreateProblem(input: {
-  readonly topic: string;
-  readonly memberCount: number;
-}): string | null {
-  if (input.memberCount < SQUIRE_ROOM_MIN_MEMBERS) return "Choose at least 2 Squires.";
-  if (input.memberCount > SQUIRE_ROOM_MAX_MEMBERS) return "A room holds at most 6 Squires.";
-  if (input.topic.trim() === "") return "Add a topic.";
+export function squireRoomCreateProblem(
+  input: { readonly topic: string; readonly memberCount: number },
+  resolve: MessageResolver,
+): string | null {
+  if (input.memberCount < SQUIRE_ROOM_MIN_MEMBERS) {
+    return resolve(msg("Choose at least 2 Squires."));
+  }
+  if (input.memberCount > SQUIRE_ROOM_MAX_MEMBERS) {
+    return resolve(msg("A room holds at most 6 Squires."));
+  }
+  if (input.topic.trim() === "") return resolve(msg("Add a topic."));
   return null;
 }

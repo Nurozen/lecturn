@@ -397,7 +397,7 @@ function SettledThreadMetadata({
   const runtimeChoice = RUNTIME_MODE_CHOICES.find((choice) => choice.mode === thread.runtimeMode);
   const modeLabels = [
     runtimeChoice ? messages(runtimeChoice.label) : thread.runtimeMode,
-    ...threadModeLabels(thread),
+    ...threadModeLabels(thread, messages),
   ];
   return (
     <View

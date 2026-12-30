@@ -11,6 +11,7 @@ import {
 } from "@lecturn/client-runtime/state/squire";
 import { EnvironmentId, SquireId } from "@lecturn/contracts";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import {
   Pressable,
@@ -76,27 +77,37 @@ function SquireScreen(props: {
   const screen = squireScreenState(supported, state, props.squireId);
   return (
     <NativeHeaderPage title={screen.status === "ready" ? screen.entry.squire.name : ""}>
-      {squireScreenContent(screen, props)}
+      <SquireScreenContent
+        screen={screen}
+        environmentId={props.environmentId}
+        detailsRequested={props.detailsRequested}
+      />
     </NativeHeaderPage>
   );
 }
 
-function squireScreenContent(
-  screen: SquireScreenState,
-  props: { readonly environmentId: EnvironmentId; readonly detailsRequested: boolean },
-) {
+function SquireScreenContent(props: {
+  readonly screen: SquireScreenState;
+  readonly environmentId: EnvironmentId;
+  readonly detailsRequested: boolean;
+}) {
+  const gt = useGT();
+  const { screen } = props;
   switch (screen.status) {
     case "unsupported":
       return (
-        <ScreenMessage title="No Squires here" detail="This environment doesn't run Squires." />
+        <ScreenMessage
+          title={gt("No Squires here")}
+          detail={gt("This environment doesn't run Squires.")}
+        />
       );
     case "loading":
-      return <ScreenMessage title="Loading…" detail="" />;
+      return <ScreenMessage title={gt("Loading…")} detail="" />;
     case "missing":
       return (
         <ScreenMessage
-          title="Squire not found"
-          detail="It may have been deleted, or this connection cannot see it."
+          title={gt("Squire not found")}
+          detail={gt("It may have been deleted, or this connection cannot see it.")}
         />
       );
     case "ready":
@@ -189,24 +200,29 @@ function SquireHeader(props: {
   readonly isLead: boolean;
   readonly team: ReadonlyArray<SquireSnapshotEntry>;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, entry } = props;
   const { squire } = entry;
   const openThread = useOpenThreadOverPage();
   const indicator = useSquireIndicator(environmentId, entry);
   const portraitRef = useRef<ViewInstance>(null);
   const inView = useSquireInView(portraitRef, indicator.state === "working");
-  const actions = squireHeaderActions(squire);
+  const actions = squireHeaderActions(squire, m);
   const canSetStatus = useAtomValue(squireEnvironment.setStatus.permissionAtom(environmentId));
   const setStatus = useAtomCommand(squireEnvironment.setStatus, { reportFailure: false });
   const [statusBusy, setStatusBusy] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const stateLine = squireStateLine({
-    squire,
-    indicator,
-    openDecisionCount: entry.openDecisionCount,
-    heldCount: entry.held.length,
-  });
-  const scopeLine = squireScopeLine(entry, props.team);
+  const stateLine = squireStateLine(
+    {
+      squire,
+      indicator,
+      openDecisionCount: entry.openDecisionCount,
+      heldCount: entry.held.length,
+    },
+    m,
+  );
+  const scopeLine = squireScopeLine(entry, props.team, m);
 
   const togglePause = async () => {
     setStatusBusy(true);
@@ -216,7 +232,8 @@ function SquireHeader(props: {
       input: { requestId: uuidv4(), squireId: squire.id, status: actions.pause.next },
     });
     setStatusBusy(false);
-    if (result._tag === "Failure") setStatusError("The Squire could not be updated. Try again.");
+    if (result._tag === "Failure")
+      setStatusError(gt("The Squire could not be updated. Try again."));
   };
 
   return (
@@ -248,7 +265,7 @@ function SquireHeader(props: {
       <View className="flex-row flex-wrap gap-2">
         {actions.chatThreadId === null ? null : (
           <RequestActionButton
-            label="Chat"
+            label={gt("Chat", { $context: "opens the chat with a Squire" })}
             onPress={() => openThread({ environmentId, threadId: actions.chatThreadId! })}
           />
         )}
@@ -275,6 +292,8 @@ function SquireLeadIntro(props: {
   readonly environmentId: EnvironmentId;
   readonly lead: SquireSnapshotEntry["squire"];
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, lead } = props;
   const homeShell = useQuietThreadShell(
     lead.homeThreadId === null ? null : scopeThreadRef(environmentId, lead.homeThreadId),
@@ -297,7 +316,7 @@ function SquireLeadIntro(props: {
     });
     if (result._tag === "Failure") {
       setBusy(false);
-      setError("Your Lead could not start. Try again.");
+      setError(gt("Your Lead could not start. Try again."));
     }
   };
 
@@ -312,10 +331,10 @@ function SquireLeadIntro(props: {
           label={lead.name}
         />
         <Text className="min-w-0 flex-1 font-lecturn-bold text-sm text-foreground">
-          {`${squireLeadHello(lead.name)} Here's what Squires can do for you.`}
+          {squireLeadHello(lead.name, m)} <T>Here's what Squires can do for you.</T>
         </Text>
       </View>
-      {squireLeadIntro("mobile").map((paragraph) => (
+      {squireLeadIntro("mobile", m).map((paragraph) => (
         <Text key={paragraph} className="font-sans text-sm text-foreground-secondary">
           {paragraph}
         </Text>
@@ -323,7 +342,7 @@ function SquireLeadIntro(props: {
       {canOpen ? (
         <View className="flex-row">
           <RequestActionButton
-            label={SQUIRE_LEAD_INTRO_START_LABEL}
+            label={m(SQUIRE_LEAD_INTRO_START_LABEL)}
             disabled={busy}
             onPress={() => void start()}
           />
@@ -343,6 +362,7 @@ function SquireTeamStrip(props: {
   readonly environmentId: EnvironmentId;
   readonly team: ReadonlyArray<SquireSnapshotEntry>;
 }) {
+  const gt = useGT();
   const navigation = useNavigation();
   const onScroll = useSquireViewportScroll();
   return (
@@ -352,7 +372,7 @@ function SquireTeamStrip(props: {
       scrollEventThrottle={100}
       onScroll={onScroll}
       contentContainerStyle={{ gap: 14 }}
-      accessibilityLabel="Your Squires"
+      accessibilityLabel={gt("Your Squires")}
     >
       {props.team.map((member) => (
         <TeamPortrait

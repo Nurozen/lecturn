@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { LogOutIcon } from "lucide-react";
@@ -23,11 +24,15 @@ import { useConnectSignIn } from "./useConnectSignIn";
  * Clerk for it.
  */
 export default function AccountGoneNotice({ account }: { readonly account: SignedOutEnvironment }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const { gate, authPrompt, addAccount } = useConnectSignIn();
   // The account is no longer known here, so signing in again adds it back.
   const known = useAtomValue(knownConnectAccountsAtom);
-  const blocked = addAccountBlockedReason({ gate, knownAccountCount: known.accountIds.length });
+  const blocked = addAccountBlockedReason(
+    { gate, knownAccountCount: known.accountIds.length },
+    useMessages(),
+  );
   return (
     <Empty className="h-full">
       {authPrompt}
@@ -35,15 +40,25 @@ export default function AccountGoneNotice({ account }: { readonly account: Signe
         <LogOutIcon />
       </EmptyMedia>
       <EmptyHeader>
-        <EmptyTitle>This account was signed out</EmptyTitle>
+        <EmptyTitle>
+          <T>This account was signed out</T>
+        </EmptyTitle>
         <EmptyDescription>
-          {account.email ?? "The Lecturn Connect account"} was signed out, so this thread's
-          environment is no longer connected here. Sign in again to reconnect it.
+          {account.email
+            ? gt(
+                "{email} was signed out, so this thread's environment is no longer connected here. Sign in again to reconnect it.",
+                { email: account.email },
+              )
+            : gt(
+                "The Lecturn Connect account was signed out, so this thread's environment is no longer connected here. Sign in again to reconnect it.",
+              )}
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent className="flex-row justify-center">
         {blocked === null ? (
-          <Button onClick={addAccount}>Sign in again</Button>
+          <Button onClick={addAccount}>
+            <T>Sign in again</T>
+          </Button>
         ) : (
           <Tooltip>
             <TooltipTrigger
@@ -52,14 +67,14 @@ export default function AccountGoneNotice({ account }: { readonly account: Signe
                 <Button aria-disabled="true" />
               }
             >
-              Sign in again
+              <T>Sign in again</T>
               <span className="sr-only">{blocked}</span>
             </TooltipTrigger>
             <TooltipPopup className="max-w-64">{blocked}</TooltipPopup>
           </Tooltip>
         )}
         <Button variant="outline" onClick={() => void navigate({ to: "/", replace: true })}>
-          Go to threads
+          <T>Go to threads</T>
         </Button>
       </EmptyContent>
     </Empty>

@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { SagaProjectIndexEntry } from "@lecturn/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@lecturn/client-runtime/state/shell";
 import { availableAddProjectStaveSources } from "@lecturn/client-runtime/operations/projects";
-import { staveRpcErrorMessage } from "@lecturn/client-runtime/errors";
+import { staveRpcErrorMessage, thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import {
   type AtomCommandResult,
   createEnvironmentRpcCommand,
@@ -19,11 +19,13 @@ import {
 } from "@lecturn/client-runtime/state/stave";
 import { createStaveOperationManager } from "@lecturn/client-runtime/state/stave-operation";
 import { EnvironmentId, type ProjectId, WS_METHODS } from "@lecturn/contracts";
+import { msg } from "gt-react-native";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useMemo } from "react";
 import { AppState } from "react-native";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { m } from "../i18n/messages";
 import { uuidv4 } from "../lib/uuid";
 import { appAtomRegistry } from "./atom-registry";
 import { useEnvironmentServerConfig } from "./entities";
@@ -143,10 +145,8 @@ function commandFailureMessage(result: {
 }) {
   const error = squashAtomCommandFailure(result);
   return (
-    staveRpcErrorMessage(error) ??
-    (error instanceof Error && error.message.length > 0
-      ? error.message
-      : "The Stave request failed.")
+    staveRpcErrorMessage(error, m) ??
+    (thrownErrorMessage(error, m) || m(msg("The Stave request failed.")))
   );
 }
 

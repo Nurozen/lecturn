@@ -10,6 +10,7 @@ import {
   type ThreadId,
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
+import { msg, useGT } from "gt-react";
 
 import { useThreadShell } from "../../../state/entities";
 import { squireEnvironment } from "../../../state/squires";
@@ -27,23 +28,28 @@ import {
   setupOptions,
 } from "./SquireSetupLayout";
 
-const LEVELS = setupOptions<SquirePermissionLevel>(["off", "recommend", "auto"]);
+const LEVELS = setupOptions<SquirePermissionLevel>(["off", "recommend", "auto"], {
+  off: msg("Off", { $context: "Squire permission level" }),
+  recommend: msg("Recommend", { $context: "Squire permission level" }),
+  auto: msg("Auto", { $context: "Squire permission level" }),
+});
 const DEFAULT_SWEEP = Schema.decodeSync(SquireSweepSettings)({});
 
 export function SquireEventsSection(props: SetupFieldsProps) {
+  const gt = useGT();
   const { draft, update, disabled } = props;
   const toggle =
     (key: "turnFinished" | "threadStopped" | "waitingOnUser" | "pullRequestChanged") =>
     (checked: boolean) =>
       update({ events: { ...draft.events, [key]: checked } });
   const rows = [
-    ["turnFinished", "A turn finishes"],
-    ["threadStopped", "A thread stops or fails"],
-    ["waitingOnUser", "A thread waits on you"],
-    ["pullRequestChanged", "A pull request changes"],
+    ["turnFinished", gt("A turn finishes")],
+    ["threadStopped", gt("A thread stops or fails")],
+    ["waitingOnUser", gt("A thread waits on you")],
+    ["pullRequestChanged", gt("A pull request changes")],
   ] as const;
   return (
-    <SetupSection title="Wakes on">
+    <SetupSection title={gt("Wakes on")}>
       {rows.map(([key, label]) => (
         <SetupRow key={key} label={label}>
           <Switch
@@ -54,13 +60,16 @@ export function SquireEventsSection(props: SetupFieldsProps) {
           />
         </SetupRow>
       ))}
-      <SetupRow label="Waiting counts after" description="Before a waiting thread wakes it.">
+      <SetupRow
+        label={gt("Waiting counts after")}
+        description={gt("Before a waiting thread wakes it.")}
+      >
         <SetupNumber
-          label="Waiting threshold"
+          label={gt("Waiting threshold")}
           value={draft.events.waitingThresholdMinutes}
           min={1}
           max={24 * 60}
-          unit="min"
+          unit={gt("min", { $context: "unit, minutes" })}
           disabled={disabled || !draft.events.waitingOnUser}
           onChange={(minutes) =>
             update({ events: { ...draft.events, waitingThresholdMinutes: minutes } })
@@ -78,18 +87,19 @@ export function SquirePermissionsSection(
     readonly entry: SquireSnapshotEntry | null;
   },
 ) {
+  const gt = useGT();
   const { draft, update, disabled, isLead, entry } = props;
   const set = (patch: Partial<SquirePermissions>) =>
     update({ permissions: { ...draft.permissions, ...patch } });
   const conflicts = entry?.conflicts ?? [];
   return (
     <SetupSection
-      title="Permissions"
-      description="Recommend asks you first. Auto acts, with the undo window to stop it."
+      title={gt("Permissions")}
+      description={gt("Recommend asks you first. Auto acts, with the undo window to stop it.")}
     >
-      <SetupRow label="Steer threads">
+      <SetupRow label={gt("Steer threads")}>
         <SetupSegmented
-          label="Steer threads"
+          label={gt("Steer threads")}
           value={draft.permissions.steer}
           options={LEVELS}
           disabled={disabled}
@@ -99,13 +109,13 @@ export function SquirePermissionsSection(
       {draft.permissions.steer === "auto" && conflicts.length > 0 ? (
         <SteerConflicts
           environmentId={props.environmentId}
-          name={draft.name.trim() || "This Squire"}
+          name={draft.name.trim()}
           conflicts={conflicts}
         />
       ) : null}
-      <SetupRow label="Create threads">
+      <SetupRow label={gt("Create threads")}>
         <SetupSegmented
-          label="Create threads"
+          label={gt("Create threads")}
           value={draft.permissions.createThread}
           options={LEVELS}
           disabled={disabled}
@@ -113,9 +123,12 @@ export function SquirePermissionsSection(
         />
       </SetupRow>
       {isLead ? (
-        <SetupRow label="Manage Squires" description="Pause, resume, rescope, and forward.">
+        <SetupRow
+          label={gt("Manage Squires")}
+          description={gt("Pause, resume, rescope, and forward.")}
+        >
           <SetupSegmented
-            label="Manage Squires"
+            label={gt("Manage Squires")}
             value={draft.permissions.manageSquires ?? "recommend"}
             options={LEVELS}
             disabled={disabled}
@@ -123,9 +136,9 @@ export function SquirePermissionsSection(
           />
         </SetupRow>
       ) : null}
-      <SetupRow label="Notify me">
+      <SetupRow label={gt("Notify me")}>
         <Switch
-          aria-label="Notify me"
+          aria-label={gt("Notify me")}
           checked={draft.permissions.notify === "on"}
           disabled={disabled}
           onCheckedChange={(checked) => set({ notify: checked ? "on" : "off" })}
@@ -138,16 +151,24 @@ export function SquirePermissionsSection(
 /** One Squire holds steer Auto per thread; the earliest-created one keeps it. */
 function SteerConflicts(props: {
   readonly environmentId: EnvironmentId;
+  /** Empty until the Squire has a name. */
   readonly name: string;
   readonly conflicts: SquireSnapshotEntry["conflicts"];
 }) {
+  const gt = useGT();
   return (
     <Alert variant="warning">
       <AlertDescription>
         <p>
-          {props.name} stays Recommend on{" "}
-          {props.conflicts.length === 1 ? "this thread" : "these threads"}, where another Squire
-          already holds Auto:
+          {props.name === ""
+            ? gt(
+                "{count, plural, =1 {This Squire stays Recommend on this thread, where another Squire already holds Auto:} other {This Squire stays Recommend on these threads, where another Squire already holds Auto:}}",
+                { count: props.conflicts.length },
+              )
+            : gt(
+                "{count, plural, =1 {{name} stays Recommend on this thread, where another Squire already holds Auto:} other {{name} stays Recommend on these threads, where another Squire already holds Auto:}}",
+                { name: props.name, count: props.conflicts.length },
+              )}
         </p>
         <ul className="mt-1 flex flex-col gap-0.5">
           {props.conflicts.map((conflict) => (
@@ -169,11 +190,16 @@ function ConflictLine(props: {
   readonly threadId: ThreadId;
   readonly holderId: SquireId;
 }) {
+  const gt = useGT();
   const shell = useThreadShell({ environmentId: props.environmentId, threadId: props.threadId });
   const holder = useAtomValue(squireEnvironment.entry(props.environmentId, props.holderId));
+  const holderName = holder?.squire.name;
   return (
     <li className="truncate">
-      {shell?.title ?? "A thread"} · {holder?.squire.name ?? "another Squire"} holds Auto
+      {shell?.title ?? gt("A thread")} ·{" "}
+      {holderName === undefined
+        ? gt("another Squire holds Auto")
+        : gt("{name} holds Auto", { name: holderName })}
     </li>
   );
 }
@@ -181,23 +207,24 @@ function ConflictLine(props: {
 export function SquireBudgetsSection(
   props: SetupFieldsProps & { readonly entry: SquireSnapshotEntry | null },
 ) {
+  const gt = useGT();
   const { draft, update, disabled, entry } = props;
   const set = (patch: Partial<SetupFieldsProps["draft"]["budgets"]>) =>
     update({ budgets: { ...draft.budgets, ...patch } });
   const left = (count: number | undefined) =>
-    count === undefined ? undefined : `${count} left today`;
+    count === undefined ? undefined : gt("{count} left today", { count });
   return (
     <SetupSection
-      title="Budgets"
+      title={gt("Budgets")}
       description={
         entry?.budget.recommendingUntil === undefined
-          ? "Past a budget it recommends instead of acting."
-          : "Budget reached: recommending only for now."
+          ? gt("Past a budget it recommends instead of acting.")
+          : gt("Budget reached: recommending only for now.")
       }
     >
-      <SetupRow label="Steers a day" description={left(entry?.budget.steersLeft)}>
+      <SetupRow label={gt("Steers a day")} description={left(entry?.budget.steersLeft)}>
         <SetupNumber
-          label="Steers a day"
+          label={gt("Steers a day")}
           value={draft.budgets.steersPerDay}
           min={0}
           max={500}
@@ -205,9 +232,9 @@ export function SquireBudgetsSection(
           onChange={(steersPerDay) => set({ steersPerDay })}
         />
       </SetupRow>
-      <SetupRow label="Steers per thread an hour">
+      <SetupRow label={gt("Steers per thread an hour")}>
         <SetupNumber
-          label="Steers per thread an hour"
+          label={gt("Steers per thread an hour")}
           value={draft.budgets.steersPerThreadPerHour}
           min={0}
           max={60}
@@ -215,9 +242,9 @@ export function SquireBudgetsSection(
           onChange={(steersPerThreadPerHour) => set({ steersPerThreadPerHour })}
         />
       </SetupRow>
-      <SetupRow label="New threads a day" description={left(entry?.budget.threadsLeft)}>
+      <SetupRow label={gt("New threads a day")} description={left(entry?.budget.threadsLeft)}>
         <SetupNumber
-          label="New threads a day"
+          label={gt("New threads a day")}
           value={draft.budgets.threadsPerDay}
           min={0}
           max={100}
@@ -225,9 +252,9 @@ export function SquireBudgetsSection(
           onChange={(threadsPerDay) => set({ threadsPerDay })}
         />
       </SetupRow>
-      <SetupRow label="Messages a day" description="To other Squires and rooms.">
+      <SetupRow label={gt("Messages a day")} description={gt("To other Squires and rooms.")}>
         <SetupNumber
-          label="Messages a day"
+          label={gt("Messages a day")}
           value={draft.budgets.messagesPerDay}
           min={0}
           max={500}
@@ -235,13 +262,16 @@ export function SquireBudgetsSection(
           onChange={(messagesPerDay) => set({ messagesPerDay })}
         />
       </SetupRow>
-      <SetupRow label="Undo window" description="How long an Auto action waits before it runs.">
+      <SetupRow
+        label={gt("Undo window")}
+        description={gt("How long an Auto action waits before it runs.")}
+      >
         <SetupNumber
-          label="Undo window"
+          label={gt("Undo window")}
           value={draft.undoWindowSeconds}
           min={0}
           max={SQUIRE_UNDO_WINDOW_MAX_SECONDS}
-          unit="s"
+          unit={gt("s", { $context: "unit, seconds" })}
           disabled={disabled}
           onChange={(undoWindowSeconds) => update({ undoWindowSeconds })}
         />
@@ -251,13 +281,17 @@ export function SquireBudgetsSection(
 }
 
 export function SquireDigestSection(props: SetupFieldsProps) {
+  const gt = useGT();
   const { draft, update, disabled } = props;
   const digest = draft.digest;
   return (
-    <SetupSection title="Daily digest" description="What moved, what is blocked, and what waits.">
-      <SetupRow label="Send a digest">
+    <SetupSection
+      title={gt("Daily digest")}
+      description={gt("What moved, what is blocked, and what waits.")}
+    >
+      <SetupRow label={gt("Send a digest")}>
         <Switch
-          aria-label="Send a digest"
+          aria-label={gt("Send a digest")}
           checked={digest !== null}
           disabled={disabled}
           onCheckedChange={(checked) => update({ digest: checked ? SQUIRE_DEFAULT_DIGEST : null })}
@@ -265,10 +299,10 @@ export function SquireDigestSection(props: SetupFieldsProps) {
       </SetupRow>
       {digest === null ? null : (
         <>
-          <SetupRow label="At">
+          <SetupRow label={gt("At", { $context: "label, the time of day" })}>
             <Input
               type="time"
-              aria-label="Digest time"
+              aria-label={gt("Digest time")}
               size="sm"
               className="w-28"
               value={digest.time}
@@ -280,9 +314,9 @@ export function SquireDigestSection(props: SetupFieldsProps) {
               }}
             />
           </SetupRow>
-          <SetupRow label="Push to my phone">
+          <SetupRow label={gt("Push to my phone")}>
             <Switch
-              aria-label="Push the digest"
+              aria-label={gt("Push the digest")}
               checked={digest.push}
               disabled={disabled}
               onCheckedChange={(push) => update({ digest: { ...digest, push } })}
@@ -296,27 +330,28 @@ export function SquireDigestSection(props: SetupFieldsProps) {
 
 type SweepKind = SquireSweepSettings["schedule"]["kind"];
 const SWEEP_KINDS: ReadonlyArray<{ readonly value: SweepKind; readonly label: string }> = [
-  { value: "off", label: "Off" },
-  { value: "daily", label: "Daily" },
-  { value: "interval", label: "Every few hours" },
+  { value: "off", label: msg("Off", { $context: "how often the sweep runs" }) },
+  { value: "daily", label: msg("Daily", { $context: "how often the sweep runs" }) },
+  { value: "interval", label: msg("Every few hours") },
 ];
 
 /** The Lead's find-work sweep. */
 export function SquireSweepSection(
   props: SetupFieldsProps & { readonly environmentId: EnvironmentId; readonly leadId: SquireId },
 ) {
+  const gt = useGT();
   const { draft, update, disabled } = props;
   const sweep = draft.sweep ?? DEFAULT_SWEEP;
   const set = (patch: Partial<SquireSweepSettings>) => update({ sweep: { ...sweep, ...patch } });
   const { schedule } = sweep;
   return (
     <SetupSection
-      title="Sweep"
-      description="Looks for idle pull requests and failing checks nobody is working on."
+      title={gt("Sweep")}
+      description={gt("Looks for idle pull requests and failing checks nobody is working on.")}
     >
-      <SetupRow label="Runs">
+      <SetupRow label={gt("Runs", { $context: "label, when it runs" })}>
         <SetupSegmented
-          label="Sweep schedule"
+          label={gt("Sweep schedule")}
           value={schedule.kind}
           options={SWEEP_KINDS}
           disabled={disabled}
@@ -331,13 +366,13 @@ export function SquireSweepSection(
         />
       </SetupRow>
       {schedule.kind === "interval" ? (
-        <SetupRow label="Every">
+        <SetupRow label={gt("Every", { $context: "label, how often it runs" })}>
           <SetupNumber
-            label="Sweep interval"
+            label={gt("Sweep interval")}
             value={schedule.hours}
             min={SQUIRE_MIN_SWEEP_INTERVAL_HOURS}
             max={24}
-            unit="h"
+            unit={gt("h", { $context: "unit, hours" })}
             disabled={disabled}
             onChange={(hours) => set({ schedule: { kind: "interval", hours } })}
           />
@@ -345,9 +380,9 @@ export function SquireSweepSection(
       ) : null}
       {schedule.kind === "off" ? null : (
         <>
-          <SetupRow label="Sweeps a day">
+          <SetupRow label={gt("Sweeps a day")}>
             <SetupNumber
-              label="Sweeps a day"
+              label={gt("Sweeps a day")}
               value={sweep.sweepsPerDay}
               min={0}
               max={24}
@@ -355,9 +390,9 @@ export function SquireSweepSection(
               onChange={(sweepsPerDay) => set({ sweepsPerDay })}
             />
           </SetupRow>
-          <SetupRow label="Findings a sweep">
+          <SetupRow label={gt("Findings a sweep")}>
             <SetupNumber
-              label="Findings a sweep"
+              label={gt("Findings a sweep")}
               value={sweep.findingsPerSweep}
               min={0}
               max={20}
@@ -365,9 +400,9 @@ export function SquireSweepSection(
               onChange={(findingsPerSweep) => set({ findingsPerSweep })}
             />
           </SetupRow>
-          <SetupRow label="Findings a day">
+          <SetupRow label={gt("Findings a day")}>
             <SetupNumber
-              label="Findings a day"
+              label={gt("Findings a day")}
               value={sweep.findingsPerDay}
               min={0}
               max={50}

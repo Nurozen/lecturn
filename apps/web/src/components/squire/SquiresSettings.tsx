@@ -15,6 +15,7 @@ import {
   type UnifiedSettings,
 } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { PlusIcon } from "lucide-react";
 import { Suspense, useState } from "react";
 
@@ -40,9 +41,9 @@ import { openSquireSetup } from "./setup/squireSetupStore";
 import { SquireAutomationPausedNotice } from "./setup/SquireTriggersSection";
 
 const PHONE_ALERT_LABELS: Record<SquireEnvironmentSettings["phoneAlertsWhileDesktop"], string> = {
-  "after-3-min": "After 3 minutes",
-  immediately: "Immediately",
-  never: "Never",
+  "after-3-min": msg("After 3 minutes"),
+  immediately: msg("Immediately", { $context: "when the phone is alerted too" }),
+  never: msg("Never", { $context: "when the phone is alerted too" }),
 };
 
 const selectSquireSettings = (settings: UnifiedSettings) => settings.squire;
@@ -56,6 +57,7 @@ export function SquiresSettings(props: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly onEnvironmentChange?: (environmentId: EnvironmentId) => void;
 }) {
+  const gt = useGT();
   const environments = useSquireEnvironments();
   const identities = useEnvironmentIdentities();
   // An explicit pick wins; a Squire link lands on its own environment.
@@ -71,10 +73,10 @@ export function SquiresSettings(props: {
   if (selectedId === undefined) {
     return (
       <SettingsPageContainer>
-        <SettingsSection title="Squires">
+        <SettingsSection title={gt("Squires")}>
           <SettingsRow
-            title="No environment connected"
-            description="Connect an environment to turn on Squires there."
+            title={gt("No environment connected")}
+            description={gt("Connect an environment to turn on Squires there.")}
           />
         </SettingsSection>
       </SettingsPageContainer>
@@ -83,11 +85,11 @@ export function SquiresSettings(props: {
   const selected = environments.find((environment) => environment.environmentId === selectedId);
   return (
     <SettingsPageContainer>
-      <SettingsSection title="Squires">
+      <SettingsSection title={gt("Squires")}>
         {identities.length > 1 ? (
           <SettingsRow
-            title="Environment"
-            description="Each environment has its own Lead, Squires, and settings."
+            title={gt("Environment")}
+            description={gt("Each environment has its own Lead, Squires, and settings.")}
             control={
               <Select
                 value={selectedId}
@@ -137,6 +139,8 @@ export function SquiresSettings(props: {
  * ones on their next start.
  */
 function SquireEnabledRow(props: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const { environmentId } = props;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
@@ -152,14 +156,14 @@ function SquireEnabledRow(props: { readonly environmentId: EnvironmentId }) {
       {...searchableSetting("squires-enabled")}
       description={
         saved === undefined
-          ? "Loading this environment's settings."
-          : squireSwitchDescription({ saved, running, live })
+          ? gt("Loading this environment's settings.")
+          : squireSwitchDescription({ saved, running, live }, m)
       }
       control={
         <Switch
           checked={saved ?? running}
           disabled={!canWrite || saved === undefined}
-          aria-label="Enable Squires"
+          aria-label={gt("Enable Squires")}
           onCheckedChange={(checked) => updateSettings({ squire: { enabled: Boolean(checked) } })}
         />
       }
@@ -172,6 +176,8 @@ function SquireEnabledRow(props: { readonly environmentId: EnvironmentId }) {
  * show: Squires off on a server that turns them on live.
  */
 function SquireKnockResetRow(props: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId } = props;
   const knock = useAtomValue(serverEnvironment.settingsValueAtom(environmentId))?.squire.knock;
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
@@ -180,14 +186,14 @@ function SquireKnockResetRow(props: { readonly environmentId: EnvironmentId }) {
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   // Read once per mount: a snooze that runs out while Settings stays open shows until revisited.
   const [now] = useState(() => Date.now());
-  const hidden = knock === undefined ? null : squireKnockResetDescription(knock, now);
+  const hidden = knock === undefined ? null : squireKnockResetDescription(knock, now, m);
   if (hidden === null || capabilities?.squireLiveSwitch !== true || capabilities.squire === true) {
     return null;
   }
   return (
     <SettingsRow
-      title="Squire suggestion"
-      description={`${hidden} While Squires are off, a Squire offers to help when two or more threads run at once.`}
+      title={gt("Squire suggestion")}
+      description={`${hidden} ${gt("While Squires are off, a Squire offers to help when two or more threads run at once.")}`}
       control={
         <Button
           size="xs"
@@ -198,7 +204,7 @@ function SquireKnockResetRow(props: { readonly environmentId: EnvironmentId }) {
             updateSettings({ squire: { knock: { dismissed: false, snoozedUntil: "" } } });
           }}
         >
-          Show again
+          <T>Show again</T>
         </Button>
       }
     />
@@ -210,6 +216,7 @@ function SquireEnvironmentSection(props: {
   readonly state: SquireEnvironmentState;
   readonly highlighted: SquireId | null;
 }) {
+  const gt = useGT();
   const { environmentId } = props;
   const canCreate = useAtomValue(squireEnvironment.create.permissionAtom(environmentId));
   // The Lead first, as in the sidebar group.
@@ -218,7 +225,7 @@ function SquireEnvironmentSection(props: {
   );
   return (
     <SettingsSection
-      title="Squires"
+      title={gt("Squires")}
       headerAction={
         canCreate ? (
           <Button
@@ -227,13 +234,13 @@ function SquireEnvironmentSection(props: {
             onClick={() => openSquireSetup({ kind: "create", environmentId })}
           >
             <PlusIcon />
-            New Squire
+            <T>New Squire</T>
           </Button>
         ) : null
       }
     >
       {squires.length === 0 ? (
-        <SettingsRow title="No Lead yet" />
+        <SettingsRow title={gt("No Lead yet")} />
       ) : (
         squires.map((entry) => (
           <SquireSettingsRow
@@ -253,6 +260,8 @@ function SquireSettingsRow(props: {
   readonly entry: SquireSnapshotEntry;
   readonly highlighted: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, entry } = props;
   const navigate = useNavigate();
   const indicator = useSquireIndicator(environmentId, entry);
@@ -273,7 +282,7 @@ function SquireSettingsRow(props: {
         ) ?? null);
   const providerLabel =
     squire.providerInstanceId === null
-      ? "No provider"
+      ? gt("No provider")
       : provider === null
         ? squire.providerInstanceId
         : resolveProviderInstanceDisplayName(provider);
@@ -289,8 +298,10 @@ function SquireSettingsRow(props: {
   // No restore: the Squire's record, rules, and triggers are gone, and its home thread is archived.
   const remove = async () => {
     const message = [
-      `Delete ${squire.name}?`,
-      "This permanently deletes the Squire with its rules and triggers, and archives its home thread. The threads it watches are kept.",
+      gt("Delete {name}?", { name: squire.name }),
+      gt(
+        "This permanently deletes the Squire with its rules and triggers, and archives its home thread. The threads it watches are kept.",
+      ),
     ].join("\n");
     const localApi = readLocalApi();
     const confirmed =
@@ -321,12 +332,15 @@ function SquireSettingsRow(props: {
           <span className="truncate">{squire.name}</span>
         </span>
       }
-      description={`${squireStateLine({
-        squire,
-        indicator,
-        openDecisionCount: entry.openDecisionCount,
-        heldCount: entry.held.length,
-      })} · ${providerLabel}`}
+      description={`${squireStateLine(
+        {
+          squire,
+          indicator,
+          openDecisionCount: entry.openDecisionCount,
+          heldCount: entry.held.length,
+        },
+        m,
+      )} · ${providerLabel}`}
       control={
         <>
           {/* Edit is the row's main action; pausing is occasional, so it stays plain. */}
@@ -336,7 +350,7 @@ function SquireSettingsRow(props: {
             disabled={!canEdit}
             onClick={() => openSquireSetup({ kind: "edit", environmentId, squireId: squire.id })}
           >
-            Edit
+            <T>Edit</T>
           </Button>
           <Button
             size="xs"
@@ -348,7 +362,7 @@ function SquireSettingsRow(props: {
               })
             }
           >
-            Open
+            <T context="verb, opens a page">Open</T>
           </Button>
           <Button
             size="xs"
@@ -356,7 +370,7 @@ function SquireSettingsRow(props: {
             disabled={!canSetStatus || pending || squire.lifecycle === "needs_provider"}
             onClick={() => void toggleStatus()}
           >
-            {paused ? "Resume" : "Pause"}
+            {paused ? gt("Resume") : gt("Pause")}
           </Button>
           {/* The server refuses to delete the Lead. */}
           {isLead || !canDelete ? null : (
@@ -366,7 +380,7 @@ function SquireSettingsRow(props: {
               disabled={pending}
               onClick={() => void remove()}
             >
-              Delete
+              <T context="verb, deletes a Squire">Delete</T>
             </Button>
           )}
         </>
@@ -377,6 +391,8 @@ function SquireSettingsRow(props: {
 
 /** Environment-wide Squire settings, the `squire` block of the server settings. */
 function SquireEnvironmentSettingsSection(props: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const { environmentId } = props;
   const settings = useEnvironmentSettings(environmentId, selectSquireSettings);
@@ -385,10 +401,12 @@ function SquireEnvironmentSettingsSection(props: { readonly environmentId: Envir
   const defaults = DEFAULT_SERVER_SETTINGS.squire;
   const update = (patch: Partial<SquireEnvironmentSettings>) => updateSettings({ squire: patch });
   return (
-    <SettingsSection title="Squire settings">
+    <SettingsSection title={gt("Squire settings")}>
       <SettingsRow
         {...searchableSetting("squires-phone-alerts")}
-        description="When a Squire needs you while this environment sees you at a desktop, how long to wait before your phone is alerted too."
+        description={gt(
+          "When a Squire needs you while this environment sees you at a desktop, how long to wait before your phone is alerted too.",
+        )}
         control={
           <Select
             value={settings.phoneAlertsWhileDesktop}
@@ -400,12 +418,12 @@ function SquireEnvironmentSettingsSection(props: { readonly environmentId: Envir
             }}
           >
             <SelectTrigger size="sm">
-              <SelectValue>{PHONE_ALERT_LABELS[settings.phoneAlertsWhileDesktop]}</SelectValue>
+              <SelectValue>{m(PHONE_ALERT_LABELS[settings.phoneAlertsWhileDesktop])}</SelectValue>
             </SelectTrigger>
             <SelectPopup>
               {Object.entries(PHONE_ALERT_LABELS).map(([value, label]) => (
                 <SelectItem key={value} value={value}>
-                  {label}
+                  {m(label)}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -414,10 +432,13 @@ function SquireEnvironmentSettingsSection(props: { readonly environmentId: Envir
       />
       <SettingsRow
         {...searchableSetting("squires-inactivity")}
-        description={`After this many days without you acting in Squires, the Lead asks whether to keep triggers and the sweep running. Default ${defaults.inactivityDays}.`}
+        description={gt(
+          "After this many days without you acting in Squires, the Lead asks whether to keep triggers and the sweep running. Default {count}.",
+          { count: defaults.inactivityDays },
+        )}
         control={
           <DayHourField
-            label="Days"
+            label={gt("Days")}
             value={settings.inactivityDays}
             min={1}
             max={30}
@@ -428,22 +449,27 @@ function SquireEnvironmentSettingsSection(props: { readonly environmentId: Envir
       />
       <SettingsRow
         {...searchableSetting("squires-bot-messages")}
-        description="Let Squires and the Lead message each other and post in rooms. Your own posts are never blocked."
+        description={gt(
+          "Let Squires and the Lead message each other and post in rooms. Your own posts are never blocked.",
+        )}
         control={
           <Switch
             checked={settings.botMessages}
             disabled={!canWrite}
-            aria-label="Squire-to-Squire messages"
+            aria-label={gt("Squire-to-Squire messages")}
             onCheckedChange={(checked) => update({ botMessages: Boolean(checked) })}
           />
         }
       />
       <SettingsRow
         {...searchableSetting("squires-room-ttl")}
-        description={`New rooms close after this many idle hours unless set otherwise. Default ${defaults.roomIdleTtlHours}.`}
+        description={gt(
+          "New rooms close after this many idle hours unless set otherwise. Default {count}.",
+          { count: defaults.roomIdleTtlHours },
+        )}
         control={
           <DayHourField
-            label="Hours"
+            label={gt("Hours")}
             value={settings.roomIdleTtlHours}
             min={1}
             max={168}
@@ -454,7 +480,9 @@ function SquireEnvironmentSettingsSection(props: { readonly environmentId: Envir
       />
       <SettingsRow
         {...searchableSetting("squires-room-routing")}
-        description="Rooms route each post to the Squire it is for. Without Jev funding, routing uses mentions and rules only."
+        description={gt(
+          "Rooms route each post to the Squire it is for. Without Jev funding, routing uses mentions and rules only.",
+        )}
       >
         <div className="pb-3">
           <Suspense fallback={null}>

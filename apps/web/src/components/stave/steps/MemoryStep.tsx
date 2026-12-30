@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -21,8 +22,10 @@ export function MemoryStep(props: {
   readonly onToggle: (spec: string) => void;
 }) {
   const { memory, context, onToggle } = props;
+  const gt = useGT();
+  const m = useMessages();
   const [draft, setDraft] = useState("");
-  const suggestions = memorySuggestions(context.spaces).filter(
+  const suggestions = memorySuggestions(context.spaces, m).filter(
     (suggestion) => !memory.includes(suggestion.value),
   );
 
@@ -36,14 +39,19 @@ export function MemoryStep(props: {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="stave-wizard-memory-spec">Memory spec</Label>
+        <Label htmlFor="stave-wizard-memory-spec">
+          <T>Memory spec</T>
+        </Label>
         <div className="flex items-center gap-2">
           <Input
             id="stave-wizard-memory-spec"
             size="sm"
             font="mono"
             value={draft}
-            placeholder="[provider:]<id> or . for a fresh task store"
+            placeholder={gt("[provider:]{id} or . for a fresh task store", {
+              id: "<id>",
+              $context: "placeholder; the provider, the id and the dot are typed literally",
+            })}
             spellCheck={false}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
@@ -55,13 +63,13 @@ export function MemoryStep(props: {
             }}
           />
           <Button size="sm" variant="outline" disabled={draft.trim().length === 0} onClick={add}>
-            Add
+            {gt("Add", { $context: "verb, adds a memory spec" })}
           </Button>
         </div>
       </div>
 
       {memory.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5" aria-label="Chosen memory specs">
+        <div className="flex flex-wrap gap-1.5" aria-label={gt("Chosen memory specs")}>
           {memory.map((spec) => (
             <Badge
               data-lecturn-hover
@@ -69,7 +77,7 @@ export function MemoryStep(props: {
               variant="outline"
               size="control"
               className="font-mono"
-              render={<button type="button" aria-label={`Remove ${spec}`} />}
+              render={<button type="button" aria-label={gt("Remove {name}", { name: spec })} />}
               onClick={() => onToggle(spec)}
             >
               {spec}
@@ -79,13 +87,15 @@ export function MemoryStep(props: {
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">
-          No memory attached; the space starts without one.
+          <T>No memory attached; the space starts without one.</T>
         </p>
       )}
 
       {suggestions.length > 0 ? (
         <div className="flex flex-col gap-1.5">
-          <p className="text-xs font-medium text-muted-foreground">Suggestions</p>
+          <p className="text-xs font-medium text-muted-foreground">
+            <T>Suggestions</T>
+          </p>
           <div className="flex flex-wrap gap-1.5">
             {suggestions.map((suggestion) => (
               <Button

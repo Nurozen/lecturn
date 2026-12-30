@@ -1,3 +1,5 @@
+import { msg, T, useGT, useMessages } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import { Link } from "@tanstack/react-router";
 import { RadioTowerIcon } from "lucide-react";
 import { useId } from "react";
@@ -8,19 +10,24 @@ import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "../ui/sidebar";
 
-function phoneConnectLabel({ status, error }: PhoneConnectSnapshot): string {
-  if (!status) return error ? "Status unavailable" : "Checking account…";
-  if (!status.configured) return "App update needed";
-  if (status.state === "loading") return "Checking account…";
-  if (status.state === "signed-in") return status.account?.email ?? "Signed in";
-  if (status.state === "authorizing") return "Signing in…";
-  if (status.state === "error") return "Sign-in needs attention";
-  return "Signed out";
+function phoneConnectLabel(
+  { status, error }: PhoneConnectSnapshot,
+  resolve: MessageResolver,
+): string {
+  if (!status)
+    return error ? resolve(msg("Status unavailable")) : resolve(msg("Checking account…"));
+  if (!status.configured) return resolve(msg("App update needed"));
+  if (status.state === "loading") return resolve(msg("Checking account…"));
+  if (status.state === "signed-in") return status.account?.email ?? resolve(msg("Signed in"));
+  if (status.state === "authorizing") return resolve(msg("Signing in…"));
+  if (status.state === "error") return resolve(msg("Sign-in needs attention"));
+  return resolve(msg("Signed out"));
 }
 
 export function PhoneConnectSidebarEntry({
   labelClassName,
 }: { readonly labelClassName?: string | undefined } = {}) {
+  const resolveMessage = useMessages();
   const snapshot = usePhoneConnectAccount();
   const { setOpenMobile } = useSidebar();
   if (!hasPhoneConnectAccount()) return null;
@@ -35,7 +42,7 @@ export function PhoneConnectSidebarEntry({
           <span className={cn("min-w-0", labelClassName)}>
             <span className="block">Lecturn Connect</span>
             <span className="block truncate text-xs text-muted-foreground">
-              {phoneConnectLabel(snapshot)}
+              {phoneConnectLabel(snapshot, resolveMessage)}
             </span>
           </span>
         </SidebarMenuButton>
@@ -51,6 +58,8 @@ export function PhoneConnectAccountSection() {
 }
 
 function PhoneConnectAccountContent({ snapshot }: { readonly snapshot: PhoneConnectSnapshot }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const { status, busy, error } = snapshot;
   const id = useId();
   const authorizing = status?.state === "authorizing";
@@ -68,29 +77,31 @@ function PhoneConnectAccountContent({ snapshot }: { readonly snapshot: PhoneConn
         Lecturn Connect
       </h2>
       <p role="status" className="break-words text-sm">
-        {phoneConnectLabel(snapshot)}
+        {phoneConnectLabel(snapshot, resolveMessage)}
       </p>
       {status && !status.configured ? (
         <p className="text-sm text-muted-foreground">
-          Update Lecturn on this phone to a build configured for native Connect sign-in.
+          <T>Update Lecturn on this phone to a build configured for native Connect sign-in.</T>
         </p>
       ) : (
         <p className="text-sm text-muted-foreground">
-          Sign in to discover your environments. Signing in does not publish this phone or change
-          your plan.
+          <T>
+            Sign in to discover your environments. Signing in does not publish this phone or change
+            your plan.
+          </T>
         </p>
       )}
       {error || status?.state === "error" ? (
         <p role="alert" className="text-sm text-destructive">
           {error ??
             (hasAccount
-              ? "Connect session needs attention. Sign out and sign in again."
-              : "Sign-in could not be completed. Reset sign-in and try again.")}
+              ? gt("Connect session needs attention. Sign out and sign in again.")
+              : gt("Sign-in could not be completed. Reset sign-in and try again."))}
         </p>
       ) : null}
       {authorizing ? (
         <p className="text-sm text-muted-foreground">
-          Finish signing in in the native sign-in screen. Close that screen to cancel.
+          <T>Finish signing in in the native sign-in screen. Close that screen to cancel.</T>
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -99,7 +110,7 @@ function PhoneConnectAccountContent({ snapshot }: { readonly snapshot: PhoneConn
             disabled={busy || loading || !status?.configured}
             onClick={() => void phoneConnectAccount.begin()}
           >
-            Sign in to Lecturn Connect
+            <T>Sign in to Lecturn Connect</T>
           </Button>
         ) : null}
         {hasAccount || needsReset ? (
@@ -108,16 +119,16 @@ function PhoneConnectAccountContent({ snapshot }: { readonly snapshot: PhoneConn
             disabled={busy}
             onClick={() => void phoneConnectAccount.logout()}
           >
-            {hasAccount ? "Sign out" : "Reset sign-in"}
+            {hasAccount ? gt("Sign out") : gt("Reset sign-in")}
           </Button>
         ) : null}
         <Button variant="ghost" disabled={busy} onClick={() => void phoneConnectAccount.refresh()}>
-          Refresh status
+          <T>Refresh status</T>
         </Button>
       </div>
       {busy ? (
         <p role="status" className="text-xs text-muted-foreground">
-          Updating account…
+          <T>Updating account…</T>
         </p>
       ) : null}
     </section>

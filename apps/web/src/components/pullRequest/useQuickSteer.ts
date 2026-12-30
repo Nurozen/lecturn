@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import {
   ChatAttachment,
   CommandId,
@@ -56,7 +58,11 @@ export function sendQuickSteerIntent(input: {
       ? active.promise
       : Promise.reject(
           new Error(
-            "The previous steering message is still being confirmed. Your edited draft has not been sent.",
+            m(
+              msg(
+                "The previous steering message is still being confirmed. Your edited draft has not been sent.",
+              ),
+            ),
           ),
         );
   const promise = Promise.resolve()
@@ -65,11 +71,15 @@ export function sendQuickSteerIntent(input: {
       const command = saved === null ? input.createCommand() : decodeIntent(saved);
       if (command.threadId !== input.threadId)
         throw new Error(
-          "The saved steering message targets a different thread. It has not been sent.",
+          m(msg("The saved steering message targets a different thread. It has not been sent.")),
         );
       if (command.message.text !== input.text) {
         throw new Error(
-          "The previous steering message is still unconfirmed. Retry its original text to confirm it before sending an edited draft. Neither message was sent by this attempt.",
+          m(
+            msg(
+              "The previous steering message is still unconfirmed. Retry its original text to confirm it before sending an edited draft. Neither message was sent by this attempt.",
+            ),
+          ),
         );
       }
       // Persist before touching the connection. A blocked/full store must not turn an ambiguous
@@ -89,8 +99,9 @@ export function sendQuickSteerIntent(input: {
 export function useQuickSteer() {
   const start = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
   return async (environmentId: EnvironmentId, threadId: ThreadId, text: string) => {
-    if (!text.trim()) throw new Error("Enter a steering message.");
-    if (text.length > 8000) throw new Error("Steering messages are limited to 8,000 characters.");
+    if (!text.trim()) throw new Error(m(msg("Enter a steering message.")));
+    if (text.length > 8000)
+      throw new Error(m(msg("Steering messages are limited to 8,000 characters.")));
     await sendQuickSteerIntent({
       storage: window.localStorage,
       environmentId,
@@ -99,7 +110,7 @@ export function useQuickSteer() {
       createCommand: () => {
         const thread = readThreadShell({ environmentId, threadId });
         if (!thread || thread.archivedAt)
-          throw new Error("The managing thread is no longer available.");
+          throw new Error(m(msg("The managing thread is no longer available.")));
         return {
           commandId: CommandId.make(randomUUID()),
           threadId,

@@ -1,3 +1,4 @@
+import type { MessageResolver } from "~/i18n/messages";
 import type { ProjectIconOverride } from "@lecturn/contracts";
 
 import {
@@ -20,16 +21,19 @@ const SCRATCH_PROJECT_ICON = {
   color: "gray",
 } as const satisfies ProjectIconOverride;
 
-export function buildSettingsProjectGroups(options: {
-  input: Parameters<typeof buildSidebarProjectSnapshots>[0];
-  accountScope: ProjectAccountScope | null;
-  segmentation: SidebarSegmentation | null;
-  segmentAccounts: boolean;
-}) {
+export function buildSettingsProjectGroups(
+  options: {
+    input: Parameters<typeof buildSidebarProjectSnapshots>[0];
+    accountScope: ProjectAccountScope | null;
+    segmentation: SidebarSegmentation | null;
+    segmentAccounts: boolean;
+  },
+  resolve: MessageResolver,
+) {
   const build = options.accountScope
     ? snapshotsOfAccountScope(options.accountScope, buildSidebarProjectSnapshots)
     : options.segmentAccounts
-      ? namedSnapshotsPerAccount(options.segmentation, buildSidebarProjectSnapshots)
+      ? namedSnapshotsPerAccount(options.segmentation, buildSidebarProjectSnapshots, resolve)
       : buildSidebarProjectSnapshots;
   return build(options.input).sort((a, b) => a.displayName.localeCompare(b.displayName));
 }

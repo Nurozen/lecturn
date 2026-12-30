@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 const SHOWN_PATHS = 10;
 
 /** Lecturn: names what "Revert files too" deletes or leaves, in the Edit-from-here dialog. */
@@ -20,7 +21,11 @@ export function RevertPathList({
             {path}
           </li>
         ))}
-        {paths.length > SHOWN_PATHS || truncated ? <li>…and more</li> : null}
+        {paths.length > SHOWN_PATHS || truncated ? (
+          <li>
+            <T>…and more</T>
+          </li>
+        ) : null}
       </ul>
     </div>
   );

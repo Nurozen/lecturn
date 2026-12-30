@@ -1013,14 +1013,17 @@ function ThreadRouteContent(
     });
   };
   // Lecturn: one list for both platforms, so the allowlist and Squire tracking gate each once.
-  const headerActions = threadRouteHeaderActions({
-    controls,
-    decisionsSupported:
-      serverConfig?.environment.capabilities.threadDecisions === true && selectedThread !== null,
-    forkSupported,
-    homeSquireId: homeSquireTarget.squireId,
-    tracking: squireTracking.actions,
-  });
+  const headerActions = threadRouteHeaderActions(
+    {
+      controls,
+      decisionsSupported:
+        serverConfig?.environment.capabilities.threadDecisions === true && selectedThread !== null,
+      forkSupported,
+      homeSquireId: homeSquireTarget.squireId,
+      tracking: squireTracking.actions,
+    },
+    m,
+  );
   const runHeaderAction = (action: (typeof headerActions)[number]) => {
     if (action.kind === "fork") {
       void handleForkCurrentThread();
@@ -1267,7 +1270,7 @@ function ThreadRouteContent(
             )
           }
           controls={controls}
-          composerPlaceholder={squireComposerPlaceholder(homeSquire) ?? undefined}
+          composerPlaceholder={squireComposerPlaceholder(homeSquire, m) ?? undefined}
           canOperateThread={canOperateThread}
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
           selectedThreadDetailRef={selectedThreadDetailRef}

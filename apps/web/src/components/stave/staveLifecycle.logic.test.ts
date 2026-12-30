@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { m } from "../../i18n/messages";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
@@ -52,8 +53,8 @@ describe("lifecycle review payload", () => {
       expect(operation).not.toHaveProperty("expectedManifestCreatedAt");
       expect(operation.force).toBe(false);
       expect(canForceStaveOperation(operation, "dirty_worktrees")).toBe(false);
-      expect(staveOperationLossCopy(operation)).toContain("in place");
-      expect(staveOperationLossCopy(operation)).not.toContain("permanently removes");
+      expect(staveOperationLossCopy(operation, m)).toContain("in place");
+      expect(staveOperationLossCopy(operation, m)).not.toContain("permanently removes");
     },
   );
   it("does not invent a destructive retry under keep policy", () => {
@@ -73,7 +74,7 @@ describe("lifecycle review payload", () => {
     })!;
     expect(operation.memory).toBe("keep");
     expect(operation).not.toHaveProperty("target");
-    expect(staveOperationLossCopy(operation)).toContain("survive");
+    expect(staveOperationLossCopy(operation, m)).toContain("survive");
   });
   it("force requires an explicit supported refusal", () => {
     const operation = lifecycleOperation({ ...input, action: "retry" })!;
@@ -90,9 +91,10 @@ describe("lifecycle notices", () => {
       lifecycleNoticeDescription(
         { kind: "archive_scheduled", at: input.createdAt },
         { ...policy, onAllThreadsSettled: "suggest" },
+        m,
       ),
     ).toContain("when ready");
-    expect(lifecycleNoticeLabel({ kind: "archive_scheduled", code: "archive_suggested" })).toBe(
+    expect(lifecycleNoticeLabel({ kind: "archive_scheduled", code: "archive_suggested" }, m)).toBe(
       "Archive suggested",
     );
   });
@@ -101,10 +103,11 @@ describe("lifecycle notices", () => {
       lifecycleNoticeDescription(
         { kind: "refused", message: "Nested project prevents archive." },
         policy,
+        m,
       ),
     ).toBe("Nested project prevents archive.");
-    expect(lifecycleNoticeLabel({})).toBeNull();
-    expect(lifecycleNoticeLabel({ kind: "pending_cleanup" })).toBe("Cleanup pending");
+    expect(lifecycleNoticeLabel({}, m)).toBeNull();
+    expect(lifecycleNoticeLabel({ kind: "pending_cleanup" }, m)).toBe("Cleanup pending");
   });
 });
 

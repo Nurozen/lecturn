@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   DndContext,
@@ -175,6 +176,7 @@ export function SidebarDragScope(props: {
   onSettle: (ref: ScopedThreadRef) => Promise<AtomCommandResult<unknown, unknown> | null>;
   children: (lists: SidebarLists) => ReactNode;
 }) {
+  const gt = useGT();
   const configs = useAtomValue(environmentServerConfigsAtom);
   const accounts = useAtomValue(accountByEnvironmentIdAtom);
   const known = useAtomValue(knownConnectAccountsAtom);
@@ -382,7 +384,7 @@ export function SidebarDragScope(props: {
     restoreDragScroll();
     const threads = contextDragThreads();
     const title =
-      live.current.canonical.get(contextDragRef.current?.key ?? "")?.title.trim() || "Thread";
+      live.current.canonical.get(contextDragRef.current?.key ?? "")?.title.trim() || gt("Thread");
     moveThreadContextDragGhost(point, { title, count: threads.length });
     return true;
   };
@@ -497,8 +499,8 @@ export function SidebarDragScope(props: {
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: "Failed to move thread",
-              description: error instanceof Error ? error.message : "An error occurred.",
+              title: gt("Failed to move thread"),
+              description: error instanceof Error ? error.message : gt("An error occurred."),
             }),
           );
         }

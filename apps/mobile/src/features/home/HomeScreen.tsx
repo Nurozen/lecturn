@@ -632,15 +632,18 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedEnvironmentId: props.selectedEnvironmentId,
     searching: hasSearchQuery,
   });
-  const threadListV2Items = buildHomeHierarchyV2Items({
-    accountSections,
-    groups: projectGroups,
-    items: flatThreadListV2Items,
-    sagaIndex,
-    displayStates: accountDisplayStates,
-    searching: hasSearchQuery,
-    squires: squireItems,
-  });
+  const threadListV2Items = buildHomeHierarchyV2Items(
+    {
+      accountSections,
+      groups: projectGroups,
+      items: flatThreadListV2Items,
+      sagaIndex,
+      displayStates: accountDisplayStates,
+      searching: hasSearchQuery,
+      squires: squireItems,
+    },
+    m,
+  );
   // Jump shortcuts walk the rendered thread rows in order; hierarchy headers
   // and collapsed groups contribute none.
   const shortcutItems = threadListV2Items.filter(

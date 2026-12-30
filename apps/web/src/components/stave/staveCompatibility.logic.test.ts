@@ -1,6 +1,7 @@
 import type { StaveStatus } from "@lecturn/contracts";
 import { ProjectId } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import { m } from "../../i18n/messages";
 import {
   staveMemoryConfigurationText,
   staveOperationUnavailableReason,
@@ -25,12 +26,12 @@ const status: StaveStatus = {
 
 describe("Stave compatibility", () => {
   it("preserves actions for an older server and gates only reported unsupported operations", () => {
-    expect(staveOperationUnavailableReason(undefined, "createSaga")).toBeNull();
+    expect(staveOperationUnavailableReason(undefined, "createSaga", m)).toBeNull();
     const { features, ...olderStatus } = status;
     expect(features).toBeDefined();
-    expect(staveOperationUnavailableReason(olderStatus, "createSaga")).toBeNull();
-    expect(staveOperationUnavailableReason(status, "createSpace")).toBeNull();
-    expect(staveOperationUnavailableReason(status, "createSaga")).toContain(
+    expect(staveOperationUnavailableReason(olderStatus, "createSaga", m)).toBeNull();
+    expect(staveOperationUnavailableReason(status, "createSpace", m)).toBeNull();
+    expect(staveOperationUnavailableReason(status, "createSaga", m)).toContain(
       "Create saga is unavailable",
     );
   });
@@ -42,12 +43,15 @@ describe("Stave compatibility", () => {
       force: false,
       memory: "keep",
     } as const;
-    expect(staveOperationUnavailableReason(status, { ...operation, action: "keep" })).toBeNull();
-    expect(staveOperationUnavailableReason(status, { ...operation, action: "dismiss" })).toBeNull();
+    expect(staveOperationUnavailableReason(status, { ...operation, action: "keep" }, m)).toBeNull();
+    expect(
+      staveOperationUnavailableReason(status, { ...operation, action: "dismiss" }, m),
+    ).toBeNull();
     expect(
       staveOperationUnavailableReason(
         status,
         { ...operation, action: "retry", target: "destroy" },
+        m,
         false,
       ),
     ).not.toBeNull();
@@ -65,32 +69,34 @@ describe("Stave compatibility", () => {
       ...status,
       features: { source: "help", commands: [], unsupportedOperations: ["sagaArchive"] },
     } as const;
-    expect(staveOperationUnavailableReason(sagaMissing, operation, true)).toContain("Archive saga");
-    expect(staveOperationUnavailableReason(sagaMissing, operation, false)).toBeNull();
-    expect(staveOperationUnavailableReason(sagaMissing, operation)).toBeNull();
+    expect(staveOperationUnavailableReason(sagaMissing, operation, m, true)).toContain(
+      "Archive saga",
+    );
+    expect(staveOperationUnavailableReason(sagaMissing, operation, m, false)).toBeNull();
+    expect(staveOperationUnavailableReason(sagaMissing, operation, m)).toBeNull();
     const spaceMissing = {
       ...status,
       features: { ...sagaMissing.features, unsupportedOperations: ["archiveSpace"] },
     };
-    expect(staveOperationUnavailableReason(spaceMissing, operation, true)).toBeNull();
-    expect(staveOperationUnavailableReason(spaceMissing, operation, false)).toContain(
+    expect(staveOperationUnavailableReason(spaceMissing, operation, m, true)).toBeNull();
+    expect(staveOperationUnavailableReason(spaceMissing, operation, m, false)).toContain(
       "Archive space",
     );
   });
   it("distinguishes project configuration from adapter support and connection proof", () => {
-    expect(staveMemoryConfigurationText({ state: "configured" })).toContain(
+    expect(staveMemoryConfigurationText({ state: "configured" }, m)).toContain(
       "has not been verified",
     );
     expect(
-      staveMemoryConfigurationText({ state: "unavailable", code: "missing_config" }),
+      staveMemoryConfigurationText({ state: "unavailable", code: "missing_config" }, m),
     ).toContain("missing");
-    expect(staveMemoryConfigurationText({ state: "unavailable", code: "future_code" })).toContain(
-      "could not be loaded",
-    );
-    expect(staveMemoryConfigurationText({})).toContain("has not reported");
     expect(
-      staveProviderSupportText({ supported: true, limitation: "external_server_unsupported" }),
+      staveMemoryConfigurationText({ state: "unavailable", code: "future_code" }, m),
+    ).toContain("could not be loaded");
+    expect(staveMemoryConfigurationText({}, m)).toContain("has not reported");
+    expect(
+      staveProviderSupportText({ supported: true, limitation: "external_server_unsupported" }, m),
     ).toBe("Local servers only");
-    expect(staveProviderSupportText({ supported: false })).toBe("Unavailable");
+    expect(staveProviderSupportText({ supported: false }, m)).toBe("Unavailable");
   });
 });

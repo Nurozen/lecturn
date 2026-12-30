@@ -4,6 +4,7 @@ import {
 } from "@lecturn/client-runtime/state/contextual";
 import { Link } from "@tanstack/react-router";
 import { randomUUID } from "../../lib/utils";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import type {
   ContextualDisclosure as Disclosure,
@@ -25,11 +26,12 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { DecisionAttributionChip } from "../DecisionAttributionChip";
+import { CONTEXTUAL_NAME, EVIDENCE_AVAILABILITY_LABELS } from "./contextualLabels";
 const reasonLabels = {
-  constraint: "Constraint",
-  decision: "Decision",
-  explanation: "Explanation",
-  conflict: "Conflicting information",
+  constraint: msg("Constraint", { $context: "why this context was added" }),
+  decision: msg("Decision", { $context: "why this context was added" }),
+  explanation: msg("Explanation", { $context: "why this context was added" }),
+  conflict: msg("Conflicting information"),
 } as const;
 export function ContextualDisclosureCard({
   environmentId,
@@ -40,6 +42,8 @@ export function ContextualDisclosureCard({
   threadId: ThreadId;
   disclosure: Disclosure;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const access = useContextualAccess(environmentId);
   const status = useEnvironmentQuery(
     access.operate ? contextualEnvironment.status({ environmentId, input: { threadId } }) : null,
@@ -75,54 +79,73 @@ export function ContextualDisclosureCard({
     packet?.groups.filter((group) =>
       group.evidence.some((e) => receipt.suppliedEvidenceIds.includes(e.id)),
     ) ?? [];
+  const decisionCount = groups.filter((group) => group.attribution !== null).length;
+  const conversationCount = groups.length - decisionCount;
   const inherited = "inherited" in disclosure && disclosure.inherited !== undefined;
   return (
     <details className="max-w-full rounded-lg border border-border/60 bg-card/60 px-3 py-2 text-xs">
       <summary className="cursor-pointer text-muted-foreground">
         {inherited
-          ? "Inherited context"
+          ? gt("Inherited context")
           : delivered
-            ? "Context added"
+            ? gt("Context added")
             : receipt.acceptance === "unknown"
-              ? "Context delivery uncertain"
+              ? gt("Context delivery uncertain")
               : receipt.disposition === "skipped"
-                ? "No context was added"
-                : "Context was not delivered"}
-        {[
-          [groups.filter((g) => g.attribution !== null).length, "decision"],
-          [groups.filter((g) => g.attribution === null).length, "conversation"],
-        ]
-          .filter(([count]) => Number(count) > 0)
-          .map(([count, label]) => ` · ${count} ${label}${count === 1 ? "" : "s"}`)
-          .join("")}
+                ? gt("No context was added")
+                : gt("Context was not delivered")}
+        {decisionCount > 0
+          ? ` · ${gt("{count, plural, one {{count} decision} other {{count} decisions}}", { count: decisionCount })}`
+          : ""}
+        {conversationCount > 0
+          ? ` · ${gt("{count, plural, one {{count} conversation} other {{count} conversations}}", { count: conversationCount })}`
+          : ""}
       </summary>
       <div className="mt-3 space-y-3">
         {disclosure.coverage ? (
           <p className="text-muted-foreground">
-            {disclosure.coverage.complete
-              ? "Checked evidence coverage is complete."
-              : "Partial evidence coverage."}
-            {disclosure.coverage.missingAntecedents ? " Earlier context may be missing." : ""}
-            {disclosure.coverage.truncated ? " Source content was truncated." : ""}
-            {disclosure.coverage.unexaminedCount
-              ? ` ${disclosure.coverage.unexaminedCount} candidates were not examined.`
-              : ""}
+            {[
+              disclosure.coverage.complete
+                ? gt("Checked evidence coverage is complete.")
+                : gt("Partial evidence coverage."),
+              ...(disclosure.coverage.missingAntecedents
+                ? [gt("Earlier context may be missing.")]
+                : []),
+              ...(disclosure.coverage.truncated ? [gt("Source content was truncated.")] : []),
+              ...(disclosure.coverage.unexaminedCount
+                ? [
+                    gt(
+                      "{count, plural, one {{count} candidates were not examined.} other {{count} candidates were not examined.}}",
+                      { count: disclosure.coverage.unexaminedCount },
+                    ),
+                  ]
+                : []),
+            ].join(" ")}
           </p>
         ) : null}
         {packet?.purpose === "restored-after-compaction" ? (
-          <p>Context restored after compaction</p>
+          <p>
+            <T>Context restored after compaction</T>
+          </p>
         ) : null}
-        {packet?.purpose === "refresh" ? <p>Context refreshed at your request</p> : null}
+        {packet?.purpose === "refresh" ? (
+          <p>
+            <T>Context refreshed at your request</T>
+          </p>
+        ) : null}
         {!packet ? (
           <p>
-            Evidence is {disclosure.retention}. It may still be present in the agent’s conversation.
+            {gt(
+              "{retention, select, available {Evidence is available. It may still be present in the agent’s conversation.} forgotten {Evidence is forgotten. It may still be present in the agent’s conversation.} expired {Evidence is expired. It may still be present in the agent’s conversation.} other {Evidence is source-deleted. It may still be present in the agent’s conversation.}}",
+              { retention: disclosure.retention },
+            )}
           </p>
         ) : null}
         {groups.map((group) => (
           <article key={group.guidanceId} className="space-y-2 border-t border-border/60 pt-2">
             {group.attribution ? <DecisionAttributionChip attribution={group.attribution} /> : null}
             <p className="text-muted-foreground">
-              {group.reasons.map((r) => reasonLabels[r]).join(" · ")}
+              {group.reasons.map((r) => m(reasonLabels[r])).join(" · ")}
             </p>
             {group.evidence
               .filter((e) => receipt.suppliedEvidenceIds.includes(e.id))
@@ -132,14 +155,17 @@ export function ContextualDisclosureCard({
                     {e.quote}
                   </blockquote>
                   <p className="mt-1 text-muted-foreground">
-                    {e.author} · {new Date(e.occurredAt).toLocaleString()} · observed{" "}
-                    {new Date(e.observedAt).toLocaleString()}
+                    {e.author} · {new Date(e.occurredAt).toLocaleString()} ·{" "}
+                    {gt("observed {date}", { date: new Date(e.observedAt).toLocaleString() })}
                   </p>
                   <p className="break-all text-muted-foreground">
                     {e.locator.sourceKind === "slack"
                       ? `${e.locator.workspaceId} / ${e.locator.channelId}`
-                      : `Decision from project ${e.locator.projectId}, thread ${e.locator.threadId}`}{" "}
-                    · {e.availability}
+                      : gt("Decision from project {project}, thread {thread}", {
+                          project: e.locator.projectId,
+                          thread: e.locator.threadId,
+                        })}{" "}
+                    · {m(EVIDENCE_AVAILABILITY_LABELS[e.availability])}
                   </p>
                   {e.locator.sourceKind === "lecturn-decision" ? (
                     <SourceThreadLink locator={e.locator} />
@@ -151,7 +177,7 @@ export function ContextualDisclosureCard({
                       target="_blank"
                       rel="noreferrer"
                     >
-                      Open source
+                      <T>Open source</T>
                     </a>
                   ) : null}
                 </div>
@@ -165,7 +191,7 @@ export function ContextualDisclosureCard({
                   disabled={busy || !status.data}
                   onClick={() => void suppress(group.guidanceId, true)}
                 >
-                  Exclude from this thread
+                  <T>Exclude from this thread</T>
                 </Button>
                 <Button
                   type="button"
@@ -174,15 +200,17 @@ export function ContextualDisclosureCard({
                   disabled={busy || !status.data}
                   onClick={() => void suppress(group.guidanceId, false)}
                 >
-                  Allow in this thread again
+                  <T>Allow in this thread again</T>
                 </Button>
               </div>
             ) : null}
           </article>
         ))}
         <p className="text-muted-foreground">
-          Only the evidence handed to the provider is shown. Excluding or forgetting it cannot
-          retract text already sent.
+          <T>
+            Only the evidence handed to the provider is shown. Excluding or forgetting it cannot
+            retract text already sent.
+          </T>
         </p>
         {error ? (
           <p role="alert" className="text-destructive">
@@ -198,7 +226,7 @@ function SourceThreadLink({ locator }: { locator: ScopedThreadRef & { projectId:
   if (location === null) return null;
   return (
     <Link className="inline-block py-1 underline underline-offset-4" {...location}>
-      Open source thread
+      <T>Open source thread</T>
     </Link>
   );
 }
@@ -212,6 +240,8 @@ export function ContextualMessageDisclosure({
   threadId: ThreadId;
   messageId: MessageId;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const appPagesLinkable = useAppPagesLinkable();
   const available = useContextualAvailable(environmentId);
   const query = useEnvironmentQuery(
@@ -227,7 +257,7 @@ export function ContextualMessageDisclosure({
   );
   const preparation = query.data?.preparation ?? status.data?.preparation;
   const outcome =
-    preparation?.task.messageId === messageId ? contextualTranscriptOutcome(preparation) : null;
+    preparation?.task.messageId === messageId ? contextualTranscriptOutcome(preparation, m) : null;
   const items =
     query.data?.items.filter(
       (d) =>
@@ -238,14 +268,16 @@ export function ContextualMessageDisclosure({
   if (!items.length && !outcome) return null;
   return (
     <article
-      aria-label="Contextual message"
+      aria-label={gt("Contextual message")}
       data-message-type="contextual"
       data-chat-contextual-message
       className="mt-2 w-full max-w-[80%] self-start rounded-2xl px-4 py-3 text-sm text-foreground space-y-2"
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold tracking-wide text-primary">Contextual</span>
-        <span className="text-2xs text-muted-foreground">For this message</span>
+        <span className="text-xs font-semibold tracking-wide text-primary">{CONTEXTUAL_NAME}</span>
+        <span className="text-2xs text-muted-foreground">
+          <T>For this message</T>
+        </span>
       </div>
       {outcome ? (
         <p className="text-xs leading-relaxed text-muted-foreground" role="status">
@@ -256,15 +288,17 @@ export function ContextualMessageDisclosure({
               params={{ environmentId }}
               className="font-medium text-primary underline underline-offset-2"
             >
-              Review Contextual settings
+              <T>Review Contextual settings</T>
             </Link>
           ) : null}
         </p>
       ) : null}
       {items.map((d) => (
         <div key={d.receipt.id} className="space-y-2">
-          {contextualDisclosurePreview(d) ? (
-            <p className="whitespace-pre-wrap leading-relaxed">{contextualDisclosurePreview(d)}</p>
+          {contextualDisclosurePreview(d, m) ? (
+            <p className="whitespace-pre-wrap leading-relaxed">
+              {contextualDisclosurePreview(d, m)}
+            </p>
           ) : null}
           <ContextualDisclosureCard
             environmentId={environmentId}

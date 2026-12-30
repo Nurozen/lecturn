@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import type { OrchestrationProjectShell } from "@lecturn/contracts";
 import {
   isStaveProject,
@@ -69,7 +71,9 @@ export function resolveThreadGitRepositoryRoot(input: {
   return project?.repositoryIdentity?.rootPath;
 }
 
-export const STAVE_CHECKPOINTS_UNAVAILABLE_REASON = "Checkpoints are unavailable for Stave spaces";
+export const STAVE_CHECKPOINTS_UNAVAILABLE_REASON = msg(
+  "Checkpoints are unavailable for Stave spaces",
+);
 
 /**
  * Checkpoint diffs and reverts need the thread root to be a git repository; a
@@ -79,6 +83,7 @@ export const STAVE_CHECKPOINTS_UNAVAILABLE_REASON = "Checkpoints are unavailable
  */
 export function resolveCheckpointsUnavailableReason(
   project: ProjectLike | null | undefined,
+  resolve: MessageResolver,
 ): string | null {
-  return isStaveProject(project) ? STAVE_CHECKPOINTS_UNAVAILABLE_REASON : null;
+  return isStaveProject(project) ? resolve(STAVE_CHECKPOINTS_UNAVAILABLE_REASON) : null;
 }

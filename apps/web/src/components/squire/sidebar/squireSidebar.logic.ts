@@ -6,7 +6,9 @@ import {
   type SquireSnapshotEntry,
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireId } from "@lecturn/contracts";
+import { msg } from "gt-react";
 
+import type { MessageResolver } from "../../../i18n/messages";
 import type { RelativeTimeState } from "../../../timestampFormat";
 
 // ── Lead block ────────────────────────────────────────────────
@@ -76,15 +78,19 @@ export function squireRowTrailing(
 export function squireRowStatusLine(
   entry: Pick<SquireSnapshotEntry, "squire" | "openDecisionCount" | "held">,
   indicator: SquireIndicatorState,
+  resolve: MessageResolver,
 ): string | null {
   const lifecycle = entry.squire.lifecycle;
   if (lifecycle === "ready" || lifecycle === "unknown") return null;
-  return squireStateLine({
-    squire: entry.squire,
-    indicator,
-    openDecisionCount: entry.openDecisionCount,
-    heldCount: entry.held.length,
-  });
+  return squireStateLine(
+    {
+      squire: entry.squire,
+      indicator,
+      openDecisionCount: entry.openDecisionCount,
+      heldCount: entry.held.length,
+    },
+    resolve,
+  );
 }
 
 /** Read aloud and in tooltips, since the indicator's state is otherwise only color and ring. */
@@ -92,26 +98,34 @@ export function squireRowLabel(
   name: string,
   indicator: SquireIndicatorState,
   state: SquireSidebarState,
+  resolve: MessageResolver,
 ): string {
-  if (state === "unread") return `${name}, unread messages`;
+  if (state === "unread") return resolve(msg("{name}, unread messages", { name }));
   switch (indicator.state) {
     case "working":
-      return `${name}, working`;
+      return resolve(msg("{name}, working", { name }));
     case "waiting":
       return indicator.badge === null
-        ? `${name}, waiting on you`
-        : `${name}, ${indicator.badge} ${indicator.badge === 1 ? "needs" : "need"} a decision`;
+        ? resolve(msg("{name}, waiting on you", { name }))
+        : resolve(
+            msg(
+              "{count, plural, one {{name}, {count} needs a decision} other {{name}, {count} need a decision}}",
+              { name, count: indicator.badge },
+            ),
+          );
     case "needs_provider":
-      return `${name}, needs a provider`;
+      return resolve(msg("{name}, needs a provider", { name }));
     case "idle":
       return name;
   }
 }
 
 /** A row's compact age: "now", "5m", "3h", "2d". */
-export function squireChildAgeText(relative: RelativeTimeState): string {
+export function squireChildAgeText(relative: RelativeTimeState, resolve: MessageResolver): string {
   if (relative.status !== "relative") return "";
-  return relative.suffix === null ? "now" : relative.value;
+  return relative.suffix === null
+    ? resolve(msg("now", { $context: "relative time" }))
+    : relative.value;
 }
 
 /**

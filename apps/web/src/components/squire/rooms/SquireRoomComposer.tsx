@@ -6,6 +6,7 @@ import {
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, Squire, SquireId, SquireRoomId } from "@lecturn/contracts";
 import { SQUIRE_MESSAGE_MAX_CHARS } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react";
 import { SendIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
@@ -35,6 +36,8 @@ export function SquireRoomComposer(props: {
   readonly lead: Named | null;
   readonly closed: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, roomId } = props;
   const canPost = useAtomValue(squireEnvironment.roomPost.permissionAtom(environmentId));
   const squires = useSquireEnvironmentState(environmentId)?.squires;
@@ -92,7 +95,7 @@ export function SquireRoomComposer(props: {
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
-        title: commandFailureMessage(result, "The post could not be sent. Try again."),
+        title: commandFailureMessage(result, gt("The post could not be sent. Try again."), m),
       });
       return;
     }
@@ -131,7 +134,7 @@ export function SquireRoomComposer(props: {
         <ul
           id="squire-room-mentions"
           role="listbox"
-          aria-label="Mention"
+          aria-label={gt("Mention", { $context: "list of people to mention" })}
           className="absolute inset-x-4 bottom-full mb-1 flex flex-col gap-0.5 rounded-lg border bg-popover p-1 text-sm shadow-md"
         >
           {completion.candidates.map((candidate, index) => (
@@ -154,7 +157,9 @@ export function SquireRoomComposer(props: {
               />
               <span className="min-w-0 flex-1 truncate">{candidate.name}</span>
               {candidate.isLead ? (
-                <span className="text-xs text-muted-foreground">Lead</span>
+                <span className="text-xs text-muted-foreground">
+                  <T context="the Squire that leads the others">Lead</T>
+                </span>
               ) : null}
             </li>
           ))}
@@ -167,7 +172,7 @@ export function SquireRoomComposer(props: {
           value={text}
           maxLength={SQUIRE_MESSAGE_MAX_CHARS}
           disabled={disabled}
-          aria-label="Post to room"
+          aria-label={gt("Post to room")}
           aria-autocomplete="list"
           aria-controls={completion === null ? undefined : "squire-room-mentions"}
           aria-activedescendant={
@@ -177,10 +182,10 @@ export function SquireRoomComposer(props: {
           }
           placeholder={
             props.closed
-              ? "This room is closed. Reopen it to post."
+              ? gt("This room is closed. Reopen it to post.")
               : !canPost
-                ? "You can read this room but not post in it."
-                : "Post to the room. @ to mention a Squire."
+                ? gt("You can read this room but not post in it.")
+                : gt("Post to the room. @ to mention a Squire.")
           }
           onChange={(event) => {
             setDismissedAt(null);
@@ -191,7 +196,7 @@ export function SquireRoomComposer(props: {
         />
         <Button
           size="icon"
-          aria-label="Send"
+          aria-label={gt("Send", { $context: "verb, sends the message" })}
           disabled={disabled || sending || text.trim() === ""}
           onClick={() => void send()}
         >

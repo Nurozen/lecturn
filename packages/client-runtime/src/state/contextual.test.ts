@@ -1,3 +1,4 @@
+import { mFallback } from "gt-i18n";
 import {
   EnvironmentId,
   ProjectId,
@@ -162,24 +163,30 @@ const exportFailure = (code: string, message: string) => ({
 describe("Contextual client boundaries", () => {
   it("separates requested intent from effective service failure", () => {
     expect(
-      contextualStateLabel({
-        enabled: true,
-        effective: false,
-        reason: "funding-required",
-        slackAvailable: false,
-        decisionsAvailable: true,
-        collectionState: "paused",
-      }),
+      contextualStateLabel(
+        {
+          enabled: true,
+          effective: false,
+          reason: "funding-required",
+          slackAvailable: false,
+          decisionsAvailable: true,
+          collectionState: "paused",
+        },
+        mFallback,
+      ),
     ).toBe("Membership funding required");
     expect(
-      contextualStateLabel({
-        enabled: true,
-        effective: true,
-        reason: "ready",
-        slackAvailable: false,
-        decisionsAvailable: true,
-        collectionState: "paused",
-      }),
+      contextualStateLabel(
+        {
+          enabled: true,
+          effective: true,
+          reason: "ready",
+          slackAvailable: false,
+          decisionsAvailable: true,
+          collectionState: "paused",
+        },
+        mFallback,
+      ),
     ).toBe("Ready for your next message");
   });
   it.effect("isolates query identities and refreshes after a mutation and a durable event", () =>

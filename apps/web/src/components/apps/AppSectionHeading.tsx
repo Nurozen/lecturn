@@ -1,13 +1,14 @@
+import { msg, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ClockIcon, PinIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
 import type { AppsSidebarSections } from "./AppsSidebar.logic";
 
-const SECTION_LABELS = {
-  pinned: "Pinned",
-  active: "Active",
-  settled: "Settled",
-} as const satisfies Record<keyof AppsSidebarSections, string>;
+const SECTION_LABELS: Readonly<Record<keyof AppsSidebarSections, string>> = {
+  pinned: msg("Pinned", { $context: "sidebar section" }),
+  active: msg("Active", { $context: "sidebar section" }),
+  settled: msg("Settled", { $context: "sidebar section" }),
+};
 
 /**
  * A visible section heading in an app workspace. Projects mode marks the same sections
@@ -26,7 +27,8 @@ export function AppSectionHeading({
   readonly workspaceName: string;
   readonly onToggle: () => void;
 }) {
-  const label = SECTION_LABELS[section];
+  const gt = useGT();
+  const label = useMessages()(SECTION_LABELS[section]);
   const settled = section === "settled";
   const Icon = settled ? ClockIcon : PinIcon;
   return (
@@ -36,7 +38,13 @@ export function AppSectionHeading({
         data-thread-selection-safe
         data-lecturn-hover
         aria-expanded={!collapsed}
-        aria-label={`${label} threads in ${workspaceName} (${count})`}
+        aria-label={
+          section === "pinned"
+            ? gt("Pinned threads in {project} ({count})", { project: workspaceName, count })
+            : section === "active"
+              ? gt("Active threads in {project} ({count})", { project: workspaceName, count })
+              : gt("Settled threads in {project} ({count})", { project: workspaceName, count })
+        }
         onClick={onToggle}
         className={cn(
           "flex h-7 w-full items-center gap-1.5 rounded px-1 text-left text-xs font-medium",

@@ -14,7 +14,10 @@ import type {
   StaveSpaceListRow,
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
+import { thrownErrorMessage } from "../errors/translatable.ts";
 import type { StaveOperationState } from "./staveOperation.ts";
 
 type StaveStateLike = {
@@ -160,13 +163,16 @@ const ARCHIVE_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
  */
 export function existingStaveSpaceDetail(
   entry: ExistingStaveSpace,
+  resolve: MFunctionType,
   formatDate: (iso: string) => string = (iso) => ARCHIVE_DATE_FORMAT.format(Date.parse(iso)),
 ): string {
   if (!entry.archived) {
-    return entry.repoNames.length > 0 ? entry.repoNames.join(", ") : "No repos";
+    return entry.repoNames.length > 0 ? entry.repoNames.join(", ") : resolve(msg("No repos"));
   }
   const parts = [
-    entry.archivedAt === null ? "Archived" : `Archived ${formatDate(entry.archivedAt)}`,
+    entry.archivedAt === null
+      ? resolve(msg("Archived", { $context: "state of a Stave space" }))
+      : resolve(msg("Archived {date}", { date: formatDate(entry.archivedAt) })),
   ];
   if (entry.archiveBasename !== null) parts.push(entry.archiveBasename);
   return parts.join(" · ");
@@ -232,15 +238,18 @@ export interface StaveArchiveUndo {
   readonly paths: ReadonlyArray<string>;
 }
 
-const STAVE_ARCHIVE_RESTORE_HINT = "Restore it any time from New project → Stave.";
+const STAVE_ARCHIVE_RESTORE_HINT = msg("Restore it any time from New project → Stave.");
 
 /** The undo toast an archive's result earns; null for anything else. */
-export function staveArchiveUndo(result: StaveOperationResult): StaveArchiveUndo | null {
+export function staveArchiveUndo(
+  result: StaveOperationResult,
+  resolve: MFunctionType,
+): StaveArchiveUndo | null {
   if (result.kind === "archiveSpace") {
     return {
       kind: "space",
-      title: "Space archived",
-      description: STAVE_ARCHIVE_RESTORE_HINT,
+      title: resolve(msg("Space archived")),
+      description: resolve(STAVE_ARCHIVE_RESTORE_HINT),
       paths: [result.result.archivedPath],
     };
   }
@@ -252,8 +261,8 @@ export function staveArchiveUndo(result: StaveOperationResult): StaveArchiveUndo
       .reverse();
     return {
       kind: "saga",
-      title: "Saga archived",
-      description: STAVE_ARCHIVE_RESTORE_HINT,
+      title: resolve(msg("Saga archived")),
+      description: resolve(STAVE_ARCHIVE_RESTORE_HINT),
       paths: [
         ...(result.result.sagaArchivedPath === undefined ? [] : [result.result.sagaArchivedPath]),
         ...members,
@@ -299,31 +308,76 @@ class StaveArchiveTaskError extends Schema.TaggedError<StaveArchiveTaskError>()(
   { message: Schema.String },
 ) {}
 
-function describe(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
+/** The failure's own text, or null when it has none. */
+function describe(error: unknown, resolve: MFunctionType): string | null {
+  const message = thrownErrorMessage(error, resolve);
+  return message === null || message.trim() === "" ? null : message;
+}
+
+/** One entry's restore or permanent deletion, as the progress line names it. */
+interface StepProgress {
+  readonly action: "restore" | "delete";
+  readonly spaceId: string;
+  readonly step: number;
+  readonly total: number;
+}
+
+function stepLabel({ action, spaceId }: StepProgress, resolve: MFunctionType): string {
+  return action === "restore"
+    ? resolve(msg("Restore {spaceId}", { spaceId }))
+    : resolve(msg("Delete {spaceId}", { spaceId }));
+}
+
+function runningState(
+  progress: StepProgress,
+  operationId: string | null,
+  resolve: MFunctionType,
+): StaveArchiveTaskState {
+  const { step, total } = progress;
+  return { status: "running", label: stepLabel(progress, resolve), step, total, operationId };
 }
 
 async function runStep(
   client: StaveArchiveClient,
   operation: StaveOperation,
-  progress: { readonly label: string; readonly step: number; readonly total: number },
+  progress: StepProgress,
+  resolve: MFunctionType,
   onState: OnState,
 ): Promise<StaveOperationResult> {
   const operationId = client.newOperationId();
-  onState({ status: "running", ...progress, operationId });
+  onState(runningState(progress, operationId, resolve));
   const state = await client.run(operationId, operation);
   if (state.status === "finished" && state.result !== undefined) return state.result;
+  const { action, spaceId } = progress;
   if (state.status === "failed") {
     throw new StaveArchiveTaskError({
-      message: state.error?.message ?? `${progress.label} failed.`,
+      message:
+        state.error?.message ??
+        (action === "restore"
+          ? resolve(msg("Restore {spaceId} failed.", { spaceId }))
+          : resolve(msg("Delete {spaceId} failed.", { spaceId }))),
     });
   }
   throw new StaveArchiveTaskError({
-    message: `Lost the connection during "${progress.label}". It may still finish on the server; reopen the list to check.`,
+    message:
+      action === "restore"
+        ? resolve(
+            msg(
+              'Lost the connection during "Restore {spaceId}". It may still finish on the server; reopen the list to check.',
+              { spaceId },
+            ),
+          )
+        : resolve(
+            msg(
+              'Lost the connection during "Delete {spaceId}". It may still finish on the server; reopen the list to check.',
+              { spaceId },
+            ),
+          ),
   });
 }
 
 async function settle(
+  resolve: MFunctionType,
   onState: OnState,
   body: () => Promise<StaveArchiveTaskState>,
 ): Promise<StaveArchiveTaskState> {
@@ -331,7 +385,10 @@ async function settle(
   try {
     final = await body();
   } catch (error) {
-    final = { status: "failed", message: describe(error, "The Stave operation failed.") };
+    final = {
+      status: "failed",
+      message: describe(error, resolve) ?? resolve(msg("The Stave operation failed.")),
+    };
   }
   onState(final);
   return final;
@@ -340,10 +397,13 @@ async function settle(
 async function runRestoreSteps(
   client: StaveArchiveClient,
   steps: ReadonlyArray<StaveRestoreStep>,
+  resolve: MFunctionType,
   onState: OnState,
 ): Promise<StaveArchiveTaskState> {
   if (steps.length === 0)
-    throw new StaveArchiveTaskError({ message: "This archive can no longer be restored." });
+    throw new StaveArchiveTaskError({
+      message: resolve(msg("This archive can no longer be restored.")),
+    });
   let opened: {
     projectId: ProjectId | null;
     sequence: number | null;
@@ -354,14 +414,35 @@ async function runRestoreSteps(
     const result = await runStep(
       client,
       step.operation,
-      { label: `Restore ${step.spaceId}`, step: index + 1, total: steps.length },
+      { action: "restore", spaceId: step.spaceId, step: index + 1, total: steps.length },
+      resolve,
       onState,
     ).catch((error: unknown) => {
       if (index === 0) throw error;
       // Earlier entries stay restored; the failure must not read as "nothing changed".
-      const done = steps.slice(0, index).map((earlier) => earlier.spaceId);
+      const names = {
+        done: steps
+          .slice(0, index)
+          .map((earlier) => earlier.spaceId)
+          .join(", "),
+        spaceId: step.spaceId,
+      };
+      const reason = describe(error, resolve);
       throw new StaveArchiveTaskError({
-        message: `Restored ${done.join(", ")}, but restoring ${step.spaceId} failed: ${describe(error, "the Stave operation failed.")}`,
+        message:
+          reason === null
+            ? resolve(
+                msg(
+                  "Restored {done}, but restoring {spaceId} failed: the Stave operation failed.",
+                  names,
+                ),
+              )
+            : resolve(
+                msg("Restored {done}, but restoring {spaceId} failed: {reason}", {
+                  ...names,
+                  reason,
+                }),
+              ),
       });
     });
     if (opened === null && result.kind === "restoreSpace") {
@@ -386,10 +467,11 @@ async function runRestoreSteps(
 export function restoreStaveArchive(
   client: StaveArchiveClient,
   target: { readonly row: StaveSpaceListRow; readonly rows: ReadonlyArray<StaveSpaceListRow> },
+  resolve: MFunctionType,
   onState: OnState = () => {},
 ): Promise<StaveArchiveTaskState> {
-  return settle(onState, () =>
-    runRestoreSteps(client, staveRestoreSteps(target.row, target.rows), onState),
+  return settle(resolve, onState, () =>
+    runRestoreSteps(client, staveRestoreSteps(target.row, target.rows), resolve, onState),
   );
 }
 
@@ -397,19 +479,28 @@ export function restoreStaveArchive(
 export function undoStaveArchive(
   client: StaveArchiveClient,
   undo: StaveArchiveUndo,
+  resolve: MFunctionType,
   onState: OnState = () => {},
 ): Promise<StaveArchiveTaskState> {
-  return settle(onState, async () => {
-    onState({ status: "running", label: "Reading archives", step: 0, total: 0, operationId: null });
+  return settle(resolve, onState, async () => {
+    onState({
+      status: "running",
+      label: resolve(msg("Reading archives")),
+      step: 0,
+      total: 0,
+      operationId: null,
+    });
     const rows = await client.listSpaces();
     const steps = undo.paths.map((path) => {
       const row = rows.find((candidate) => candidate.archived && candidate.path === path);
       const step = row === undefined ? null : restoreStep(row);
       if (step === null)
-        throw new StaveArchiveTaskError({ message: `The archive at ${path} is gone.` });
+        throw new StaveArchiveTaskError({
+          message: resolve(msg("The archive at {path} is gone.", { path })),
+        });
       return step;
     });
-    return runRestoreSteps(client, steps, onState);
+    return runRestoreSteps(client, steps, resolve, onState);
   });
 }
 
@@ -421,27 +512,45 @@ export function undoStaveArchive(
 export function deleteStaveArchive(
   client: StaveArchiveClient,
   row: StaveSpaceListRow,
+  resolve: MFunctionType,
   onState: OnState = () => {},
 ): Promise<StaveArchiveTaskState> {
-  return settle(onState, async () => {
+  return settle(resolve, onState, async () => {
     const step = restoreStep(row);
     if (step === null)
-      throw new StaveArchiveTaskError({ message: "This archive can no longer be restored." });
+      throw new StaveArchiveTaskError({
+        message: resolve(msg("This archive can no longer be restored.")),
+      });
     const restored = await runStep(
       client,
       step.operation,
-      { label: `Restore ${step.spaceId}`, step: 1, total: 2 },
+      { action: "restore", spaceId: step.spaceId, step: 1, total: 2 },
+      resolve,
       onState,
     );
     if (restored.kind !== "restoreSpace")
-      throw new StaveArchiveTaskError({ message: "Restore did not finish." });
+      throw new StaveArchiveTaskError({ message: resolve(msg("Restore did not finish.")) });
     const { spacePath, manifest } = restored.result;
-    const label = { label: `Delete ${step.spaceId}`, step: 2, total: 2 };
+    const progress: StepProgress = { action: "delete", spaceId: step.spaceId, step: 2, total: 2 };
     // Past the restore the entry is live again, so a failure must say so.
     const destroyed = <A>(run: Promise<A>) =>
       run.catch((error: unknown) => {
+        const reason = describe(error, resolve);
         throw new StaveArchiveTaskError({
-          message: `${step.spaceId} was restored and is active again, but deleting it failed: ${describe(error, "the Stave operation failed.")}`,
+          message:
+            reason === null
+              ? resolve(
+                  msg(
+                    "{spaceId} was restored and is active again, but deleting it failed: the Stave operation failed.",
+                    { spaceId: step.spaceId },
+                  ),
+                )
+              : resolve(
+                  msg(
+                    "{spaceId} was restored and is active again, but deleting it failed: {reason}",
+                    { spaceId: step.spaceId, reason },
+                  ),
+                ),
         });
       });
     if (row.isSaga) {
@@ -452,21 +561,34 @@ export function deleteStaveArchive(
         force: false,
         memory: "keep",
       } as const;
-      onState({ status: "running", ...label, operationId: null });
+      onState(runningState(progress, null, resolve));
       const review = (await destroyed(client.dryRun(teardown))).sagaReview;
       if (review === undefined)
         throw new StaveArchiveTaskError({
-          message: "The saga space was restored, but its teardown scope could not be reviewed.",
+          message: resolve(
+            msg("The saga space was restored, but its teardown scope could not be reviewed."),
+          ),
         });
       const live = review.participants.filter(
         (participant) => participant.state === "live" && participant.workspaceRoot !== spacePath,
       );
       if (live.length > 0)
         throw new StaveArchiveTaskError({
-          message: `The saga space was restored, but members ${live.map((member) => member.spaceId).join(", ")} are still live. Archive or remove them, then delete the saga from its settings.`,
+          message: resolve(
+            msg(
+              "The saga space was restored, but members {members} are still live. Archive or remove them, then delete the saga from its settings.",
+              { members: live.map((member) => member.spaceId).join(", ") },
+            ),
+          ),
         });
       await destroyed(
-        runStep(client, { ...teardown, expectedSagaReview: review.fingerprint }, label, onState),
+        runStep(
+          client,
+          { ...teardown, expectedSagaReview: review.fingerprint },
+          progress,
+          resolve,
+          onState,
+        ),
       );
     } else {
       await destroyed(
@@ -480,7 +602,8 @@ export function deleteStaveArchive(
             memory: "keep",
             sagaRemoveConfirmed: true,
           },
-          label,
+          progress,
+          resolve,
           onState,
         ),
       );

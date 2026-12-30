@@ -733,7 +733,7 @@ export function useThreadActions() {
       const removalFailed = removeResult._tag === "Failure";
       const error = squashAtomCommandFailure(cleanupFailure);
       const message =
-        staveAdmissionErrorMessage(error) ??
+        staveAdmissionErrorMessage(error, m) ??
         thrownErrorMessage(error, m) ??
         m(msg("An error occurred."));
       console.error("Worktree cleanup failed after thread deletion", {

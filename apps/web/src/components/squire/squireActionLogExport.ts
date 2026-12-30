@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { EnvironmentSupervisor } from "@lecturn/client-runtime/connection";
 import {
   environmentDownloadFailure,
@@ -35,7 +37,7 @@ export const squireActionLogExport = createEnvironmentCommand(connectionAtomRunt
   }) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     if (Option.isNone(yield* SubscriptionRef.get(supervisor.prepared))) {
-      return yield* fail("Reconnect this environment to export the action log.");
+      return yield* fail(m(msg("Reconnect this environment to export the action log.")));
     }
     const body = yield* openConnectedEnvironmentDownload({
       path: squireActionLogPath(squireId),
@@ -44,15 +46,17 @@ export const squireActionLogExport = createEnvironmentCommand(connectionAtomRunt
       Effect.mapError((error) =>
         fail(
           {
-            "not-found": "This Squire's action log was not found.",
-            refused: "The action log could not be exported with this connection.",
-            unreachable: "Could not reach the environment to export the action log.",
+            "not-found": m(msg("This Squire's action log was not found.")),
+            refused: m(msg("The action log could not be exported with this connection.")),
+            unreachable: m(msg("Could not reach the environment to export the action log.")),
           }[environmentDownloadFailure(error)],
         ),
       ),
       Effect.flatMap((response) =>
         response.arrayBuffer.pipe(
-          Effect.mapError(() => fail("Could not reach the environment to export the action log.")),
+          Effect.mapError(() =>
+            fail(m(msg("Could not reach the environment to export the action log."))),
+          ),
         ),
       ),
       Effect.provide(FetchHttpClient.layer),

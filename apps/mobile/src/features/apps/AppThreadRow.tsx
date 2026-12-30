@@ -24,7 +24,7 @@ export const AppThreadRow = memo(function AppThreadRow(props: {
   const m = useMessages();
   const { accent } = useGlassPalette();
   const busy = isAppThreadBusy(thread);
-  const subtitle = appThreadSubtitle(thread);
+  const subtitle = appThreadSubtitle(thread, m);
   // The thread list's badge, so a thread waiting on approval reads apart from a working one.
   const badge = resolveThreadStatusBadge(thread, m);
   const age = relativeTime(thread.latestUserMessageAt ?? thread.updatedAt, undefined, m);

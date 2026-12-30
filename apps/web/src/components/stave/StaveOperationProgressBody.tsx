@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  StaveOperationOutputLine,
-  StaveOperationPhaseState,
+import {
+  staveDisconnectReason,
+  type StaveOperationOutputLine,
+  type StaveOperationPhaseState,
 } from "@lecturn/client-runtime/state/stave-operation";
 import type { EnvironmentId, StaveOperationError } from "@lecturn/contracts";
+import { msg, T, useGT, useMessages } from "gt-react";
 
 import { cn } from "../../lib/utils";
 import { staveOperations } from "../../state/staveOperations";
@@ -41,9 +43,11 @@ export function StaveOperationProgress({
   operationId,
   compact = false,
 }: StaveOperationProgressProps) {
+  const gt = useGT();
+  const m = useMessages();
   const state = useAtomValue(staveOperations.stateAtom(operationId));
   const reattach = useAtomCommand(staveOperations.reattach, { reportFailure: false });
-  const notice = truncatedNotice(state);
+  const notice = truncatedNotice(state, m);
 
   return (
     <div className={cn("flex flex-col", compact ? "gap-2" : "gap-3")}>
@@ -53,7 +57,7 @@ export function StaveOperationProgress({
           className="flex items-center gap-3 text-sm font-medium text-foreground"
         >
           {state.status === "running" ? <GoldThreadSpinner /> : null}
-          {overallStatusLabel(state)}
+          {overallStatusLabel(state, m)}
         </p>
       )}
       {notice === null ? null : <p className="text-xs text-muted-foreground">{notice}</p>}
@@ -71,10 +75,13 @@ export function StaveOperationProgress({
       ) : null}
       {state.status === "disconnected" ? (
         <Alert variant="warning">
-          <AlertTitle>Connection lost</AlertTitle>
+          <AlertTitle>
+            <T>Connection lost</T>
+          </AlertTitle>
           <AlertDescription>
             <span>
-              {state.disconnectReason ?? "The operation stream ended before it finished."}
+              {staveDisconnectReason(state, m) ??
+                gt("The operation stream ended before it finished.")}
             </span>
             <div>
               <Button
@@ -84,7 +91,7 @@ export function StaveOperationProgress({
                   void reattach({ environmentId, operationId });
                 }}
               >
-                Reattach
+                <T>Reattach</T>
               </Button>
             </div>
           </AlertDescription>
@@ -101,10 +108,13 @@ const PHASE_BADGE: Record<
   StavePhaseStatus,
   { readonly label: string; readonly variant: "info" | "success" | "error" | "warning" }
 > = {
-  running: { label: "running", variant: "info" },
-  done: { label: "done", variant: "success" },
-  failed: { label: "failed", variant: "error" },
-  interrupted: { label: "interrupted", variant: "warning" },
+  running: { label: msg("running", { $context: "status of an operation phase" }), variant: "info" },
+  done: { label: msg("done", { $context: "status of an operation phase" }), variant: "success" },
+  failed: { label: msg("failed", { $context: "status of an operation phase" }), variant: "error" },
+  interrupted: {
+    label: msg("interrupted", { $context: "status of an operation phase" }),
+    variant: "warning",
+  },
 };
 
 function PhaseRow({
@@ -116,12 +126,13 @@ function PhaseRow({
   readonly status: StavePhaseStatus;
   readonly compact: boolean;
 }) {
+  const m = useMessages();
   const badge = PHASE_BADGE[status];
   return (
     <li className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Badge size="sm" variant={badge.variant}>
-          {badge.label}
+          {m(badge.label)}
         </Badge>
         <span className="font-medium text-foreground">{phase.phase}</span>
         {phase.durationMs === undefined ? null : (

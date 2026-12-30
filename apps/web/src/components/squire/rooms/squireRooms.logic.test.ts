@@ -1,6 +1,7 @@
 import { EnvironmentId, SquireId, SquireRoomId, type SquireRoomRow } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   squireRoomCreateProblem,
   squireRoomMenuGroups,
@@ -63,9 +64,10 @@ describe("squireRoomSidebarRows", () => {
 describe("squireRoomPaletteEntries", () => {
   it("offers Open room for open rooms only", () => {
     const environmentId = EnvironmentId.make("env");
-    const entries = squireRoomPaletteEntries([
-      { environmentId, rooms: [room("r"), room("c", { status: "closed" })] },
-    ]);
+    const entries = squireRoomPaletteEntries(
+      [{ environmentId, rooms: [room("r"), room("c", { status: "closed" })] }],
+      m,
+    );
     expect(entries.map((entry) => entry.title)).toEqual(["Open room: Topic r"]);
   });
 });
@@ -90,10 +92,10 @@ describe("room settings", () => {
   });
 
   it("needs 2 to 6 Squires and a topic before New room sends", () => {
-    expect(squireRoomCreateProblem({ topic: "Release", memberCount: 1 })).toBe(
+    expect(squireRoomCreateProblem({ topic: "Release", memberCount: 1 }, m)).toBe(
       "Choose at least 2 Squires.",
     );
-    expect(squireRoomCreateProblem({ topic: "  ", memberCount: 2 })).toBe("Add a topic.");
-    expect(squireRoomCreateProblem({ topic: "Release", memberCount: 6 })).toBeNull();
+    expect(squireRoomCreateProblem({ topic: "  ", memberCount: 2 }, m)).toBe("Add a topic.");
+    expect(squireRoomCreateProblem({ topic: "Release", memberCount: 6 }, m)).toBeNull();
   });
 });

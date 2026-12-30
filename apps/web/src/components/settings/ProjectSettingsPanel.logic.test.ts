@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ProjectId, SourceControlProviderKind, ThreadId } from "@lecturn/contracts";
 import { planProjectRemoval } from "@lecturn/client-runtime/state/projects";
@@ -58,24 +59,30 @@ describe("settings project scopes", () => {
   };
 
   it("keeps identical repositories separate in the settings picker and follows an account-scoped link", () => {
-    const picker = buildSettingsProjectGroups({
-      input,
-      accountScope: null,
-      segmentation,
-      segmentAccounts: true,
-    });
+    const picker = buildSettingsProjectGroups(
+      {
+        input,
+        accountScope: null,
+        segmentation,
+        segmentAccounts: true,
+      },
+      m,
+    );
     expect(picker).toHaveLength(2);
     const workGroup = picker.find((group) => group.environmentId === work)!;
-    const scoped = buildSettingsProjectGroups({
-      input,
-      segmentation,
-      segmentAccounts: true,
-      accountScope: {
-        accountId: "account-work",
-        email: "work@example.com",
-        accountByEnvironmentId: owners,
+    const scoped = buildSettingsProjectGroups(
+      {
+        input,
+        segmentation,
+        segmentAccounts: true,
+        accountScope: {
+          accountId: "account-work",
+          email: "work@example.com",
+          accountByEnvironmentId: owners,
+        },
       },
-    });
+      m,
+    );
     expect(scoped[0]?.projectKey).toBe(workGroup.projectKey);
     expect(
       scoped.flatMap((group) => group.memberProjects.map((member) => member.environmentId)),
@@ -83,12 +90,15 @@ describe("settings project scopes", () => {
   });
 
   it("preserves combined groups for SagaWorkbench’s unscoped caller", () => {
-    const groups = buildSettingsProjectGroups({
-      input,
-      accountScope: null,
-      segmentation,
-      segmentAccounts: false,
-    });
+    const groups = buildSettingsProjectGroups(
+      {
+        input,
+        accountScope: null,
+        segmentation,
+        segmentAccounts: false,
+      },
+      m,
+    );
     expect(groups).toHaveLength(1);
     expect(new Set(groups[0]?.memberProjects.map((member) => member.environmentId))).toEqual(
       new Set([work, personal]),
@@ -96,12 +106,15 @@ describe("settings project scopes", () => {
   });
 
   it("does not widen a scoped project when account segmentation disappears", () => {
-    const groups = buildSettingsProjectGroups({
-      input,
-      segmentation: null,
-      segmentAccounts: true,
-      accountScope: { accountId: "account-work", email: null, accountByEnvironmentId: owners },
-    });
+    const groups = buildSettingsProjectGroups(
+      {
+        input,
+        segmentation: null,
+        segmentAccounts: true,
+        accountScope: { accountId: "account-work", email: null, accountByEnvironmentId: owners },
+      },
+      m,
+    );
     expect(
       groups.flatMap((group) => group.memberProjects.map((member) => member.environmentId)),
     ).toEqual([work]);
@@ -109,12 +122,15 @@ describe("settings project scopes", () => {
 
   it("keeps a signed-out account's project unavailable", () => {
     expect(
-      buildSettingsProjectGroups({
-        input,
-        segmentation,
-        segmentAccounts: true,
-        accountScope: { accountId: "account-gone", email: null, accountByEnvironmentId: owners },
-      }),
+      buildSettingsProjectGroups(
+        {
+          input,
+          segmentation,
+          segmentAccounts: true,
+          accountScope: { accountId: "account-gone", email: null, accountByEnvironmentId: owners },
+        },
+        m,
+      ),
     ).toEqual([]);
   });
 });

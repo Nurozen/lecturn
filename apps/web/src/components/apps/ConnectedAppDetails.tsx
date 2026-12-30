@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import type { AppHeadlessTools, AppRuntimeCeiling } from "@lecturn/contracts";
 
 import { cn } from "~/lib/utils";
@@ -34,7 +35,7 @@ export function ConnectedAppCommand({ tools }: { readonly tools: AppHeadlessTool
   if (tools === null) {
     return (
       <p className="text-xs text-muted-foreground">
-        No headless command. The app's tools work only while it is open.
+        <T>No headless command. The app's tools work only while it is open.</T>
       </p>
     );
   }
@@ -54,11 +55,15 @@ export function ConnectedAppCommand({ tools }: { readonly tools: AppHeadlessTool
           ))}
         </dl>
       ) : (
-        <p className="text-xs text-muted-foreground">No extra environment variables.</p>
+        <p className="text-xs text-muted-foreground">
+          <T>No extra environment variables.</T>
+        </p>
       )}
       <p className="text-xs text-muted-foreground">
-        Runs in the workspace folder; <code className="font-mono">{"{workspaceRoot}"}</code> is
-        replaced with it.
+        <T>
+          Runs in the workspace folder; <code className="font-mono">{"{workspaceRoot}"}</code> is
+          replaced with it.
+        </T>
       </p>
     </div>
   );
@@ -72,7 +77,11 @@ export function ConnectedAppGatedTools({
   readonly gatedTools: ReadonlyArray<string>;
 }) {
   if (gatedTools.length === 0) {
-    return <p className="text-xs text-muted-foreground">None. The app may still ask per call.</p>;
+    return (
+      <p className="text-xs text-muted-foreground">
+        <T>None. The app may still ask per call.</T>
+      </p>
+    );
   }
   return (
     <ul className="flex flex-wrap gap-1.5">
@@ -96,6 +105,8 @@ export function RuntimeCeilingSelect({
   readonly disabled?: boolean;
   readonly onChange: (next: AppRuntimeCeiling) => void;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   return (
     <Select
       value={runtimeCeilingKey(value)}
@@ -105,15 +116,17 @@ export function RuntimeCeilingSelect({
         if (option !== undefined) onChange(runtimeCeilingFromKey(option.key));
       }}
     >
-      <SelectTrigger size="sm" aria-label="Runtime ceiling">
-        <SelectValue>{runtimeCeilingLabel(value)}</SelectValue>
+      <SelectTrigger size="sm" aria-label={gt("Runtime ceiling")}>
+        <SelectValue>{runtimeCeilingLabel(value, resolveMessage)}</SelectValue>
       </SelectTrigger>
       <SelectPopup align="end" alignItemWithTrigger={false}>
         {RUNTIME_CEILING_OPTIONS.map((option) => (
           <SelectItem key={option.key} value={option.key}>
             <div className="flex flex-col">
-              <span>{option.label}</span>
-              <span className="text-xs text-muted-foreground">{option.description}</span>
+              <span>{resolveMessage(option.label)}</span>
+              <span className="text-xs text-muted-foreground">
+                {resolveMessage(option.description)}
+              </span>
             </div>
           </SelectItem>
         ))}

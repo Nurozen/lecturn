@@ -1380,8 +1380,8 @@ function OpenCommandPaletteDialog(props: {
         kind: "action",
         value: `action:add-project:${environmentId}:agent-sessions`,
         searchTerms: ["import", "sessions", "claude", "codex", "agent", "history", "continue"],
-        title: importFolderSourceLabel(importDriverKinds),
-        description: IMPORT_FOLDER_SOURCE_DESCRIPTION,
+        title: importFolderSourceLabel(importDriverKinds, messages),
+        description: messages(IMPORT_FOLDER_SOURCE_DESCRIPTION),
         icon: <ImportIcon className={ITEM_ICON_CLASS} />,
         keepOpen: true,
         run: async () => {

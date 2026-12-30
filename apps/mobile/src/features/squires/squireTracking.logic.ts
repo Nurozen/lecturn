@@ -1,3 +1,6 @@
+import { msg } from "gt-react-native";
+
+import type { MessageResolver } from "../../i18n/messages";
 import type { SquireEnvironmentState } from "@lecturn/client-runtime/state/squire";
 import type { SquireGrantInput, SquireId } from "@lecturn/contracts";
 
@@ -62,6 +65,7 @@ function trackingCandidates(state: SquireEnvironmentState | null, thread: Tracka
 export function squireTrackingActions(
   state: SquireEnvironmentState | null,
   thread: TrackableThread,
+  resolve: MessageResolver,
 ): ReadonlyArray<SquireTrackingAction> {
   return [...trackingCandidates(state, thread)]
     .sort((a, b) => a.squire.name.localeCompare(b.squire.name, undefined, { sensitivity: "base" }))
@@ -75,8 +79,8 @@ export function squireTrackingActions(
         kind: tracked ? ("untrack" as const) : ("track" as const),
         squireId: entry.squire.id,
         label: tracked
-          ? `Stop tracking with ${entry.squire.name}`
-          : `Track with ${entry.squire.name}`,
+          ? resolve(msg("Stop tracking with {name}", { name: entry.squire.name }))
+          : resolve(msg("Track with {name}", { name: entry.squire.name })),
       };
     });
 }

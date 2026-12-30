@@ -1,4 +1,5 @@
 import { StaveLifecycleBadge } from "./StaveLifecycleBadge";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { ChevronDownIcon, ChevronRightIcon, MoreHorizontalIcon } from "lucide-react";
 import type { StaveOperation } from "@lecturn/contracts";
@@ -12,7 +13,7 @@ import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { StaveConfirmDialog } from "./StaveConfirmDialog";
 import { useSagaSidebarTree } from "./useSagaSidebarTree";
-import { staveSagaMemberBadges } from "./staveSaga.logic";
+import { staveSagaBadgeLabel, staveSagaMemberBadges } from "./staveSaga.logic";
 import { readSquireContainerTrackMenu } from "../squire/track/readSquireTrack";
 import { buildSquireTrackMenuItems } from "../squire/track/squireTrack.logic";
 import { useSquireTrack } from "../squire/track/useSquireTrack";
@@ -24,6 +25,8 @@ export function SagaSidebarSection({
   projects: readonly SidebarProjectSnapshot[];
   onOpen: (project: SidebarProjectSnapshot) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { tree, enabledKeys, availableKeys, nest } = useSagaSidebarTree(projects);
   const squireTrack = useSquireTrack();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -48,10 +51,10 @@ export function SagaSidebarSection({
     });
     const action = await api.contextMenu.show(
       [
-        { id: "add-member", label: "Add member", disabled: !enabled },
-        { id: "archive-saga", label: "Archive saga", disabled: !enabled },
+        { id: "add-member", label: gt("Add member"), disabled: !enabled },
+        { id: "archive-saga", label: gt("Archive saga"), disabled: !enabled },
         ...(squireMenu
-          ? buildSquireTrackMenuItems(squireMenu.state, { separatorBefore: true })
+          ? buildSquireTrackMenuItems(squireMenu.state, m, { separatorBefore: true })
           : []),
       ],
       position,
@@ -76,8 +79,10 @@ export function SagaSidebarSection({
       });
   };
   return (
-    <section className="border-t border-border/60 px-2 py-2" aria-label="Sagas">
-      <p className="px-2 pb-1 text-xs font-medium text-muted-foreground">Sagas</p>
+    <section className="border-t border-border/60 px-2 py-2" aria-label={gt("Sagas")}>
+      <p className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+        <T>Sagas</T>
+      </p>
       {sagas.map((node) => {
         const project = projects.find((candidate) => candidate.projectKey === node.group.key)!;
         const members = project.memberProjects.filter((member) =>
@@ -90,7 +95,11 @@ export function SagaSidebarSection({
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={`${closed ? "Expand" : "Collapse"} ${project.displayName}`}
+                aria-label={
+                  closed
+                    ? gt("Expand {name}", { name: project.displayName })
+                    : gt("Collapse {name}", { name: project.displayName })
+                }
                 aria-expanded={!closed}
                 onClick={() =>
                   setCollapsed((previous) => {
@@ -124,7 +133,9 @@ export function SagaSidebarSection({
                   key={member.physicalProjectKey}
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={`Saga actions for ${member.environmentLabel ?? member.workspaceRoot}`}
+                  aria-label={gt("Saga actions for {name}", {
+                    name: member.environmentLabel ?? member.workspaceRoot,
+                  })}
                   onClick={(event) => {
                     const rect = event.currentTarget.getBoundingClientRect();
                     void menu(member, { x: rect.left, y: rect.bottom });
@@ -154,7 +165,7 @@ export function SagaSidebarSection({
                       {child.memberStatus
                         ? staveSagaMemberBadges(child.memberStatus).map((badge) => (
                             <Badge key={badge} variant={badge === "dirty" ? "warning" : "outline"}>
-                              {badge}
+                              {staveSagaBadgeLabel(badge, m)}
                             </Badge>
                           ))
                         : null}
@@ -162,7 +173,9 @@ export function SagaSidebarSection({
                   );
                 })}
                 {node.children.length === 0 ? (
-                  <p className="py-1 text-xs text-muted-foreground">No open member projects.</p>
+                  <p className="py-1 text-xs text-muted-foreground">
+                    <T>No open member projects.</T>
+                  </p>
                 ) : null}
               </div>
             ) : null}
@@ -172,7 +185,7 @@ export function SagaSidebarSection({
       {confirmation ? (
         <StaveConfirmDialog
           environmentId={confirmation.member.environmentId}
-          title="Archive saga"
+          title={gt("Archive saga")}
           operation={confirmation.operation}
           onClose={() => setConfirmation(null)}
           onFinished={() => {}}

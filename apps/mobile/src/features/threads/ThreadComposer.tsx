@@ -1216,7 +1216,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 ...(modelProviderName ? [modelProviderName] : []),
                 ...providerOptionValueLabels(providerOptionDescriptors),
                 runtimeModeLabel,
-                ...threadModeLabels(props.selectedThread),
+                ...threadModeLabels(props.selectedThread, messages),
               ].join(", ")}
               onPress={openSettings}
               disabled={voiceInput.isBusy}

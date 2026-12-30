@@ -15,6 +15,9 @@ import type {
   SquireSnapshot,
   ThreadId,
 } from "@lecturn/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 // ── Page state ────────────────────────────────────────────────
 
@@ -97,35 +100,79 @@ export const SQUIRE_ACTIVITY_KINDS: ReadonlyArray<SquireActionLogKind> = (
   Object.keys(IN_ACTIVITY) as Array<keyof typeof IN_ACTIVITY>
 ).filter((kind) => IN_ACTIVITY[kind]);
 
-const words = (text: string) => text.replaceAll(/[-_]/g, " ");
+const ACTIVITY_LABELS: Readonly<
+  Record<
+    Exclude<
+      SquireActionLogKind,
+      "action.executed" | "action.undone" | "action.cancelled" | "notification.delivery"
+    >,
+    string
+  >
+> = {
+  "event.received": msg("Event received"),
+  "tool.called": msg("Tool called"),
+  "decision.recorded": msg("Decision recorded"),
+  "card.created": msg("Card created"),
+  "action.held": msg("Action held"),
+  "action.accepted": msg("Action accepted"),
+  "notification.pushed": msg("Notification pushed"),
+  "quiet.recorded": msg("Quiet recorded"),
+  "control.reverted": msg("Control reverted"),
+  "task.routed": msg("Task routed"),
+  "rule.created": msg("Rule created"),
+  "rule.removed": msg("Rule removed"),
+  "rule.matched": msg("Rule matched"),
+  "sweep.ran": msg("Sweep ran"),
+  "sweep.finding": msg("Sweep finding"),
+  "trigger.received": msg("Trigger received"),
+  "trigger.rate-limited": msg("Trigger rate-limited"),
+  "trigger.rejected": msg("Trigger rejected"),
+  "automation.prompted": msg("Automation prompted"),
+  "automation.paused": msg("Automation paused"),
+  "automation.resumed": msg("Automation resumed"),
+  "message.sent": msg("Message sent"),
+  "message.rejected": msg("Message rejected"),
+  "room.proposed": msg("Room proposed"),
+  "room.opened": msg("Room opened"),
+  "room.closed": msg("Room closed"),
+  "room.reopened": msg("Room reopened"),
+  "room.routed": msg("Room routed"),
+  "room.rerouted": msg("Room rerouted"),
+  "room.routing-fallback": msg("Room routing fallback"),
+  unknown: msg("unknown", { $context: "Squire activity" }),
+};
 
-export function squireActivityLabel(entry: Pick<SquireActionLogEntry, "kind" | "data">): string {
+/** The delivery outcomes the server logs; another one shows its own words. */
+const NOTIFICATION_OUTCOME_LABELS: Readonly<Record<string, string>> = {
+  alerted: msg("Notification: alerted"),
+  coalesced: msg("Notification: coalesced"),
+  no_transport: msg("Notification: no transport"),
+};
+
+export function squireActivityLabel(
+  entry: Pick<SquireActionLogEntry, "kind" | "data">,
+  resolve: MessageResolver,
+): string {
   const data = entry.data;
   switch (entry.kind) {
     case "action.executed":
-      if (data.action === "steer") return "Sent a steer";
-      if (data.action === "create_thread") return "Created a thread";
-      return "Ran an action";
+      if (data.action === "steer") return resolve(msg("Sent a steer"));
+      if (data.action === "create_thread") return resolve(msg("Created a thread"));
+      return resolve(msg("Ran an action"));
     case "action.undone":
-      return "Undone before it ran";
+      return resolve(msg("Undone before it ran"));
     case "action.cancelled":
-      return data.to === "outdated" ? "Held action outdated" : "Held action cancelled";
+      return data.to === "outdated"
+        ? resolve(msg("Held action outdated"))
+        : resolve(msg("Held action cancelled"));
     case "notification.delivery":
-      return typeof data.outcome === "string"
-        ? `Notification: ${words(data.outcome)}`
-        : "Notification delivered";
-    case "trigger.received":
-      return "Trigger received";
-    case "trigger.rate-limited":
-      return "Trigger rate-limited";
-    case "trigger.rejected":
-      return "Trigger rejected";
-    default: {
-      const [area, action] = entry.kind.split(".");
-      return action === undefined
-        ? words(entry.kind)
-        : `${area![0]!.toUpperCase()}${area!.slice(1)} ${words(action)}`;
-    }
+      if (typeof data.outcome !== "string") return resolve(msg("Notification delivered"));
+      return resolve(
+        NOTIFICATION_OUTCOME_LABELS[data.outcome] ??
+          msg("Notification: {outcome}", { outcome: data.outcome.replaceAll(/[-_]/g, " ") }),
+      );
+    default:
+      return resolve(ACTIVITY_LABELS[entry.kind]);
   }
 }
 
@@ -156,59 +203,80 @@ export const SQUIRE_RECENT_LOG_LIMIT = 24;
 const LOOK_TOOLS: ReadonlySet<string> = new Set(["squire_get_summary", "squire_get_detail"]);
 
 const RAISED_BY_KIND: Readonly<Record<SquireCardKind, string>> = {
-  steer: "Recommended a steer",
-  question: "Raised a question",
-  overlap: "Raised an overlap",
-  proposal: "Proposed a thread",
-  fyi: "Raised an FYI",
+  steer: msg("Recommended a steer"),
+  question: msg("Raised a question"),
+  overlap: msg("Raised an overlap"),
+  proposal: msg("Proposed a thread"),
+  fyi: msg("Raised an FYI"),
 };
 
 const NO_DATA: Readonly<Record<string, unknown>> = {};
-const NO_NAMES = { threadTitle: null, cardTitle: null } as const;
+
+/** False for a row that never shows: see RECENT_HIDDEN, and tool calls whose outcome row says what they did. */
+function showsInRecent(entry: Pick<SquireActionLogEntry, "kind" | "data">): boolean {
+  if (RECENT_HIDDEN.has(entry.kind)) return false;
+  return (
+    entry.kind !== "tool.called" ||
+    (typeof entry.data.tool === "string" && LOOK_TOOLS.has(entry.data.tool))
+  );
+}
 
 /**
- * A Recent row's user-facing label, or null for a row that never shows (see RECENT_HIDDEN, and
- * tool calls whose outcome row says what they did). `names` are the thread and card the row
- * points at, when the client knows them.
+ * A Recent row's user-facing label, or null for a row that never shows. `names` are the thread
+ * and card the row points at, when the client knows them.
  */
 export function squireRecentLabel(
   entry: Pick<SquireActionLogEntry, "kind" | "data">,
   names: { readonly threadTitle: string | null; readonly cardTitle: string | null },
+  resolve: MessageResolver,
 ): string | null {
   const data = entry.data;
-  if (RECENT_HIDDEN.has(entry.kind)) return null;
+  if (!showsInRecent(entry)) return null;
   switch (entry.kind) {
     case "event.received":
-      return data.kind === "voice-note" ? "Heard a voice note" : "Event batch received";
+      return data.kind === "voice-note"
+        ? resolve(msg("Heard a voice note"))
+        : resolve(msg("Event batch received"));
     case "tool.called":
-      if (typeof data.tool !== "string" || !LOOK_TOOLS.has(data.tool)) return null;
-      return names.threadTitle === null ? "Looked at a thread" : `Looked at ${names.threadTitle}`;
+      return names.threadTitle === null
+        ? resolve(msg("Looked at a thread"))
+        : resolve(msg("Looked at {title}", { title: names.threadTitle }));
     case "card.created": {
-      if (data.source === "notify") return "Notified you";
-      if (data.kind === "proposal") return squireProposedLabel(data, names.cardTitle);
-      if (names.cardTitle !== null) return `Raised: ${names.cardTitle}`;
-      return typeof data.kind === "string" && Object.hasOwn(RAISED_BY_KIND, data.kind)
-        ? RAISED_BY_KIND[data.kind as SquireCardKind]
-        : "Raised a card";
+      if (data.source === "notify") return resolve(msg("Notified you"));
+      if (data.kind === "proposal") return squireProposedLabel(data, names.cardTitle, resolve);
+      if (names.cardTitle !== null) {
+        return resolve(msg("Raised: {title}", { title: names.cardTitle }));
+      }
+      return resolve(
+        typeof data.kind === "string" && Object.hasOwn(RAISED_BY_KIND, data.kind)
+          ? RAISED_BY_KIND[data.kind as SquireCardKind]
+          : msg("Raised a card"),
+      );
     }
     case "action.held":
-      return names.cardTitle === null ? "Held an action" : `Holding: ${names.cardTitle}`;
+      return names.cardTitle === null
+        ? resolve(msg("Held an action"))
+        : resolve(msg("Holding: {title}", { title: names.cardTitle }));
     case "action.executed":
       if (data.action === "steer") {
-        return names.threadTitle === null ? "Sent a steer" : `Sent a steer to ${names.threadTitle}`;
+        return names.threadTitle === null
+          ? resolve(msg("Sent a steer"))
+          : resolve(msg("Sent a steer to {title}", { title: names.threadTitle }));
       }
-      if (data.action === "create_thread") return "Started a thread";
-      if (data.action === "create_squire") return "Created a Squire";
-      if (data.action === "room-open") return "Opened a room";
-      return squireActivityLabel(entry);
+      if (data.action === "create_thread") return resolve(msg("Started a thread"));
+      if (data.action === "create_squire") return resolve(msg("Created a Squire"));
+      if (data.action === "room-open") return resolve(msg("Opened a room"));
+      return squireActivityLabel(entry, resolve);
     case "quiet.recorded":
-      return "Stayed quiet";
+      return resolve(msg("Stayed quiet"));
     case "message.sent":
-      return data.roomId === undefined ? "Messaged a Squire" : "Posted in a room";
+      return data.roomId === undefined
+        ? resolve(msg("Messaged a Squire"))
+        : resolve(msg("Posted in a room"));
     case "task.routed":
-      return "Routed a task";
+      return resolve(msg("Routed a task"));
     default:
-      return squireActivityLabel(entry);
+      return squireActivityLabel(entry, resolve);
   }
 }
 
@@ -219,16 +287,19 @@ const SQUIRE_PROPOSAL_TITLE_PREFIX = "New Squire:";
 function squireProposedLabel(
   data: Readonly<Record<string, unknown>>,
   cardTitle: string | null,
+  resolve: MessageResolver,
 ): string {
-  if (data.room !== undefined) return "Proposed a room";
-  if (data.proposal !== "squire") return "Proposed a thread";
+  if (data.room !== undefined) return resolve(msg("Proposed a room"));
+  if (data.proposal !== "squire") return resolve(msg("Proposed a thread"));
   const name =
     typeof data.name === "string"
       ? data.name.trim()
       : cardTitle?.startsWith(SQUIRE_PROPOSAL_TITLE_PREFIX)
         ? cardTitle.slice(SQUIRE_PROPOSAL_TITLE_PREFIX.length).trim()
         : (cardTitle?.trim() ?? "");
-  return name === "" ? "Proposed a Squire" : `Proposed a Squire: ${name}`;
+  return name === ""
+    ? resolve(msg("Proposed a Squire"))
+    : resolve(msg("Proposed a Squire: {name}", { name }));
 }
 
 export interface SquireRecentEntry {
@@ -268,7 +339,7 @@ export function squireRecentEntries(
   const folded = new Set<string>();
   for (const entry of log.toSorted((a, b) => b.id - a.id)) {
     if (rows.length >= limit) break;
-    if (squireRecentLabel(entry, NO_NAMES) === null) continue;
+    if (!showsInRecent(entry)) continue;
     const fold =
       entry.kind === "event.received" && typeof entry.data.batchId === "string"
         ? `batch:${entry.data.batchId}`
@@ -315,7 +386,7 @@ export function squireRecentFromSnapshot(
   return activity
     .filter(
       (entry) =>
-        squireRecentLabel({ kind: entry.kind, data: NO_DATA }, NO_NAMES) !== null &&
+        showsInRecent({ kind: entry.kind, data: NO_DATA }) &&
         (entry.kind !== "event.received" || entry.gesture !== undefined),
     )
     .toSorted((a, b) => b.sequence - a.sequence)
@@ -350,16 +421,25 @@ export function squireHoldText(
   kind: SquireCardKind,
   targetTitle: string | null,
   seconds: number,
+  resolve: MessageResolver,
 ): string {
-  const action =
-    kind === "steer"
-      ? targetTitle === null
-        ? "Sending a steer"
-        : `Sending a steer to ${targetTitle}`
-      : kind === "proposal"
-        ? "Creating a thread"
-        : "Acting";
-  return seconds > 0 ? `${action} in ${seconds}s` : `${action} now`;
+  const waiting = seconds > 0;
+  if (kind === "steer" && targetTitle !== null) {
+    return waiting
+      ? resolve(msg("Sending a steer to {title} in {seconds}s", { title: targetTitle, seconds }))
+      : resolve(msg("Sending a steer to {title} now", { title: targetTitle }));
+  }
+  if (kind === "steer") {
+    return waiting
+      ? resolve(msg("Sending a steer in {seconds}s", { seconds }))
+      : resolve(msg("Sending a steer now"));
+  }
+  if (kind === "proposal") {
+    return waiting
+      ? resolve(msg("Creating a thread in {seconds}s", { seconds }))
+      : resolve(msg("Creating a thread now"));
+  }
+  return waiting ? resolve(msg("Acting in {seconds}s", { seconds })) : resolve(msg("Acting now"));
 }
 
 /**
@@ -370,12 +450,13 @@ export function squireHoldRuleLabel(
   card: Parameters<typeof squireCardOrigins>[0] | null,
   rules: ReadonlyArray<SquireRule>,
   names: SquireRuleNames,
+  resolve: MessageResolver,
 ): string | null {
   if (card === null || card.ruleId === null) return null;
   const rule = rules.find((candidate) => candidate.id === card.ruleId);
   if (rule?.effect !== "allow") return null;
   // The rule's own label is always the last origin.
-  return squireCardOrigins(card, rules, names).at(-1) ?? null;
+  return squireCardOrigins(card, rules, names, resolve).at(-1) ?? null;
 }
 
 /** Shown while any budget is spent, with `squireBudgetCaption`'s wording for the time. */
@@ -384,22 +465,29 @@ export function squireBudgetBanner(
     readonly squire: { readonly budgets: { steersPerDay: number; threadsPerDay: number } };
   },
   formatTime: (iso: string) => string,
+  resolve: MessageResolver,
 ): { readonly text: string; readonly detail: string | null } | null {
   const { budget } = entry;
   const { steersPerDay, threadsPerDay } = entry.squire.budgets;
   // A zero allowance is a choice, not an exhausted budget.
   const spent = [
-    steersPerDay > 0 && budget.steersLeft === 0 ? `0 of ${steersPerDay} steers left today` : null,
+    steersPerDay > 0 && budget.steersLeft === 0
+      ? resolve(msg("{left} of {total} steers left today", { left: 0, total: steersPerDay }))
+      : null,
     threadsPerDay > 0 && budget.threadsLeft === 0
-      ? `0 of ${threadsPerDay} threads left today`
+      ? resolve(msg("{left} of {total} threads left today", { left: 0, total: threadsPerDay }))
       : null,
   ].filter((line) => line !== null);
   if (budget.recommendingUntil === undefined && spent.length === 0) return null;
   return {
     text:
       budget.recommendingUntil === undefined
-        ? "Budget reached, recommending only"
-        : `Budget reached, recommending only until ${formatTime(budget.recommendingUntil)}`,
+        ? resolve(msg("Budget reached, recommending only"))
+        : resolve(
+            msg("Budget reached, recommending only until {time}", {
+              time: formatTime(budget.recommendingUntil),
+            }),
+          ),
     detail: spent.length === 0 ? null : spent.join(" · "),
   };
 }
@@ -414,6 +502,7 @@ export type SquireConversationPane =
 /** A Squire without a home thread shows its setup prompt where the conversation would be. */
 export function squireConversationPane(
   squire: Pick<SquireSnapshot["squire"], "role" | "lifecycle" | "homeThreadId">,
+  resolve: MessageResolver,
   hasSupportedProvider?: boolean,
 ): SquireConversationPane {
   if (squire.homeThreadId !== null) return { kind: "thread", threadId: squire.homeThreadId };
@@ -421,14 +510,17 @@ export function squireConversationPane(
   if (hasSupportedProvider === false) {
     return {
       kind: "needs_provider",
-      title: "No supported provider",
-      description: "Set up a provider that can run Squires, then choose it here.",
+      title: resolve(msg("No supported provider")),
+      description: resolve(msg("Set up a provider that can run Squires, then choose it here.")),
     };
   }
   return {
     kind: "needs_provider",
-    title: squire.role === "lead" ? "Choose a provider for the Lead" : "Choose a provider",
-    description: "The conversation starts once a supported provider is chosen.",
+    title:
+      squire.role === "lead"
+        ? resolve(msg("Choose a provider for the Lead"))
+        : resolve(msg("Choose a provider")),
+    description: resolve(msg("The conversation starts once a supported provider is chosen.")),
   };
 }
 
@@ -439,24 +531,35 @@ export function squireConversationPane(
  * a moment. Older servers read it at start, so they differ until a restart, and for good when
  * `LECTURN_SQUIRE` overrides it.
  */
-export function squireSwitchDescription(input: {
-  readonly saved: boolean;
-  readonly running: boolean;
-  readonly live: boolean;
-}): string {
+export function squireSwitchDescription(
+  input: { readonly saved: boolean; readonly running: boolean; readonly live: boolean },
+  resolve: MessageResolver,
+): string {
   if (input.saved && input.running) {
-    return "On. Each Squire watches the threads you give it and acts within the rules you set.";
+    return resolve(
+      msg("On. Each Squire watches the threads you give it and acts within the rules you set."),
+    );
   }
   if (input.live) {
-    if (input.saved) return "Turning on…";
-    if (input.running) return "Turning off…";
-    return "Off. Turn on to set up a Lead and Squires.";
+    if (input.saved) return resolve(msg("Turning on…"));
+    if (input.running) return resolve(msg("Turning off…"));
+    return resolve(msg("Off. Turn on to set up a Lead and Squires."));
   }
   if (input.saved) {
-    return "Saved as on. Squires start when this environment's server restarts. If they still don't, its LECTURN_SQUIRE variable is overriding this switch.";
+    return resolve(
+      msg(
+        "Saved as on. Squires start when this environment's server restarts. If they still don't, its LECTURN_SQUIRE variable is overriding this switch.",
+      ),
+    );
   }
   if (input.running) {
-    return "Saved as off. Squires keep running until this environment's server restarts. If they still don't stop, its LECTURN_SQUIRE variable is overriding this switch.";
+    return resolve(
+      msg(
+        "Saved as off. Squires keep running until this environment's server restarts. If they still don't stop, its LECTURN_SQUIRE variable is overriding this switch.",
+      ),
+    );
   }
-  return "Off. Turn on, then restart this environment's server, to set up a Lead and Squires.";
+  return resolve(
+    msg("Off. Turn on, then restart this environment's server, to set up a Lead and Squires."),
+  );
 }

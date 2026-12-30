@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { buildRootGroups, filterCommandPaletteGroups } from "../CommandPalette.logic";
@@ -18,22 +19,28 @@ const icons = { add: null, goTo: null, signOut: null };
 describe("buildConnectAccountActionItems", () => {
   it("adds nothing until the Connect host is there to run the actions", () => {
     expect(
-      buildConnectAccountActionItems({
-        accounts,
-        commands: null,
-        goToAccount: vi.fn(),
-        icons,
-      }),
+      buildConnectAccountActionItems(
+        {
+          accounts,
+          commands: null,
+          goToAccount: vi.fn(),
+          icons,
+        },
+        m,
+      ),
     ).toEqual([]);
   });
 
   it("offers add and sign-out for one account, without go-to or sign-out-of-all", () => {
-    const items = buildConnectAccountActionItems({
-      accounts: accounts.slice(0, 1),
-      commands: commands(),
-      goToAccount: vi.fn(),
-      icons,
-    });
+    const items = buildConnectAccountActionItems(
+      {
+        accounts: accounts.slice(0, 1),
+        commands: commands(),
+        goToAccount: vi.fn(),
+        icons,
+      },
+      m,
+    );
     expect(items.map((item) => item.title)).toEqual([
       "Add Lecturn Connect account",
       "Sign out of a@example.com",
@@ -43,12 +50,15 @@ describe("buildConnectAccountActionItems", () => {
   it("offers go-to and sign-out per account, and sign-out of all, with two accounts", async () => {
     const run = commands();
     const goToAccount = vi.fn();
-    const items = buildConnectAccountActionItems({
-      accounts,
-      commands: run,
-      goToAccount,
-      icons,
-    });
+    const items = buildConnectAccountActionItems(
+      {
+        accounts,
+        commands: run,
+        goToAccount,
+        icons,
+      },
+      m,
+    );
     expect(items.map((item) => item.title)).toEqual([
       "Add Lecturn Connect account",
       "Go to account a@example.com",
@@ -66,12 +76,15 @@ describe("buildConnectAccountActionItems", () => {
   });
 
   it("shows a closed add-account gate as a disabled action that says why", () => {
-    const [add] = buildConnectAccountActionItems({
-      accounts,
-      commands: { ...commands(), addAccountBlockedReason: "Sign out of one to add another." },
-      goToAccount: vi.fn(),
-      icons,
-    });
+    const [add] = buildConnectAccountActionItems(
+      {
+        accounts,
+        commands: { ...commands(), addAccountBlockedReason: "Sign out of one to add another." },
+        goToAccount: vi.fn(),
+        icons,
+      },
+      m,
+    );
     expect(add).toMatchObject({
       disabled: true,
       description: "Sign out of one to add another.",
@@ -79,12 +92,15 @@ describe("buildConnectAccountActionItems", () => {
   });
 
   it("is found by account email and by what it does", () => {
-    const items = buildConnectAccountActionItems({
-      accounts,
-      commands: commands(),
-      goToAccount: vi.fn(),
-      icons,
-    });
+    const items = buildConnectAccountActionItems(
+      {
+        accounts,
+        commands: commands(),
+        goToAccount: vi.fn(),
+        icons,
+      },
+      m,
+    );
     const search = (query: string) =>
       filterCommandPaletteGroups({
         activeGroups: buildRootGroups({ actionItems: items, recentThreadItems: [] }),

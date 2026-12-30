@@ -1,3 +1,4 @@
+import { msg } from "gt-react-native";
 import { seedUserInputDraftAnswers } from "@lecturn/client-runtime/state/thread-requests";
 import type { ThreadUserInputQuestion } from "@lecturn/client-runtime/state/thread-requests";
 import {
@@ -26,6 +27,8 @@ import {
   buildPendingUserInputAnswers,
   type PendingUserInputDraftAnswer,
 } from "@lecturn/client-runtime/state/pending-user-input";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 // Shared with web; re-exported so the chat's callers keep one import.
 export {
@@ -80,15 +83,16 @@ export function squireScreenState(
 /** A Lead waiting on a provider has no home thread, so it offers setup instead of Chat. */
 export function squireHeaderActions(
   squire: Pick<SquireSnapshotEntry["squire"], "status" | "lifecycle" | "homeThreadId">,
+  resolve: MessageResolver,
 ) {
   const needsProvider = squire.lifecycle === "needs_provider";
   return {
     chatThreadId: needsProvider ? null : squire.homeThreadId,
-    setupPrompt: needsProvider ? "Choose a provider on desktop or the web." : null,
+    setupPrompt: needsProvider ? resolve(msg("Choose a provider on desktop or the web.")) : null,
     pause:
       squire.status === "paused"
-        ? { label: "Resume", next: "active" as const }
-        : { label: "Pause", next: "paused" as const },
+        ? { label: resolve(msg("Resume")), next: "active" as const }
+        : { label: resolve(msg("Pause")), next: "paused" as const },
   };
 }
 
@@ -157,17 +161,20 @@ export type SquireChatControls =
  * A question keeps its answer controls, and an overlap or an older server's FYI its Dismiss; an
  * expired approval offers the rule alone. Everything closed offers nothing, since its outcome stays as its line.
  */
-export function squireChatControls(input: {
-  readonly entry: SquireApprovalEntry<SquireCardRow>;
-  /** Null while the card loads; labels fall back. */
-  readonly payload: SquireKnownPayload | null;
-  readonly canAct: boolean;
-  readonly canSaveRule: boolean;
-  /** "Saved to rules" already applies to this card this session. */
-  readonly ruleSaved: boolean;
-}): SquireChatControls {
+export function squireChatControls(
+  input: {
+    readonly entry: SquireApprovalEntry<SquireCardRow>;
+    /** Null while the card loads; labels fall back. */
+    readonly payload: SquireKnownPayload | null;
+    readonly canAct: boolean;
+    readonly canSaveRule: boolean;
+    /** "Saved to rules" already applies to this card this session. */
+    readonly ruleSaved: boolean;
+  },
+  resolve: MessageResolver,
+): SquireChatControls {
   const { entry } = input;
-  const shared = squireApprovalControls(entry, input.payload);
+  const shared = squireApprovalControls(entry, input.payload, resolve);
   const canSave = input.canSaveRule && !input.ruleSaved;
   if (entry.phase !== "open") {
     return entry.expired
@@ -227,9 +234,13 @@ export function squireActOutcome(
     | { readonly _tag: "Failure" },
   cardId: SquireCardId,
   failureMessage: string | null,
+  resolve: MessageResolver,
 ): SquireActOutcome {
   if (result._tag === "Failure") {
-    return { ok: false, error: failureMessage ?? "The item could not be updated. Try again." };
+    return {
+      ok: false,
+      error: failureMessage ?? resolve(msg("The item could not be updated. Try again.")),
+    };
   }
   const outcome = result.value.results.find((entry) => entry.cardId === cardId);
   if (outcome?.error) return { ok: false, error: outcome.error.message };
@@ -257,28 +268,33 @@ export type SquireQuestionMode =
  * live copy of the request, or in the thread. A request whose provider is gone cannot be
  * answered from here, so it sends the user to the thread instead of offering dead buttons.
  */
-export function squireQuestionMode(payload: SquireKnownPayload): SquireQuestionMode | null {
+export function squireQuestionMode(
+  payload: SquireKnownPayload,
+  resolve: MessageResolver,
+): SquireQuestionMode | null {
   if (payload.type !== "question") return null;
   // Secret cards carry no request copy; the form needs the thread's secret item.
   if (payload.requestKind === "secret") return { type: "secret" };
   const request = payload.request;
   if (request === undefined) {
-    return { type: "in-thread", reason: "This question is no longer waiting here." };
+    return { type: "in-thread", reason: resolve(msg("This question is no longer waiting here.")) };
   }
   if (request instanceof UnknownUnionMember) {
-    return { type: "in-thread", reason: "Answer this question in the thread." };
+    return { type: "in-thread", reason: resolve(msg("Answer this question in the thread.")) };
   }
   if (!request.canRespond) {
     return {
       type: "in-thread",
-      reason: "The provider for this request is no longer running. Open the thread to continue.",
+      reason: resolve(
+        msg("The provider for this request is no longer running. Open the thread to continue."),
+      ),
     };
   }
   if (request.type === "approval") return { type: "approval" };
   // A free-text-only question needs the thread's composer.
   return request.questions.every((question) => question.options.length > 0)
     ? { type: "user-input" }
-    : { type: "in-thread", reason: "This question needs a written answer." };
+    : { type: "in-thread", reason: resolve(msg("This question needs a written answer.")) };
 }
 
 export type SquireUserInputRequest = Extract<

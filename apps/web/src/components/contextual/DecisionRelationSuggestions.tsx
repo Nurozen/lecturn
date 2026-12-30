@@ -1,3 +1,5 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import type { DecisionEvidence, EnvironmentId, ThreadDecision } from "@lecturn/contracts";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
@@ -48,6 +50,8 @@ function RelationSuggestion({
   onChange: () => void;
   suggestion: Suggestion;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const [expanded, setExpanded] = useState(false);
   const [source, setSource] = useState<{ note: ThreadDecision; evidence: DecisionEvidence } | null>(
     null,
@@ -106,13 +110,13 @@ function RelationSuggestion({
       if (result._tag === "Failure") {
         const cause = squashAtomCommandFailure(result);
         setError(
-          cause instanceof Error ? cause.message : "The decisions changed. Refresh and try again.",
+          thrownErrorMessage(cause, m) ?? gt("The decisions changed. Refresh and try again."),
         );
       } else onChange();
     };
     return await attempt()
       .catch((cause: unknown) => {
-        setError(cause instanceof Error ? cause.message : "Could not update this suggestion.");
+        setError(thrownErrorMessage(cause, m) ?? gt("Could not update this suggestion."));
       })
       .finally(() => {
         setBusy(false);
@@ -128,15 +132,19 @@ function RelationSuggestion({
         onClick={() => setExpanded(!expanded)}
       >
         {suggestion.kind === "equivalent"
-          ? "Possible matching decision"
-          : "Possible conflicting decision"}
+          ? gt("Possible matching decision")
+          : gt("Possible conflicting decision")}
       </Button>
       {expanded ? (
         <div className="mt-2 space-y-2">
           <p className="text-muted-foreground">
-            Review both choices and their evidence before changing their relationship.
+            <T>Review both choices and their evidence before changing their relationship.</T>
           </p>
-          {other.isPending && !other.data ? <p role="status">Loading other decision…</p> : null}
+          {other.isPending && !other.data ? (
+            <p role="status">
+              <T>Loading other decision…</T>
+            </p>
+          ) : null}
           {other.error ? <p role="alert">{other.error}</p> : null}
           {[note, ...(other.data ? [other.data] : [])].map((value) => (
             <article key={value.id} className="space-y-1 border-t border-border/50 pt-2">
@@ -151,13 +159,15 @@ function RelationSuggestion({
                   key={evidence.id}
                   onClick={() => setSource({ note: value, evidence })}
                 >
-                  Inspect evidence {index + 1}
+                  {gt("Inspect evidence {number}", { number: index + 1 })}
                 </Button>
               ))}
             </article>
           ))}
           {stale ? (
-            <p role="status">A decision changed. Refresh to review its current relationship.</p>
+            <p role="status">
+              <T>A decision changed. Refresh to review its current relationship.</T>
+            </p>
           ) : null}
           {canOperate ? (
             <div className="flex flex-wrap gap-2">
@@ -171,8 +181,8 @@ function RelationSuggestion({
                 }
               >
                 {suggestion.kind === "equivalent"
-                  ? "Combine occurrences"
-                  : "Propose this decision as replacement"}
+                  ? gt("Combine occurrences")
+                  : gt("Propose this decision as replacement")}
               </Button>
               <Button
                 type="button"
@@ -181,13 +191,13 @@ function RelationSuggestion({
                 disabled={busy || Boolean(stale)}
                 onClick={() => void act("ignore")}
               >
-                Ignore suggestion
+                <T>Ignore suggestion</T>
               </Button>
             </div>
           ) : null}
           {suggestion.kind === "conflict" ? (
             <p className="text-muted-foreground">
-              A proposal needs separate approval before it supersedes the earlier choice.
+              <T>A proposal needs separate approval before it supersedes the earlier choice.</T>
             </p>
           ) : null}
         </div>

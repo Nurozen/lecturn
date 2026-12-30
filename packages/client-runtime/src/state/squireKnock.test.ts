@@ -1,4 +1,5 @@
 import { EnvironmentId } from "@lecturn/contracts";
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -65,14 +66,22 @@ describe("squireKnockHidden", () => {
 
   it("offers a reset only while the suggestion is hidden", () => {
     const snoozedUntil = squireKnockSnoozedUntil(NOW);
-    expect(squireKnockResetDescription({ dismissed: true, snoozedUntil: "" }, NOW)).toMatch(
-      /Don't show again/,
-    );
-    expect(squireKnockResetDescription({ dismissed: false, snoozedUntil }, NOW)).toMatch(/Not now/);
     expect(
-      squireKnockResetDescription({ dismissed: false, snoozedUntil }, Date.parse(snoozedUntil)),
+      squireKnockResetDescription({ dismissed: true, snoozedUntil: "" }, NOW, mFallback),
+    ).toMatch(/Don't show again/);
+    expect(squireKnockResetDescription({ dismissed: false, snoozedUntil }, NOW, mFallback)).toMatch(
+      /Not now/,
+    );
+    expect(
+      squireKnockResetDescription(
+        { dismissed: false, snoozedUntil },
+        Date.parse(snoozedUntil),
+        mFallback,
+      ),
     ).toBeNull();
-    expect(squireKnockResetDescription({ dismissed: false, snoozedUntil: "" }, NOW)).toBeNull();
+    expect(
+      squireKnockResetDescription({ dismissed: false, snoozedUntil: "" }, NOW, mFallback),
+    ).toBeNull();
   });
 
   it("treats an unreadable snooze as no snooze", () => {

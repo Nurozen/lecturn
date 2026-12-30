@@ -1,7 +1,10 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
 import type { EnvironmentId, StaveCreateSpaceOperation } from "@lecturn/contracts";
+import { msg, T, useGT } from "gt-react";
 import { useEffect, useState } from "react";
 
+import { m } from "../../../i18n/messages";
 import { staveDryRun } from "../../../state/stave";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { Button } from "../../ui/button";
@@ -14,9 +17,8 @@ type DryRunResult =
 type DryRunView = DryRunResult | { readonly status: "pending" };
 
 function describeFailure(error: unknown): string {
-  return error instanceof Error && error.message.trim().length > 0
-    ? error.message
-    : "The dry run failed.";
+  const message = thrownErrorMessage(error, m);
+  return message?.trim() ? message : m(msg("The dry run failed."));
 }
 
 /**
@@ -66,6 +68,7 @@ export function ReviewStep(props: {
   readonly onDryRunPendingChange: (pending: boolean) => void;
 }) {
   const { environmentId, operation, onDryRunPendingChange } = props;
+  const gt = useGT();
   const { view, retry } = useDryRun(environmentId, operation);
   const pending = view.status === "pending";
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- reports the dry run's pending state to the wizard, which owns the create button the dry run gates
@@ -76,7 +79,9 @@ export function ReviewStep(props: {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
-        <p className="text-sm font-medium">Command</p>
+        <p className="text-sm font-medium">
+          {gt("Command", { $context: "noun, the shell command that will run" })}
+        </p>
         <div className="rounded-lg border border-border/70 bg-muted/35 p-2.5">
           {reviewCommandLines(operation).map((line) => (
             <code key={line} className="block break-all font-mono text-xs">
@@ -87,19 +92,25 @@ export function ReviewStep(props: {
       </div>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-sm font-medium">Plan</p>
+          <p className="text-sm font-medium">
+            {gt("Plan", { $context: "noun, the changes a command will make" })}
+          </p>
           {view.status === "failed" ? (
             <Button size="xs" variant="outline" onClick={retry}>
-              Retry
+              <T>Retry</T>
             </Button>
           ) : null}
         </div>
         {view.status === "pending" ? (
-          <p className="text-xs text-muted-foreground">Running dry run…</p>
+          <p className="text-xs text-muted-foreground">
+            <T>Running dry run…</T>
+          </p>
         ) : view.status === "failed" ? (
           <p className="text-xs text-destructive-foreground">{view.message}</p>
         ) : view.plan.length === 0 ? (
-          <p className="text-xs text-muted-foreground">Stave reported an empty plan.</p>
+          <p className="text-xs text-muted-foreground">
+            <T>Stave reported an empty plan.</T>
+          </p>
         ) : (
           <pre className="max-h-64 overflow-auto rounded-lg border border-border/70 bg-muted/35 p-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap">
             {view.plan.join("\n")}

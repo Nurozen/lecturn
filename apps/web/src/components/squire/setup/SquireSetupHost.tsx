@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProviderInstanceDisplayName } from "@lecturn/client-runtime/state/provider-instance-display";
 import { squireDistinctCompanion, type EnvironmentId, type SquireId } from "@lecturn/contracts";
+import { useGT } from "gt-react";
 import { useState } from "react";
 
 import { environmentProjects } from "../../../state/projects";
@@ -70,6 +71,7 @@ function useSetupContext(environmentId: EnvironmentId) {
 function SquireNewSetup(props: {
   readonly target: Extract<SquireSetupTarget, { kind: "create" | "proposal" }>;
 }) {
+  const gt = useGT();
   const { target } = props;
   const { environmentId } = target;
   const context = useSetupContext(environmentId);
@@ -95,7 +97,7 @@ function SquireNewSetup(props: {
   };
   return (
     <SquireSetupFrame
-      title={target.kind === "proposal" ? "Squire from Lead proposal" : "New Squire"}
+      title={target.kind === "proposal" ? gt("Squire from Lead proposal") : gt("New Squire")}
     >
       <SquireSetupForm {...form} />
     </SquireSetupFrame>
@@ -106,6 +108,7 @@ function SquireEditSetup(props: {
   readonly target: Extract<SquireSetupTarget, { kind: "edit" }>;
   readonly squireId: SquireId;
 }) {
+  const gt = useGT();
   const { target, squireId } = props;
   const { environmentId } = target;
   const context = useSetupContext(environmentId);
@@ -116,7 +119,7 @@ function SquireEditSetup(props: {
   );
   const squire = detail.data?.squire ?? null;
   const name = squire?.name ?? entry?.squire.name ?? null;
-  const title = name === null ? "Squire settings" : `${name} settings`;
+  const title = name === null ? gt("Squire settings") : gt("{name} settings", { name });
   const ready = squireSetupRecordReady({
     squire,
     snapshotRevision: entry?.squire.revision ?? null,
@@ -130,7 +133,7 @@ function SquireEditSetup(props: {
     return (
       <SquireSetupFrame title={title}>
         <SquireSetupPending
-          error={detail.error === null ? null : "This Squire could not be loaded."}
+          error={detail.error === null ? null : gt("This Squire could not be loaded.")}
         />
       </SquireSetupFrame>
     );

@@ -2,6 +2,7 @@ import {
   appPairingKind,
   type AppEnvironmentStatus,
 } from "@lecturn/client-runtime/state/app-status";
+import { T, Var, useGT, useMessages } from "gt-react-native";
 import { ScrollView, View } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -18,28 +19,31 @@ function AppEnvironmentSection(props: {
   readonly status: AppEnvironmentStatus;
   readonly machineLabel: string | null;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { app, environmentId } = props.status;
   const commands = useConnectedAppCommands(environmentId);
-  const presentation = appStatusPresentation(app);
+  const presentation = appStatusPresentation(app, m);
   const repairRequest = appPairingKind(app) === "repair";
   const disabled = commands.busy || !commands.canManage;
 
   const revoke = () =>
     Dialog.confirm({
-      title: `Revoke ${app.name}?`,
-      message:
+      title: gt("Revoke {name}?", { name: app.name }),
+      message: gt(
         "Its credential stops working and its tools stop running. Its threads stay visible, and you can pair it again later.",
-      confirmText: "Revoke",
+      ),
+      confirmText: gt("Revoke"),
       destructive: true,
       onConfirm: () => void commands.revoke(app),
     });
 
   return (
     <ListSection
-      title={props.machineLabel ?? "Status"}
+      title={props.machineLabel ?? gt("Status")}
       footer={
         !commands.canManage
-          ? "This connection can view the app but not revoke or re-pair it."
+          ? gt("This connection can view the app but not revoke or re-pair it.")
           : undefined
       }
     >
@@ -47,14 +51,16 @@ function AppEnvironmentSection(props: {
         label={presentation.label}
         description={app.appId}
         detail={
-          app.lastSeenAt === null ? "Not seen yet" : `Seen ${relativeTime(app.lastSeenAt)} ago`
+          app.lastSeenAt === null
+            ? gt("Not seen yet")
+            : gt("Seen {time} ago", { time: relativeTime(app.lastSeenAt, undefined, m) })
         }
       />
       {app.state === "granted" ? (
         <ListActionRow
           icon="xmark.circle.fill"
-          label="Revoke access"
-          description="Stops its tools and rejects its credential. Threads stay visible."
+          label={gt("Revoke access")}
+          description={gt("Stops its tools and rejects its credential. Threads stay visible.")}
           tone="danger"
           disabled={disabled}
           loading={commands.busy}
@@ -63,8 +69,10 @@ function AppEnvironmentSection(props: {
       ) : repairRequest ? (
         <ListActionRow
           icon="arrow.clockwise"
-          label="Re-pair"
-          description={`${app.name} asked to pair again. Approving restores its access.`}
+          label={gt("Re-pair")}
+          description={gt("{name} asked to pair again. Approving restores its access.", {
+            name: app.name,
+          })}
           disabled={disabled}
           loading={commands.busy}
           onPress={() => void commands.approve(app)}
@@ -72,8 +80,17 @@ function AppEnvironmentSection(props: {
       ) : app.state === "revoked" || app.state === "denied" ? (
         <ListRowLayout
           icon="arrow.clockwise"
-          label="Re-pair"
-          description={`Open ${app.name} on ${props.machineLabel ?? "its computer"} to ask for pairing again, then approve it here.`}
+          label={gt("Re-pair")}
+          description={
+            props.machineLabel === null
+              ? gt("Open {name} on its computer to ask for pairing again, then approve it here.", {
+                  name: app.name,
+                })
+              : gt("Open {name} on {machine} to ask for pairing again, then approve it here.", {
+                  name: app.name,
+                  machine: props.machineLabel,
+                })
+          }
         />
       ) : null}
     </ListSection>
@@ -97,7 +114,10 @@ export function AppDetailSheet(props: {
         {card.statuses.length === 0 ? (
           <View className="px-2">
             <AppText className="text-sm text-foreground-muted">
-              This connection cannot see {card.name}'s pairing. Its threads stay listed here.
+              <T>
+                This connection cannot see <Var>{card.name}</Var>'s pairing. Its threads stay listed
+                here.
+              </T>
             </AppText>
           </View>
         ) : (

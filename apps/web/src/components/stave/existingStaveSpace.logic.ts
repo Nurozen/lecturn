@@ -3,6 +3,9 @@ import type {
   StaveArchiveTaskState,
 } from "@lecturn/client-runtime/state/stave-archive";
 import type { StaveSpaceListRow } from "@lecturn/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 /** "Restore <id> (i/n)"; a step without a count (reading archives, a review) shows its label alone. */
 export function staveArchiveTaskLabel(
@@ -11,43 +14,78 @@ export function staveArchiveTaskLabel(
   return state.total > 0 ? `${state.label} (${state.step}/${state.total})` : state.label;
 }
 
-export function showArchivedLabel(archivedCount: number): string {
-  return `Show archived (${archivedCount})`;
+export function showArchivedLabel(archivedCount: number, resolve: MessageResolver): string {
+  return resolve(msg("Show archived ({count})", { count: archivedCount }));
 }
 
 /** The picker's empty state; hidden archives are counted so the switch is discoverable. */
-export function existingStaveSpaceEmptyMessage(input: {
-  readonly kind: ExistingStaveSpaceKind;
-  readonly showArchived: boolean;
-  readonly archivedCount: number;
-}): string {
-  const noun = input.kind === "saga" ? "sagas" : "spaces";
-  const hidden =
-    !input.showArchived && input.archivedCount > 0
-      ? ` ${input.archivedCount} archived hidden.`
-      : "";
-  return `No ${noun} to add.${hidden}`;
+export function existingStaveSpaceEmptyMessage(
+  input: {
+    readonly kind: ExistingStaveSpaceKind;
+    readonly showArchived: boolean;
+    readonly archivedCount: number;
+  },
+  resolve: MessageResolver,
+): string {
+  if (input.showArchived || input.archivedCount === 0) {
+    return input.kind === "saga"
+      ? resolve(msg("No sagas to add."))
+      : resolve(msg("No spaces to add."));
+  }
+  const count = input.archivedCount;
+  return input.kind === "saga"
+    ? resolve(
+        msg(
+          "{count, plural, one {No sagas to add. {count} archived hidden.} other {No sagas to add. {count} archived hidden.}}",
+          { count },
+        ),
+      )
+    : resolve(
+        msg(
+          "{count, plural, one {No spaces to add. {count} archived hidden.} other {No spaces to add. {count} archived hidden.}}",
+          { count },
+        ),
+      );
 }
 
-export function deleteStaveArchiveCopy(entry: {
-  readonly spaceId: string;
-  readonly isSaga: boolean;
-  readonly memberOf?: string | undefined;
-}): { readonly title: string; readonly paragraphs: ReadonlyArray<string> } {
+export function deleteStaveArchiveCopy(
+  entry: {
+    readonly spaceId: string;
+    readonly isSaga: boolean;
+    readonly memberOf?: string | undefined;
+  },
+  resolve: MessageResolver,
+): { readonly title: string; readonly paragraphs: ReadonlyArray<string> } {
   const paragraphs = [
-    "The archive's worktrees are restored briefly, then the space is destroyed: its spec and notes are removed, committed branches survive, and owned memory is kept.",
-    "Its Lecturn project and threads are deleted. This cannot be undone.",
+    resolve(
+      msg(
+        "The archive's worktrees are restored briefly, then the space is destroyed: its spec and notes are removed, committed branches survive, and owned memory is kept.",
+      ),
+    ),
+    resolve(msg("Its Lecturn project and threads are deleted. This cannot be undone.")),
   ];
   if (entry.isSaga) {
     paragraphs.push(
-      "Archived members stay archived. A saga that still has live members is restored but not deleted.",
+      resolve(
+        msg(
+          "Archived members stay archived. A saga that still has live members is restored but not deleted.",
+        ),
+      ),
     );
   } else if (entry.memberOf !== undefined) {
     paragraphs.push(
-      `If saga ${entry.memberOf} still lists it, it leaves that saga first, dropping other members' ordering edges to it.`,
+      resolve(
+        msg(
+          "If saga {saga} still lists it, it leaves that saga first, dropping other members' ordering edges to it.",
+          { saga: entry.memberOf },
+        ),
+      ),
     );
   }
-  return { title: `Delete ${entry.spaceId} permanently?`, paragraphs };
+  return {
+    title: resolve(msg("Delete {space} permanently?", { space: entry.spaceId })),
+    paragraphs,
+  };
 }
 
 /** The `.archive/` row an archived saga project is rooted at. */

@@ -33,7 +33,8 @@ export function loadKnownConnectAccounts(): Promise<void> {
         const accounts =
           preferences.connectAccounts ??
           (legacyAccount
-            ? [{ accountId: legacyAccount, email: "", label: "Connect account", preset: "jade" }]
+            ? // oxlint-disable-next-line lecturn/no-untranslated-copy -- account label stored in the preferences
+              [{ accountId: legacyAccount, email: "", label: "Connect account", preset: "jade" }]
             : []);
         appAtomRegistry.set(
           knownConnectAccountsAtom,

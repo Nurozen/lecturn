@@ -1,4 +1,5 @@
-import { staveOperationUnavailableReason } from "./staveCompatibility.logic";
+import { staveUnsupportedOperation } from "./staveCompatibility.logic";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import type {
   EnvironmentId,
@@ -27,6 +28,8 @@ export function StaveLifecycleNotice({
   stave: StaveProjectInfo;
   notice: StaveProjectNotice;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const settings = useEnvironmentSettings(environmentId);
   const feature = useStaveFeatureAvailable(environmentId);
   const [operation, setOperation] = useState<StaveLifecycleActionOperation | null>(null);
@@ -51,22 +54,24 @@ export function StaveLifecycleNotice({
     feature.available &&
     stave.state !== "archived" &&
     archive !== null &&
-    staveOperationUnavailableReason(feature.status.data, archive, stave.isSaga) === null;
+    staveUnsupportedOperation(feature.status.data, archive, stave.isSaga) === null;
   return (
     <div
       className="mx-3 mb-3 space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"
       role="status"
     >
-      <p>{lifecycleNoticeDescription(notice, settings.stave.lifecycle)}</p>
+      <p>{lifecycleNoticeDescription(notice, settings.stave.lifecycle, m)}</p>
       {!stave.createdAt ? (
         <p className="text-xs text-muted-foreground">
-          This legacy manifest has no creation stamp. Repair the manifest before running cleanup;
-          Keep is still available.
+          <T>
+            This legacy manifest has no creation stamp. Repair the manifest before running cleanup;
+            Keep is still available.
+          </T>
         </p>
       ) : null}
       {!feature.available ? (
         <p className="text-xs text-muted-foreground">
-          Enable Stave and configure a runnable binary to resume cleanup.
+          <T>Enable Stave and configure a runnable binary to resume cleanup.</T>
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -76,7 +81,7 @@ export function StaveLifecycleNotice({
           disabled={!mutable || archive === null}
           onClick={() => setOperation(archive)}
         >
-          Archive now
+          <T>Archive now</T>
         </Button>
         {archive && canForceStaveOperation(archive, notice.code) ? (
           <Button
@@ -85,7 +90,7 @@ export function StaveLifecycleNotice({
             disabled={!mutable}
             onClick={() => setOperation({ ...archive, force: true })}
           >
-            Review forced archive
+            <T>Review forced archive</T>
           </Button>
         ) : null}
         <Button
@@ -94,7 +99,7 @@ export function StaveLifecycleNotice({
           disabled={!feature.supported}
           onClick={() => setOperation(keep)}
         >
-          Keep
+          {gt("Keep", { $context: "keep the Stave space instead of archiving it" })}
         </Button>
       </div>
       {operation ? (
@@ -104,10 +109,10 @@ export function StaveLifecycleNotice({
           lifecycleIsSaga={stave.isSaga}
           title={
             operation.action === "keep"
-              ? "Keep space"
+              ? gt("Keep space")
               : stave.memberOf
-                ? `Archive space and leave saga ${stave.memberOf}`
-                : "Archive space"
+                ? gt("Archive space and leave saga {saga}", { saga: stave.memberOf })
+                : gt("Archive space")
           }
           onClose={() => setOperation(null)}
           onFinished={() => {}}

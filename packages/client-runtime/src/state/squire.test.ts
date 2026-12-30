@@ -25,6 +25,7 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Option, Queue, Schema, Stream, SubscriptionRef } from "effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { mFallback } from "gt-i18n";
 import { vi } from "vite-plus/test";
 
 import {
@@ -477,13 +478,16 @@ describe("indicator and header lines", () => {
       entry: ReturnType<typeof snapshot>,
       extra: { hasSupportedProvider?: boolean } = {},
     ) =>
-      squireStateLine({
-        squire: entry.squire,
-        indicator: squireEntryIndicator(entry, null),
-        openDecisionCount: entry.openDecisionCount,
-        heldCount: entry.held.length,
-        ...extra,
-      });
+      squireStateLine(
+        {
+          squire: entry.squire,
+          indicator: squireEntryIndicator(entry, null),
+          openDecisionCount: entry.openDecisionCount,
+          heldCount: entry.held.length,
+          ...extra,
+        },
+        mFallback,
+      );
     expect(line(snapshot("a", { openDecisionCount: 3 }))).toBe(
       "Waiting on you · 3 need a decision",
     );
@@ -507,17 +511,21 @@ describe("indicator and header lines", () => {
       caption,
     });
     const time = (iso: string) => iso.slice(11, 16);
-    expect(squireBudgetCaption(card("steer"), entry, time)).toBe("7 of 10 steers left today");
-    expect(squireBudgetCaption(card("proposal"), entry, time)).toBe("3 of 3 threads left today");
-    expect(squireBudgetCaption(card("question"), entry, time)).toBeNull();
+    expect(squireBudgetCaption(card("steer"), entry, time, mFallback)).toBe(
+      "7 of 10 steers left today",
+    );
+    expect(squireBudgetCaption(card("proposal"), entry, time, mFallback)).toBe(
+      "3 of 3 threads left today",
+    );
+    expect(squireBudgetCaption(card("question"), entry, time, mFallback)).toBeNull();
     const exhausted = {
       ...entry,
       budget: { steersLeft: 0, threadsLeft: 3, recommendingUntil: "2026-11-01T14:00:00.000Z" },
     };
-    expect(squireBudgetCaption(card("steer"), exhausted, time)).toBe(
+    expect(squireBudgetCaption(card("steer"), exhausted, time, mFallback)).toBe(
       "budget reached, recommending only until 14:00",
     );
-    expect(squireBudgetCaption(card("steer", "custom"), exhausted, time)).toBe("custom");
+    expect(squireBudgetCaption(card("steer", "custom"), exhausted, time, mFallback)).toBe("custom");
   });
 });
 
@@ -545,29 +553,53 @@ describe("labels", () => {
 
   it("labels card origins", () => {
     const none = () => null;
-    expect(squireCardOriginLabels(card({ origin: "sweep" }), none)).toEqual(["Found by Lead"]);
-    expect(squireCardOriginLabels(card({ routedTaskId: "task" as never }), none)).toEqual([
-      "Routed from Lead",
+    expect(squireCardOriginLabels(card({ origin: "sweep" }), none, mFallback)).toEqual([
+      "Found by Lead",
     ]);
-    expect(squireCardOriginLabels(card({ origin: "test" }), none)).toEqual(["Test"]);
-    expect(squireCardOriginLabels(card({ origin: "voice" }), none)).toEqual(["Voice note"]);
     expect(
-      squireCardOriginLabels({ ...card({ origin: "voice" }), speakerVerified: false }, none),
+      squireCardOriginLabels(card({ routedTaskId: "task" as never }), none, mFallback),
+    ).toEqual(["Routed from Lead"]);
+    expect(squireCardOriginLabels(card({ origin: "test" }), none, mFallback)).toEqual(["Test"]);
+    expect(squireCardOriginLabels(card({ origin: "voice" }), none, mFallback)).toEqual([
+      "Voice note",
+    ]);
+    expect(
+      squireCardOriginLabels(
+        { ...card({ origin: "voice" }), speakerVerified: false },
+        none,
+        mFallback,
+      ),
     ).toEqual(["Voice note · speaker not verified"]);
     expect(
-      squireCardOriginLabels({ ...card({ origin: "voice" }), speakerVerified: true }, none),
+      squireCardOriginLabels(
+        { ...card({ origin: "voice" }), speakerVerified: true },
+        none,
+        mFallback,
+      ),
     ).toEqual(["Voice note"]);
     expect(
-      squireCardOriginLabels({ ...card({ origin: "event" }), speakerVerified: false }, none),
+      squireCardOriginLabels(
+        { ...card({ origin: "event" }), speakerVerified: false },
+        none,
+        mFallback,
+      ),
     ).toEqual([]);
     expect(
-      squireCardOriginLabels(card({ ruleId: "rule" as never }), () => ({ effect: "allow", text })),
+      squireCardOriginLabels(
+        card({ ruleId: "rule" as never }),
+        () => ({ effect: "allow", text }),
+        mFallback,
+      ),
     ).toEqual([`Auto by rule: ${text}`]);
     expect(
-      squireCardOriginLabels(card({ ruleId: "rule" as never }), () => ({
-        effect: "ask-first",
-        text: "Release asks first before sending rebase steers on threads in billing-service",
-      })),
+      squireCardOriginLabels(
+        card({ ruleId: "rule" as never }),
+        () => ({
+          effect: "ask-first",
+          text: "Release asks first before sending rebase steers on threads in billing-service",
+        }),
+        mFallback,
+      ),
     ).toEqual([
       "Asked first by rule: Release asks first before sending rebase steers on threads in billing-service",
     ]);
@@ -576,17 +608,22 @@ describe("labels", () => {
   it("writes rule text the way the server offers it", () => {
     const names = { squireName: "Release", targetName: "billing-service" };
     expect(
-      squireRuleText({ effect: "allow", steerKind: "rebase", targetKind: "project" }, names),
+      squireRuleText(
+        { effect: "allow", steerKind: "rebase", targetKind: "project" },
+        names,
+        mFallback,
+      ),
     ).toBe(text);
     expect(
       squireRuleText(
         { effect: "ask-first", steerKind: "rerun-checks", targetKind: "thread" },
         { squireName: "Release", targetName: "Currency display" },
+        mFallback,
       ),
     ).toBe('Release asks first before sending rerun checks steers on "Currency display"');
-    expect(squireRuleText({ effect: "allow", steerKind: null, targetKind: "project" }, names)).toBe(
-      "Release may auto-create threads in billing-service",
-    );
+    expect(
+      squireRuleText({ effect: "allow", steerKind: null, targetKind: "project" }, names, mFallback),
+    ).toBe("Release may auto-create threads in billing-service");
   });
 
   it("offers a rule, or the limit at the cap", () => {
@@ -598,12 +635,14 @@ describe("labels", () => {
       text,
       capReached: false,
     };
-    expect(squireRuleOfferPrompt(offer)).toMatchObject({
+    expect(squireRuleOfferPrompt(offer, mFallback)).toMatchObject({
       action: "Always allow this",
       text,
       canSave: true,
     });
-    expect(squireRuleOfferPrompt({ ...offer, effect: "ask-first", capReached: true })).toEqual({
+    expect(
+      squireRuleOfferPrompt({ ...offer, effect: "ask-first", capReached: true }, mFallback),
+    ).toEqual({
       action: "Always ask first for this",
       text: SQUIRE_RULE_LIMIT_TEXT,
       canSave: false,
@@ -614,7 +653,11 @@ describe("labels", () => {
   it("writes routing chips", () => {
     const names: Record<string, string> = { r: "Research", lead: "Lead" };
     const chip = (via: unknown, recipients: string[]) =>
-      squireRoutingChip({ via, recipients } as unknown as SquireRouting, (id) => names[id] ?? id);
+      squireRoutingChip(
+        { via, recipients } as unknown as SquireRouting,
+        (id) => names[id] ?? id,
+        mFallback,
+      );
     expect(chip({ kind: "rule", rule: "mention", match: "@Research" }, ["r"])).toBe(
       "Routed to Research · mentioned",
     );
@@ -725,18 +768,21 @@ describe("rooms", () => {
   });
 
   it("labels authors and names removed Squires", () => {
-    const nameOf = squireRoomNameOf([
-      { squire: { id: "r", name: "Research" } },
-      { squire: { id: "lead", name: "Lead" } },
-    ] as unknown as ReadonlyArray<SquireSnapshotEntry>);
-    expect(squireRoomAuthorLabel({ kind: "user" }, nameOf)).toBe("You");
-    expect(squireRoomAuthorLabel({ kind: "system" }, nameOf)).toBe("Lecturn");
-    expect(squireRoomAuthorLabel({ kind: "lead", squireId: "lead" as SquireId }, nameOf)).toBe(
-      "Lead",
+    const nameOf = squireRoomNameOf(
+      [
+        { squire: { id: "r", name: "Research" } },
+        { squire: { id: "lead", name: "Lead" } },
+      ] as unknown as ReadonlyArray<SquireSnapshotEntry>,
+      mFallback,
     );
-    expect(squireRoomAuthorLabel({ kind: "squire", squireId: "gone" as SquireId }, nameOf)).toBe(
-      "Removed Squire",
-    );
+    expect(squireRoomAuthorLabel({ kind: "user" }, nameOf, mFallback)).toBe("You");
+    expect(squireRoomAuthorLabel({ kind: "system" }, nameOf, mFallback)).toBe("Lecturn");
+    expect(
+      squireRoomAuthorLabel({ kind: "lead", squireId: "lead" as SquireId }, nameOf, mFallback),
+    ).toBe("Lead");
+    expect(
+      squireRoomAuthorLabel({ kind: "squire", squireId: "gone" as SquireId }, nameOf, mFallback),
+    ).toBe("Removed Squire");
   });
 
   it("offers reroute to members and the Lead the post has not reached", () => {
@@ -784,10 +830,10 @@ describe("rooms", () => {
       limit: 50,
     });
     expect(squireRoomTtlHours({ idleTtlSeconds: 86_400 })).toBe(24);
-    expect(squireRoomTtlLabel(24)).toBe("1 day");
-    expect(squireRoomTtlLabel(72)).toBe("3 days");
-    expect(squireRoomTtlLabel(1)).toBe("1 hour");
-    expect(squireRoomTtlLabel(12)).toBe("12 hours");
+    expect(squireRoomTtlLabel(24, mFallback)).toBe("1 day");
+    expect(squireRoomTtlLabel(72, mFallback)).toBe("3 days");
+    expect(squireRoomTtlLabel(1, mFallback)).toBe("1 hour");
+    expect(squireRoomTtlLabel(12, mFallback)).toBe("12 hours");
   });
 
   it("marks read once per newest post, and only while it is on screen", () => {
@@ -866,27 +912,39 @@ describe("queue cards", () => {
   });
 
   it("acts inline only on open cards, expanding what needs the card to answer", () => {
-    expect(squireRowAction(row("steer"))).toEqual({ type: "accept", label: "Send steer" });
-    expect(squireRowAction(row("proposal"))).toEqual({ type: "accept", label: "Accept" });
-    expect(squireRowAction(row("question"))).toEqual({ type: "expand", label: "Answer" });
-    expect(squireRowAction(row("overlap"))).toEqual({ type: "expand", label: "Review" });
-    expect(squireRowAction(row("fyi", { fyiSource: "summary" }))).toEqual({
+    expect(squireRowAction(row("steer"), mFallback)).toEqual({
+      type: "accept",
+      label: "Send steer",
+    });
+    expect(squireRowAction(row("proposal"), mFallback)).toEqual({
+      type: "accept",
+      label: "Accept",
+    });
+    expect(squireRowAction(row("question"), mFallback)).toEqual({
+      type: "expand",
+      label: "Answer",
+    });
+    expect(squireRowAction(row("overlap"), mFallback)).toEqual({ type: "expand", label: "Review" });
+    expect(squireRowAction(row("fyi", { fyiSource: "summary" }), mFallback)).toEqual({
       type: "dismiss",
       label: "Dismiss",
     });
     for (const status of ["held", "accepting", "executing", "resolved", "outdated"] as const) {
-      expect(squireRowAction(row("steer", { status }))).toBeNull();
+      expect(squireRowAction(row("steer", { status }), mFallback)).toBeNull();
     }
   });
 
   it("offers Keep and Pause on the Lead's inactivity check instead of a Dismiss that pauses", () => {
     const check = row("fyi", { squireId: LEAD, fyiSource: "inactivity" });
-    expect(squireRowAction(check)).toEqual({ type: "inactivity" });
+    expect(squireRowAction(check, mFallback)).toEqual({ type: "inactivity" });
     // The title is copy, not identity: a look-alike FYI keeps a plain Dismiss.
     expect(
-      squireRowAction(row("fyi", { squireId: LEAD, title: "Keep Squire triggers running?" }))?.type,
+      squireRowAction(
+        row("fyi", { squireId: LEAD, title: "Keep Squire triggers running?" }),
+        mFallback,
+      )?.type,
     ).toBe("dismiss");
-    expect(squireRowAction(row("fyi", { fyiSource: "notify" }))?.type).toBe("dismiss");
+    expect(squireRowAction(row("fyi", { fyiSource: "notify" }), mFallback)?.type).toBe("dismiss");
   });
 
   it("quotes the question above the thread's existing draft, once", () => {
@@ -910,25 +968,27 @@ describe("queue cards", () => {
     const lead = { squire: { role: "lead" as const }, trackedCount: 0, containerNames: [] };
 
     it("describes a Squire by the threads it watches and its containers", () => {
-      expect(squireScopeLine(squire(0), [])).toBe("Watching no threads yet");
-      expect(squireScopeLine(squire(1), [])).toBe("Watching 1 thread");
-      expect(squireScopeLine(squire(3, ["Release", "Docs"]), [])).toBe(
+      expect(squireScopeLine(squire(0), [], mFallback)).toBe("Watching no threads yet");
+      expect(squireScopeLine(squire(1), [], mFallback)).toBe("Watching 1 thread");
+      expect(squireScopeLine(squire(3, ["Release", "Docs"]), [], mFallback)).toBe(
         "Watching 3 threads · Release, Docs",
       );
     });
 
     it("describes the Lead by its team, never by threads it watches itself", () => {
-      expect(squireScopeLine(lead, [squire(3), squire(1)])).toBe(
+      expect(squireScopeLine(lead, [squire(3), squire(1)], mFallback)).toBe(
         "Leading 2 Squires · 4 threads watched",
       );
-      expect(squireScopeLine(lead, [squire(1)])).toBe("Leading 1 Squire · 1 thread watched");
-      expect(squireScopeLine(lead, [])).toBe("No Squires yet");
+      expect(squireScopeLine(lead, [squire(1)], mFallback)).toBe(
+        "Leading 1 Squire · 1 thread watched",
+      );
+      expect(squireScopeLine(lead, [], mFallback)).toBe("No Squires yet");
     });
 
     it("reads as setting up while onboarding proposals show, never beside No Squires yet", () => {
-      expect(squireScopeLine(lead, [], 3)).toBe("Setting up your Squires · 3 proposals");
-      expect(squireScopeLine(lead, [], 1)).toBe("Setting up your Squires · 1 proposal");
-      expect(squireScopeLine(lead, [squire(2)], 2)).toBe(
+      expect(squireScopeLine(lead, [], mFallback, 3)).toBe("Setting up your Squires · 3 proposals");
+      expect(squireScopeLine(lead, [], mFallback, 1)).toBe("Setting up your Squires · 1 proposal");
+      expect(squireScopeLine(lead, [squire(2)], mFallback, 2)).toBe(
         "Leading 1 Squire · 2 threads watched · 2 proposals",
       );
     });
@@ -987,10 +1047,15 @@ describe("queue cards", () => {
           row("steer", { origin: "sweep", routedTaskId: "task-1" as SquireTaskId }),
           [],
           names,
+          mFallback,
         ),
       ).toEqual(["Found by Lead", "Routed from Lead"]);
-      expect(squireCardOrigins(row("steer", { origin: "test" }), [], names)).toEqual(["Test"]);
-      expect(squireCardOrigins(row("steer", { ruleId: rule.id }), [rule], names)).toEqual([
+      expect(squireCardOrigins(row("steer", { origin: "test" }), [], names, mFallback)).toEqual([
+        "Test",
+      ]);
+      expect(
+        squireCardOrigins(row("steer", { ruleId: rule.id }), [rule], names, mFallback),
+      ).toEqual([
         "Auto by rule: Release may auto-send rebase steers on threads in billing-service",
       ]);
       expect(
@@ -998,53 +1063,58 @@ describe("queue cards", () => {
           row("steer", { ruleId: rule.id }),
           [{ ...rule, effect: "ask-first" }],
           names,
+          mFallback,
         ),
       ).toEqual([
         "Asked first by rule: Release asks first before sending rebase steers on threads in billing-service",
       ]);
-      expect(squireCardOrigins(row("steer"), [rule], names)).toEqual([]);
+      expect(squireCardOrigins(row("steer"), [rule], names, mFallback)).toEqual([]);
     });
 
     it("drops a rule label until the rules load, rather than guessing", () => {
-      expect(squireCardOrigins(row("steer", { ruleId: rule.id }), [], names)).toEqual([]);
+      expect(squireCardOrigins(row("steer", { ruleId: rule.id }), [], names, mFallback)).toEqual(
+        [],
+      );
     });
   });
 
   describe("rule offers (P8.1)", () => {
     it("offers Always allow this after accepting an eligible steer or proposal", () => {
-      expect(squireAcceptOffer(row("steer"), offer())).toMatchObject({
+      expect(squireAcceptOffer(row("steer"), offer(), mFallback)).toMatchObject({
         action: "Always allow this",
         canSave: true,
         text: 'Release may auto-send rebase steers on "Fix invoices"',
       });
       expect(
-        squireAcceptOffer(row("proposal"), offer({ actionClass: "createThread" })),
+        squireAcceptOffer(row("proposal"), offer({ actionClass: "createThread" }), mFallback),
       ).not.toBeNull();
     });
 
     it("never offers for voice, webhook, test, sweep, or message cards, other steers, or other kinds", () => {
       for (const origin of ["voice", "webhook", "test", "sweep", "message"] as const) {
-        expect(squireAcceptOffer(row("steer", { origin }), offer())).toBeNull();
+        expect(squireAcceptOffer(row("steer", { origin }), offer(), mFallback)).toBeNull();
       }
-      expect(squireAcceptOffer(row("steer", { steerKind: "other" }), offer())).toBeNull();
-      expect(squireAcceptOffer(row("question"), offer())).toBeNull();
-      expect(squireAcceptOffer(row("overlap"), offer())).toBeNull();
-      expect(squireAcceptOffer(row("fyi"), offer())).toBeNull();
-      expect(squireAcceptOffer(row("steer"), undefined)).toBeNull();
-      expect(squireAcceptOffer(row("steer"), offer({ effect: "ask-first" }))).toBeNull();
+      expect(
+        squireAcceptOffer(row("steer", { steerKind: "other" }), offer(), mFallback),
+      ).toBeNull();
+      expect(squireAcceptOffer(row("question"), offer(), mFallback)).toBeNull();
+      expect(squireAcceptOffer(row("overlap"), offer(), mFallback)).toBeNull();
+      expect(squireAcceptOffer(row("fyi"), offer(), mFallback)).toBeNull();
+      expect(squireAcceptOffer(row("steer"), undefined, mFallback)).toBeNull();
+      expect(squireAcceptOffer(row("steer"), offer({ effect: "ask-first" }), mFallback)).toBeNull();
     });
 
     it("after an Undo offers only ask-first, in its own words", () => {
-      expect(squireUndoOffer(offer({ effect: "ask-first" }))).toMatchObject({
+      expect(squireUndoOffer(offer({ effect: "ask-first" }), mFallback)).toMatchObject({
         action: "Always ask first for this",
         canSave: true,
       });
-      expect(squireUndoOffer(offer())).toBeNull();
-      expect(squireUndoOffer(undefined)).toBeNull();
+      expect(squireUndoOffer(offer(), mFallback)).toBeNull();
+      expect(squireUndoOffer(undefined, mFallback)).toBeNull();
     });
 
     it("reads the cap and saves nothing at the limit", () => {
-      expect(squireAcceptOffer(row("steer"), offer({ capReached: true }))).toEqual({
+      expect(squireAcceptOffer(row("steer"), offer({ capReached: true }), mFallback)).toEqual({
         action: "Always allow this",
         text: SQUIRE_RULE_LIMIT_TEXT,
         canSave: false,
@@ -1096,7 +1166,9 @@ describe("queue cards", () => {
     });
 
     it("summarizes PR checks, review, and mergeability as chips", () => {
-      expect(squirePullRequestChips(pr()).map((chip) => [chip.label, chip.tone])).toEqual([
+      expect(
+        squirePullRequestChips(pr(), mFallback).map((chip) => [chip.label, chip.tone]),
+      ).toEqual([
         ["2/14 failing", "failing"],
         ["review approved", "passing"],
         ["blocked by checks", "failing"],
@@ -1108,6 +1180,7 @@ describe("queue cards", () => {
             review: "review-required",
             mergeable: "mergeable",
           }),
+          mFallback,
         ).map((chip) => [chip.label, chip.tone]),
       ).toEqual([
         ["4/4 passing", "passing"],
@@ -1119,16 +1192,16 @@ describe("queue cards", () => {
     it("shows merged or closed in place of mergeability, and no checks chip without checks", () => {
       const none = { passed: 0, failed: 0, failingJobs: [] };
       expect(
-        squirePullRequestChips(pr({ checks: none, review: "none", merged: true })).map(
+        squirePullRequestChips(pr({ checks: none, review: "none", merged: true }), mFallback).map(
           (chip) => chip.label,
         ),
       ).toEqual(["merged"]);
-      expect(squirePullRequestChips(pr({ closed: true })).at(-1)?.label).toBe("closed");
+      expect(squirePullRequestChips(pr({ closed: true }), mFallback).at(-1)?.label).toBe("closed");
     });
 
     it("counts diff files", () => {
-      expect(squireDiffStatsLabel({ files: 1 })).toBe("1 file");
-      expect(squireDiffStatsLabel({ files: 4 })).toBe("4 files");
+      expect(squireDiffStatsLabel({ files: 1 }, mFallback)).toBe("1 file");
+      expect(squireDiffStatsLabel({ files: 4 }, mFallback)).toBe("4 files");
     });
 
     it("captions the budget the open card would spend, or the server's override", () => {
@@ -1137,16 +1210,22 @@ describe("queue cards", () => {
         squire: { budgets: { steersPerDay: 10, threadsPerDay: 2 } },
       };
       const time = (iso: string) => iso.slice(11, 16);
-      expect(squireCardCaption(row("steer"), entry, time)).toBe("3 of 10 steers left today");
-      expect(squireCardCaption(row("proposal"), entry, time)).toBe(
+      expect(squireCardCaption(row("steer"), entry, time, mFallback)).toBe(
+        "3 of 10 steers left today",
+      );
+      expect(squireCardCaption(row("proposal"), entry, time, mFallback)).toBe(
         "budget reached, recommending only until 00:00",
       );
-      expect(squireCardCaption(row("question"), entry, time)).toBeNull();
-      expect(squireCardCaption(row("steer", { caption: "Held by rule" }), null, time)).toBe(
-        "Held by rule",
-      );
-      expect(squireCardCaption(row("steer", { status: "outdated" }), entry, time)).toBeNull();
-      expect(squireCardCaption(row("steer", { status: "held" }), entry, time)).toBeNull();
+      expect(squireCardCaption(row("question"), entry, time, mFallback)).toBeNull();
+      expect(
+        squireCardCaption(row("steer", { caption: "Held by rule" }), null, time, mFallback),
+      ).toBe("Held by rule");
+      expect(
+        squireCardCaption(row("steer", { status: "outdated" }), entry, time, mFallback),
+      ).toBeNull();
+      expect(
+        squireCardCaption(row("steer", { status: "held" }), entry, time, mFallback),
+      ).toBeNull();
     });
 
     it("ages a question from its thread's ask, not from when the card was raised", () => {
@@ -1158,16 +1237,16 @@ describe("queue cards", () => {
     });
 
     it("falls back to how long a question's thread has waited", () => {
-      expect(squireQuestionWhyFallback("Plan the explorer", { text: "8m" })).toBe(
+      expect(squireQuestionWhyFallback("Plan the explorer", { text: "8m" }, mFallback)).toBe(
         "Plan the explorer has been waiting on you for 8m",
       );
-      expect(squireQuestionWhyFallback("Plan the explorer", "now")).toBe(
+      expect(squireQuestionWhyFallback("Plan the explorer", "now", mFallback)).toBe(
         "Plan the explorer is waiting on you since just now",
       );
-      expect(squireQuestionWhyFallback(null, { text: "2h" })).toBe(
+      expect(squireQuestionWhyFallback(null, { text: "2h" }, mFallback)).toBe(
         "This thread has been waiting on you for 2h",
       );
-      expect(squireQuestionWhyFallback(" ", null)).toBe("This thread is waiting on you");
+      expect(squireQuestionWhyFallback(" ", null, mFallback)).toBe("This thread is waiting on you");
     });
 
     it("hides a Why that only names the card or its thread, spacing and case aside", () => {
@@ -1190,37 +1269,49 @@ describe("queue cards", () => {
   describe("row names", () => {
     const names = { threadTitle: "Fix invoice rounding", projectTitle: "billing-service" };
     it("names a row by its thread, an overlap by its thread count, a proposal by what it makes", () => {
-      expect(squireRowTargetName(row("steer"), names)).toBe("Fix invoice rounding");
+      expect(squireRowTargetName(row("steer"), names, mFallback)).toBe("Fix invoice rounding");
       const unthreaded = { targetThreadId: null };
-      expect(squireRowTargetName(row("overlap", unthreaded), { ...names, overlapThreads: 2 })).toBe(
-        "2 threads · billing-service",
-      );
       expect(
-        squireRowTargetName(row("overlap", unthreaded), {
-          threadTitle: null,
-          projectTitle: null,
-          overlapThreads: 3,
-        }),
+        squireRowTargetName(row("overlap", unthreaded), { ...names, overlapThreads: 2 }, mFallback),
+      ).toBe("2 threads · billing-service");
+      expect(
+        squireRowTargetName(
+          row("overlap", unthreaded),
+          {
+            threadTitle: null,
+            projectTitle: null,
+            overlapThreads: 3,
+          },
+          mFallback,
+        ),
       ).toBe("3 threads");
       const threadProposal = row("proposal", {
         ...unthreaded,
         proposalProvider: { provider: "codex" as never, providerInstanceId: null },
       });
-      expect(squireRowTargetName(threadProposal, names)).toBe("New thread · billing-service");
-      expect(squireRowTargetName(row("proposal", unthreaded), names)).toBe(
+      expect(squireRowTargetName(threadProposal, names, mFallback)).toBe(
+        "New thread · billing-service",
+      );
+      expect(squireRowTargetName(row("proposal", unthreaded), names, mFallback)).toBe(
         "New Squire · billing-service",
       );
       expect(
-        squireRowTargetName(row("proposal", unthreaded), { ...names, projectTitle: null }),
+        squireRowTargetName(
+          row("proposal", unthreaded),
+          { ...names, projectTitle: null },
+          mFallback,
+        ),
       ).toBeNull();
       // An overlap whose card has not loaded, and an FYI, read as their project and thread.
-      expect(squireRowTargetName(row("overlap", unthreaded), names)).toBe("billing-service");
-      expect(squireRowTargetName(row("fyi"), names)).toBe("Fix invoice rounding");
+      expect(squireRowTargetName(row("overlap", unthreaded), names, mFallback)).toBe(
+        "billing-service",
+      );
+      expect(squireRowTargetName(row("fyi"), names, mFallback)).toBe("Fix invoice rounding");
     });
 
     it("names the Lead's own items Lead, and treats spacing and case as the same text", () => {
-      expect(squireRaiserLabel({ name: "Steward", role: "lead" })).toBe("Lead");
-      expect(squireRaiserLabel({ name: "Release", role: "squire" })).toBe("Release");
+      expect(squireRaiserLabel({ name: "Steward", role: "lead" }, mFallback)).toBe("Lead");
+      expect(squireRaiserLabel({ name: "Release", role: "squire" }, mFallback)).toBe("Release");
       expect(squireSameText(" Fix  invoice\nrounding ", "fix invoice rounding")).toBe(true);
       expect(squireSameText("Fix invoice", "Fix invoices")).toBe(false);
     });
@@ -1237,15 +1328,16 @@ describe("queue cards", () => {
           { action: "pause", squireId: RESEARCH },
           nameOf,
           " No tracked thread moved in 7 days ",
+          mFallback,
         ),
       ).toBe("Pause Research: No tracked thread moved in 7 days");
-      expect(squireControlText({ action: "resume", squireId: RESEARCH }, nameOf, "")).toBe(
-        "Resume Research",
-      );
-      expect(squireControlText({ action: "rescope", squireId: RELEASE }, nameOf, "")).toBe(
-        "Change Release's scope",
-      );
-      expect(squireControlText({ action: "pause", squireId: null }, nameOf, "")).toBe(
+      expect(
+        squireControlText({ action: "resume", squireId: RESEARCH }, nameOf, "", mFallback),
+      ).toBe("Resume Research");
+      expect(
+        squireControlText({ action: "rescope", squireId: RELEASE }, nameOf, "", mFallback),
+      ).toBe("Change Release's scope");
+      expect(squireControlText({ action: "pause", squireId: null }, nameOf, "", mFallback)).toBe(
         "Pause a Squire",
       );
     });
@@ -1261,16 +1353,18 @@ describe("queue cards", () => {
           },
           nameOf,
           "",
+          mFallback,
         ),
       ).toBe("Forward 1 item to Research");
-      expect(squireControlText({ action: "forward", squireId: RELEASE }, nameOf, "")).toBe(
-        "Forward an item to another Squire",
-      );
+      expect(
+        squireControlText({ action: "forward", squireId: RELEASE }, nameOf, "", mFallback),
+      ).toBe("Forward an item to another Squire");
       expect(
         squireControlText(
           { action: "merge", squireId: null, cardIds: ["a", "b"] as SquireCardId[] },
           nameOf,
           "same thread",
+          mFallback,
         ),
       ).toBe("Merge 2 items into one: same thread");
     });
@@ -1293,6 +1387,7 @@ describe("queue cards", () => {
             { kind: "exclusion", targetId: "t2" },
           ],
           names,
+          mFallback,
         ),
       ).toEqual([
         "billing-service",
@@ -1310,13 +1405,15 @@ describe("queue cards", () => {
         ...DEFAULT_SQUIRE_PERMISSIONS,
         ...overrides,
       });
-      expect(squireProposalPermissionsLabel(DEFAULT_SQUIRE_PERMISSIONS)).toBe("Recommend only");
-      expect(squireProposalPermissionsLabel(perms({ notify: "off" }))).toBe(
+      expect(squireProposalPermissionsLabel(DEFAULT_SQUIRE_PERMISSIONS, mFallback)).toBe(
+        "Recommend only",
+      );
+      expect(squireProposalPermissionsLabel(perms({ notify: "off" }), mFallback)).toBe(
         "Recommend only · Notify off",
       );
-      expect(squireProposalPermissionsLabel(perms({ steer: "auto", createThread: "off" }))).toBe(
-        "Steer Auto · Create thread Off",
-      );
+      expect(
+        squireProposalPermissionsLabel(perms({ steer: "auto", createThread: "off" }), mFallback),
+      ).toBe("Steer Auto · Create thread Off");
     });
 
     it("reads a proposal card's name, scope, permissions, brief, and palette", () => {
@@ -1329,6 +1426,7 @@ describe("queue cards", () => {
             permissions: { ...DEFAULT_SQUIRE_PERMISSIONS, createThread: "auto", notify: "off" },
           },
           { project: () => null, thread: () => null },
+          mFallback,
         ),
       ).toEqual({
         name: "Release",
@@ -1351,14 +1449,15 @@ describe("queue cards", () => {
             project: (id) => (id === "obs" ? "Observatory" : "billing-service"),
             thread: () => null,
           },
+          mFallback,
         ),
       ).toMatchObject({
         scope: "Observatory · billing-service",
         permissions: "Recommend only",
         brief: "Watch release PRs.",
       });
-      expect(squireProposalPaletteLabel("sage")).toBe("Sage");
-      expect(squireProposalPaletteLabel("moonstone")).toBe("Moonstone");
+      expect(squireProposalPaletteLabel("sage", mFallback)).toBe("Sage");
+      expect(squireProposalPaletteLabel("moonstone", mFallback)).toBe("Moonstone");
     });
   });
 
@@ -1449,9 +1548,11 @@ describe("squireApprovalEntries", () => {
       card("answered", { kind: "fyi", fyiSource: "inactivity", status: "resolved" }),
     ];
     expect(
-      squireApprovalEntries(rows, { squireId: squire, isLead: false, chatFirst: true }).map(
-        (entry) => entry.row.id,
-      ),
+      squireApprovalEntries(
+        rows,
+        { squireId: squire, isLead: false, chatFirst: true },
+        mFallback,
+      ).map((entry) => entry.row.id),
     ).toEqual(["check"]);
   });
 
@@ -1464,6 +1565,7 @@ describe("squireApprovalEntries", () => {
         card("older", { createdAt: "2026-11-01T10:30:00.000Z" }),
       ],
       { squireId: squire, isLead: false, chatFirst: true },
+      mFallback,
     );
     expect(entries.map((entry) => entry.row.id)).toEqual(["older", "newer"]);
   });
@@ -1479,6 +1581,7 @@ describe("squireApprovalEntries", () => {
         }),
       ],
       { squireId: squire, isLead: false, chatFirst: true },
+      mFallback,
     );
     expect(expired).toMatchObject({ phase: "closed", outcome: "Expired", expired: true });
     expect(denied).toMatchObject({ phase: "closed", outcome: "Denied", expired: false });
@@ -1487,12 +1590,14 @@ describe("squireApprovalEntries", () => {
   it("a row belongs to the chat of its raiser on a chat-first server", () => {
     const rows = [card("lead-raised", { squireId: lead }), card("own")];
     expect(
-      squireApprovalEntries(rows, { squireId: squire, isLead: false, chatFirst: true }).map(
-        (entry) => entry.row.id,
-      ),
+      squireApprovalEntries(
+        rows,
+        { squireId: squire, isLead: false, chatFirst: true },
+        mFallback,
+      ).map((entry) => entry.row.id),
     ).toEqual(["own"]);
     expect(
-      squireApprovalEntries(rows, { squireId: lead, isLead: true, chatFirst: true }).map(
+      squireApprovalEntries(rows, { squireId: lead, isLead: true, chatFirst: true }, mFallback).map(
         (entry) => entry.row.id,
       ),
     ).toEqual(["lead-raised"]);
@@ -1501,14 +1606,18 @@ describe("squireApprovalEntries", () => {
   it("an older server's Squire keeps its whole list; its Lead keeps what it raised", () => {
     const rows = [card("lead-raised", { squireId: lead }), card("own")];
     expect(
-      squireApprovalEntries(rows, { squireId: squire, isLead: false, chatFirst: false }).map(
-        (entry) => entry.row.id,
-      ),
+      squireApprovalEntries(
+        rows,
+        { squireId: squire, isLead: false, chatFirst: false },
+        mFallback,
+      ).map((entry) => entry.row.id),
     ).toEqual(["lead-raised", "own"]);
     expect(
-      squireApprovalEntries(rows, { squireId: lead, isLead: true, chatFirst: false }).map(
-        (entry) => entry.row.id,
-      ),
+      squireApprovalEntries(
+        rows,
+        { squireId: lead, isLead: true, chatFirst: false },
+        mFallback,
+      ).map((entry) => entry.row.id),
     ).toEqual(["lead-raised"]);
   });
 });
@@ -1524,13 +1633,19 @@ describe("squireApprovalEntries on an older server", () => {
   });
 
   it("keeps a Squire's open notes, with Dismiss, when chat-first is absent", () => {
-    const entries = squireApprovalEntries([row("summary")], {
-      squireId: "squire-a" as SquireId,
-      isLead: false,
-      chatFirst: false,
-    });
+    const entries = squireApprovalEntries(
+      [row("summary")],
+      {
+        squireId: "squire-a" as SquireId,
+        isLead: false,
+        chatFirst: false,
+      },
+      mFallback,
+    );
     expect(entries).toHaveLength(1);
-    expect(squireApprovalControls(entries[0]! as never, null)).toMatchObject({ deny: "Dismiss" });
+    expect(squireApprovalControls(entries[0]! as never, null, mFallback)).toMatchObject({
+      deny: "Dismiss",
+    });
   });
 });
 
@@ -1563,30 +1678,34 @@ describe("squireApprovalControls", () => {
   });
 
   it("gives an open approval Allow once and Deny, with Always allow only if a rule can apply", () => {
-    expect(squireApprovalControls(entry({ kind: "steer", allowRuleOffer: offer }), null)).toEqual({
+    expect(
+      squireApprovalControls(entry({ kind: "steer", allowRuleOffer: offer }), null, mFallback),
+    ).toEqual({
       allow: "Allow once",
       alwaysAllow: true,
       deny: "Deny",
       inactivity: false,
       allowNextTime: false,
     });
-    expect(squireApprovalControls(entry({ kind: "steer" }), null).alwaysAllow).toBe(false);
+    expect(squireApprovalControls(entry({ kind: "steer" }), null, mFallback).alwaysAllow).toBe(
+      false,
+    );
   });
 
   it("names a Squire or room proposal's own accept", () => {
     const proposal = (type: string) =>
-      squireApprovalControls(entry({ kind: "proposal" }), { type } as never).allow;
+      squireApprovalControls(entry({ kind: "proposal" }), { type } as never, mFallback).allow;
     expect(proposal("squire-proposal")).toBe("Accept");
     expect(proposal("room-proposal")).toBe("Open room");
     expect(proposal("thread-proposal")).toBe("Allow once");
   });
 
   it("answers a question in place and offers an overlap only Dismiss", () => {
-    expect(squireApprovalControls(entry({ kind: "question" }), null)).toMatchObject({
+    expect(squireApprovalControls(entry({ kind: "question" }), null, mFallback)).toMatchObject({
       allow: null,
       deny: "Dismiss",
     });
-    expect(squireApprovalControls(entry({ kind: "overlap" }), null)).toMatchObject({
+    expect(squireApprovalControls(entry({ kind: "overlap" }), null, mFallback)).toMatchObject({
       allow: null,
       deny: "Dismiss",
     });
@@ -1594,20 +1713,28 @@ describe("squireApprovalControls", () => {
 
   it("gives the inactivity check its Keep and Pause", () => {
     expect(
-      squireApprovalControls(entry({ kind: "fyi", fyiSource: "inactivity" }), null),
+      squireApprovalControls(entry({ kind: "fyi", fyiSource: "inactivity" }), null, mFallback),
     ).toMatchObject({ inactivity: true, allow: null, deny: null });
   });
 
   it("offers Always allow next time only on an expired approval a rule could cover", () => {
     expect(
-      squireApprovalControls(entry({ kind: "steer", allowRuleOffer: offer }, "closed", true), null),
+      squireApprovalControls(
+        entry({ kind: "steer", allowRuleOffer: offer }, "closed", true),
+        null,
+        mFallback,
+      ),
     ).toMatchObject({ allowNextTime: true, allow: null, deny: null });
     expect(
-      squireApprovalControls(entry({ kind: "steer" }, "closed", true), null).allowNextTime,
+      squireApprovalControls(entry({ kind: "steer" }, "closed", true), null, mFallback)
+        .allowNextTime,
     ).toBe(false);
     expect(
-      squireApprovalControls(entry({ kind: "steer", allowRuleOffer: offer }, "closed"), null)
-        .allowNextTime,
+      squireApprovalControls(
+        entry({ kind: "steer", allowRuleOffer: offer }, "closed"),
+        null,
+        mFallback,
+      ).allowNextTime,
     ).toBe(false);
   });
 });
@@ -1646,18 +1773,26 @@ describe("Always allow", () => {
       return { ok: true as const };
     };
     await expect(
-      runSquireAlwaysAllow(row(), {
-        accept: async () => ({ ok: true }),
-        saveRule,
-      }),
+      runSquireAlwaysAllow(
+        row(),
+        {
+          accept: async () => ({ ok: true }),
+          saveRule,
+        },
+        mFallback,
+      ),
     ).resolves.toEqual({ ok: true });
     expect(saved).toHaveLength(1);
 
     await expect(
-      runSquireAlwaysAllow(row(), {
-        accept: async () => ({ ok: false, error: "Already handled" }),
-        saveRule,
-      }),
+      runSquireAlwaysAllow(
+        row(),
+        {
+          accept: async () => ({ ok: false, error: "Already handled" }),
+          saveRule,
+        },
+        mFallback,
+      ),
     ).resolves.toEqual({ ok: false, error: "Already handled" });
     expect(saved).toHaveLength(1);
   });
@@ -1792,10 +1927,16 @@ describe("isSquireStayQuietTool", () => {
 
 describe("squireSettledLabel", () => {
   it("names how a card ended", () => {
-    expect(squireSettledLabel({ status: "resolved", resolution: "answered" })).toBe("Answered");
-    expect(squireSettledLabel({ status: "outdated", resolution: "expired" })).toBe("Expired");
-    expect(squireSettledLabel({ status: "dismissed", resolution: "denied" })).toBe("Denied");
-    expect(squireSettledLabel({ status: "dismissed" })).toBe("Dismissed");
+    expect(squireSettledLabel({ status: "resolved", resolution: "answered" }, mFallback)).toBe(
+      "Answered",
+    );
+    expect(squireSettledLabel({ status: "outdated", resolution: "expired" }, mFallback)).toBe(
+      "Expired",
+    );
+    expect(squireSettledLabel({ status: "dismissed", resolution: "denied" }, mFallback)).toBe(
+      "Denied",
+    );
+    expect(squireSettledLabel({ status: "dismissed" }, mFallback)).toBe("Dismissed");
   });
 });
 
@@ -1807,17 +1948,23 @@ describe("squireOverlapThreadLine", () => {
 
   it("names the provider by its instance, then its driver, then the raw driver", () => {
     expect(
-      squireOverlapThreadLine(thread, { title: null, instanceName: "Work", driverName }).provider,
+      squireOverlapThreadLine(thread, { title: null, instanceName: "Work", driverName }, mFallback)
+        .provider,
     ).toBe("Work");
     expect(
-      squireOverlapThreadLine(thread, { title: null, instanceName: null, driverName }).provider,
+      squireOverlapThreadLine(thread, { title: null, instanceName: null, driverName }, mFallback)
+        .provider,
     ).toBe("Codex");
     expect(
-      squireOverlapThreadLine(thread, {
-        title: null,
-        instanceName: null,
-        driverName: () => undefined,
-      }).provider,
+      squireOverlapThreadLine(
+        thread,
+        {
+          title: null,
+          instanceName: null,
+          driverName: () => undefined,
+        },
+        mFallback,
+      ).provider,
     ).toBe("codex");
   });
 });
@@ -1842,23 +1989,25 @@ describe("squireOpenApprovalJump", () => {
 
   it("goes to the oldest open row and counts what is waiting", () => {
     expect(
-      squireOpenApprovalJump([
-        entry("closed", "closed"),
-        entry("old", "open"),
-        entry("new", "open"),
-      ]),
+      squireOpenApprovalJump(
+        [entry("closed", "closed"), entry("old", "open"), entry("new", "open")],
+        mFallback,
+      ),
     ).toEqual({ cardId: "old", label: "2 need you" });
   });
 
   it("reads singular, and ignores what is already underway or only news", () => {
     expect(
-      squireOpenApprovalJump([
-        entry("running", "sending"),
-        entry("news", "open", "fyi", "summary"),
-        entry("check", "open", "fyi", "inactivity"),
-      ]),
+      squireOpenApprovalJump(
+        [
+          entry("running", "sending"),
+          entry("news", "open", "fyi", "summary"),
+          entry("check", "open", "fyi", "inactivity"),
+        ],
+        mFallback,
+      ),
     ).toEqual({ cardId: "check", label: "1 needs you" });
-    expect(squireOpenApprovalJump([entry("running", "sending")])).toBeNull();
+    expect(squireOpenApprovalJump([entry("running", "sending")], mFallback)).toBeNull();
   });
 });
 

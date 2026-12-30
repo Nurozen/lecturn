@@ -4,6 +4,7 @@ import {
   type StaveOperationState,
 } from "./staveOperation.ts";
 import type { StaveOperationError, StaveProgressEvent } from "@lecturn/contracts";
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -119,7 +120,7 @@ describe("describeOperationError", () => {
 describe("removePartialSpaceAvailability", () => {
   it("is unavailable when no partial space was reported", () => {
     const state = reduceAll([phaseStarted(1, "pre-flight"), failed(2, spaceExists)]);
-    expect(removePartialSpaceAvailability(state, "demo")).toEqual({
+    expect(removePartialSpaceAvailability(state, "demo", mFallback)).toEqual({
       kind: "unavailable",
       hint: NO_PARTIAL_SPACE_HINT,
     });
@@ -135,7 +136,7 @@ describe("removePartialSpaceAvailability", () => {
         verb: "space create",
       }),
     ]);
-    const availability = removePartialSpaceAvailability(state, "demo");
+    const availability = removePartialSpaceAvailability(state, "demo", mFallback);
     expect(availability.kind).toBe("unavailable");
     if (availability.kind === "unavailable") {
       expect(availability.hint).toContain("/work/demo");
@@ -159,7 +160,7 @@ describe("removePartialSpaceAvailability", () => {
         verb: "space create",
       }),
     ]);
-    expect(removePartialSpaceAvailability(state, "fallback")).toEqual({
+    expect(removePartialSpaceAvailability(state, "fallback", mFallback)).toEqual({
       kind: "available",
       operation: {
         kind: "removePartialSpace",
@@ -177,7 +178,7 @@ describe("removePartialSpaceAvailability", () => {
         details: { spacePath: "/work/demo", manifestCreatedAt: "2026-09-07T10:00:00.000Z" },
       }),
     ]);
-    const availability = removePartialSpaceAvailability(state, "demo");
+    const availability = removePartialSpaceAvailability(state, "demo", mFallback);
     expect(availability.kind === "available" && availability.operation.spaceId).toBe("demo");
   });
 });
@@ -185,11 +186,13 @@ describe("removePartialSpaceAvailability", () => {
 describe("overallStatusLabel", () => {
   it("labels every status", () => {
     const idle = initialStaveOperationState(operationId);
-    expect(overallStatusLabel(idle)).toBe("Not started");
-    expect(overallStatusLabel(reduceAll([phaseStarted(1, "pre-flight")]))).toBe("Running…");
-    expect(overallStatusLabel({ ...idle, status: "finished" })).toBe("Finished");
-    expect(overallStatusLabel(reduceAll([failed(1, spaceExists)]))).toBe("Failed");
-    expect(overallStatusLabel({ ...idle, status: "disconnected" })).toBe("Disconnected");
+    expect(overallStatusLabel(idle, mFallback)).toBe("Not started");
+    expect(overallStatusLabel(reduceAll([phaseStarted(1, "pre-flight")]), mFallback)).toBe(
+      "Running…",
+    );
+    expect(overallStatusLabel({ ...idle, status: "finished" }, mFallback)).toBe("Finished");
+    expect(overallStatusLabel(reduceAll([failed(1, spaceExists)]), mFallback)).toBe("Failed");
+    expect(overallStatusLabel({ ...idle, status: "disconnected" }, mFallback)).toBe("Disconnected");
   });
 });
 
@@ -220,11 +223,13 @@ describe("output and truncation text", () => {
   });
 
   it("reports the replay cursor after a reset and nothing otherwise", () => {
-    expect(truncatedNotice(reduceAll([phaseStarted(1, "pre-flight")]))).toBeNull();
+    expect(truncatedNotice(reduceAll([phaseStarted(1, "pre-flight")]), mFallback)).toBeNull();
     const reset = reduceAll([
       phaseStarted(1, "pre-flight"),
       event({ operationId, sequence: 0, kind: "reset", earliestSequence: 7 }),
     ]);
-    expect(truncatedNotice(reset)).toBe("Earlier output was evicted; showing from sequence 7.");
+    expect(truncatedNotice(reset, mFallback)).toBe(
+      "Earlier output was evicted; showing from sequence 7.",
+    );
   });
 });

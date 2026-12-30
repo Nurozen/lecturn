@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { useEffect, type ReactNode } from "react";
 import {
   setManagedRelayPrimaryAccount,
@@ -74,7 +76,11 @@ function bindPhoneConnectAccount(): () => void {
           if (disposed || version !== generation) return;
           if (result._tag !== "Success" || reset._tag !== "Success") {
             phoneConnectAccount.setRuntimeError(
-              "Could not clear the previous account's local connections. Refresh status to retry.",
+              m(
+                msg(
+                  "Could not clear the previous account's local connections. Refresh status to retry.",
+                ),
+              ),
             );
             return;
           }
@@ -102,7 +108,9 @@ function bindPhoneConnectAccount(): () => void {
         }
         appAtomRegistry.set(
           connectAccountProfilesAtom,
-          new Map(account ? [[account.id, { email: account.email ?? "Connect account" }]] : []),
+          new Map(
+            account ? [[account.id, { email: account.email ?? m(msg("Connect account")) }]] : [],
+          ),
         );
         setManagedRelayPrimaryAccount(appAtomRegistry, account?.id ?? null);
         syncManagedRelaySessions(
@@ -120,7 +128,7 @@ function bindPhoneConnectAccount(): () => void {
       .catch(() => {
         if (!disposed && version === generation)
           phoneConnectAccount.setRuntimeError(
-            "Could not prepare Connect connections. Refresh status to retry.",
+            m(msg("Could not prepare Connect connections. Refresh status to retry.")),
           );
       });
   };

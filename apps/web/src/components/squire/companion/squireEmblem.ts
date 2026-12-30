@@ -1920,6 +1920,7 @@ export class SquireEmblemElement extends HTMLElement implements CompanionElement
     this._svg.setAttribute(
       "aria-label",
       c.label ||
+        // oxlint-disable-next-line lecturn/no-untranslated-copy -- Every caller sets the label; this names a bare element in English.
         `Threadkeeper emblem${c.frame === "orbit" ? " with orbit ring" : c.frame === "seal" ? " on an engraved seal" : ""}, ${c.palette}.`,
     );
     const prev = this._shown;

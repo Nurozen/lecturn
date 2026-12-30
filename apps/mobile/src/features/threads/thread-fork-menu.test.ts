@@ -2,6 +2,7 @@ import { RunId, ThreadId } from "@lecturn/contracts";
 import { hasRunlessForkHistory } from "@lecturn/client-runtime/state/thread-fork-points";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import { buildThreadForkMenuItems, resolveThreadForkAvailability } from "./thread-fork-menu";
 
 const forkableInput = {
@@ -116,13 +117,13 @@ describe("whole-thread fork of a never-run fork child", () => {
 describe("buildThreadForkMenuItems", () => {
   it("hides forking when the environment or provider does not support it", () => {
     expect(
-      buildThreadForkMenuItems({ supported: false, inFlight: false, canForkNow: true }),
+      buildThreadForkMenuItems({ supported: false, inFlight: false, canForkNow: true }, m),
     ).toEqual([]);
   });
 
   it("offers forking for a supported thread with a completed latest turn", () => {
     expect(
-      buildThreadForkMenuItems({ supported: true, inFlight: false, canForkNow: true }),
+      buildThreadForkMenuItems({ supported: true, inFlight: false, canForkNow: true }, m),
     ).toEqual([
       {
         id: "fork-thread",
@@ -134,7 +135,7 @@ describe("buildThreadForkMenuItems", () => {
 
   it("disables the item while the thread has no completed latest turn", () => {
     expect(
-      buildThreadForkMenuItems({ supported: true, inFlight: false, canForkNow: false }),
+      buildThreadForkMenuItems({ supported: true, inFlight: false, canForkNow: false }, m),
     ).toEqual([
       {
         id: "fork-thread",
@@ -146,15 +147,15 @@ describe("buildThreadForkMenuItems", () => {
   });
 
   it("shows and disables the in-flight state", () => {
-    expect(buildThreadForkMenuItems({ supported: true, inFlight: true, canForkNow: true })).toEqual(
-      [
-        {
-          id: "fork-thread",
-          title: "Forking…",
-          image: "arrow.triangle.branch",
-          attributes: { disabled: true },
-        },
-      ],
-    );
+    expect(
+      buildThreadForkMenuItems({ supported: true, inFlight: true, canForkNow: true }, m),
+    ).toEqual([
+      {
+        id: "fork-thread",
+        title: "Forking…",
+        image: "arrow.triangle.branch",
+        attributes: { disabled: true },
+      },
+    ]);
   });
 });

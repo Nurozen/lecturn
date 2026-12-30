@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { m } from "../../i18n/messages";
 import { ProjectId, type StaveOperation, type StaveSagaReview } from "@lecturn/contracts";
 import {
   bindStaveSagaReview,
@@ -47,19 +48,22 @@ describe("Stave confirmation safety", () => {
     expect(forceStaveOperation(operation)).toEqual(operation);
   });
   it("distinguishes archive survival from destroy loss", () => {
-    expect(staveOperationLossCopy(destroy)).toContain("permanently removes");
+    expect(staveOperationLossCopy(destroy, m)).toContain("permanently removes");
     expect(
-      staveOperationLossCopy({
-        kind: "archiveSpace",
-        workspaceRoot: "/space",
-        force: false,
-        memory: "keep",
-      }),
+      staveOperationLossCopy(
+        {
+          kind: "archiveSpace",
+          workspaceRoot: "/space",
+          force: false,
+          memory: "keep",
+        },
+        m,
+      ),
     ).toContain("Restore it from New project → Stave");
   });
   it("describes owned versus shared memory destruction", () => {
     expect(
-      staveOperationLossCopy({ kind: "memoryDetach", workspaceRoot: "/space", fate: "destroy" }),
+      staveOperationLossCopy({ kind: "memoryDetach", workspaceRoot: "/space", fate: "destroy" }, m),
     ).toContain("owned elsewhere is kept");
   });
 });
@@ -72,11 +76,11 @@ it("discloses replacement whenever saga predecessors are supplied", () => {
     after: ["new-parent"],
     clearAfter: false,
   } satisfies StaveOperation;
-  expect(staveOperationLossCopy(operation)).toContain("replaces");
-  expect(staveOperationLossCopy({ ...operation, after: [], clearAfter: true })).toContain(
+  expect(staveOperationLossCopy(operation, m)).toContain("replaces");
+  expect(staveOperationLossCopy({ ...operation, after: [], clearAfter: true }, m)).toContain(
     "clears all",
   );
-  expect(staveOperationLossCopy({ ...operation, after: [] })).toContain("keeping any existing");
+  expect(staveOperationLossCopy({ ...operation, after: [] }, m)).toContain("keeping any existing");
 });
 
 describe("saga reviewed scope", () => {

@@ -4065,7 +4065,7 @@ function ThreadFeedView(props: ThreadFeedProps) {
   );
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
-  const approvalJump = squireOpenApprovalJump(squireApprovals);
+  const approvalJump = squireOpenApprovalJump(squireApprovals, m);
   const [approvalJumpRowId, setApprovalJumpRowId] = useState<string | null>(null);
   const jumpRunId =
     jumpReady &&

@@ -7,6 +7,7 @@ import {
 } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   squireCanAddTrigger,
   squireLeadSweepOutcomeText,
@@ -45,22 +46,22 @@ const WEBHOOK_ADVANCED = ["url", "secret", "rotate", "revoke", "test"] as const;
 
 describe("trigger intent sentences", () => {
   it("renders interval, daily, and weekday schedules from their slots", () => {
-    expect(squireScheduleSentence({ kind: "interval", hours: 2 })).toBe("Every 2 hours");
-    expect(squireScheduleSentence({ kind: "interval", hours: 1 })).toBe("Every hour");
-    expect(squireScheduleSentence({ kind: "daily", time: "09:00", weekdaysOnly: false })).toBe(
+    expect(squireScheduleSentence({ kind: "interval", hours: 2 }, m)).toBe("Every 2 hours");
+    expect(squireScheduleSentence({ kind: "interval", hours: 1 }, m)).toBe("Every hour");
+    expect(squireScheduleSentence({ kind: "daily", time: "09:00", weekdaysOnly: false }, m)).toBe(
       "Daily at 9:00",
     );
-    expect(squireScheduleSentence({ kind: "daily", time: "09:00", weekdaysOnly: true })).toBe(
+    expect(squireScheduleSentence({ kind: "daily", time: "09:00", weekdaysOnly: true }, m)).toBe(
       "Weekdays at 9:00",
     );
   });
 
   it("follows the client's 12 h clock", () => {
-    expect(squireScheduleSentence({ kind: "daily", time: "17:30", weekdaysOnly: true }, true)).toBe(
-      "Weekdays at 5:30 PM",
-    );
     expect(
-      squireScheduleSentence({ kind: "daily", time: "00:05", weekdaysOnly: false }, true),
+      squireScheduleSentence({ kind: "daily", time: "17:30", weekdaysOnly: true }, m, true),
+    ).toBe("Weekdays at 5:30 PM");
+    expect(
+      squireScheduleSentence({ kind: "daily", time: "00:05", weekdaysOnly: false }, m, true),
     ).toBe("Daily at 12:05 AM");
   });
 
@@ -68,9 +69,10 @@ describe("trigger intent sentences", () => {
     expect(
       squireTriggerSentence(
         trigger({ kind: "schedule", name: "old", schedule: { kind: "interval", hours: 3 } }),
+        m,
       ),
     ).toBe("Every 3 hours");
-    expect(squireTriggerSentence(trigger())).toBe(
+    expect(squireTriggerSentence(trigger(), m)).toBe(
       "When Sentry reports a new error in billing-service",
     );
   });
@@ -150,12 +152,14 @@ describe("runs, limits, and adding", () => {
       squireTriggerRunLabel(
         { at: "2026-11-01T09:00:00.000Z", origin: "test", outcome: "items-raised", itemCount: 2 },
         at,
+        m,
       ),
     ).toBe("at 09:00 · Test · 2 items raised");
     expect(
       squireTriggerRunLabel(
         { at: "2026-11-01T10:00:00.000Z", origin: "event", outcome: "quiet", itemCount: 0 },
         at,
+        m,
       ),
     ).toBe("at 10:00 · Scheduled · Quiet");
     expect(
@@ -167,16 +171,17 @@ describe("runs, limits, and adding", () => {
           itemCount: 0,
         },
         at,
+        m,
       ),
     ).toBe("at 11:00 · Webhook · Rate limited");
   });
 
   it("shows the run limit only while it holds", () => {
     expect(
-      squireTriggerLimitText(trigger({ limitedUntil: "2026-11-01T13:00:00.000Z" }), NOW, at),
+      squireTriggerLimitText(trigger({ limitedUntil: "2026-11-01T13:00:00.000Z" }), NOW, at, m),
     ).toBe("limit reached until at 13:00");
     expect(
-      squireTriggerLimitText(trigger({ limitedUntil: "2026-11-01T11:00:00.000Z" }), NOW, at),
+      squireTriggerLimitText(trigger({ limitedUntil: "2026-11-01T11:00:00.000Z" }), NOW, at, m),
     ).toBeNull();
   });
 
@@ -186,6 +191,7 @@ describe("runs, limits, and adding", () => {
       squireTriggerDraftInput(
         { ...EMPTY_SQUIRE_TRIGGER_DRAFT, instruction: "Check releases" },
         squireId,
+        m,
       ),
     ).toEqual({
       input: {
@@ -200,6 +206,7 @@ describe("runs, limits, and adding", () => {
       squireTriggerDraftInput(
         { ...EMPTY_SQUIRE_TRIGGER_DRAFT, kind: "webhook", instruction: "Triage" },
         squireId,
+        m,
       ),
     ).toHaveProperty("error");
     expect(
@@ -211,6 +218,7 @@ describe("runs, limits, and adding", () => {
           instruction: "Check releases",
         },
         squireId,
+        m,
       ),
     ).toHaveProperty("error");
   });
@@ -238,20 +246,21 @@ describe("sweep", () => {
       NOW,
     );
     expect(rate).toEqual({ accepted: 1, total: 3 });
-    expect(squireSweepAcceptanceText(rate)).toBe("Accepted 1 of 3 in the last 30 days");
-    expect(squireSweepAcceptanceText({ accepted: 0, total: 0 })).toBe(
+    expect(squireSweepAcceptanceText(rate, m)).toBe("Accepted 1 of 3 in the last 30 days");
+    expect(squireSweepAcceptanceText({ accepted: 0, total: 0 }, m)).toBe(
       "No findings in the last 30 days",
     );
   });
 
   it("explains each Find work outcome", () => {
-    expect(squireLeadSweepOutcomeText({ outcome: "empty", retryAt: null }, at)).toBe(
+    expect(squireLeadSweepOutcomeText({ outcome: "empty", retryAt: null }, at, m)).toBe(
       "Nothing to find",
     );
     expect(
       squireLeadSweepOutcomeText(
         { outcome: "budget-reached", retryAt: "2026-11-02T08:00:00.000Z" },
         at,
+        m,
       ),
     ).toBe("Sweep budget reached until at 08:00");
   });

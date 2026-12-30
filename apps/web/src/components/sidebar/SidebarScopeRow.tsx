@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import { ChevronDownIcon, FolderIcon, FolderPlusIcon, PlusIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
@@ -25,7 +26,7 @@ export function SidebarScopeRow({
   onAdd: () => void;
   children: ReactNode;
 }) {
-  const { addLabel } = sidebarScopeRowModel({ kind, selectedLabel: null });
+  const { addLabel } = sidebarScopeRowModel({ kind, selectedLabel: null }, useMessages());
   const AddIcon = ADD_ICONS[kind];
   return (
     <div className="flex items-center gap-1" data-testid="sidebar-scope-row">
@@ -54,7 +55,7 @@ export function SidebarScopeTrigger({
   ComponentProps<typeof SidebarMenuButton>,
   "children" | "className" | "tooltip" | "isActive" | "size" | "variant" | "aria-label"
 >) {
-  const model = sidebarScopeRowModel({ kind, selectedLabel });
+  const model = sidebarScopeRowModel({ kind, selectedLabel }, useMessages());
   return (
     <SidebarMenuButton
       type="button"

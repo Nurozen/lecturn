@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import {
   type BulkImportResult,
   bulkImportProgressLabel,
@@ -24,6 +25,7 @@ import {
   subscribeImportFolderSessions,
 } from "../importFolderSessions";
 import { openExistingProjectAndThread } from "../lib/addProject";
+import { m } from "../i18n/messages";
 import { useProject, useThreadShells } from "../state/entities";
 import { buildThreadRouteParams } from "../threadRoutes";
 import {
@@ -99,6 +101,8 @@ function ImportFolderSessionsContent(props: {
   readonly request: ImportFolderSessionsRequest;
   readonly onBusyChange: (busy: boolean) => void;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const { onBusyChange, request } = props;
   const navigate = useNavigate();
   const handleNewThread = useNewThreadHandler();
@@ -134,12 +138,15 @@ function ImportFolderSessionsContent(props: {
     // Pin the selection: sessions turn "Imported" as the run lands them.
     setEditedSelection(selection);
     onBusyChange(true);
-    const result = await importSessionsSequentially({
-      sessions: selectedSessions,
-      importSession: (session) =>
-        dispatchImport({ session, project, worktreePath: null, branch: null }),
-      onProgress: (progress) => setPhase({ kind: "importing", ...progress }),
-    });
+    const result = await importSessionsSequentially(
+      {
+        sessions: selectedSessions,
+        importSession: (session) =>
+          dispatchImport({ session, project, worktreePath: null, branch: null }),
+        onProgress: (progress) => setPhase({ kind: "importing", ...progress }),
+      },
+      m,
+    );
     onBusyChange(false);
     const target = latestImported(result.imported);
     if (target !== null) {
@@ -153,7 +160,7 @@ function ImportFolderSessionsContent(props: {
       });
     }
     if (result.failed.length === 0) {
-      toastManager.add({ type: "success", title: bulkImportSummary(result).title });
+      toastManager.add({ type: "success", title: bulkImportSummary(result, m).title });
       closeImportFolderSessions();
       return;
     }
@@ -161,7 +168,7 @@ function ImportFolderSessionsContent(props: {
   };
 
   if (phase.kind === "done") {
-    const summary = bulkImportSummary(phase.result);
+    const summary = bulkImportSummary(phase.result, resolveMessage);
     return (
       <>
         <DialogHeader>
@@ -175,7 +182,9 @@ function ImportFolderSessionsContent(props: {
               <ul className="space-y-1">
                 {phase.result.failed.map(({ session, message }) => (
                   <li key={externalSessionKey(session)}>
-                    <span className="text-foreground">{externalSessionTitle(session)}</span>
+                    <span className="text-foreground">
+                      {externalSessionTitle(session, resolveMessage)}
+                    </span>
                     {`: ${message}`}
                   </li>
                 ))}
@@ -184,7 +193,9 @@ function ImportFolderSessionsContent(props: {
           </Alert>
         </DialogPanel>
         <DialogFooter>
-          <Button onClick={closeImportFolderSessions}>Done</Button>
+          <Button onClick={closeImportFolderSessions}>
+            <T>Done</T>
+          </Button>
         </DialogFooter>
       </>
     );
@@ -195,34 +206,41 @@ function ImportFolderSessionsContent(props: {
     merged === null
       ? []
       : [
-          ...(sessions.length > 0 ? [IMPORT_SESSION_COST_NOTE] : []),
-          ...externalSessionListNotes({
+          ...(sessions.length > 0 ? [resolveMessage(IMPORT_SESSION_COST_NOTE)] : []),
+          ...externalSessionListNotes(resolveMessage, {
             merged,
             providerEntries,
-            truncatedNote: IMPORT_SESSION_TRUNCATED_NOTE,
+            truncatedNote: resolveMessage(IMPORT_SESSION_TRUNCATED_NOTE),
           }),
         ];
 
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Import sessions</DialogTitle>
+        <DialogTitle>
+          <T>Import sessions</T>
+        </DialogTitle>
         <DialogDescription>
           <span className="block truncate">{request.folder}</span>
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
         {isLoading ? (
-          <p className="py-6 text-center text-muted-foreground text-sm">Loading sessions…</p>
+          <p className="py-6 text-center text-muted-foreground text-sm">
+            <T>Loading sessions…</T>
+          </p>
         ) : sessions.length === 0 ? (
           <p className="py-6 text-center text-muted-foreground text-sm">
-            No sessions found in this folder.
+            <T>No sessions found in this folder.</T>
           </p>
         ) : (
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-muted-foreground text-xs">
               <span className="me-auto">
-                {selectedSessions.length} of {sessions.length} selected
+                {gt("{selected} of {total} selected", {
+                  selected: selectedSessions.length,
+                  total: sessions.length,
+                })}
               </span>
               <Button
                 size="xs"
@@ -234,7 +252,7 @@ function ImportFolderSessionsContent(props: {
                   )
                 }
               >
-                Select all
+                <T>Select all</T>
               </Button>
               <Button
                 size="xs"
@@ -242,7 +260,7 @@ function ImportFolderSessionsContent(props: {
                 disabled={importing}
                 onClick={() => setEditedSelection(new Set())}
               >
-                Select none
+                <T>Select none</T>
               </Button>
             </div>
             <ul className="divide-y divide-border/60 rounded-lg border">
@@ -259,7 +277,7 @@ function ImportFolderSessionsContent(props: {
                       />
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span className="truncate text-foreground text-sm">
-                          {externalSessionTitle(session)}
+                          {externalSessionTitle(session, resolveMessage)}
                         </span>
                         <span className="text-muted-foreground text-xs">
                           <ExternalSessionSubtitle
@@ -291,17 +309,17 @@ function ImportFolderSessionsContent(props: {
       <DialogFooter>
         {importing ? (
           <span className="me-auto self-center text-muted-foreground text-sm" aria-live="polite">
-            {bulkImportProgressLabel(phase)}
+            {bulkImportProgressLabel(phase, resolveMessage)}
           </span>
         ) : null}
         <Button variant="outline" disabled={importing} onClick={closeImportFolderSessions}>
-          {sessions.length === 0 && !isLoading ? "Close" : "Cancel"}
+          {sessions.length === 0 && !isLoading ? gt("Close") : gt("Cancel")}
         </Button>
         <Button
           disabled={importing || project === null || selectedSessions.length === 0}
           onClick={() => void runImport()}
         >
-          {importSessionsActionLabel(selectedSessions.length)}
+          {importSessionsActionLabel(selectedSessions.length, resolveMessage)}
         </Button>
       </DialogFooter>
     </>

@@ -3,12 +3,14 @@ import {
   type ActivityVisualState,
 } from "@lecturn/client-runtime/state/activityContext";
 import { useIsFocused } from "@react-navigation/native";
+import { T, msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState, type ReactNode } from "react";
 import { Animated, AppState, StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
 import { GlassCard } from "../../components/GlassCard";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import type { MessageResolver } from "../../i18n/messages";
 import { ActiveThreadBorder } from "../threads/ActiveThreadBorder";
 import { checkSegments } from "./watch-visuals";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -80,20 +82,53 @@ export function WatchActivityFrame(props: {
 
 const segmentStyles: Record<
   keyof ReturnType<typeof checkSegments>,
-  { icon: AppSymbolName; state: ActivityVisualState; label: string }
+  { icon: AppSymbolName; state: ActivityVisualState }
 > = {
-  passed: { icon: "checkmark.circle", state: "complete", label: "passed" },
-  running: { icon: "clock", state: "active", label: "running" },
-  attention: { icon: "exclamationmark.triangle", state: "attention", label: "need attention" },
-  failed: { icon: "xmark.circle.fill", state: "failed", label: "failed" },
+  passed: { icon: "checkmark.circle", state: "complete" },
+  running: { icon: "clock", state: "active" },
+  attention: { icon: "exclamationmark.triangle", state: "attention" },
+  failed: { icon: "xmark.circle.fill", state: "failed" },
   other: {
     icon: "ellipsis.circle",
     state: "idle",
-    label: "skipped, cancelled, neutral or unknown",
   },
 };
 
+function segmentLabel(
+  key: keyof typeof segmentStyles,
+  count: number,
+  resolve: MessageResolver,
+): string {
+  switch (key) {
+    case "passed":
+      return resolve(
+        msg("{count, plural, other {{count} passed}}", { count, $context: "CI jobs" }),
+      );
+    case "running":
+      return resolve(
+        msg("{count, plural, other {{count} running}}", { count, $context: "CI jobs" }),
+      );
+    case "attention":
+      return resolve(
+        msg("{count, plural, other {{count} need attention}}", { count, $context: "CI jobs" }),
+      );
+    case "failed":
+      return resolve(
+        msg("{count, plural, other {{count} failed}}", { count, $context: "CI jobs" }),
+      );
+    case "other":
+      return resolve(
+        msg("{count, plural, other {{count} skipped, cancelled, neutral or unknown}}", {
+          count,
+          $context: "CI jobs",
+        }),
+      );
+  }
+}
+
 export function WatchCheckSegments({ checks }: { checks: readonly { status: string }[] }) {
+  const gt = useGT();
+  const m = useMessages();
   const { themeAppearance } = useAppearancePreferences();
   const segmentColor = (key: keyof typeof segmentStyles) =>
     activityVisualColor(segmentStyles[key].state, themeAppearance);
@@ -106,9 +141,9 @@ export function WatchCheckSegments({ checks }: { checks: readonly { status: stri
           checks.length
             ? entries
                 .filter(([, count]) => count > 0)
-                .map(([key, count]) => `${count} ${segmentStyles[key].label}`)
+                .map(([key, count]) => segmentLabel(key, count, m))
                 .join(", ")
-            : "CI status unknown: no jobs reported"
+            : gt("CI status unknown: no jobs reported")
         }
         style={{ flexDirection: "row", gap: 3, height: 5, overflow: "hidden", borderRadius: 3 }}
       >
@@ -134,7 +169,7 @@ export function WatchCheckSegments({ checks }: { checks: readonly { status: stri
             <View
               key={key}
               accessible
-              accessibilityLabel={`${count} ${segmentStyles[key].label}`}
+              accessibilityLabel={segmentLabel(key, count, m)}
               className="flex-row items-center gap-1"
             >
               <SymbolView name={segmentStyles[key].icon} size={14} tintColor={segmentColor(key)} />
@@ -142,7 +177,9 @@ export function WatchCheckSegments({ checks }: { checks: readonly { status: stri
             </View>
           ))}
         {!checks.length ? (
-          <Text className="text-xs text-foreground-muted">No jobs reported</Text>
+          <Text className="text-xs text-foreground-muted">
+            <T>No jobs reported</T>
+          </Text>
         ) : null}
       </View>
     </View>

@@ -1,11 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { webhookAddress } from "@lecturn/client-runtime/webhook-address";
 import type { EnvironmentId, Squire, SquireTrigger } from "@lecturn/contracts";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { ChevronRightIcon, CopyIcon, PlusIcon } from "lucide-react";
 import { useReducer, useState } from "react";
 
 import { requestConfirmDialog } from "../../../confirmDialog";
-import { namedClipboardTarget, useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
+import { useCopyToClipboard, type ClipboardTarget } from "../../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../../hooks/useSettings";
 import { randomUUID } from "../../../lib/utils";
 import { useEnvironmentHttpBaseUrl } from "../../../state/environments";
@@ -51,9 +52,20 @@ import {
 } from "./squireSetupAutomation.logic";
 
 const SCHEDULE_KIND_ITEMS = [
-  { value: "daily", label: "At a time of day" },
-  { value: "interval", label: "Every few hours" },
+  { value: "daily", label: msg("At a time of day") },
+  { value: "interval", label: msg("Every few hours") },
 ] as const;
+
+const WEBHOOK_URL_TARGET: ClipboardTarget = {
+  target: "webhook URL",
+  unavailableMessage: msg("Clipboard API is unavailable while copying webhook URL."),
+  failureMessage: msg("Failed to copy webhook URL to the clipboard."),
+};
+const WEBHOOK_SECRET_TARGET: ClipboardTarget = {
+  target: "webhook secret",
+  unavailableMessage: msg("Clipboard API is unavailable while copying webhook secret."),
+  failureMessage: msg("Failed to copy webhook secret to the clipboard."),
+};
 
 type RevealDispatch = (action: SquireSecretRevealAction) => void;
 
@@ -85,13 +97,18 @@ export function SquireTriggersSection(props: {
       <SquireAutomationPausedNotice environmentId={environmentId} />
       {list === null ? (
         triggers.error !== null ? (
-          <p className="text-xs text-muted-foreground">Triggers could not be loaded.</p>
+          <p className="text-xs text-muted-foreground">
+            <T>Triggers could not be loaded.</T>
+          </p>
         ) : (
           <Spinner />
         )
       ) : list.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          No triggers. Add a schedule to wake {squire.name} without a thread event.
+          <T>
+            No triggers. Add a schedule to wake <Var name="name">{squire.name}</Var> without a
+            thread event.
+          </T>
         </p>
       ) : (
         <ul className="flex flex-col divide-y rounded-lg border">
@@ -137,10 +154,14 @@ export function SquireAutomationPausedNotice(props: { readonly environmentId: En
   };
   return (
     <Alert variant="warning">
-      <AlertTitle>Triggers and the sweep are paused</AlertTitle>
+      <AlertTitle>
+        <T>Triggers and the sweep are paused</T>
+      </AlertTitle>
       <AlertDescription>
-        Nobody acted in Squires for a while, so scheduled and webhook wakes stopped. Thread events
-        still reach your Squires.
+        <T>
+          Nobody acted in Squires for a while, so scheduled and webhook wakes stopped. Thread events
+          still reach your Squires.
+        </T>
       </AlertDescription>
       <AlertAction>
         <Button
@@ -149,7 +170,7 @@ export function SquireAutomationPausedNotice(props: { readonly environmentId: En
           disabled={!canResume || pending}
           onClick={() => void resumeAll()}
         >
-          Resume all
+          <T>Resume all</T>
         </Button>
       </AlertAction>
     </Alert>
@@ -161,6 +182,8 @@ function SquireTriggerRow(props: {
   readonly trigger: SquireTrigger;
   readonly onReveal: RevealDispatch;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, trigger } = props;
   const { hour12, formatTime } = useTriggerTimeFormat();
   const canUpdate = useAtomValue(squireEnvironment.triggerUpdate.permissionAtom(environmentId));
@@ -192,13 +215,13 @@ function SquireTriggerRow(props: {
       },
     });
     setPending(false);
-    if (result._tag === "Success") setNotice(squireTriggerTestText(result.value, formatTime));
+    if (result._tag === "Success") setNotice(squireTriggerTestText(result.value, formatTime, m));
   };
   return (
     <li className="flex flex-col gap-2 px-3 py-2">
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
-          <p className="text-sm">{squireTriggerSentence(trigger, hour12)}</p>
+          <p className="text-sm">{squireTriggerSentence(trigger, m, hour12)}</p>
           <p className="text-xs text-muted-foreground">{trigger.instruction}</p>
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <Badge
@@ -211,10 +234,10 @@ function SquireTriggerRow(props: {
               }
             >
               {trigger.status === "active"
-                ? "Active"
+                ? gt("Active", { $context: "trigger status" })
                 : trigger.status === "paused"
-                  ? "Paused"
-                  : "Revoked"}
+                  ? gt("Paused", { $context: "trigger status" })
+                  : gt("Revoked", { $context: "trigger status" })}
             </Badge>
             {trigger.limitedUntil !== null && trigger.status !== "revoked" ? (
               <TriggerLimit key={trigger.limitedUntil} trigger={trigger} formatTime={formatTime} />
@@ -230,7 +253,7 @@ function SquireTriggerRow(props: {
               disabled={!canTest || pending}
               onClick={() => void testNow()}
             >
-              Test now
+              <T>Test now</T>
             </Button>
           ) : null}
           {controls.includes("pause") || controls.includes("resume") ? (
@@ -240,7 +263,7 @@ function SquireTriggerRow(props: {
               disabled={!canUpdate || pending}
               onClick={() => void setStatus(controls.includes("pause") ? "paused" : "active")}
             >
-              {controls.includes("pause") ? "Pause" : "Resume"}
+              {controls.includes("pause") ? gt("Pause") : gt("Resume")}
             </Button>
           ) : null}
         </div>
@@ -248,7 +271,7 @@ function SquireTriggerRow(props: {
       <Collapsible open={runsOpen} onOpenChange={setRunsOpen}>
         <CollapsibleTrigger render={<Button size="xs" variant="ghost-muted" />}>
           <ChevronRightIcon className={runsOpen ? "rotate-90" : undefined} />
-          Recent runs
+          <T>Recent runs</T>
         </CollapsibleTrigger>
         <CollapsiblePanel>
           {/* Mounted only while open, so the history is fetched only while it is read. */}
@@ -265,7 +288,7 @@ function SquireTriggerRow(props: {
         <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
           <CollapsibleTrigger render={<Button size="xs" variant="ghost-muted" />}>
             <ChevronRightIcon className={advancedOpen ? "rotate-90" : undefined} />
-            Advanced: custom webhook
+            <T>Advanced: custom webhook</T>
           </CollapsibleTrigger>
           <CollapsiblePanel>
             {advancedOpen ? (
@@ -289,9 +312,10 @@ function TriggerLimit(props: {
   readonly trigger: SquireTrigger;
   readonly formatTime: (iso: string) => string;
 }) {
+  const m = useMessages();
   // The server clears an expired limit on the next list; this only hides one that lapsed since.
   const [nowMs] = useState(() => Date.now());
-  const text = squireTriggerLimitText(props.trigger, nowMs, props.formatTime);
+  const text = squireTriggerLimitText(props.trigger, nowMs, props.formatTime, m);
   return text === null ? null : <Badge variant="warning">{text}</Badge>;
 }
 
@@ -300,6 +324,7 @@ function SquireTriggerRuns(props: {
   readonly trigger: SquireTrigger;
   readonly formatTime: (iso: string) => string;
 }) {
+  const m = useMessages();
   const runs = useEnvironmentQuery(
     squireEnvironment.triggerRuns({
       environmentId: props.environmentId,
@@ -308,19 +333,25 @@ function SquireTriggerRuns(props: {
   );
   if (runs.data === null) {
     return runs.error !== null ? (
-      <p className="px-2 py-1 text-xs text-muted-foreground">Runs could not be loaded.</p>
+      <p className="px-2 py-1 text-xs text-muted-foreground">
+        <T>Runs could not be loaded.</T>
+      </p>
     ) : (
       <Spinner />
     );
   }
   if (runs.data.runs.length === 0) {
-    return <p className="px-2 py-1 text-xs text-muted-foreground">No runs yet.</p>;
+    return (
+      <p className="px-2 py-1 text-xs text-muted-foreground">
+        <T>No runs yet.</T>
+      </p>
+    );
   }
   return (
     <ol className="flex flex-col gap-0.5 px-2 py-1 text-xs text-muted-foreground tabular-nums">
       {runs.data.runs.map((run) => (
         <li key={`${run.at}:${run.origin}:${run.outcome}`}>
-          {squireTriggerRunLabel(run, props.formatTime)}
+          {squireTriggerRunLabel(run, props.formatTime, m)}
         </li>
       ))}
     </ol>
@@ -335,11 +366,11 @@ function SquireWebhookAdvanced(props: {
   readonly onTest: (samplePayload: string) => void;
   readonly onReveal: RevealDispatch;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, trigger } = props;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
-  const { copyToClipboard, isCopied } = useCopyToClipboard({
-    target: namedClipboardTarget("webhook URL"),
-  });
+  const { copyToClipboard, isCopied } = useCopyToClipboard({ target: WEBHOOK_URL_TARGET });
   const canRotate = useAtomValue(squireEnvironment.triggerRotate.permissionAtom(environmentId));
   const canRevoke = useAtomValue(squireEnvironment.triggerRevoke.permissionAtom(environmentId));
   const rotate = useAtomCommand(squireEnvironment.triggerRotate);
@@ -349,12 +380,17 @@ function SquireWebhookAdvanced(props: {
   const address = webhookAddress(
     { path: squireWebhookPath(trigger.id), url: null, hasSecret: true },
     httpBaseUrl,
+    m,
   );
   const confirm = async (message: string) =>
     (await requestConfirmDialog(message, { variant: "destructive" })) ??
     window.confirm(message.replace("\n", " "));
   const rotateSecret = async () => {
-    if (!(await confirm("Rotate this webhook's secret?\nThe current secret stops working."))) {
+    if (
+      !(await confirm(
+        `${gt("Rotate this webhook's secret?")}\n${gt("The current secret stops working.")}`,
+      ))
+    ) {
       return;
     }
     setBusy(true);
@@ -372,7 +408,11 @@ function SquireWebhookAdvanced(props: {
     }
   };
   const revokeTrigger = async () => {
-    if (!(await confirm("Revoke this webhook?\nIts URL stops accepting requests for good."))) {
+    if (
+      !(await confirm(
+        `${gt("Revoke this webhook?")}\n${gt("Its URL stops accepting requests for good.")}`,
+      ))
+    ) {
       return;
     }
     setBusy(true);
@@ -385,7 +425,7 @@ function SquireWebhookAdvanced(props: {
         <Input
           readOnly
           size="sm"
-          aria-label="Webhook URL"
+          aria-label={gt("Webhook URL")}
           value={address.address}
           onFocus={(event) => event.currentTarget.select()}
         />
@@ -396,7 +436,7 @@ function SquireWebhookAdvanced(props: {
           onClick={() => copyToClipboard(address.address, undefined)}
         >
           <CopyIcon />
-          {isCopied ? "Copied" : "Copy"}
+          {isCopied ? gt("Copied") : gt("Copy", { $context: "verb, copies text to the clipboard" })}
         </Button>
       </div>
       {address.note !== null ? (
@@ -404,8 +444,10 @@ function SquireWebhookAdvanced(props: {
       ) : null}
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          Secret shown once when created. Send it as <code>Authorization: Bearer</code> or an{" "}
-          <code>X-Hub-Signature-256</code> HMAC.
+          <T>
+            Secret shown once when created. Send it as <code>Authorization: Bearer</code> or an{" "}
+            <code>X-Hub-Signature-256</code> HMAC.
+          </T>
         </p>
         <div className="flex shrink-0 items-center gap-1">
           <Button
@@ -414,7 +456,7 @@ function SquireWebhookAdvanced(props: {
             disabled={!canRotate || busy}
             onClick={() => void rotateSecret()}
           >
-            Rotate
+            <T context="verb, replaces the webhook secret">Rotate</T>
           </Button>
           <Button
             size="xs"
@@ -422,14 +464,14 @@ function SquireWebhookAdvanced(props: {
             disabled={!canRevoke || busy}
             onClick={() => void revokeTrigger()}
           >
-            Revoke
+            <T>Revoke</T>
           </Button>
         </div>
       </div>
       <Textarea
         size="sm"
-        aria-label="Sample payload"
-        placeholder="Paste a sample JSON body, or leave empty to reuse the last one received"
+        aria-label={gt("Sample payload")}
+        placeholder={gt("Paste a sample JSON body, or leave empty to reuse the last one received")}
         value={sample}
         onChange={(event) => setSample(event.target.value)}
       />
@@ -440,7 +482,7 @@ function SquireWebhookAdvanced(props: {
           disabled={!props.canTest || props.pending}
           onClick={() => props.onTest(sample)}
         >
-          Test now
+          <T>Test now</T>
         </Button>
       </div>
     </div>
@@ -452,14 +494,16 @@ function SquireSecretDialog(props: {
   readonly reveal: SquireSecretReveal | null;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { reveal } = props;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(props.environmentId);
-  const secretCopy = useCopyToClipboard({ target: namedClipboardTarget("webhook secret") });
-  const urlCopy = useCopyToClipboard({ target: namedClipboardTarget("webhook URL") });
+  const secretCopy = useCopyToClipboard({ target: WEBHOOK_SECRET_TARGET });
+  const urlCopy = useCopyToClipboard({ target: WEBHOOK_URL_TARGET });
   const address =
     reveal === null
       ? null
-      : webhookAddress({ path: reveal.webhook.path, url: null, hasSecret: true }, httpBaseUrl);
+      : webhookAddress({ path: reveal.webhook.path, url: null, hasSecret: true }, httpBaseUrl, m);
   return (
     <Dialog
       open={reveal !== null}
@@ -471,10 +515,12 @@ function SquireSecretDialog(props: {
         <DialogPopup>
           <DialogHeader>
             <DialogTitle>
-              {reveal.reason === "created" ? "Webhook secret" : "New webhook secret"}
+              {reveal.reason === "created" ? gt("Webhook secret") : gt("New webhook secret")}
             </DialogTitle>
             <DialogDescription>
-              Copy it now. It is shown once and cannot be read again; rotate it if you lose it.
+              <T>
+                Copy it now. It is shown once and cannot be read again; rotate it if you lose it.
+              </T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
@@ -484,7 +530,7 @@ function SquireSecretDialog(props: {
                 <Input
                   readOnly
                   size="sm"
-                  aria-label="Webhook secret"
+                  aria-label={gt("Webhook secret")}
                   value={reveal.webhook.secret}
                   onFocus={(event) => event.currentTarget.select()}
                 />
@@ -494,14 +540,16 @@ function SquireSecretDialog(props: {
                   onClick={() => secretCopy.copyToClipboard(reveal.webhook.secret, undefined)}
                 >
                   <CopyIcon />
-                  {secretCopy.isCopied ? "Copied" : "Copy"}
+                  {secretCopy.isCopied
+                    ? gt("Copied")
+                    : gt("Copy", { $context: "verb, copies text to the clipboard" })}
                 </Button>
               </div>
               <div className="flex items-center gap-2">
                 <Input
                   readOnly
                   size="sm"
-                  aria-label="Webhook URL"
+                  aria-label={gt("Webhook URL")}
                   value={address.address}
                   onFocus={(event) => event.currentTarget.select()}
                 />
@@ -512,13 +560,17 @@ function SquireSecretDialog(props: {
                   onClick={() => urlCopy.copyToClipboard(address.address, undefined)}
                 >
                   <CopyIcon />
-                  {urlCopy.isCopied ? "Copied" : "Copy"}
+                  {urlCopy.isCopied
+                    ? gt("Copied")
+                    : gt("Copy", { $context: "verb, copies text to the clipboard" })}
                 </Button>
               </div>
             </div>
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button size="sm" />}>Done</DialogClose>
+            <DialogClose render={<Button size="sm" />}>
+              <T>Done</T>
+            </DialogClose>
           </DialogFooter>
         </DialogPopup>
       ) : null}
@@ -531,8 +583,11 @@ function SquireAddTrigger(props: {
   readonly squireId: Squire["id"];
   readonly onReveal: RevealDispatch;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId } = props;
   const create = useAtomCommand(squireEnvironment.triggerCreate);
+  const scheduleKindItems = SCHEDULE_KIND_ITEMS.map((item) => ({ ...item, label: m(item.label) }));
   const [open, setOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [draft, setDraft] = useState<SquireTriggerDraft>(EMPTY_SQUIRE_TRIGGER_DRAFT);
@@ -543,7 +598,7 @@ function SquireAddTrigger(props: {
     setError(null);
   };
   const save = async () => {
-    const built = squireTriggerDraftInput(draft, props.squireId);
+    const built = squireTriggerDraftInput(draft, props.squireId, m);
     if ("error" in built) {
       setError(built.error);
       return;
@@ -575,21 +630,21 @@ function SquireAddTrigger(props: {
       <div className="flex flex-col items-start gap-1">
         <Button size="xs" variant="outline" onClick={() => start("schedule")}>
           <PlusIcon />
-          Add trigger
+          <T>Add trigger</T>
         </Button>
         <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
           <CollapsibleTrigger render={<Button size="xs" variant="ghost-muted" />}>
             <ChevronRightIcon className={advancedOpen ? "rotate-90" : undefined} />
-            Advanced: custom webhook
+            <T>Advanced: custom webhook</T>
           </CollapsibleTrigger>
           <CollapsiblePanel>
             <div className="flex flex-col items-start gap-2 px-2 py-1">
               <p className="text-xs text-muted-foreground">
-                Let another service wake this Squire with a signed HTTP request.
+                <T>Let another service wake this Squire with a signed HTTP request.</T>
               </p>
               <Button size="xs" variant="outline" onClick={() => start("webhook")}>
                 <PlusIcon />
-                Add custom webhook
+                <T>Add custom webhook</T>
               </Button>
             </div>
           </CollapsiblePanel>
@@ -601,11 +656,13 @@ function SquireAddTrigger(props: {
     <div className="flex flex-col gap-3 rounded-lg border p-3">
       {draft.kind === "webhook" ? (
         <div className="flex flex-col gap-1.5">
-          <Label size="sm">When</Label>
+          <Label size="sm">
+            <T context="label, when a webhook fires">When</T>
+          </Label>
           <Input
             size="sm"
-            aria-label="When this webhook fires"
-            placeholder="When Sentry reports a new error in billing-service"
+            aria-label={gt("When this webhook fires")}
+            placeholder={gt("When Sentry reports a new error in billing-service")}
             value={draft.name}
             onChange={(event) => edit({ name: event.target.value })}
           />
@@ -613,10 +670,12 @@ function SquireAddTrigger(props: {
       ) : (
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex flex-col gap-1.5">
-            <Label size="sm">Runs</Label>
+            <Label size="sm">
+              <T context="label, when it runs">Runs</T>
+            </Label>
             <Select
               value={draft.scheduleKind}
-              items={SCHEDULE_KIND_ITEMS}
+              items={scheduleKindItems}
               onValueChange={(value) => {
                 if (value === "interval" || value === "daily") edit({ scheduleKind: value });
               }}
@@ -625,7 +684,7 @@ function SquireAddTrigger(props: {
                 <SelectValue />
               </SelectTrigger>
               <SelectPopup>
-                {SCHEDULE_KIND_ITEMS.map((item) => (
+                {scheduleKindItems.map((item) => (
                   <SelectItem key={item.value} value={item.value}>
                     {item.label}
                   </SelectItem>
@@ -635,7 +694,9 @@ function SquireAddTrigger(props: {
           </div>
           {draft.scheduleKind === "interval" ? (
             <div className="flex flex-col gap-1.5">
-              <Label size="sm">Hours</Label>
+              <Label size="sm">
+                <T>Hours</T>
+              </Label>
               <NumberField
                 value={draft.hours}
                 min={1}
@@ -645,18 +706,20 @@ function SquireAddTrigger(props: {
                 onValueChange={(value) => edit({ hours: value ?? 1 })}
               >
                 <NumberFieldGroup>
-                  <NumberFieldInput aria-label="Hours between runs" />
+                  <NumberFieldInput aria-label={gt("Hours between runs")} />
                 </NumberFieldGroup>
               </NumberField>
             </div>
           ) : (
             <>
               <div className="flex flex-col gap-1.5">
-                <Label size="sm">Time</Label>
+                <Label size="sm">
+                  <T>Time</T>
+                </Label>
                 <Input
                   size="sm"
                   type="time"
-                  aria-label="Time of day"
+                  aria-label={gt("Time of day")}
                   value={draft.time}
                   onChange={(event) => edit({ time: event.target.value })}
                 />
@@ -666,18 +729,20 @@ function SquireAddTrigger(props: {
                   checked={draft.weekdaysOnly}
                   onCheckedChange={(checked) => edit({ weekdaysOnly: checked === true })}
                 />
-                Weekdays only
+                <T>Weekdays only</T>
               </Label>
             </>
           )}
         </div>
       )}
       <div className="flex flex-col gap-1.5">
-        <Label size="sm">Instruction</Label>
+        <Label size="sm">
+          <T>Instruction</T>
+        </Label>
         <Textarea
           size="sm"
-          aria-label="Instruction"
-          placeholder="Check the release threads for PRs waiting on review"
+          aria-label={gt("Instruction")}
+          placeholder={gt("Check the release threads for PRs waiting on review")}
           value={draft.instruction}
           onChange={(event) => edit({ instruction: event.target.value })}
         />
@@ -692,10 +757,10 @@ function SquireAddTrigger(props: {
             setDraft(EMPTY_SQUIRE_TRIGGER_DRAFT);
           }}
         >
-          Cancel
+          <T>Cancel</T>
         </Button>
         <Button size="xs" disabled={saving} onClick={() => void save()}>
-          {draft.kind === "webhook" ? "Add webhook" : "Add trigger"}
+          {draft.kind === "webhook" ? gt("Add webhook") : gt("Add trigger")}
         </Button>
       </div>
     </div>

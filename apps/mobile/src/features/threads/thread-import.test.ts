@@ -6,6 +6,7 @@ import {
 } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import type { ModelOption } from "../../lib/modelOptions";
 import {
   collectImportedSessionIds,
@@ -274,9 +275,11 @@ describe("collectImportedSessionIds", () => {
 
 describe("externalSessionTitle", () => {
   it("falls back through the first prompt to a placeholder", () => {
-    expect(externalSessionTitle({ title: "Fix parser", firstPrompt: "hello" })).toBe("Fix parser");
-    expect(externalSessionTitle({ title: "", firstPrompt: "hello" })).toBe("hello");
-    expect(externalSessionTitle({ title: "" })).toBe("Untitled session");
+    expect(externalSessionTitle({ title: "Fix parser", firstPrompt: "hello" }, m)).toBe(
+      "Fix parser",
+    );
+    expect(externalSessionTitle({ title: "", firstPrompt: "hello" }, m)).toBe("hello");
+    expect(externalSessionTitle({ title: "" }, m)).toBe("Untitled session");
   });
 });
 
@@ -307,43 +310,52 @@ describe("filterExternalSessions", () => {
 describe("externalSessionMetadataParts", () => {
   it("assembles the full line in order", () => {
     expect(
-      externalSessionMetadataParts({
-        providerLabel: "Codex",
-        origin: "cli",
-        updatedLabel: "2h",
-        sizeBytes: 2048,
-        imported: true,
-        gitBranch: "main",
-        folder: "/work/other",
-      }),
+      externalSessionMetadataParts(
+        {
+          providerLabel: "Codex",
+          origin: "cli",
+          updatedLabel: "2h",
+          sizeBytes: 2048,
+          imported: true,
+          gitBranch: "main",
+          folder: "/work/other",
+        },
+        m,
+      ),
     ).toEqual(["Codex", "CLI", "2h", "2 KB", "Imported", "main", "/work/other"]);
   });
 
   it("drops every absent piece rather than leaving a gap", () => {
     expect(
-      externalSessionMetadataParts({
-        providerLabel: "Claude",
-        origin: "unknown",
-        updatedLabel: null,
-        sizeBytes: undefined,
-        imported: false,
-        gitBranch: null,
-        folder: null,
-      }),
+      externalSessionMetadataParts(
+        {
+          providerLabel: "Claude",
+          origin: "unknown",
+          updatedLabel: null,
+          sizeBytes: undefined,
+          imported: false,
+          gitBranch: null,
+          folder: null,
+        },
+        m,
+      ),
     ).toEqual(["Claude"]);
   });
 
   it("names each origin the provider reports", () => {
     const parts = (origin: "cli" | "desktop" | "ide") =>
-      externalSessionMetadataParts({
-        providerLabel: "Codex",
-        origin,
-        updatedLabel: null,
-        sizeBytes: undefined,
-        imported: false,
-        gitBranch: null,
-        folder: null,
-      });
+      externalSessionMetadataParts(
+        {
+          providerLabel: "Codex",
+          origin,
+          updatedLabel: null,
+          sizeBytes: undefined,
+          imported: false,
+          gitBranch: null,
+          folder: null,
+        },
+        m,
+      );
     expect(parts("cli")).toEqual(["Codex", "CLI"]);
     expect(parts("desktop")).toEqual(["Codex", "Desktop app"]);
     expect(parts("ide")).toEqual(["Codex", "IDE"]);
@@ -351,15 +363,18 @@ describe("externalSessionMetadataParts", () => {
 
   it("scales the size label past kilobytes", () => {
     const size = (sizeBytes: number) =>
-      externalSessionMetadataParts({
-        providerLabel: "Codex",
-        origin: undefined,
-        updatedLabel: null,
-        sizeBytes,
-        imported: false,
-        gitBranch: null,
-        folder: null,
-      })[1];
+      externalSessionMetadataParts(
+        {
+          providerLabel: "Codex",
+          origin: undefined,
+          updatedLabel: null,
+          sizeBytes,
+          imported: false,
+          gitBranch: null,
+          folder: null,
+        },
+        m,
+      )[1];
     expect(size(512)).toBe("512 B");
     expect(size(5 * 1024 ** 2)).toBe("5.0 MB");
     expect(size(3 * 1024 ** 3)).toBe("3.0 GB");
@@ -378,7 +393,7 @@ describe("threadImportFailureMessage", () => {
           "unreadable",
           "empty-session",
         ] as const
-      ).map(threadImportFailureMessage),
+      ).map((reason) => threadImportFailureMessage(reason, m)),
     ).toEqual([
       "Update the Lecturn server on this environment to import sessions.",
       "This provider cannot import sessions created outside Lecturn.",

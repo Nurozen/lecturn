@@ -181,8 +181,8 @@ export default defineConfig({
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/activity-preload.ts"],
       deps: {
-        // The sandbox can require Electron, but workspace helpers must be inlined.
-        alwaysBundle: (id) => id.startsWith("@lecturn/"),
+        // The sandbox can require Electron, but workspace helpers and their gt-i18n must be inlined.
+        alwaysBundle: (id) => id === "gt-i18n" || id.startsWith("@lecturn/"),
         neverBundle: ["electron"],
       },
     },

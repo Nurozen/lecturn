@@ -308,6 +308,7 @@ function SidebarThreadTooltip({
   const showLinkedPullRequests = supportsMultiplePullRequests && thread.pullRequests.length > 0;
   const allRequests = threadPullRequestLinks(
     pullRequestWatches,
+    m,
     pullRequest
       ? {
           ...pullRequest,
@@ -800,7 +801,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     fallbackCwd: props.project?.workspaceRoot ?? null,
   });
   const gitCwd = gitTarget.cwd;
-  const staveWorkspace = describeStaveWorkspace(threadProject);
+  const staveWorkspace = describeStaveWorkspace(threadProject, messages);
   const pullRequestReference = resolveThreadPullRequestRef(thread, threadProject);
   const linkedPullRequestStatus = useLinkedThreadPullRequest(
     thread.environmentId,
@@ -849,6 +850,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   });
   const pullRequestLinks = threadPullRequestLinks(
     pullRequestWatches,
+    messages,
     pr
       ? {
           ...pr,
@@ -2162,7 +2164,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
           thread={checkoutThread}
           project={props.project}
           projectDisplayName={props.projectDisplayName}
-          staveWorkspace={describeStaveWorkspace(threadProject)}
+          staveWorkspace={describeStaveWorkspace(threadProject, messages)}
           environmentLabel={props.environmentLabel}
           environmentMachine={props.environmentMachine}
           providerEntry={providerEntry}

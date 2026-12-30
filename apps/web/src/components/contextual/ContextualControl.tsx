@@ -1,4 +1,5 @@
 import { randomUUID } from "../../lib/utils";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import type { EnvironmentId, ThreadId } from "@lecturn/contracts";
 import { LibraryIcon } from "lucide-react";
@@ -33,6 +34,7 @@ import { composerFloatingLayerProps } from "../chat/composerEventScope";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 import { ContextualHostSettings } from "./ContextualHostSettings";
 import { ContextualProjectSettings } from "./ContextualProjectSettings";
+import { CONTEXTUAL_NAME } from "./contextualLabels";
 import { isEmbedLocation } from "../../embed/embedAuth";
 
 export function ContextualControl({
@@ -47,6 +49,8 @@ export function ContextualControl({
   size?: "sm" | "xs";
   hidden?: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const available = useContextualAvailable(environmentId);
   const access = useContextualAccess(environmentId);
   const status = useEnvironmentQuery(
@@ -106,13 +110,13 @@ export function ContextualControl({
             <ComposerControl
               size={size}
               disabled={!data}
-              aria-label={`Contextual ${data?.thread.enabled ? "on" : "off"}`}
+              aria-label={data?.thread.enabled ? gt("Contextual on") : gt("Contextual off")}
             />
           }
         >
           <LibraryIcon className="size-3.5" />
           <span data-composer-control-label>
-            Contextual · {data?.thread.enabled ? "On" : "Off"}
+            {data?.thread.enabled ? gt("Contextual · On") : gt("Contextual · Off")}
           </span>
         </MenuTrigger>
         <MenuPopup align="start" {...composerFloatingLayerProps}>
@@ -121,22 +125,29 @@ export function ContextualControl({
             disabled={!access.operate || busy || !data}
             onCheckedChange={(value) => void toggle(value)}
           >
-            Use Contextual
+            <T>Use Contextual</T>
           </MenuCheckboxItem>
           <div className="max-w-72 px-2 py-2 text-xs text-muted-foreground">
             <p>
               {data
-                ? contextualStateLabel(data.effective)
-                : (status.error ?? "Loading context status…")}
+                ? contextualStateLabel(data.effective, m)
+                : (status.error ?? gt("Loading context status…"))}
             </p>
             <p className="mt-1">
-              Collection on {data?.hostName ?? "this host"}:{" "}
-              {data?.effective.collectionState ?? "unavailable"}. Paused collection keeps the
-              permitted archive usable.
+              {data
+                ? gt(
+                    "{state, select, running {Collection on {host}: running. Paused collection keeps the permitted archive usable.} paused {Collection on {host}: paused. Paused collection keeps the permitted archive usable.} other {Collection on {host}: unavailable. Paused collection keeps the permitted archive usable.}}",
+                    { state: data.effective.collectionState, host: data.hostName },
+                  )
+                : gt(
+                    "Collection on this host: unavailable. Paused collection keeps the permitted archive usable.",
+                  )}
             </p>
           </div>
           <MenuSeparator />
-          <div className="px-2 py-1 text-xs font-medium text-muted-foreground">Project sources</div>
+          <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
+            <T>Project sources</T>
+          </div>
           {data?.project.sourceIds.map((id) => (
             <MenuCheckboxItem
               key={id}
@@ -152,22 +163,26 @@ export function ContextualControl({
               }
             >
               {data.permittedSources?.find((source) => source.id === id)?.label ??
-                (id.startsWith("decisions:") ? "Saved Decisions" : id)}
+                (id.startsWith("decisions:") ? gt("Saved Decisions") : id)}
             </MenuCheckboxItem>
           ))}
           {!data?.project.sourceIds.length ? (
-            <div className="px-2 py-1 text-xs text-muted-foreground">No sources selected</div>
+            <div className="px-2 py-1 text-xs text-muted-foreground">
+              <T>No sources selected</T>
+            </div>
           ) : null}
           <MenuSeparator />
           <MenuItem
             disabled={!access.operate || busy || !data?.thread.enabled}
             onClick={() => void refreshContext()}
           >
-            Refresh context for next message
+            <T>Refresh context for next message</T>
           </MenuItem>
           {/* Sources are host-wide settings, which an embedded chat cannot reach. */}
           {isEmbedLocation() ? null : (
-            <MenuItem onClick={() => setManage(true)}>Manage sources…</MenuItem>
+            <MenuItem onClick={() => setManage(true)}>
+              <T>Manage sources…</T>
+            </MenuItem>
           )}
           {error ? (
             <p role="alert" className="max-w-72 px-2 py-1 text-xs text-destructive">
@@ -177,8 +192,8 @@ export function ContextualControl({
           {!access.operate ? (
             <p className="max-w-72 px-2 py-1 text-xs text-muted-foreground">
               {isEmbedLocation()
-                ? "Change Contextual for this thread in Lecturn."
-                : "This connection has read-only thread access."}
+                ? gt("Change Contextual for this thread in Lecturn.")
+                : gt("This connection has read-only thread access.")}
             </p>
           ) : null}
         </MenuPopup>
@@ -186,9 +201,11 @@ export function ContextualControl({
       <Dialog open={manage} onOpenChange={setManage}>
         <DialogPopup className="max-w-3xl" {...composerFloatingLayerProps}>
           <DialogHeader>
-            <DialogTitle>Contextual</DialogTitle>
+            <DialogTitle>{CONTEXTUAL_NAME}</DialogTitle>
             <DialogDescription>
-              Sources and collection belong to {data?.hostName ?? "the selected host"}.
+              {data
+                ? gt("Sources and collection belong to {host}.", { host: data.hostName })
+                : gt("Sources and collection belong to the selected host.")}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>

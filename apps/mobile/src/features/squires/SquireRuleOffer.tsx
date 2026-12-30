@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@lecturn/client-runtime/state/runtime";
 import type { EnvironmentId, SquireCardId, SquireId, SquireRuleOffer } from "@lecturn/contracts";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -26,6 +28,8 @@ export function SquireRuleOfferPrompt(props: {
   readonly prompt: SquireRuleOfferPromptView | null;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const canCreate = useAtomValue(squireEnvironment.ruleCreate.permissionAtom(props.environmentId));
   const create = useAtomCommand(squireEnvironment.ruleCreate, { reportFailure: false });
   const [target, setTarget] = useState<"offer" | "alternative">("offer");
@@ -50,11 +54,7 @@ export function SquireRuleOfferPrompt(props: {
     }
     if (isAtomCommandInterrupted(result)) return;
     const failure = squashAtomCommandFailure(result);
-    setError(
-      failure instanceof Error && failure.message.trim() !== ""
-        ? failure.message
-        : "The rule could not be saved. Try again.",
-    );
+    setError(errorDisplayMessage(failure, m) ?? gt("The rule could not be saved. Try again."));
   };
 
   return (
@@ -71,18 +71,22 @@ export function SquireRuleOfferPrompt(props: {
       )}
       <View className="flex-row flex-wrap gap-2">
         {prompt.canSave ? (
-          <RequestActionButton label="Save rule" disabled={saving} onPress={() => void save()} />
+          <RequestActionButton
+            label={gt("Save rule")}
+            disabled={saving}
+            onPress={() => void save()}
+          />
         ) : null}
         {prompt.alternative === null ? null : (
           <RequestActionButton
-            label={target === "offer" ? "Widen to the container" : "Only this thread"}
+            label={target === "offer" ? gt("Widen to the container") : gt("Only this thread")}
             tone="secondary"
             disabled={saving}
             onPress={() => setTarget(target === "offer" ? "alternative" : "offer")}
           />
         )}
         <RequestActionButton
-          label={prompt.canSave ? "Not now" : "OK"}
+          label={prompt.canSave ? gt("Not now") : gt("OK")}
           tone="secondary"
           onPress={props.onClose}
         />

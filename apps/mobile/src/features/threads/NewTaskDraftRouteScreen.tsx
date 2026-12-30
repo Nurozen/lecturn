@@ -82,7 +82,7 @@ const branchCheckouts = makeNewTaskBranchCheckouts({
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
         m(msg("Could not switch branch")),
-        staveAdmissionErrorMessage(error) ??
+        staveAdmissionErrorMessage(error, m) ??
           errorDisplayMessage(error, m) ??
           m(msg("The branch could not be checked out.")),
       );

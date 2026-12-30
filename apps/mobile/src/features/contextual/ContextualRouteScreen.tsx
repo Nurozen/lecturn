@@ -1,5 +1,8 @@
 import { contextualPreparationOutcome } from "@lecturn/client-runtime/state/contextual";
+import { T, msg, useGT, useMessages } from "gt-react-native";
+import type { MessageResolver } from "../../i18n/messages";
 import { deliveredGroups } from "./contextualDisclosure";
+import { DECISION_ATTRIBUTION_LABELS, EVIDENCE_AVAILABILITY_LABELS } from "./contextualLabels";
 import { ContextualHostSettings } from "./ContextualHostSettings";
 import { useAtomValue } from "@effect/atom-react";
 import type { StaticScreenProps } from "@react-navigation/native";
@@ -11,7 +14,11 @@ import {
   MessageId,
   type ContextualConflict,
   type ContextualConflictResolution,
+  type ContextualDeliveryReceipt,
+  type ContextualDisclosure,
   type ContextualEvidence,
+  type ContextualPreparation,
+  type ContextualReason,
 } from "@lecturn/contracts";
 import { useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
@@ -40,22 +47,25 @@ export function ContextualRouteScreen({ route }: StaticScreenProps<ContextualRou
   );
 }
 function ContextualScreen(params: ContextualRouteParams) {
+  const gt = useGT();
   const environmentId = EnvironmentId.make(params.environmentId);
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const supported = config?.environment.capabilities.contextual === true;
   return (
-    <NativeHeaderPage title="Contextual">
+    <NativeHeaderPage title={gt("Contextual")}>
       <ScrollView
         className="flex-1 bg-screen"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{ padding: 16, gap: 16 }}
       >
         <Text accessibilityRole="header" className="text-2xl font-lecturn-bold text-foreground">
-          Contextual
+          <T>Contextual</T>
         </Text>
         {!supported ? (
           <Text className="text-foreground-muted">
-            This host does not support Contextual. Update Lecturn on the host to use this feature.
+            <T>
+              This host does not support Contextual. Update Lecturn on the host to use this feature.
+            </T>
           </Text>
         ) : (
           <>
@@ -74,6 +84,55 @@ function ContextualScreen(params: ContextualRouteParams) {
   );
 }
 
+const ACCEPTANCE_LABELS: Readonly<Record<ContextualDeliveryReceipt["acceptance"], string>> = {
+  accepted: msg("accepted", { $context: "context delivery to the agent" }),
+  rejected: msg("rejected", { $context: "context delivery to the agent" }),
+  unknown: msg("unknown", { $context: "context delivery to the agent" }),
+};
+const RETENTION_LABELS: Readonly<Record<ContextualDisclosure["retention"], string>> = {
+  available: msg("available", { $context: "supplied context, still stored" }),
+  forgotten: msg("forgotten", { $context: "supplied context, no longer stored" }),
+  expired: msg("expired", { $context: "supplied context, no longer stored" }),
+  "source-deleted": msg("source-deleted", { $context: "supplied context, no longer stored" }),
+};
+const REASON_LABELS: Readonly<Record<ContextualReason, string>> = {
+  constraint: msg("Constraint", { $context: "why context was supplied" }),
+  decision: msg("Decision", { $context: "why context was supplied" }),
+  explanation: msg("Explanation", { $context: "why context was supplied" }),
+  conflict: msg("Conflicting information"),
+};
+const CONFLICT_STATE_LABELS: Readonly<Record<ContextualConflict["state"], string>> = {
+  possible: msg("possible", { $context: "state of conflicting guidance" }),
+  "awaiting-review": msg("awaiting-review", { $context: "state of conflicting guidance" }),
+  resolved: msg("resolved", { $context: "state of conflicting guidance" }),
+  invalidated: msg("invalidated", { $context: "state of conflicting guidance" }),
+};
+
+function preparationLabel(preparation: ContextualPreparation, resolve: MessageResolver): string {
+  const outcome = contextualPreparationOutcome(preparation, resolve);
+  if (outcome !== null) return outcome;
+  switch (preparation.state) {
+    case "requested":
+      return resolve(msg("Contextual: requested"));
+    case "retrieving":
+      return resolve(msg("Contextual: retrieving"));
+    case "evaluating":
+      return resolve(msg("Contextual: evaluating"));
+    case "checking-conflicts":
+      return resolve(msg("Contextual: checking conflicts"));
+    case "awaiting-conflict-review":
+      return resolve(msg("Contextual: awaiting conflict review"));
+    case "prepared":
+      return resolve(msg("Contextual: prepared"));
+    case "dispatching":
+      return resolve(msg("Contextual: dispatching"));
+    case "delivered":
+      return resolve(msg("Contextual: delivered"));
+    default:
+      return resolve(msg("Contextual"));
+  }
+}
+
 export function ContextualThreadPanel({
   environmentId,
   threadId,
@@ -83,6 +142,8 @@ export function ContextualThreadPanel({
   threadId: ThreadId;
   messageId?: MessageId;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const access = useEnvironmentQuery(environmentSession.sessionStateAtom(environmentId));
   const canOperate = access.data?.scopes?.includes(AuthOrchestrationOperateScope) === true;
   const administer = access.data?.scopes?.includes(AuthAccessWriteScope) === true;
@@ -127,7 +188,7 @@ export function ContextualThreadPanel({
     setError(null);
     await (async () => {
       if ((await work())._tag !== "Success")
-        setError("The state changed or the request failed. Refresh and try again.");
+        setError(gt("The state changed or the request failed. Refresh and try again."));
     })().finally(() => {
       setBusy(false);
     });
@@ -144,7 +205,7 @@ export function ContextualThreadPanel({
         </Text>
       ) : null}
       <Button
-        label="Reload status and evidence"
+        label={gt("Reload status and evidence")}
         onPress={() => {
           status.refresh();
           conflicts.refresh();
@@ -154,7 +215,7 @@ export function ContextualThreadPanel({
       {data && canOperate ? (
         <>
           <Button
-            label="Refresh context for next message"
+            label={gt("Refresh context for next message")}
             disabled={busy}
             onPress={() =>
               void run(() =>
@@ -172,8 +233,8 @@ export function ContextualThreadPanel({
           <Button
             label={
               data.project.defaultEnabled
-                ? "Turn off for new project threads"
-                : "Turn on for new project threads"
+                ? gt("Turn off for new project threads")
+                : gt("Turn on for new project threads")
             }
             disabled={busy}
             onPress={() =>
@@ -190,12 +251,12 @@ export function ContextualThreadPanel({
             }
           />
           <Text className="font-lecturn-bold text-foreground">
-            Sources permitted for this project
+            <T>Sources permitted for this project</T>
           </Text>
           {[
             {
               id: `decisions:${data.project.projectId}`,
-              label: "Saved Decisions from this project",
+              label: gt("Saved Decisions from this project"),
             },
             ...(sources.data?.sources.filter((source) =>
               sources.data!.policy.allowedSourceIds.includes(source.id),
@@ -203,7 +264,11 @@ export function ContextualThreadPanel({
           ].map((source) => (
             <Button
               key={source.id}
-              label={`${data.project.sourceIds.includes(source.id) ? "Remove" : "Permit"}: ${source.label}`}
+              label={
+                data.project.sourceIds.includes(source.id)
+                  ? gt("Remove: {source}", { source: source.label })
+                  : gt("Permit: {source}", { source: source.label })
+              }
               disabled={busy}
               onPress={() =>
                 void run(() =>
@@ -224,29 +289,38 @@ export function ContextualThreadPanel({
           ))}
           {sources.data?.nextCursor ? (
             <Button
-              label="More project source choices"
+              label={gt("More project source choices")}
               onPress={() => setSourceCursor(sources.data!.nextCursor!)}
             />
           ) : null}
           {sourceCursor ? (
             <Button
-              label="First project source choices"
+              label={gt("First project source choices")}
               onPress={() => setSourceCursor(undefined)}
             />
           ) : null}
           {!administer ? (
             <Text className="text-foreground-muted">
-              The host administrator can permit additional Slack sources for this project.
+              <T>The host administrator can permit additional Slack sources for this project.</T>
             </Text>
           ) : null}
-          <Text className="font-lecturn-bold text-foreground">Sources for this thread</Text>
+          <Text className="font-lecturn-bold text-foreground">
+            <T>Sources for this thread</T>
+          </Text>
           <Text className="text-foreground-muted">
-            Choose the permitted sources to use. No selection means no context is supplied.
+            <T>Choose the permitted sources to use. No selection means no context is supplied.</T>
           </Text>
           {data.permittedSources?.map((source) => (
             <Button
               key={source.id}
-              label={`${data.thread.sourceIds.includes(source.id) ? "Selected" : "Select"}: ${source.label} · ${source.hostName}`}
+              label={
+                data.thread.sourceIds.includes(source.id)
+                  ? gt("Selected: {source} · {host}", {
+                      source: source.label,
+                      host: source.hostName,
+                    })
+                  : gt("Select: {source} · {host}", { source: source.label, host: source.hostName })
+              }
               disabled={busy}
               onPress={() =>
                 void run(() =>
@@ -269,14 +343,13 @@ export function ContextualThreadPanel({
       ) : null}
       {preparation ? (
         <View className="gap-2 rounded-xl border border-border p-3">
-          <Text className="text-foreground">
-            {contextualPreparationOutcome(preparation) ??
-              `Contextual: ${preparation.state.replaceAll("-", " ")}`}
-          </Text>
+          <Text className="text-foreground">{preparationLabel(preparation, m)}</Text>
           {!preparation.coverage.complete ? (
             <Text className="text-foreground-muted">
-              Checks were bounded. Some evidence was not examined; this is not a guarantee of
-              consistency.
+              <T>
+                Checks were bounded. Some evidence was not examined; this is not a guarantee of
+                consistency.
+              </T>
             </Text>
           ) : null}
           {canOperate &&
@@ -290,7 +363,7 @@ export function ContextualThreadPanel({
           ].includes(preparation.state) ? (
             <>
               <Button
-                label="Send without context"
+                label={gt("Send without context")}
                 disabled={busy}
                 onPress={() =>
                   void run(() =>
@@ -307,7 +380,7 @@ export function ContextualThreadPanel({
                 }
               />
               <Button
-                label="Cancel pending turn"
+                label={gt("Cancel pending turn")}
                 disabled={busy}
                 onPress={() =>
                   void run(() =>
@@ -338,49 +411,50 @@ export function ContextualThreadPanel({
       ))}
       {conflicts.data?.nextCursor ? (
         <Button
-          label="More conflicts"
+          label={gt("More conflicts")}
           onPress={() => setConflictCursor(conflicts.data!.nextCursor!)}
         />
       ) : null}
       {conflictCursor ? (
-        <Button label="First conflicts" onPress={() => setConflictCursor(undefined)} />
+        <Button label={gt("First conflicts")} onPress={() => setConflictCursor(undefined)} />
       ) : null}
       <Text accessibilityRole="header" className="text-xl font-lecturn-bold text-foreground">
-        Supplied evidence
+        <T>Supplied evidence</T>
       </Text>
       {disclosures.error ? (
         <Text className="text-danger-foreground">{disclosures.error}</Text>
       ) : null}
       {disclosures.data?.items.length === 0 ? (
-        <Text className="text-foreground-muted">No context has been supplied to this thread.</Text>
+        <Text className="text-foreground-muted">
+          <T>No context has been supplied to this thread.</T>
+        </Text>
       ) : null}
       {disclosures.data?.items.map((item) => (
         <View key={item.receipt.id} className="gap-3 rounded-xl border border-border p-3">
           <Text className="text-foreground-muted">
-            {item.receipt.acceptance} · {item.retention}
-            {item.inherited ? " · inherited context" : ""}
-            {item.messageId ? ` · message ${item.messageId}` : ""}
+            {[
+              m(ACCEPTANCE_LABELS[item.receipt.acceptance]),
+              m(RETENTION_LABELS[item.retention]),
+              item.inherited ? gt("inherited context") : null,
+              item.messageId ? gt("message {id}", { id: item.messageId }) : null,
+            ]
+              .filter((part) => part !== null)
+              .join(" · ")}
           </Text>
           {item.coverage && !item.coverage.complete ? (
-            <Text className="text-foreground-muted">Partial evidence coverage</Text>
+            <Text className="text-foreground-muted">
+              <T>Partial evidence coverage</T>
+            </Text>
           ) : null}
           {deliveredGroups(item.packet?.groups ?? [], item.receipt).map((group) => (
             <View key={group.guidanceId} className="gap-2">
               {group.attribution ? (
-                <Text className="text-foreground">{group.attribution.replaceAll("-", " ")}</Text>
+                <Text className="text-foreground">
+                  {m(DECISION_ATTRIBUTION_LABELS[group.attribution])}
+                </Text>
               ) : null}
               <Text className="text-foreground-muted">
-                {group.reasons
-                  .map(
-                    (reason) =>
-                      ({
-                        constraint: "Constraint",
-                        decision: "Decision",
-                        explanation: "Explanation",
-                        conflict: "Conflicting information",
-                      })[reason],
-                  )
-                  .join(" · ")}
+                {group.reasons.map((reason) => m(REASON_LABELS[reason])).join(" · ")}
               </Text>
               {group.evidence.map((evidence) => (
                 <EvidenceCard key={evidence.id} evidence={evidence} />
@@ -388,7 +462,7 @@ export function ContextualThreadPanel({
               {data && canOperate ? (
                 <View className="flex-row flex-wrap gap-2">
                   <Button
-                    label="Exclude from this thread"
+                    label={gt("Exclude from this thread")}
                     disabled={busy}
                     onPress={() =>
                       void run(() =>
@@ -406,7 +480,7 @@ export function ContextualThreadPanel({
                     }
                   />
                   <Button
-                    label="Allow in this thread again"
+                    label={gt("Allow in this thread again")}
                     disabled={busy}
                     onPress={() =>
                       void run(() =>
@@ -430,51 +504,69 @@ export function ContextualThreadPanel({
         </View>
       ))}
       {disclosures.data?.nextCursor ? (
-        <Button label="Earlier evidence" onPress={() => setCursor(disclosures.data!.nextCursor!)} />
+        <Button
+          label={gt("Earlier evidence")}
+          onPress={() => setCursor(disclosures.data!.nextCursor!)}
+        />
       ) : null}
-      {cursor ? <Button label="Latest evidence" onPress={() => setCursor(undefined)} /> : null}
+      {cursor ? (
+        <Button label={gt("Latest evidence")} onPress={() => setCursor(undefined)} />
+      ) : null}
     </View>
   );
 }
 
 export function EvidenceCard({ evidence }: { evidence: ContextualEvidence }) {
+  const gt = useGT();
+  const m = useMessages();
   const openThread = useOpenThreadOverPage();
   const locator = evidence.locator;
   return (
     <View className="gap-2 border-l-2 border-primary pl-3">
       <Text className="text-foreground-muted">
-        {evidence.sourceKind === "slack" ? "Slack cache" : "Saved Decision"} · {evidence.author} ·{" "}
-        {evidence.occurredAt} · observed {evidence.observedAt} · {evidence.availability}
+        {[
+          evidence.sourceKind === "slack" ? gt("Slack cache") : gt("Saved Decision"),
+          evidence.author,
+          evidence.occurredAt,
+          gt("observed {time}", { time: evidence.observedAt }),
+          m(EVIDENCE_AVAILABILITY_LABELS[evidence.availability]),
+        ].join(" · ")}
       </Text>
       <Text className="text-foreground-muted">
         {locator.sourceKind === "slack"
           ? `${locator.workspaceId} / ${locator.channelId}`
-          : `Project ${locator.projectId}, thread ${locator.threadId}`}
+          : gt("Project {project}, thread {thread}", {
+              project: locator.projectId,
+              thread: locator.threadId,
+            })}
       </Text>
       <Text selectable className="text-foreground">
         {evidence.quote}
       </Text>
       {locator.sourceKind === "lecturn-decision" ? (
         <Button
-          label="Open source conversation"
+          label={gt("Open source conversation")}
           onPress={() =>
             openThread({ environmentId: locator.environmentId, threadId: locator.threadId })
           }
         />
       ) : evidence.sourceUrl &&
         /^https:\/\/(?:[a-z0-9-]+\.)?slack\.com\//i.test(evidence.sourceUrl) ? (
-        <Button label="Open in Slack" onPress={() => void Linking.openURL(evidence.sourceUrl!)} />
+        <Button
+          label={gt("Open in Slack")}
+          onPress={() => void Linking.openURL(evidence.sourceUrl!)}
+        />
       ) : null}
     </View>
   );
 }
 const choices: ReadonlyArray<[ContextualConflictResolution["action"], string]> = [
-  ["use-left", "Use first for this task"],
-  ["use-right", "Use second for this task"],
-  ["different-scopes", "These apply to different scopes"],
-  ["continue-unresolved", "Continue with conflict unresolved"],
-  ["skip-context", "Skip context for this turn"],
-  ["cancel-turn", "Cancel turn"],
+  ["use-left", msg("Use first for this task")],
+  ["use-right", msg("Use second for this task")],
+  ["different-scopes", msg("These apply to different scopes")],
+  ["continue-unresolved", msg("Continue with conflict unresolved")],
+  ["skip-context", msg("Skip context for this turn")],
+  ["cancel-turn", msg("Cancel turn")],
 ];
 function ConflictCard({
   environmentId,
@@ -485,6 +577,8 @@ function ConflictCard({
   conflict: ContextualConflict;
   canOperate: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const resolve = useAtomCommand(contextual.resolveConflict);
   const [clarification, setClarification] = useState("");
   const [busy, setBusy] = useState(false);
@@ -492,15 +586,17 @@ function ConflictCard({
   return (
     <View className="gap-3 rounded-xl border border-border p-4">
       <Text accessibilityRole="header" className="font-lecturn-bold text-foreground">
-        Conflicting guidance · {conflict.state}
+        {gt("Conflicting guidance · {state}", { state: m(CONFLICT_STATE_LABELS[conflict.state]) })}
       </Text>
       <Text className="text-foreground-muted">
-        Your choice applies only to this task and does not replace saved project Decisions.
+        <T>Your choice applies only to this task and does not replace saved project Decisions.</T>
       </Text>
       {[conflict.pair.left, conflict.pair.right].map((claim, index) => (
         <View key={claim.id} className="gap-2">
           <Text className="font-lecturn-bold text-foreground">
-            {index === 0 ? "First" : "Second"} · {claim.scope}
+            {index === 0
+              ? gt("First · {scope}", { scope: claim.scope })
+              : gt("Second · {scope}", { scope: claim.scope })}
           </Text>
           {claim.evidence.map((e) => (
             <Text key={e.id} selectable className="text-foreground">
@@ -517,8 +613,8 @@ function ConflictCard({
       {canOperate && conflict.state === "awaiting-review" ? (
         <>
           <TextInput
-            accessibilityLabel="Clarify scope"
-            placeholder="Explain the different scopes"
+            accessibilityLabel={gt("Clarify scope")}
+            placeholder={gt("Explain the different scopes")}
             value={clarification}
             onChangeText={setClarification}
             maxLength={2000}
@@ -528,7 +624,7 @@ function ConflictCard({
           {choices.map(([action, label]) => (
             <Button
               key={action}
-              label={label}
+              label={m(label)}
               disabled={busy || (action === "different-scopes" && !clarification.trim())}
               onPress={async () => {
                 setBusy(true);
@@ -549,7 +645,7 @@ function ConflictCard({
                     },
                   });
                   if (result._tag !== "Success")
-                    setError("This conflict changed. Reload before choosing again.");
+                    setError(gt("This conflict changed. Reload before choosing again."));
                 })().finally(() => {
                   setBusy(false);
                 });

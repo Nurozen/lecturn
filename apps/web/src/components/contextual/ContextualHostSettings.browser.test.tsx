@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@lecturn/contracts";
+import { I18nProvider } from "../../i18n/I18nProvider";
 const mocks = vi.hoisted(() => ({
   administer: true,
   available: true,
@@ -132,7 +133,11 @@ async function click(label: string) {
 const text = () => view!.container.textContent ?? "";
 const checkbox = () => view!.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
 async function render() {
-  const ui = <ContextualHostSettings environmentId={environmentId} />;
+  const ui = (
+    <I18nProvider>
+      <ContextualHostSettings environmentId={environmentId} />
+    </I18nProvider>
+  );
   if (view) await view.rerender(ui);
   else view = await renderUi(ui, { router: false });
 }

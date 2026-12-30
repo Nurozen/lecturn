@@ -1968,7 +1968,7 @@ export default function ChatView(props: ChatViewProps) {
   // there with the reason surfaced in the button tooltip.
   const revertDisabledReason =
     resolveForkRevertDisabledReason(activeThread, messages) ??
-    resolveCheckpointsUnavailableReason(activeProject);
+    resolveCheckpointsUnavailableReason(activeProject, messages);
   const turnDiffSummaries = useThreadCheckpointSummaries(routeThreadDetailRef);
   const availableRevertTurnCounts = deriveAvailableRevertTurnCounts(serverProjection);
   // A paged history window cannot identify the first loaded run as the thread start.
@@ -4872,10 +4872,17 @@ export default function ChatView(props: ChatViewProps) {
               {revertFilesAvailable && pendingRevert ? (
                 <>
                   <RevertPathList
-                    title={gt(
-                      "{count, plural, one {Revert files too will also permanently delete {count} untracked file:} other {Revert files too will also permanently delete {count} untracked files:}}",
-                      { count: pendingRevert.removedPaths.length },
-                    )}
+                    title={
+                      revertFileRestore === "repositories"
+                        ? gt(
+                            "{count, plural, one {Revert repositories too will also permanently delete {count} untracked file:} other {Revert repositories too will also permanently delete {count} untracked files:}}",
+                            { count: pendingRevert.removedPaths.length },
+                          )
+                        : gt(
+                            "{count, plural, one {Revert files too will also permanently delete {count} untracked file:} other {Revert files too will also permanently delete {count} untracked files:}}",
+                            { count: pendingRevert.removedPaths.length },
+                          )
+                    }
                     paths={pendingRevert.removedPaths}
                     truncated={pendingRevert.removedTruncated}
                   />

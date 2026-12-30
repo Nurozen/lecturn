@@ -7,6 +7,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, SquireId } from "@lecturn/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
+import { T, useGT, useMessages } from "gt-react";
 import { useRef } from "react";
 
 import { useQuietThreadShell } from "../../../state/entities";
@@ -35,6 +36,7 @@ export function SquireCompanionPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly entry: SquireSnapshotEntry;
 }) {
+  const gt = useGT();
   const { environmentId, entry } = props;
   const { squire } = entry;
   const isLead = squire.role === "lead";
@@ -45,7 +47,7 @@ export function SquireCompanionPanel(props: {
 
   return (
     <aside
-      aria-label={`${squire.name} companion`}
+      aria-label={gt("{name} companion", { name: squire.name })}
       data-testid="squire-companion-panel"
       className="flex shrink-0 flex-col items-center gap-4 overflow-y-auto scrollbar-gutter-both border-l border-border px-5 pt-8 pb-6"
       style={{ width: SQUIRE_COMPANION_PANEL_PX }}
@@ -83,6 +85,7 @@ function SquireRecentList(props: {
   readonly squireId: SquireId;
   readonly recentActivity: SquireSnapshotEntry["recentActivity"];
 }) {
+  const gt = useGT();
   const { environmentId, squireId } = props;
   const log = useAtomValue(
     squireEnvironment.actionLog({
@@ -107,12 +110,16 @@ function SquireRecentList(props: {
     row.cardId === null ? null : (cards.find((card) => card.id === row.cardId)?.title ?? null);
   return (
     <section
-      aria-label="Recent"
+      aria-label={gt("Recent")}
       className="flex w-full flex-col gap-1.5 border-t border-border pt-4"
     >
-      <h3 className="text-xs font-medium text-muted-foreground">Recent</h3>
+      <h3 className="text-xs font-medium text-muted-foreground">
+        <T>Recent</T>
+      </h3>
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Nothing yet</p>
+        <p className="text-sm text-muted-foreground">
+          <T>Nothing yet</T>
+        </p>
       ) : (
         <ul className="flex flex-col gap-1">
           {rows.map((row) => (
@@ -134,12 +141,14 @@ function SquireRecentRow(props: {
   readonly row: SquireRecentEntry;
   readonly cardTitle: string | null;
 }) {
+  const m = useMessages();
   const { row } = props;
   const shell = useQuietThreadShell(
     row.threadId === null ? null : { environmentId: props.environmentId, threadId: row.threadId },
   );
   const label =
-    squireRecentLabel(row, { threadTitle: shell?.title ?? null, cardTitle: props.cardTitle }) ?? "";
+    squireRecentLabel(row, { threadTitle: shell?.title ?? null, cardTitle: props.cardTitle }, m) ??
+    "";
   const age = useActivityAge(row.at);
   return (
     <li className="flex items-baseline justify-between gap-3 text-sm">

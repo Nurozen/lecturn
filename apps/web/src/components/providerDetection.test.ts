@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -26,30 +27,39 @@ const provider: ServerProvider = {
 
 describe("provider discovery recovery", () => {
   it("gates a new turn while its unavailable provider discovers the shell, then releases it", () => {
-    expect(providerDetectionSendBlock(provider)).toBe("Loading shell environment…");
+    expect(providerDetectionSendBlock(provider, m)).toBe("Loading shell environment…");
     expect(
-      providerDetectionSendBlock({
-        ...provider,
-        discovery: { status: "detecting", phase: "provider" },
-      }),
+      providerDetectionSendBlock(
+        {
+          ...provider,
+          discovery: { status: "detecting", phase: "provider" },
+        },
+        m,
+      ),
     ).toBe("Detecting Codex…");
     expect(
-      providerDetectionSendBlock({
-        ...provider,
-        installed: true,
-        discovery: { status: "ready", phase: "provider" },
-      }),
+      providerDetectionSendBlock(
+        {
+          ...provider,
+          installed: true,
+          discovery: { status: "ready", phase: "provider" },
+        },
+        m,
+      ),
     ).toBeNull();
   });
   it("does not trust a cached installed flag until discovery finishes", () => {
-    expect(providerDetectionSendBlock({ ...provider, installed: true })).toBe(
+    expect(providerDetectionSendBlock({ ...provider, installed: true }, m)).toBe(
       "Loading shell environment…",
     );
-    expect(providerDetectionSendBlock({ ...provider, discovery: undefined })).toBeNull();
+    expect(providerDetectionSendBlock({ ...provider, discovery: undefined }, m)).toBeNull();
   });
   it("turns a timeout into a provider-specific warning rather than an indefinite spinner", () => {
     expect(
-      providerDetectionLabel({ ...provider, discovery: { status: "timed-out", phase: "shell" } }),
+      providerDetectionLabel(
+        { ...provider, discovery: { status: "timed-out", phase: "shell" } },
+        m,
+      ),
     ).toBe("Codex detection timed out");
   });
   it("explains a timeout as a busy machine and keeps the folder hint for failed starts", () => {
@@ -57,11 +67,11 @@ describe("provider discovery recovery", () => {
       ...provider,
       discovery: { status: "timed-out", phase: "provider" },
     } as const;
-    expect(providerDetectionHint(timedOut)).toMatch(/took too long.*busy/);
-    expect(providerDetectionHint(timedOut)).not.toMatch(/project folder/);
+    expect(providerDetectionHint(timedOut, m)).toMatch(/took too long.*busy/);
+    expect(providerDetectionHint(timedOut, m)).not.toMatch(/project folder/);
     const failed = { ...provider, discovery: { status: "error", phase: "provider" } } as const;
-    expect(providerDetectionLabel(failed)).toBe("Codex detection failed");
-    expect(providerDetectionHint(failed)).toMatch(/project folder still exists/);
+    expect(providerDetectionLabel(failed, m)).toBe("Codex detection failed");
+    expect(providerDetectionHint(failed, m)).toMatch(/project folder still exists/);
   });
   it("recognizes the reported spawn stack while leaving unrelated missing-file failures alone", () => {
     expect(
@@ -90,19 +100,19 @@ describe("provider discovery visibility", () => {
       auth: { status: "unauthenticated" },
       discovery: { status: "ready", phase: "provider" },
     } as const;
-    expect(providerDetectionLabel(signedOut)).toBe("Codex needs sign-in");
-    expect(providerDetectionHint(signedOut)).toContain("executable was found");
+    expect(providerDetectionLabel(signedOut, m)).toBe("Codex needs sign-in");
+    expect(providerDetectionHint(signedOut, m)).toContain("executable was found");
     expect(shouldShowProviderDetection(signedOut, true)).toBe(false);
-    expect(providerDetectionSendBlock(signedOut)).toBeNull();
+    expect(providerDetectionSendBlock(signedOut, m)).toBeNull();
     const legacy = { ...signedOut, discovery: { status: "error", phase: "provider" } } as const;
-    expect(providerDetectionLabel(legacy)).toBe("Codex needs sign-in");
+    expect(providerDetectionLabel(legacy, m)).toBe("Codex needs sign-in");
     expect(shouldShowProviderDetection(legacy, true)).toBe(true);
     const timedOut = {
       ...signedOut,
       discovery: { status: "timed-out", phase: "provider" },
     } as const;
-    expect(providerDetectionLabel(timedOut)).toBe("Codex detection timed out");
-    expect(providerDetectionHint(timedOut)).toContain("took too long");
+    expect(providerDetectionLabel(timedOut, m)).toBe("Codex detection timed out");
+    expect(providerDetectionHint(timedOut, m)).toContain("took too long");
     expect(shouldShowProviderDetection({ ...timedOut, enabled: false }, true)).toBe(false);
   });
 
@@ -111,8 +121,8 @@ describe("provider discovery visibility", () => {
     expect(shouldShowProviderDetection(provider, false)).toBe(false);
     const ready = { ...provider, discovery: { status: "ready", phase: "provider" } } as const;
     expect(shouldShowProviderDetection(ready, true)).toBe(false);
-    expect(providerDetectionLabel(ready)).toBe("Codex detection is ready");
-    expect(providerDetectionSendBlock(ready)).toBeNull();
+    expect(providerDetectionLabel(ready, m)).toBe("Codex detection is ready");
+    expect(providerDetectionSendBlock(ready, m)).toBeNull();
   });
 
   it("only offers failed detection recovery for connected environments", () => {

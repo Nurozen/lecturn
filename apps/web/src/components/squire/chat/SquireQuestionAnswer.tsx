@@ -7,6 +7,7 @@ import type {
   SquireCard,
   SquireQuestionRequest,
 } from "@lecturn/contracts";
+import { T, useGT } from "gt-react";
 import { useState } from "react";
 
 import {
@@ -74,7 +75,7 @@ function ApprovalAnswer(props: {
       />
       {props.request.canRespond ? null : (
         <span className="text-xs text-muted-foreground">
-          The thread's session ended; answer it in the thread.
+          <T>The thread's session ended; answer it in the thread.</T>
         </span>
       )}
     </div>
@@ -89,6 +90,7 @@ function UserInputAnswer(props: {
   readonly disabled: boolean;
   readonly onAnswer: (answer: SquireAnswer) => Promise<boolean>;
 }) {
+  const gt = useGT();
   const { payload, request } = props;
   const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
   const [questionIndex, setQuestionIndex] = useState(0);
@@ -156,7 +158,9 @@ function UserInputAnswer(props: {
       {activeIsMultiSelect ? (
         <div className="flex justify-end border-t border-border px-2 py-1.5">
           <Button size="xs" disabled={props.disabled || responding} onClick={advance}>
-            {questionIndex < prompt.questions.length - 1 ? "Next" : "Send answer"}
+            {questionIndex < prompt.questions.length - 1
+              ? gt("Next", { $context: "button that goes to the next question" })
+              : gt("Send answer")}
           </Button>
         </div>
       ) : null}

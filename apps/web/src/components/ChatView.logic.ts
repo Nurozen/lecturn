@@ -606,7 +606,8 @@ export function getProviderSendBlockReason(
   resolve: MessageResolver = m,
 ): string | null {
   return (
-    providerDetectionSendBlock(provider) ?? getAntigravitySendBlockReason(provider, model, resolve)
+    providerDetectionSendBlock(provider, resolve) ??
+    getAntigravitySendBlockReason(provider, model, resolve)
   );
 }
 

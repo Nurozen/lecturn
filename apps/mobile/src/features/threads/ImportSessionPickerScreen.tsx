@@ -8,6 +8,7 @@ import type {
 } from "@lecturn/contracts";
 import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { memo, useEffect, useRef, useState } from "react";
@@ -48,9 +49,6 @@ import {
   type ImportTarget,
 } from "./thread-import";
 import { useImportThread, useThreadImportAvailability } from "./use-import-thread";
-
-const SCREEN_TITLE = "Import session";
-const SEARCH_PLACEHOLDER = "Find a session";
 
 // Atom families are keyed by environment id, so a screen without a project
 // reads these rather than minting a junk entry under an empty key.
@@ -116,6 +114,7 @@ function AllFoldersToggle(props: {
   readonly value: boolean;
   readonly onValueChange: (value: boolean) => void;
 }) {
+  const gt = useGT();
   return (
     <View className="mb-3 overflow-hidden rounded-2xl">
       <View className="min-h-14 flex-row items-center gap-3 bg-card px-4 py-3">
@@ -123,10 +122,10 @@ function AllFoldersToggle(props: {
           className="min-w-0 flex-1 text-base font-lecturn-medium text-foreground"
           numberOfLines={1}
         >
-          Show sessions from all folders
+          <T>Show sessions from all folders</T>
         </Text>
         <ThemedSwitch
-          accessibilityLabel="Show sessions from all folders"
+          accessibilityLabel={gt("Show sessions from all folders")}
           onValueChange={props.onValueChange}
           value={props.value}
         />
@@ -155,6 +154,8 @@ function PickerNotes(props: { readonly notes: ReadonlyArray<string> }) {
  * rather than re-querying per keystroke.
  */
 export function ImportSessionPickerRouteScreen() {
+  const gt = useGT();
+  const m = useMessages();
   const flow = useNewTaskFlow();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -242,23 +243,26 @@ export function ImportSessionPickerRouteScreen() {
       projects: environmentProjectShells,
       threads: environmentThreads,
       unmatchedReason: allFolders
-        ? IMPORT_SESSION_UNMATCHED_FOLDER_REASON
-        : IMPORT_SESSION_OTHER_FOLDER_REASON,
+        ? m(IMPORT_SESSION_UNMATCHED_FOLDER_REASON)
+        : m(IMPORT_SESSION_OTHER_FOLDER_REASON),
     });
     return merged.sessions.map((session) => ({
       key: `${session.providerInstanceId}:${session.sessionId}`,
       session,
-      title: externalSessionTitle(session),
-      metadata: externalSessionMetadataParts({
-        providerLabel:
-          providerLabelById.get(session.providerInstanceId) ?? String(session.driverKind),
-        origin: session.origin,
-        updatedLabel: relativeTime(session.updatedAt),
-        sizeBytes: session.sizeBytes,
-        imported: importedSessionIds.has(session.sessionId),
-        gitBranch: session.gitBranch ?? null,
-        folder: sessionRanOutsideFolder(session.cwd, project.workspaceRoot) ? session.cwd : null,
-      }).join(" · "),
+      title: externalSessionTitle(session, m),
+      metadata: externalSessionMetadataParts(
+        {
+          providerLabel:
+            providerLabelById.get(session.providerInstanceId) ?? String(session.driverKind),
+          origin: session.origin,
+          updatedLabel: relativeTime(session.updatedAt, undefined, m),
+          sizeBytes: session.sizeBytes,
+          imported: importedSessionIds.has(session.sessionId),
+          gitBranch: session.gitBranch ?? null,
+          folder: sessionRanOutsideFolder(session.cwd, project.workspaceRoot) ? session.cwd : null,
+        },
+        m,
+      ).join(" · "),
       target: resolveTarget(session.cwd),
     }));
   })();
@@ -268,12 +272,13 @@ export function ImportSessionPickerRouteScreen() {
   const notes = ((): ReadonlyArray<string> => {
     if (merged === null) return [];
     return [
-      ...(merged.sessions.length === 0 ? [] : [IMPORT_SESSION_COST_NOTE]),
-      ...merged.failedInstanceIds.map(
-        (instanceId) =>
-          `Could not load sessions from ${providerLabelById.get(instanceId) ?? instanceId}.`,
+      ...(merged.sessions.length === 0 ? [] : [m(IMPORT_SESSION_COST_NOTE)]),
+      ...merged.failedInstanceIds.map((instanceId) =>
+        gt("Could not load sessions from {provider}.", {
+          provider: providerLabelById.get(instanceId) ?? instanceId,
+        }),
       ),
-      ...(merged.truncated ? [IMPORT_SESSION_TRUNCATED_NOTE] : []),
+      ...(merged.truncated ? [m(IMPORT_SESSION_TRUNCATED_NOTE)] : []),
     ];
   })();
 
@@ -324,7 +329,7 @@ export function ImportSessionPickerRouteScreen() {
   const search: AppBarSearch = {
     value: searchQuery,
     onChangeText: setSearchQuery,
-    placeholder: SEARCH_PLACEHOLDER,
+    placeholder: gt("Find a session"),
     mode: "inline",
     compactToolbar: true,
   };
@@ -342,14 +347,14 @@ export function ImportSessionPickerRouteScreen() {
 
   const listHeader = <AllFoldersToggle onValueChange={setAllFolders} value={allFolders} />;
   const emptyMessage = !availability.available
-    ? THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason]
+    ? m(THREAD_IMPORT_UNAVAILABLE_MESSAGES[availability.reason])
     : requestKey === null || merged === null
-      ? "Loading sessions…"
+      ? gt("Loading sessions…")
       : searchQuery.trim().length > 0
-        ? "No matching sessions"
+        ? gt("No matching sessions")
         : allFolders
-          ? "No sessions found."
-          : "No sessions found for this project's folder.";
+          ? gt("No sessions found.")
+          : gt("No sessions found for this project's folder.");
 
   const content =
     rows.length === 0 ? (
@@ -394,7 +399,7 @@ export function ImportSessionPickerRouteScreen() {
 
   return (
     <View className="flex-1 bg-sheet" collapsable={false}>
-      <AppBar title={SCREEN_TITLE} onBack={() => navigation.goBack()} search={search} />
+      <AppBar title={gt("Import session")} onBack={() => navigation.goBack()} search={search} />
       {content}
     </View>
   );

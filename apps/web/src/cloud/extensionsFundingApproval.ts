@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import {
   ExtensionFundingApprovalInfo,
   type ExtensionFeatureId,
@@ -13,11 +15,11 @@ const decodeInfo = Schema.decodeUnknownSync(ExtensionFundingApprovalInfo);
 const decodeApproval = Schema.decodeUnknownSync(ExtensionFundingApprovalResult);
 
 const messageForStatus = (status: number) => {
-  if (status === 401) return "Sign in again to approve this request.";
-  if (status === 403) return "This account cannot approve this Extension request.";
-  if (status === 409) return "This request has changed. Start a new request in Lecturn.";
-  if (status === 410) return "This request expired. Start a new request in Lecturn.";
-  return "Extension approval is unavailable. Try again shortly.";
+  if (status === 401) return m(msg("Sign in again to approve this request."));
+  if (status === 403) return m(msg("This account cannot approve this Extension request."));
+  if (status === 409) return m(msg("This request has changed. Start a new request in Lecturn."));
+  if (status === 410) return m(msg("This request expired. Start a new request in Lecturn."));
+  return m(msg("Extension approval is unavailable. Try again shortly."));
 };
 
 export function createExtensionFundingApprovalClient(options: {
@@ -34,10 +36,10 @@ export function createExtensionFundingApprovalClient(options: {
   ) => {
     signal?.throwIfAborted();
     const token = await options.token(accountId).catch(() => {
-      throw new Error("Sign in again to approve this request.");
+      throw new Error(m(msg("Sign in again to approve this request.")));
     });
     signal?.throwIfAborted();
-    if (!token) throw new Error("Sign in again to approve this request.");
+    if (!token) throw new Error(m(msg("Sign in again to approve this request.")));
     const url = new URL(
       approve ? "/v1/extensions/funding/approve" : "/v1/extensions/funding/approval",
       options.relayUrl,
@@ -67,11 +69,11 @@ export function createExtensionFundingApprovalClient(options: {
         ...(signal ? { signal } : {}),
       })
       .catch(() => {
-        throw new Error("Extension approval is unavailable. Try again shortly.");
+        throw new Error(m(msg("Extension approval is unavailable. Try again shortly.")));
       });
     if (!response.ok) throw new Error(messageForStatus(response.status));
     return response.json().catch(() => {
-      throw new Error("Extension returned an invalid approval response.");
+      throw new Error(m(msg("Extension returned an invalid approval response.")));
     });
   };
   return {
@@ -83,7 +85,7 @@ export function createExtensionFundingApprovalClient(options: {
           throw new Error("Identity mismatch");
         return info;
       } catch {
-        throw new Error("Extension returned an invalid approval response.");
+        throw new Error(m(msg("Extension returned an invalid approval response.")));
       }
     },
     approve: async (accountId: string, challengeId: string, signal?: AbortSignal) => {
@@ -94,7 +96,7 @@ export function createExtensionFundingApprovalClient(options: {
           throw new Error("Identity mismatch");
         return result;
       } catch {
-        throw new Error("Extension returned an invalid approval response.");
+        throw new Error(m(msg("Extension returned an invalid approval response.")));
       }
     },
   };
@@ -102,7 +104,7 @@ export function createExtensionFundingApprovalClient(options: {
 
 export const extensionFundingApprovalClient = (featureId: ExtensionFeatureId) => {
   const relayUrl = resolveCloudPublicConfig().relayUrl;
-  if (!relayUrl) throw new Error("Extension approval is unavailable.");
+  if (!relayUrl) throw new Error(m(msg("Extension approval is unavailable.")));
   return createExtensionFundingApprovalClient({
     featureId,
     relayUrl,

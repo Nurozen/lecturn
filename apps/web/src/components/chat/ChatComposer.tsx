@@ -1114,7 +1114,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
-  const approvalBlockReason = approvalSendBlockReason(composerCardApproval, shownPendingApprovals);
+  const approvalBlockReason = approvalSendBlockReason(
+    composerCardApproval,
+    shownPendingApprovals,
+    m,
+  );
   const sendDisabledReason =
     externalSendDisabledReason ??
     approvalBlockReason ??

@@ -1,3 +1,5 @@
+import { msg, useGT } from "gt-react";
+import { m } from "~/i18n/messages";
 import { scopedThreadKey, scopeThreadRef } from "@lecturn/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell";
 import {
@@ -27,7 +29,7 @@ function reportFailure(title: string, result: AtomCommandResult<unknown, unknown
     stackedThreadToast({
       type: "error",
       title,
-      description: error instanceof Error ? error.message : "An error occurred.",
+      description: error instanceof Error ? error.message : m(msg("An error occurred.")),
     }),
   );
 }
@@ -37,6 +39,7 @@ function reportFailure(title: string, result: AtomCommandResult<unknown, unknown
  * report their own failures the way the Projects tree does.
  */
 export function useAppThreadActions() {
+  const gt = useGT();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
@@ -63,22 +66,24 @@ export function useAppThreadActions() {
       });
     },
     pin: (threadRef: ScopedThreadRef) =>
-      run("Failed to pin thread", () => actions.pinThread(threadRef)),
+      run(gt("Failed to pin thread"), () => actions.pinThread(threadRef)),
     unpin: (threadRef: ScopedThreadRef) =>
-      run("Failed to unpin thread", () => actions.confirmAndUnpinThread(threadRef)),
+      run(gt("Failed to unpin thread"), () => actions.confirmAndUnpinThread(threadRef)),
     settle: (threadRef: ScopedThreadRef) =>
-      run("Failed to settle thread", () => actions.settleThread(threadRef)),
+      run(gt("Failed to settle thread"), () => actions.settleThread(threadRef)),
     unsettle: (threadRef: ScopedThreadRef) =>
-      run("Failed to un-settle thread", () => actions.unsettleThread(threadRef)),
+      run(gt("Failed to un-settle thread"), () => actions.unsettleThread(threadRef)),
     archive: async (thread: EnvironmentThreadShell) => {
       if (confirmThreadArchive) {
         const confirmed = await settlePromise(
           async () =>
-            (await readLocalApi()?.dialogs.confirm(`Archive thread "${thread.title}"?`)) ?? false,
+            (await readLocalApi()?.dialogs.confirm(
+              gt('Archive thread "{title}"?', { title: thread.title }),
+            )) ?? false,
         );
         if (confirmed._tag === "Failure" || !confirmed.value) return;
       }
-      run("Failed to archive thread", () =>
+      run(gt("Failed to archive thread"), () =>
         actions.archiveThread(scopeThreadRef(thread.environmentId, thread.id)),
       );
     },
@@ -88,11 +93,11 @@ export function useAppThreadActions() {
       setRenamingThreadKey(null);
       const trimmed = title.trim();
       if (trimmed.length === 0) {
-        toastManager.add({ type: "warning", title: "Thread title cannot be empty" });
+        toastManager.add({ type: "warning", title: gt("Thread title cannot be empty") });
         return;
       }
       if (trimmed === thread.title) return;
-      run("Failed to rename thread", () =>
+      run(gt("Failed to rename thread"), () =>
         updateThreadMetadata({
           environmentId: thread.environmentId,
           input: { threadId: thread.id, title: trimmed },

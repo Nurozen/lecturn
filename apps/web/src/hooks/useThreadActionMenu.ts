@@ -64,7 +64,7 @@ function failureToast(title: string, error: unknown) {
       type: "error",
       title,
       description:
-        staveAdmissionErrorMessage(error) ??
+        staveAdmissionErrorMessage(error, m) ??
         thrownErrorMessage(error, m) ??
         m(msg("An error occurred.")),
     }),

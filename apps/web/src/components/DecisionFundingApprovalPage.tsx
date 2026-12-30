@@ -1,3 +1,5 @@
+import { msg, T, useGT, useMessages } from "gt-react";
+import { m } from "~/i18n/messages";
 import { UserButton, useAuth, useClerk, useUser } from "@clerk/react";
 import type { ExtensionFeatureId, ExtensionFundingApprovalInfo } from "@lecturn/contracts";
 import { CheckIcon, LaptopIcon, PuzzleIcon } from "lucide-react";
@@ -40,13 +42,15 @@ export function ExtensionsFundingApprovalPage({
   readonly featureId: ExtensionFeatureId;
   readonly legacy?: boolean;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const { isLoaded, userId: activeAccountId } = useAuth();
-  const account = useConnectAccountPicker("funding-approval", { label: "Membership account" });
+  const account = useConnectAccountPicker("funding-approval", { label: gt("Membership account") });
   const userId = account.accountId === undefined ? activeAccountId : account.accountId;
   const { user } = useUser();
   const clerk = useClerk();
   const loadFailed = useClerkLoadFailed();
-  const featureName = EXTENSION_FEATURE_LABELS[featureId];
+  const featureName = resolveMessage(EXTENSION_FEATURE_LABELS[featureId]);
   const [revision, setRevision] = useState(0);
   const key = `${userId ?? ""}:${featureId}:${challengeId}:${legacy}:${revision}`;
   const currentKey = useRef(key);
@@ -57,7 +61,7 @@ export function ExtensionsFundingApprovalPage({
   const [state, setState] = useState<ApprovalState>({ key });
   const visible = state.key === key ? state : { key };
   const info = visible.info;
-  const denial = decisionFundingDenial(info?.reason, featureName);
+  const denial = decisionFundingDenial(info?.reason, featureName, resolveMessage);
   const terminal = info && ["expired", "revoked", "canceled"].includes(info.state);
   const approved = info?.state === "approved-awaiting-host";
   const linked = info?.state === "linked";
@@ -92,7 +96,7 @@ export function ExtensionsFundingApprovalPage({
         if (!controller.signal.aborted && currentKey.current === key)
           setState({
             key,
-            error: error instanceof Error ? error.message : "Could not load this request.",
+            error: error instanceof Error ? error.message : m(msg("Could not load this request.")),
           });
       },
     );
@@ -112,49 +116,54 @@ export function ExtensionsFundingApprovalPage({
         setState({
           key,
           info,
-          error: error instanceof Error ? error.message : "Could not approve this request.",
+          error: error instanceof Error ? error.message : gt("Could not approve this request."),
         });
     }
   };
   return (
     <AuthSurfaceShell compact>
       <div className="mb-5 flex items-center gap-2 text-xs font-medium text-primary">
-        <PuzzleIcon className="size-3.5" aria-hidden /> Lecturn Extensions
+        <PuzzleIcon className="size-3.5" aria-hidden /> <T>Lecturn Extensions</T>
         <span className="ml-auto rounded-full border border-border px-2 py-0.5 text-muted-foreground">
           {featureName}
         </span>
       </div>
       <h1 className="break-words text-xl font-semibold tracking-tight">
         {linked
-          ? "Host connected"
+          ? gt("Host connected")
           : approved
-            ? "Membership approved"
-            : `Enable ${featureName}${info?.environmentLabel ? ` on ${info.environmentLabel}` : ""}`}
+            ? gt("Membership approved")
+            : info?.environmentLabel
+              ? gt("Enable {featureName} on {environment}", {
+                  featureName,
+                  environment: info.environmentLabel,
+                })
+              : gt("Enable {featureName}", { featureName })}
       </h1>
       <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
         {linked
-          ? `${featureName} can now use your membership on this host.`
+          ? gt("{featureName} can now use your membership on this host.", { featureName })
           : approved
-            ? "One last step: your host needs to finish linking."
-            : "Choose the membership that will fund this host’s usage."}
+            ? gt("One last step: your host needs to finish linking.")
+            : gt("Choose the membership that will fund this host’s usage.")}
       </p>
       {!challengeId ? (
         <p className="mt-5 text-sm" role="alert">
-          This link is incomplete. Start a new request in Lecturn.
+          <T>This link is incomplete. Start a new request in Lecturn.</T>
         </p>
       ) : loadFailed ? (
         <Button className="mt-5 w-full" onClick={retryClerkLoad}>
-          Retry sign-in
+          <T>Retry sign-in</T>
         </Button>
       ) : !isLoaded ? (
         <p className="mt-5 text-sm" role="status">
-          Loading your account…
+          <T>Loading your account…</T>
         </p>
       ) : !userId ? (
         <div className="mt-5 space-y-4">
           {account.picker}
           <p className="text-sm text-muted-foreground">
-            Sign in with the membership you want to use for {featureName}.
+            {gt("Sign in with the membership you want to use for {featureName}.", { featureName })}
           </p>
           <Button
             className="w-full"
@@ -162,7 +171,7 @@ export function ExtensionsFundingApprovalPage({
               openConnectSignIn(clerk, resolveClerkSignInProps(window.location.href, false))
             }
           >
-            Sign in
+            <T>Sign in</T>
           </Button>
         </div>
       ) : (
@@ -172,13 +181,15 @@ export function ExtensionsFundingApprovalPage({
             <div className="flex items-center gap-3 p-3.5">
               {userId === activeAccountId ? <UserButton /> : null}
               <div className="min-w-0">
-                <p className="text-2xs text-muted-foreground">Membership account</p>
+                <p className="text-2xs text-muted-foreground">
+                  <T>Membership account</T>
+                </p>
                 <p className="break-all text-sm font-medium">
                   {account.email ??
                     (userId === activeAccountId
                       ? (user?.primaryEmailAddress?.emailAddress ?? user?.fullName)
                       : null) ??
-                    "Selected membership account"}
+                    gt("Selected membership account")}
                 </p>
               </div>
             </div>
@@ -186,15 +197,21 @@ export function ExtensionsFundingApprovalPage({
               <div className="flex items-start gap-3 border-t border-border/70 p-3.5">
                 <LaptopIcon className="mt-1 size-5 shrink-0 text-muted-foreground" aria-hidden />
                 <div className="min-w-0">
-                  <p className="text-2xs text-muted-foreground">Lecturn host</p>
+                  <p className="text-2xs text-muted-foreground">
+                    <T>Lecturn host</T>
+                  </p>
                   <p className="break-words text-sm font-medium">
-                    {info.environmentLabel || "This Lecturn host"}
+                    {info.environmentLabel || gt("This Lecturn host")}
                   </p>
                   <details className="mt-1 text-2xs text-muted-foreground">
-                    <summary className="cursor-pointer">Host details</summary>
+                    <summary className="cursor-pointer">
+                      <T>Host details</T>
+                    </summary>
                     <p className="mt-1 break-all">{info.environmentId}</p>
                     <p className="mt-1">
-                      Request expires {new Date(info.expiresAt).toLocaleString()}.
+                      {gt("Request expires {time}.", {
+                        time: new Date(info.expiresAt).toLocaleString(),
+                      })}
                     </p>
                   </details>
                 </div>
@@ -210,40 +227,54 @@ export function ExtensionsFundingApprovalPage({
                 <CheckIcon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
                 <p>
                   {linked
-                    ? `Connected. Return to Lecturn to use ${featureName}.`
-                    : "Approved. Return to Lecturn to finish connecting. Approval alone does not mean the host is linked."}
+                    ? gt("Connected. Return to Lecturn to use {featureName}.", { featureName })
+                    : gt(
+                        "Approved. Return to Lecturn to finish connecting. Approval alone does not mean the host is linked.",
+                      )}
                 </p>
               </div>
               {!legacy && approved ? (
                 <Button variant="outline" className="w-full" onClick={refresh}>
-                  Check connection
+                  <T>Check connection</T>
                 </Button>
               ) : null}
             </div>
           ) : terminal ? (
             <p className="rounded-lg border p-3 text-sm" role="status">
-              This request is {info.state}. Start a new request in Lecturn.
+              {info.state === "expired"
+                ? gt("This request is expired. Start a new request in Lecturn.")
+                : info.state === "revoked"
+                  ? gt("This request is revoked. Start a new request in Lecturn.")
+                  : gt("This request is canceled. Start a new request in Lecturn.")}
             </p>
           ) : info ? (
             <>
               <div className="space-y-2 text-sm leading-relaxed text-muted-foreground">
                 <p>
-                  <span className="font-medium text-foreground">One shared allowance.</span>{" "}
-                  Decisions, Contextual, and Room routing with Jev draw from the same monthly
-                  Extensions token pool. Usage is tracked by feature.
+                  <T>
+                    <span className="font-medium text-foreground">One shared allowance.</span>{" "}
+                    Decisions, Contextual, and Room routing with Jev draw from the same monthly
+                    Extensions token pool. Usage is tracked by feature.
+                  </T>
                 </p>
                 <p>
                   {featureId === "contextual"
-                    ? "Selected conversation excerpts and decision evidence are sent to Lecturn’s evaluation service to assess relevance and conflicts."
+                    ? gt(
+                        "Selected conversation excerpts and decision evidence are sent to Lecturn’s evaluation service to assess relevance and conflicts.",
+                      )
                     : featureId === "squires"
-                      ? "Each new room post, with the room’s Squire names, briefs, scopes, and recent activity, is sent to Lecturn’s evaluation service to choose who replies. Without funding, rooms route by mentions and rules."
-                      : "Chat excerpts are sent to Lecturn’s evaluation service to find decisions. Your thread’s signed-in agent writes the notes."}
+                      ? gt(
+                          "Each new room post, with the room’s Squire names, briefs, scopes, and recent activity, is sent to Lecturn’s evaluation service to choose who replies. Without funding, rooms route by mentions and rules.",
+                        )
+                      : gt(
+                          "Chat excerpts are sent to Lecturn’s evaluation service to find decisions. Your thread’s signed-in agent writes the notes.",
+                        )}
                 </p>
                 <p className="text-xs">
-                  People who can operate this host can use the allowance for {featureName}. This
-                  approval covers {featureName} only. Revoke access in Account settings →
-                  Membership. This uses your included allowance; it does not purchase a
-                  subscription.
+                  {gt(
+                    "People who can operate this host can use the allowance for {featureName}. This approval covers {featureName} only. Revoke access in Account settings → Membership. This uses your included allowance; it does not purchase a subscription.",
+                    { featureName },
+                  )}
                 </p>
               </div>
               {info.eligible ? (
@@ -252,7 +283,9 @@ export function ExtensionsFundingApprovalPage({
                   disabled={visible.approving}
                   onClick={() => void approve()}
                 >
-                  {visible.approving ? "Approving…" : `Allow ${featureName}`}
+                  {visible.approving
+                    ? gt("Approving…")
+                    : gt("Allow {featureName}", { featureName })}
                 </Button>
               ) : (
                 <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
@@ -264,18 +297,18 @@ export function ExtensionsFundingApprovalPage({
                       className="inline-block text-sm text-primary underline underline-offset-4"
                       href="/account/billing"
                     >
-                      Manage membership
+                      <T>Manage membership</T>
                     </a>
                   ) : null}
                   <Button variant="outline" className="w-full" onClick={refresh}>
-                    Reload request
+                    <T>Reload request</T>
                   </Button>
                 </div>
               )}
             </>
           ) : !visible.error ? (
             <p className="text-sm" role="status">
-              Loading request…
+              <T>Loading request…</T>
             </p>
           ) : null}
           {visible.error ? (
@@ -284,7 +317,7 @@ export function ExtensionsFundingApprovalPage({
                 {visible.error}
               </p>
               <Button variant="outline" className="w-full" onClick={refresh}>
-                Reload request
+                <T>Reload request</T>
               </Button>
             </div>
           ) : null}
@@ -294,7 +327,7 @@ export function ExtensionsFundingApprovalPage({
         className="mt-5 block text-center text-xs text-muted-foreground underline underline-offset-4"
         href="/"
       >
-        Back to Lecturn
+        <T>Back to Lecturn</T>
       </a>
     </AuthSurfaceShell>
   );

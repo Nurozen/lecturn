@@ -13,6 +13,7 @@ import {
 } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   squireHasNoSupportedProvider,
   SQUIRE_PALETTE_CHOICES,
@@ -190,27 +191,28 @@ describe("save state", () => {
   });
 
   it("blocks with No supported provider only when support is known and none is supported", () => {
-    expect(squireSetupSaveState(draft, [option(claude, false), option(cursor, false)])).toEqual({
+    expect(squireSetupSaveState(draft, [option(claude, false), option(cursor, false)], m)).toEqual({
       canSave: false,
       reason: "No supported provider",
     });
     expect(squireHasNoSupportedProvider([option(claude, false), option(cursor, false)])).toBe(true);
     expect(squireHasNoSupportedProvider([option(claude, false), option(cursor, null)])).toBe(false);
     expect(squireHasNoSupportedProvider([])).toBe(false);
-    expect(squireSetupSaveState(draft, [option(claude, null), option(cursor, null)])).toEqual({
+    expect(squireSetupSaveState(draft, [option(claude, null), option(cursor, null)], m)).toEqual({
       canSave: true,
     });
-    expect(squireSetupSaveState(draft, [option(claude, true), option(cursor, false)])).toEqual({
+    expect(squireSetupSaveState(draft, [option(claude, true), option(cursor, false)], m)).toEqual({
       canSave: true,
     });
   });
 
   it("refuses an unsupported pick with the server's reason", () => {
     expect(
-      squireSetupSaveState({ ...draft, providerInstanceId: cursor }, [
-        option(claude, true),
-        option(cursor, false),
-      ]),
+      squireSetupSaveState(
+        { ...draft, providerInstanceId: cursor },
+        [option(claude, true), option(cursor, false)],
+        m,
+      ),
     ).toEqual({ canSave: false, reason: "managed MCP configuration" });
   });
 });
@@ -446,6 +448,6 @@ describe("Lead actions", () => {
       [3, "forward", false],
       [1, "pause", true],
     ]);
-    expect(squireLeadActionText(rows[1]!, () => "Release")).toBe("Paused Release");
+    expect(squireLeadActionText(rows[1]!, () => "Release", m)).toBe("Paused Release");
   });
 });

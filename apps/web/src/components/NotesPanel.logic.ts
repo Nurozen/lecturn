@@ -1,19 +1,21 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import type { ThreadId, ThreadNoteListItem } from "@lecturn/contracts";
 export function noteCanNavigate(note: ThreadNoteListItem) {
   return note.anchorState === "ok" || note.anchorState === "thread-archived";
 }
-export function noteUnavailableReason(note: ThreadNoteListItem) {
+export function noteUnavailableReason(note: ThreadNoteListItem, resolve: MessageResolver) {
   switch (note.anchorState) {
     case "message-missing":
-      return "This message was removed. Your note is preserved.";
+      return resolve(msg("This message was removed. Your note is preserved."));
     case "thread-deleted":
-      return "This thread was deleted. Your note is preserved.";
+      return resolve(msg("This thread was deleted. Your note is preserved."));
     case "thread-archived":
-      return "Archived thread";
+      return resolve(msg("Archived thread"));
     case "ok":
       return null;
     default:
-      return "The source is unavailable.";
+      return resolve(msg("The source is unavailable."));
   }
 }
 export function groupThreadNotes(
@@ -44,7 +46,7 @@ export function groupThreadNotes(
     )
     .map(([threadId, items]) => ({
       threadId,
-      title: items[0]?.threadTitle ?? "Untitled thread",
+      title: items[0]?.threadTitle ?? null,
       notes: items.sort((a, b) => {
         const ai = messageOrder.get(a.messageId),
           bi = messageOrder.get(b.messageId);

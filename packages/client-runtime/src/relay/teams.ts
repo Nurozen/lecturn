@@ -5,6 +5,8 @@ import {
   RelayTeamEnvironment,
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
+import { msg } from "gt-i18n";
+import { MarkedText, translatableMessage } from "../errors/translatable.ts";
 import { normalizeSecureRelayUrl } from "@lecturn/shared/relayUrl";
 
 const TeamDetail = Schema.Struct({
@@ -57,7 +59,9 @@ const decodeTeamDetail = Schema.decodeUnknownSync(TeamDetail);
 const decodeSeatPreview = Schema.decodeUnknownSync(SeatPreview);
 class TeamsRequestError extends Schema.TaggedError<TeamsRequestError>()("TeamsRequestError", {
   message: Schema.String,
+  i18nMessage: Schema.optionalKey(MarkedText),
 }) {}
+const teamsRequestError = (text: string) => new TeamsRequestError(translatableMessage(text));
 
 export function createTeamsClient(options: {
   relayUrl: string;
@@ -66,10 +70,9 @@ export function createTeamsClient(options: {
 }) {
   const origin = normalizeSecureRelayUrl(options.relayUrl);
   async function request(path: string, body?: unknown): Promise<unknown> {
-    if (!origin)
-      throw new TeamsRequestError({ message: "Teams is not configured for this installation." });
+    if (!origin) throw teamsRequestError(msg("Teams is not configured for this installation."));
     const token = await options.getToken();
-    if (!token) throw new TeamsRequestError({ message: "Sign in to manage your team." });
+    if (!token) throw teamsRequestError(msg("Sign in to manage your team."));
     let response: Response;
     try {
       response = await (options.fetch ?? globalThis.fetch)(`${origin}/v1/teams${path}`, {
@@ -83,19 +86,16 @@ export function createTeamsClient(options: {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch {
-      throw new TeamsRequestError({
-        message: "Could not reach Teams. Check your connection and try again.",
-      });
+      throw teamsRequestError(msg("Could not reach Teams. Check your connection and try again."));
     }
     if (!response.ok)
-      throw new TeamsRequestError({
-        message:
-          response.status === 403
-            ? "You no longer have permission for this team action. Refresh your team."
-            : response.status === 409
-              ? "This team changed while you were working. Refresh and try again."
-              : "Could not complete the team action. Refresh and try again.",
-      });
+      throw teamsRequestError(
+        response.status === 403
+          ? msg("You no longer have permission for this team action. Refresh your team.")
+          : response.status === 409
+            ? msg("This team changed while you were working. Refresh and try again.")
+            : msg("Could not complete the team action. Refresh and try again."),
+      );
     return response.status === 204 ? null : response.json();
   }
   const path = (id: string, action = "") =>
@@ -110,7 +110,7 @@ export function createTeamsClient(options: {
       url.username ||
       url.password
     )
-      throw new TeamsRequestError({ message: "Invalid billing destination." });
+      throw teamsRequestError(msg("Invalid billing destination."));
     return result.url;
   }
   return {

@@ -1,4 +1,6 @@
-import { staveOperationUnavailableReason } from "../stave/staveCompatibility.logic";
+import { msg, T, useGT, useMessages } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
+import { staveUnsupportedOperation } from "../stave/staveCompatibility.logic";
 import { useEffect, useState } from "react";
 import type {
   EnvironmentId,
@@ -16,7 +18,22 @@ import { lifecycleOperation } from "../stave/staveLifecycle.logic";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
+/** `msg()` labels; a newer server's value shows as its own words. */
+const DISPOSITION_LABELS: ReadonlyMap<string, string> = new Map([
+  ["refused", msg("refused", { $context: "state of a Stave cleanup" })],
+  ["pending_archive", msg("pending archive", { $context: "state of a Stave cleanup" })],
+  ["pending_destroy", msg("pending destroy", { $context: "state of a Stave cleanup" })],
+  ["restoring", msg("restoring", { $context: "state of a Stave cleanup" })],
+]);
+
+function dispositionLabel(disposition: string, resolve: MessageResolver): string {
+  const label = DISPOSITION_LABELS.get(disposition);
+  return label === undefined ? disposition.replaceAll("_", " ") : resolve(label);
+}
+
 export function StavePendingCleanups() {
+  const gt = useGT();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
   const settings = usePrimarySettings();
@@ -58,19 +75,23 @@ export function StavePendingCleanups() {
   return (
     <SettingsRow
       {...searchableSetting("stave-pending-cleanups")}
-      description="Cleanup remaining after projects were removed. Refusals survive a server restart; retries require your review."
+      description={gt(
+        "Cleanup remaining after projects were removed. Refusals survive a server restart; retries require your review.",
+      )}
     >
       <div className="space-y-3 pb-3">
         {status.error ? (
           <p role="alert" className="text-sm text-muted-foreground">
-            Pending cleanups could not be refreshed.{" "}
+            <T>Pending cleanups could not be refreshed.</T>{" "}
             <Button size="sm" variant="outline" onClick={refresh}>
-              Refresh
+              <T>Refresh</T>
             </Button>
           </p>
         ) : null}
         {status.data?.pendingCleanups.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No pending cleanups.</p>
+          <p className="text-xs text-muted-foreground">
+            <T>No pending cleanups.</T>
+          </p>
         ) : null}
         {status.data?.pendingCleanups.map((row) => {
           const retry = lifecycleOperation({
@@ -85,21 +106,25 @@ export function StavePendingCleanups() {
               key={`${environmentId}:${row.projectId}:${row.workspaceRoot}:${row.manifestCreatedAt}`}
               className="space-y-2 rounded-lg border p-3 text-sm"
             >
-              <p className="font-medium">{row.spaceId ?? "Unidentified space"}</p>
+              <p className="font-medium">{row.spaceId ?? gt("Unidentified space")}</p>
               <p className="break-all font-mono text-xs text-muted-foreground">
                 {row.workspaceRoot}
               </p>
-              <p>{row.refusalMessage ?? row.refusalCode ?? row.disposition.replaceAll("_", " ")}</p>
+              <p>{row.refusalMessage ?? row.refusalCode ?? dispositionLabel(row.disposition, m)}</p>
               {!row.manifestCreatedAt ? (
                 <p className="text-xs text-muted-foreground">
-                  No recorded creation stamp. Repair the manifest and cleanup record before
-                  retrying. You can dismiss this record and leave its files in place.
+                  <T>
+                    No recorded creation stamp. Repair the manifest and cleanup record before
+                    retrying. You can dismiss this record and leave its files in place.
+                  </T>
                 </p>
               ) : null}
               {settings.stave.lifecycle.onProjectDelete === "keep" ? (
                 <p className="text-xs text-muted-foreground">
-                  The current deletion policy keeps spaces. Dismiss this record to leave the files
-                  in place.
+                  <T>
+                    The current deletion policy keeps spaces. Dismiss this record to leave the files
+                    in place.
+                  </T>
                 </p>
               ) : null}
               <div className="flex flex-wrap gap-2">
@@ -109,24 +134,22 @@ export function StavePendingCleanups() {
                   disabled={
                     !available ||
                     retry === null ||
-                    staveOperationUnavailableReason(status.data, retry) !== null
+                    staveUnsupportedOperation(status.data, retry) !== null
                   }
                   onClick={() => choose(row, "retry")}
                 >
                   {row.refusalCode === "saga_member" && retry?.target === "destroy"
-                    ? "Review removal from saga and destroy"
-                    : "Retry cleanup"}
+                    ? gt("Review removal from saga and destroy")
+                    : gt("Retry cleanup")}
                 </Button>
                 {retry && canForceStaveOperation(retry, row.refusalCode ?? undefined) ? (
                   <Button
                     size="sm"
                     variant="destructive-outline"
-                    disabled={
-                      !available || staveOperationUnavailableReason(status.data, retry) !== null
-                    }
+                    disabled={!available || staveUnsupportedOperation(status.data, retry) !== null}
                     onClick={() => choose(row, "retry", true)}
                   >
-                    Review forced cleanup
+                    <T>Review forced cleanup</T>
                   </Button>
                 ) : null}
                 <Button
@@ -135,7 +158,7 @@ export function StavePendingCleanups() {
                   disabled={!supported}
                   onClick={() => choose(row, "dismiss")}
                 >
-                  Dismiss
+                  <T>Dismiss</T>
                 </Button>
               </div>
             </div>
@@ -147,7 +170,11 @@ export function StavePendingCleanups() {
           key={`${confirmation.environmentId}:${JSON.stringify(confirmation.operation)}`}
           environmentId={confirmation.environmentId}
           operation={confirmation.operation}
-          title={confirmation.operation.action === "dismiss" ? "Dismiss cleanup" : "Retry cleanup"}
+          title={
+            confirmation.operation.action === "dismiss"
+              ? gt("Dismiss cleanup")
+              : gt("Retry cleanup")
+          }
           onClose={() => setConfirmation(null)}
           onFinished={() => {}}
         />

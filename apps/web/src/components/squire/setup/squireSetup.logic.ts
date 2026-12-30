@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -27,6 +28,9 @@ import {
   type ThreadId,
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../../i18n/messages";
 
 type SquireProposalPayload = Extract<SquireCardPayload, { readonly type: "squire-proposal" }>;
 
@@ -260,22 +264,36 @@ export function squireHasNoSupportedProvider(
 export function squireSetupSaveState(
   draft: SquireSetupDraft,
   options: ReadonlyArray<SquireProviderOption>,
+  resolve: MessageResolver,
 ): SquireSetupSaveState {
   if (squireHasNoSupportedProvider(options)) {
-    return { canSave: false, reason: "No supported provider" };
+    return { canSave: false, reason: resolve(msg("No supported provider")) };
   }
-  if (draft.name.trim() === "") return { canSave: false, reason: "Give it a name" };
-  if (draft.homeProjectId === null) return { canSave: false, reason: "Choose a home project" };
-  if (draft.providerInstanceId === null) return { canSave: false, reason: "Choose a provider" };
+  if (draft.name.trim() === "") {
+    return { canSave: false, reason: resolve(msg("Give it a name")) };
+  }
+  if (draft.homeProjectId === null) {
+    return { canSave: false, reason: resolve(msg("Choose a home project")) };
+  }
+  if (draft.providerInstanceId === null) {
+    return { canSave: false, reason: resolve(msg("Choose a provider")) };
+  }
   const selected = options.find((option) => option.instanceId === draft.providerInstanceId);
   if (selected?.supported === false) {
-    return { canSave: false, reason: selected.reason ?? "This provider cannot run a Squire" };
+    return {
+      canSave: false,
+      reason: selected.reason ?? resolve(msg("This provider cannot run a Squire")),
+    };
   }
   if (draft.sweep?.schedule.kind === "interval") {
     if (draft.sweep.schedule.hours < SQUIRE_MIN_SWEEP_INTERVAL_HOURS) {
       return {
         canSave: false,
-        reason: `Sweep at most every ${SQUIRE_MIN_SWEEP_INTERVAL_HOURS} hours`,
+        reason: resolve(
+          msg("Sweep at most every {count, plural, one {{count} hour} other {{count} hours}}", {
+            count: SQUIRE_MIN_SWEEP_INTERVAL_HOURS,
+          }),
+        ),
       };
     }
   }
@@ -573,21 +591,38 @@ export function squireLeadActionRows(
 
 export function squireLeadActionText(
   row: SquireLeadActionRow,
-  nameOf: (id: SquireId) => string,
+  /** Null for a Squire that was removed. */
+  nameOf: (id: SquireId) => string | null,
+  resolve: MessageResolver,
 ): string {
-  const target = row.squireId === null ? "a Squire" : nameOf(row.squireId);
-  const to = row.toSquireId === null ? "another Squire" : nameOf(row.toSquireId);
+  const subject = row.control === "forward" ? row.toSquireId : row.squireId;
+  const name = subject === null ? null : nameOf(subject);
+  const removed = subject !== null && name === null;
   switch (row.control) {
     case "pause":
-      return `Paused ${target}`;
+      if (removed) return resolve(msg("Paused a removed Squire"));
+      return name === null
+        ? resolve(msg("Paused a Squire"))
+        : resolve(msg("Paused {name}", { name }));
     case "resume":
-      return `Resumed ${target}`;
+      if (removed) return resolve(msg("Resumed a removed Squire"));
+      return name === null
+        ? resolve(msg("Resumed a Squire"))
+        : resolve(msg("Resumed {name}", { name }));
     case "rescope":
-      return `Changed what ${target} watches`;
+      if (removed) return resolve(msg("Changed what a removed Squire watches"));
+      return name === null
+        ? resolve(msg("Changed what a Squire watches"))
+        : resolve(msg("Changed what {name} watches", { name }));
     case "forward":
-      return `Forwarded an item to ${to}`;
+      if (removed) return resolve(msg("Forwarded an item to a removed Squire"));
+      return name === null
+        ? resolve(msg("Forwarded an item to another Squire"))
+        : resolve(msg("Forwarded an item to {name}", { name }));
     case "merge":
-      return `Merged ${row.cardCount > 0 ? `${row.cardCount} items` : "items"}`;
+      return row.cardCount > 0
+        ? resolve(msg("{count, plural, other {Merged {count} items}}", { count: row.cardCount }))
+        : resolve(msg("Merged items"));
   }
 }
 
@@ -595,8 +630,9 @@ export function squireLeadActionText(
 export function squireCommandError(
   result: AtomCommandResult<unknown, unknown>,
   fallback: string,
+  resolve: MessageResolver,
 ): string | null {
   if (result._tag === "Success" || isAtomCommandInterrupted(result)) return null;
-  const failure = squashAtomCommandFailure(result);
-  return failure instanceof Error && failure.message.trim() !== "" ? failure.message : fallback;
+  const message = thrownErrorMessage(squashAtomCommandFailure(result), resolve);
+  return message !== null && message.trim() !== "" ? message : fallback;
 }

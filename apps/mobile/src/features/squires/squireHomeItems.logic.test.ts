@@ -6,6 +6,7 @@ import {
 import type { EnvironmentId, SquireId, SquireRoomId, SquireRoomRow } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import {
   buildSquireHomeItems,
   homeSquireItemsAreEqual,
@@ -326,18 +327,18 @@ describe("Lead fold", () => {
 describe("row trailing and status", () => {
   it("reads the one state aloud", () => {
     const idle = squireEntryIndicator(entry("docs", {}), null);
-    expect(squireHomeRowLabel("Docs", "needs-you", idle)).toBe("Docs, needs you");
-    expect(squireHomeRowLabel("Docs", "working", idle)).toBe("Docs, working");
-    expect(squireHomeRowLabel("Docs", "unread", idle)).toBe("Docs, new messages");
-    expect(squireHomeRowLabel("Docs", "none", idle)).toBe("Docs");
+    expect(squireHomeRowLabel("Docs", "needs-you", idle, m)).toBe("Docs, needs you");
+    expect(squireHomeRowLabel("Docs", "working", idle, m)).toBe("Docs, working");
+    expect(squireHomeRowLabel("Docs", "unread", idle, m)).toBe("Docs, new messages");
+    expect(squireHomeRowLabel("Docs", "none", idle, m)).toBe("Docs");
   });
 
   it("asks for a provider while the Lead has none, and is silent once ready", () => {
     const lead = entry(LEAD, { role: "lead", lifecycle: "needs_provider" });
     const indicator = squireEntryIndicator(lead, null);
-    expect(squireHomeRowStatusLine(lead, indicator)).toBe("Choose a provider for the Lead");
-    expect(squireHomeRowLabel("Lead", "none", indicator)).toBe("Lead, needs a provider");
+    expect(squireHomeRowStatusLine(lead, indicator, m)).toBe("Choose a provider for the Lead");
+    expect(squireHomeRowLabel("Lead", "none", indicator, m)).toBe("Lead, needs a provider");
     const ready = entry(LEAD, { role: "lead" });
-    expect(squireHomeRowStatusLine(ready, squireEntryIndicator(ready, null))).toBeNull();
+    expect(squireHomeRowStatusLine(ready, squireEntryIndicator(ready, null), m)).toBeNull();
   });
 });

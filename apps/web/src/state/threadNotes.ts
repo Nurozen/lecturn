@@ -1,3 +1,4 @@
+import { msg } from "gt-react";
 import { createThreadNoteEnvironmentAtoms } from "@lecturn/client-runtime/state/threadNotes";
 import { executeAtomQuery, runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import {
@@ -15,6 +16,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useServerConfigs, useThreadShell } from "./entities";
 import { useEnvironmentQuery } from "./query";
+import { m } from "../i18n/messages";
 import { randomUUID } from "../lib/utils";
 import { toastManager } from "../components/ui/toast";
 
@@ -208,9 +210,12 @@ export function useThreadNotes(ref: ScopedThreadRef | null) {
     if (result._tag === "Failure")
       toastManager.add({
         type: "warning",
-        title: "Change saved; list could not refresh",
-        description:
-          "Your change is saved on the environment. Refresh Notes when the connection returns.",
+        title: m(msg("Change saved; list could not refresh")),
+        description: m(
+          msg(
+            "Your change is saved on the environment. Refresh Notes when the connection returns.",
+          ),
+        ),
       });
   }
   async function createNote(input: ThreadNoteCreateInput, release?: () => void) {
@@ -238,8 +243,8 @@ export function useThreadNotes(ref: ScopedThreadRef | null) {
         mutation.fail();
         toastManager.add({
           type: "error",
-          title: "Could not save note",
-          description: "Your selection was not saved. Please try again.",
+          title: m(msg("Could not save note")),
+          description: m(msg("Your selection was not saved. Please try again.")),
         });
         return false;
       }
@@ -259,7 +264,7 @@ export function useThreadNotes(ref: ScopedThreadRef | null) {
       });
       if (result._tag === "Failure") {
         mutation.fail();
-        toastManager.add({ type: "error", title: "Could not delete note" });
+        toastManager.add({ type: "error", title: m(msg("Could not delete note")) });
         return;
       }
       mutation.confirm(note);
@@ -269,9 +274,9 @@ export function useThreadNotes(ref: ScopedThreadRef | null) {
       await refreshAfterMutation();
       toastManager.add({
         type: "success",
-        title: "Note deleted",
+        title: m(msg("Note deleted")),
         actionProps: {
-          children: "Undo",
+          children: m(msg("Undo")),
           onClick: () => {
             void createNote(threadNoteCreateInput(note));
           },
@@ -289,7 +294,7 @@ export function useThreadNotes(ref: ScopedThreadRef | null) {
     });
     if (result._tag === "Failure") {
       mutation.fail();
-      toastManager.add({ type: "error", title: "Could not update note" });
+      toastManager.add({ type: "error", title: m(msg("Could not update note")) });
       return false;
     }
     mutation.confirm({ ...note, ...result.value });

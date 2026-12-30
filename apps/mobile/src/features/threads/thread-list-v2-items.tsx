@@ -1050,12 +1050,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const threadForkMenuItems = useMemo<MenuAction[]>(
     () =>
-      buildThreadForkMenuItems({
-        supported: props.forkSupported,
-        inFlight: false,
-        canForkNow: latestForkPoint(thread) !== null,
-      }),
-    [props.forkSupported, thread],
+      buildThreadForkMenuItems(
+        {
+          supported: props.forkSupported,
+          inFlight: false,
+          canForkNow: latestForkPoint(thread) !== null,
+        },
+        m,
+      ),
+    [m, props.forkSupported, thread],
   );
   const menuActions = useMemo<MenuAction[]>(() => {
     const nested = Platform.OS === "ios";

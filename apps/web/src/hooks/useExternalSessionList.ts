@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@lecturn/contracts";
+import { msg } from "gt-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -7,6 +8,7 @@ import {
   listImportCapableProviders,
   mergeExternalSessionResults,
 } from "../components/ImportSessionPalette.logic";
+import type { MessageResolver } from "../i18n/messages";
 import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../providerInstances";
 import { readEnvironmentProviders, readEnvironmentSupportsForking } from "../state/entities";
 import { externalSessionsEnvironment } from "../state/externalSessions";
@@ -89,18 +91,21 @@ export function useExternalSessionList(input: {
 }
 
 /** Notes for listing failures and truncation, shared by every list built on this hook. */
-export function externalSessionListNotes(input: {
-  readonly merged: MergedExternalSessions;
-  readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
-  readonly truncatedNote: string;
-}): ReadonlyArray<string> {
+export function externalSessionListNotes(
+  resolve: MessageResolver,
+  input: {
+    readonly merged: MergedExternalSessions;
+    readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+    readonly truncatedNote: string;
+  },
+): ReadonlyArray<string> {
   const failedNames = input.merged.failedInstanceIds.map(
     (instanceId) =>
       input.providerEntries.find((entry) => entry.instanceId === instanceId)?.displayName ??
       instanceId,
   );
   return [
-    ...failedNames.map((name) => `Could not load sessions from ${name}.`),
+    ...failedNames.map((name) => resolve(msg("Could not load sessions from {name}.", { name }))),
     ...(input.merged.truncated ? [input.truncatedNote] : []),
   ];
 }

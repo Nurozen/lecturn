@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@lecturn/client-runtime/environment";
 import type { SquireKnownPayload } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireCard, SquireId } from "@lecturn/contracts";
+import { useGT, useMessages } from "gt-react-native";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -40,6 +41,8 @@ export function SquireEvidenceMeta(props: {
   readonly environmentId: EnvironmentId;
   readonly card: SquireCard;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, card } = props;
   const shell = useQuietThreadShell(
     card.targetThreadId === null ? null : scopeThreadRef(environmentId, card.targetThreadId),
@@ -47,7 +50,7 @@ export function SquireEvidenceMeta(props: {
   const branch = card.evidence.headBranch ?? shell?.branch ?? null;
   const stats = card.evidence.diffStats;
   const pr = card.evidence.pullRequest;
-  const chips = pr === undefined ? [] : squirePullRequestChips(pr);
+  const chips = pr === undefined ? [] : squirePullRequestChips(pr, m);
   if (branch === null && stats === undefined && pr === undefined) return null;
   return (
     <View className="gap-1.5">
@@ -61,11 +64,14 @@ export function SquireEvidenceMeta(props: {
             <View
               className="flex-row items-center gap-2"
               accessible
-              accessibilityLabel={`${stats.insertions} additions, ${stats.deletions} deletions, ${squireDiffStatsLabel(stats)}`}
+              accessibilityLabel={gt(
+                "{additions, plural, other {{additions} additions}}, {deletions, plural, other {{deletions} deletions}}, {count, plural, one {{count} file} other {{count} files}}",
+                { additions: stats.insertions, deletions: stats.deletions, count: stats.files },
+              )}
             >
               <PullRequestDiffStats additions={stats.insertions} deletions={stats.deletions} />
               <Text className="font-sans text-xs text-foreground-muted">
-                {squireDiffStatsLabel(stats)}
+                {squireDiffStatsLabel(stats, m)}
               </Text>
             </View>
           )}
@@ -93,15 +99,18 @@ export function SquireEvidenceMeta(props: {
 
 /** The failing job's first log lines, or where to look when they could not be read. */
 export function SquireCiEvidence(props: { readonly card: SquireCard }) {
+  const gt = useGT();
+  const m = useMessages();
   const { evidence } = props.card;
   const errorLines = evidence.errorLines ?? [];
-  const unavailable = evidence.ciLog === undefined ? null : squireCiUnavailableText(evidence.ciLog);
+  const unavailable =
+    evidence.ciLog === undefined ? null : squireCiUnavailableText(evidence.ciLog, m);
   if (errorLines.length === 0 && unavailable === null) return null;
   return (
     <View className="gap-1">
       {errorLines.length === 0 ? null : (
         <Text
-          accessibilityLabel="Failing job log"
+          accessibilityLabel={gt("Failing job log")}
           className="rounded-xl bg-subtle px-3 py-2 font-mono text-xs leading-4 text-foreground-secondary"
         >
           {errorLines.join("\n")}
@@ -121,6 +130,8 @@ export function SquireProposalEvidence(props: {
   readonly environmentId: EnvironmentId;
   readonly proposal: ProposalPayload;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, proposal } = props;
   const projects = useProjects();
   const text = squireProposalText(
@@ -129,6 +140,7 @@ export function SquireProposalEvidence(props: {
       projects.find(
         (project) => project.environmentId === environmentId && project.id === projectId,
       )?.title ?? null,
+    m,
   );
   // The ring color is the same in both themes.
   const ring = squireTint(proposal.companion.palette, false, "dark").ring;
@@ -139,7 +151,11 @@ export function SquireProposalEvidence(props: {
           state="waiting"
           companion={proposal.companion}
           size={48}
-          label={`${text.name}'s ${proposal.companion.presence === "emblem" ? "emblem" : "portrait"}`}
+          label={
+            proposal.companion.presence === "emblem"
+              ? gt("{name}'s emblem", { name: text.name })
+              : gt("{name}'s portrait", { name: text.name })
+          }
         />
         <View className="flex-1 gap-0.5">
           <Text className="font-lecturn-bold text-sm text-foreground">{text.name}</Text>
@@ -173,12 +189,14 @@ export function SquireControlEvidence(props: {
   readonly payload: ControlPayload;
   readonly why: string;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const state = useAtomValue(squireEnvironment.state(props.environmentId));
   const nameOf = (squireId: SquireId) =>
-    state?.squires.find((entry) => entry.squire.id === squireId)?.squire.name ?? "a Squire";
+    state?.squires.find((entry) => entry.squire.id === squireId)?.squire.name ?? gt("a Squire");
   return (
     <Text className="rounded-xl bg-subtle px-3 py-2.5 font-sans text-sm leading-5 text-foreground">
-      {squireControlText(props.payload, nameOf, props.why)}
+      {squireControlText(props.payload, nameOf, props.why, m)}
     </Text>
   );
 }

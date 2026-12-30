@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -82,11 +83,14 @@ describe("resolvePickedAccount", () => {
 describe("buildAccountPickerRows", () => {
   it("lists known accounts by email and explains the ones that cannot be chosen", () => {
     expect(
-      buildAccountPickerRows({
-        knownAccountIds: ["account-a", "account-b"],
-        needsSignIn: ["account-b"],
-        profiles: new Map([["account-b", { email: "b@example.com" }]]),
-      }),
+      buildAccountPickerRows(
+        {
+          knownAccountIds: ["account-a", "account-b"],
+          needsSignIn: ["account-b"],
+          profiles: new Map([["account-b", { email: "b@example.com" }]]),
+        },
+        m,
+      ),
     ).toEqual([
       { accountId: "account-a", name: UNKNOWN_PICKER_ACCOUNT_NAME, disabledReason: null },
       { accountId: "account-b", name: "b@example.com", disabledReason: NEEDS_SIGN_IN_REASON },

@@ -8,6 +8,9 @@ import {
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
 } from "@lecturn/shared/path";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+
 import { resolveProjectPathForDispatch } from "./projects.ts";
 
 /** Git targets follow manifest checkout paths; agent sessions keep the space root. */
@@ -122,9 +125,12 @@ export function isStaveProject(project: ProjectLike | null | undefined): boolean
   return project?.stave != null;
 }
 
-export function staveThreadStartMessage(project: ProjectLike | null | undefined): string | null {
+export function staveThreadStartMessage(
+  project: ProjectLike | null | undefined,
+  resolve: MFunctionType,
+): string | null {
   return project?.stave?.state === "archived"
-    ? "Restore it from New project → Stave to start a thread."
+    ? resolve(msg("Restore it from New project → Stave to start a thread."))
     : null;
 }
 

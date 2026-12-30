@@ -1,4 +1,7 @@
 import type { StaveOperation, StaveSagaReview } from "@lecturn/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 /** Only refusals that Stave explicitly allows --force to bypass offer a retry. */
 export function canForceStaveOperation(operation: StaveOperation, code: string | undefined) {
@@ -17,43 +20,104 @@ export function forceStaveOperation(operation: StaveOperation): StaveOperation {
   return "force" in operation ? { ...operation, force: true } : operation;
 }
 
-export function staveOperationLossCopy(operation: StaveOperation): string {
+export function staveOperationLossCopy(
+  operation: StaveOperation,
+  resolve: MessageResolver,
+): string {
   switch (operation.kind) {
     case "lifecycleAction":
       if (operation.action === "keep")
-        return "Keep this space and cancel this cleanup episode. Its files and memories remain in place.";
+        return resolve(
+          msg(
+            "Keep this space and cancel this cleanup episode. Its files and memories remain in place.",
+          ),
+        );
       if (operation.action === "dismiss")
-        return "Dismiss this cleanup record. Lecturn will leave the space and its memories in place.";
+        return resolve(
+          msg(
+            "Dismiss this cleanup record. Lecturn will leave the space and its memories in place.",
+          ),
+        );
       return operation.action === "archiveNow" || operation.target === "archive"
-        ? "This stops sessions and archives the space. A saga member leaves its saga first. Specs, notes, memories and committed branches survive. Restore it from New project → Stave."
-        : "This permanently removes the space directory, including its spec and notes. Committed branches remain in Stave's repository cache.";
+        ? resolve(
+            msg(
+              "This stops sessions and archives the space. A saga member leaves its saga first. Specs, notes, memories and committed branches survive. Restore it from New project → Stave.",
+            ),
+          )
+        : resolve(
+            msg(
+              "This permanently removes the space directory, including its spec and notes. Committed branches remain in Stave's repository cache.",
+            ),
+          );
     case "destroySpace":
     case "removePartialSpace":
-      return "This permanently removes the space directory, including its spec and notes. Committed branches remain in Stave's repository cache.";
+      return resolve(
+        msg(
+          "This permanently removes the space directory, including its spec and notes. Committed branches remain in Stave's repository cache.",
+        ),
+      );
     case "archiveSpace":
-      return "This stops sessions, removes worktrees, and moves the space into the archive. A saga member leaves its saga first, dropping other members' ordering edges to it. Its manifest, spec, notes, and committed branches survive. Restore it from New project → Stave.";
+      return resolve(
+        msg(
+          "This stops sessions, removes worktrees, and moves the space into the archive. A saga member leaves its saga first, dropping other members' ordering edges to it. Its manifest, spec, notes, and committed branches survive. Restore it from New project → Stave.",
+        ),
+      );
     case "sagaDestroy":
-      return "This permanently removes the saga and every live member, including their specs and notes, in reverse dependency order. Committed branches remain in Stave's repository cache. A refusal can leave earlier members already removed; review the result before retrying.";
+      return resolve(
+        msg(
+          "This permanently removes the saga and every live member, including their specs and notes, in reverse dependency order. Committed branches remain in Stave's repository cache. A refusal can leave earlier members already removed; review the result before retrying.",
+        ),
+      );
     case "sagaArchive":
-      return "This stops sessions and archives the saga and every live member in reverse dependency order. Specs, notes and committed branches survive. A refusal can leave earlier members already archived. Restore it from New project → Stave.";
+      return resolve(
+        msg(
+          "This stops sessions and archives the saga and every live member in reverse dependency order. Specs, notes and committed branches survive. A refusal can leave earlier members already archived. Restore it from New project → Stave.",
+        ),
+      );
     case "sagaRemove":
-      return "This removes the member from the saga and removes other members' after edges to it. The member's files and project are kept. Rejoining does not restore the removed edges automatically.";
+      return resolve(
+        msg(
+          "This removes the member from the saga and removes other members' after edges to it. The member's files and project are kept. Rejoining does not restore the removed edges automatically.",
+        ),
+      );
     case "sagaAdd":
       return operation.after.length > 0
-        ? "This replaces the member's dependency edges with the selected predecessors. Its files are kept."
+        ? resolve(
+            msg(
+              "This replaces the member's dependency edges with the selected predecessors. Its files are kept.",
+            ),
+          )
         : operation.clearAfter
-          ? "This clears all existing dependency edges for the member. Its files are kept."
-          : "This enrolls the space while keeping any existing dependency edges. Its files are kept.";
+          ? resolve(
+              msg("This clears all existing dependency edges for the member. Its files are kept."),
+            )
+          : resolve(
+              msg(
+                "This enrolls the space while keeping any existing dependency edges. Its files are kept.",
+              ),
+            );
     case "removeRepo":
-      return "This removes the selected checkout from this space. Its committed branch remains in Stave's repository cache.";
+      return resolve(
+        msg(
+          "This removes the selected checkout from this space. Its committed branch remains in Stave's repository cache.",
+        ),
+      );
     case "memoryDetach":
       return operation.fate === "destroy"
-        ? "This detaches the memory and destroys its owned store. An attached store owned elsewhere is kept."
-        : "This detaches the memory and keeps its store.";
+        ? resolve(
+            msg(
+              "This detaches the memory and destroys its owned store. An attached store owned elsewhere is kept.",
+            ),
+          )
+        : resolve(msg("This detaches the memory and keeps its store."));
     case "restoreSpace":
-      return "This rebuilds the archived space's worktrees and moves the project back to its live location.";
+      return resolve(
+        msg(
+          "This rebuilds the archived space's worktrees and moves the project back to its live location.",
+        ),
+      );
     default:
-      return "Review the changes Stave will make to this space before continuing.";
+      return resolve(msg("Review the changes Stave will make to this space before continuing."));
   }
 }
 

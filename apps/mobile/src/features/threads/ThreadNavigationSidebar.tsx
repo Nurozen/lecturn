@@ -441,16 +441,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     searching: hasSearchQuery,
   });
   const listItems = ((): readonly SidebarListItem[] => {
-    const items: SidebarListItem[] = buildHomeHierarchyV2Items({
-      accountSections,
-      groups,
-      items: threadListV2Items,
-      sagaIndex,
-      displayStates: accountDisplayStates,
-      searching: hasSearchQuery,
-      selectedThreadKey,
-      squires: squireItems,
-    });
+    const items: SidebarListItem[] = buildHomeHierarchyV2Items(
+      {
+        accountSections,
+        groups,
+        items: threadListV2Items,
+        sagaIndex,
+        displayStates: accountDisplayStates,
+        searching: hasSearchQuery,
+        selectedThreadKey,
+        squires: squireItems,
+      },
+      messages,
+    );
     if (settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0) {
       items.push({
         type: "v2-show-more",

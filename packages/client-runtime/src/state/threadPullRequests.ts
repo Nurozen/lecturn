@@ -4,6 +4,9 @@ import type {
   PullRequestWatch,
   ThreadLinkedPullRequest,
 } from "@lecturn/contracts";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+
 import { resolveProjectGitTargets } from "./projectGit.ts";
 import { isRepositoryWatchManagerEligible } from "./repositoryScope.ts";
 
@@ -58,6 +61,7 @@ export interface ThreadPullRequestLink {
 /** Keep the durable watch observation authoritative and deduplicate transient Git badges. */
 export function threadPullRequestLinks(
   watches: readonly PullRequestWatch[],
+  resolve: MFunctionType,
   fallback?: {
     readonly url: string;
     readonly number: number;
@@ -68,6 +72,7 @@ export function threadPullRequestLinks(
   } | null,
 ): readonly ThreadPullRequestLink[] {
   const links = new Map<string, ThreadPullRequestLink>();
+  const untitled = (number: number) => resolve(msg("Pull request #{number}", { number }));
   const urlKey = (url: string) => url.replace(/\/$/, "").toLowerCase();
   for (const watch of watches) {
     const url = watch.observation?.url;
@@ -78,7 +83,7 @@ export function threadPullRequestLinks(
       url,
       repository: watch.reference.repository,
       number: watch.reference.number,
-      title: watch.observation?.title ?? `Pull request #${watch.reference.number}`,
+      title: watch.observation?.title ?? untitled(watch.reference.number),
       state: watch.observation?.state ?? "unknown",
       isDraft: false,
       watch,
@@ -89,7 +94,7 @@ export function threadPullRequestLinks(
       ...fallback,
       key: urlKey(fallback.url),
       repository: fallback.repository ?? "",
-      title: fallback.title ?? `Pull request #${fallback.number}`,
+      title: fallback.title ?? untitled(fallback.number),
       isDraft: fallback.isDraft ?? false,
     });
   }

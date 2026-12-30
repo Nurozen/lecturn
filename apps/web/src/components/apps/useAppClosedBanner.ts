@@ -1,3 +1,5 @@
+import { msg, useMessages } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import type {
   AppBinding,
   AppEmbedContext,
@@ -32,12 +34,15 @@ export interface AppClosedBanner {
  * no tools at all, and opening it is how it asks to pair again. A pending or denied app is still
  * the user's decision to make, in the pairing prompt or Settings, so it gets no notice here.
  */
-export function appClosedBanner(input: {
-  readonly context: AppEmbedContext | null;
-  readonly binding: AppBinding | null;
-  readonly threadId: ThreadId | null;
-  readonly canOpenApp: boolean;
-}): AppClosedBanner | null {
+export function appClosedBanner(
+  input: {
+    readonly context: AppEmbedContext | null;
+    readonly binding: AppBinding | null;
+    readonly threadId: ThreadId | null;
+    readonly canOpenApp: boolean;
+  },
+  resolve: MessageResolver,
+): AppClosedBanner | null {
   const { context, binding } = input;
   if (context === null || binding === null) return null;
   const kind =
@@ -60,9 +65,9 @@ export function appClosedBanner(input: {
     kind,
     title:
       kind === "revoked"
-        ? `${context.name} access revoked: open it to pair again`
-        : `${context.name} closed: live tools unavailable`,
-    openLabel: `Open in ${context.name}`,
+        ? resolve(msg("{name} access revoked: open it to pair again", { name: context.name }))
+        : resolve(msg("{name} closed: live tools unavailable", { name: context.name })),
+    openLabel: resolve(msg("Open in {app}", { app: context.name })),
     openUrl,
   };
 }
@@ -98,11 +103,12 @@ export function useAppClosedBannerState(
   projectRef: ScopedProjectRef | null,
   threadId: ThreadId | null,
 ): { readonly banner: AppClosedBanner; readonly open: (() => void) | null } | null {
+  const resolveMessage = useMessages();
   const binding = useProject(projectRef)?.appBinding ?? null;
   const context = useAppEmbedContext(binding === null ? null : projectRef);
   const canOpenApp = useCanOpenApp(projectRef?.environmentId ?? null);
 
-  const banner = appClosedBanner({ context, binding, threadId, canOpenApp });
+  const banner = appClosedBanner({ context, binding, threadId, canOpenApp }, resolveMessage);
   if (banner === null) return null;
   const { openUrl } = banner;
   const openUrlTemplate = context?.openUrlTemplate ?? null;

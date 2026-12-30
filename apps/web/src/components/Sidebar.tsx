@@ -869,7 +869,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectScopeItems = useOrderWhileOpen(
     [
       { value: "all", label: gt("All projects") },
-      ...nameGroupsByAccount(sidebarSegmentation, scopeGroups).map((project) => ({
+      ...nameGroupsByAccount(sidebarSegmentation, scopeGroups, messages).map((project) => ({
         value: project.projectKey,
         label: project.displayName,
       })),
@@ -2083,7 +2083,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   },
                 ]
               : []),
-            ...(squireTrackMenu ? buildSquireTrackMenuItems(squireTrackMenu.state) : []),
+            ...(squireTrackMenu ? buildSquireTrackMenuItems(squireTrackMenu.state, m) : []),
             { id: "mark-unread", label: gt("Mark unread ({count})", { count }) },
             {
               id: "delete",
@@ -2667,7 +2667,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         member.environmentId,
         squireContainerTarget(member),
       );
-      const items = menu ? buildSquireTrackMenuItems(menu.state) : [];
+      const items = menu ? buildSquireTrackMenuItems(menu.state, m) : [];
       return menu && items.length > 0 ? [{ member, menu, items }] : [];
     });
     if (entries.length === 0 && squireMenus.length === 0) return;

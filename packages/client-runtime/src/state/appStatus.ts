@@ -5,6 +5,7 @@
  */
 
 import { appGrantFingerprintSource, type AppStatus, type EnvironmentId } from "@lecturn/contracts";
+import { msg } from "gt-i18n";
 
 export type AppStatusPhase = "running" | "closed" | "pairing-requested" | "denied" | "revoked";
 
@@ -15,11 +16,11 @@ export function appStatusPhase(app: Pick<AppStatus, "state" | "live">): AppStatu
 }
 
 export const APP_STATUS_LABEL: Readonly<Record<AppStatusPhase, string>> = {
-  running: "Running",
-  closed: "Closed",
-  "pairing-requested": "Pairing requested",
-  denied: "Denied",
-  revoked: "Revoked",
+  running: msg("Running"),
+  closed: msg("Closed"),
+  "pairing-requested": msg("Pairing requested"),
+  denied: msg("Denied"),
+  revoked: msg("Revoked"),
 };
 
 /**
@@ -45,10 +46,10 @@ export function appPairingKind(
 }
 
 export const APP_PAIRING_APPROVE_LABEL: Readonly<Record<AppPairingKind, string>> = {
-  new: "Approve",
-  changed: "Approve changes",
-  renew: "Approve",
-  repair: "Re-pair",
+  new: msg("Approve"),
+  changed: msg("Approve changes"),
+  renew: msg("Approve"),
+  repair: msg("Re-pair"),
 };
 
 export interface AppEnvironmentStatus {

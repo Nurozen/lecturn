@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m, type MessageResolver } from "~/i18n/messages";
 import {
   clearConnectSignOutStarted,
   markConnectSignOutStarted,
@@ -154,10 +156,12 @@ export function readSignOutSessions(clerk: SignOutClerk): ReadonlyArray<SignOutS
   );
 }
 
-export const SIGN_OUT_HOST_NOT_READY_MESSAGE =
-  "This computer is not ready for Connect cleanup. Retry before signing out.";
-export const SIGN_OUT_ACCOUNT_LOADING_MESSAGE =
-  "Your signed-in account is still loading. Please retry.";
+export const SIGN_OUT_HOST_NOT_READY_MESSAGE = msg(
+  "This computer is not ready for Connect cleanup. Retry before signing out.",
+);
+export const SIGN_OUT_ACCOUNT_LOADING_MESSAGE = msg(
+  "Your signed-in account is still loading. Please retry.",
+);
 
 /**
  * Runs the plan one Clerk step at a time and plans again after each, since
@@ -195,7 +199,7 @@ export async function runConnectSignOut(input: {
       const finished = await runStep(inTurn);
       if (finished !== null) return finished;
     }
-    throw new Error("Could not complete sign out. Please retry.");
+    throw new Error(m(msg("Could not complete sign out. Please retry.")));
   };
   const runStep = async (inTurn: boolean): Promise<boolean | null> => {
     const plan = planConnectSignOut({
@@ -207,7 +211,7 @@ export async function runConnectSignOut(input: {
       unpublished,
     });
     if (plan._tag === "blocked") {
-      throw new Error(SIGN_OUT_HOST_NOT_READY_MESSAGE);
+      throw new Error(m(SIGN_OUT_HOST_NOT_READY_MESSAGE));
     }
     const step = plan.steps[0];
     if (
@@ -216,7 +220,7 @@ export async function runConnectSignOut(input: {
       sessionless.length === 0 &&
       input.host._tag !== "none"
     ) {
-      throw new Error(SIGN_OUT_ACCOUNT_LOADING_MESSAGE);
+      throw new Error(m(SIGN_OUT_ACCOUNT_LOADING_MESSAGE));
     }
     if (step?._tag === "unpublish") {
       await input.unpublish(step.accountId);
@@ -253,7 +257,7 @@ export async function runConnectSignOut(input: {
     const outlived = signedInIds().filter((sessionId) => endingIds.includes(sessionId));
     if (outlived.length > 0) {
       clearConnectSignOutStarted(outlived);
-      throw new Error("Could not complete sign out. Please retry.");
+      throw new Error(m(msg("Could not complete sign out. Please retry.")));
     }
     return null;
   };
@@ -264,35 +268,43 @@ export async function runConnectSignOut(input: {
   }
 }
 
-const SIGN_OUT_BROWSER_COPY =
-  "This signs out this client. Your published computers will stay available to your other devices.";
-const SIGN_OUT_UNPUBLISH_COPY =
-  "Signing out will unpublish this computer from Connect and stop its notifications and Live Activities. Other devices will lose remote access. Your local projects and conversations stay on this computer.";
-const SIGN_OUT_STAYS_PUBLISHED_COPY =
-  "This signs out this account on this computer. This computer stays published to Connect. Your local projects and conversations stay on this computer.";
+const SIGN_OUT_BROWSER_COPY = msg(
+  "This signs out this client. Your published computers will stay available to your other devices.",
+);
+const SIGN_OUT_UNPUBLISH_COPY = msg(
+  "Signing out will unpublish this computer from Connect and stop its notifications and Live Activities. Other devices will lose remote access. Your local projects and conversations stay on this computer.",
+);
+const SIGN_OUT_STAYS_PUBLISHED_COPY = msg(
+  "This signs out this account on this computer. This computer stays published to Connect. Your local projects and conversations stay on this computer.",
+);
 
 /** The dialog names accounts only once more than one is known. */
-export function signOutDialogCopy(input: {
-  readonly knownAccountCount: number;
-  readonly targets: SignOutTargets;
-  readonly email: string | null;
-  readonly localHost: boolean;
-  /** The sign-out unpublishes this computer, or cannot tell yet. */
-  readonly unpublishes: boolean;
-}): { readonly title: string; readonly description: string } {
+export function signOutDialogCopy(
+  input: {
+    readonly knownAccountCount: number;
+    readonly targets: SignOutTargets;
+    readonly email: string | null;
+    readonly localHost: boolean;
+    /** The sign-out unpublishes this computer, or cannot tell yet. */
+    readonly unpublishes: boolean;
+  },
+  resolve: MessageResolver,
+): { readonly title: string; readonly description: string } {
   const several = input.knownAccountCount > 1;
   return {
     title: !several
-      ? "Sign out of Lecturn?"
+      ? resolve(msg("Sign out of Lecturn?"))
       : input.targets === "all"
-        ? "Sign out of all accounts?"
+        ? resolve(msg("Sign out of all accounts?"))
         : input.email
-          ? `Sign out ${input.email}?`
-          : "Sign out of Lecturn?",
-    description: !input.localHost
-      ? SIGN_OUT_BROWSER_COPY
-      : !several || input.unpublishes
-        ? SIGN_OUT_UNPUBLISH_COPY
-        : SIGN_OUT_STAYS_PUBLISHED_COPY,
+          ? resolve(msg("Sign out {email}?", { email: input.email }))
+          : resolve(msg("Sign out of Lecturn?")),
+    description: resolve(
+      !input.localHost
+        ? SIGN_OUT_BROWSER_COPY
+        : !several || input.unpublishes
+          ? SIGN_OUT_UNPUBLISH_COPY
+          : SIGN_OUT_STAYS_PUBLISHED_COPY,
+    ),
   };
 }

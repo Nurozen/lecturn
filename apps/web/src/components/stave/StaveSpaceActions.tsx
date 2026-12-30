@@ -5,10 +5,12 @@ import type {
   StaveProjectInfo,
   StaveRepoEntry,
 } from "@lecturn/contracts";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { isValidStaveSpaceId } from "@lecturn/shared/stave";
-import { staveOperationUnavailableReason } from "./staveCompatibility.logic";
+import type { MessageResolver } from "../../i18n/messages";
+import { staveUnsupportedOperation } from "./staveCompatibility.logic";
 import { staveRepos, staveSpaces, useStaveStatus } from "../../state/stave";
 import { useEnvironmentQuery } from "../../state/query";
 import { Button } from "../ui/button";
@@ -26,6 +28,15 @@ import {
 
 type Editor = { kind: "add" } | { kind: "retarget"; repo: StaveRepoEntry } | { kind: "memory" };
 
+const REPO_MODE_LABELS: Record<string, string> = {
+  edit: msg("edit", { $context: "mode of a repository in a Stave space" }),
+  reference: msg("reference", { $context: "mode of a repository in a Stave space" }),
+};
+
+function repoModeLabel(mode: string, resolve: MessageResolver): string {
+  return Object.hasOwn(REPO_MODE_LABELS, mode) ? resolve(REPO_MODE_LABELS[mode]!) : mode;
+}
+
 /** Edits stay bound to the manifest incarnation visible when the dialog opens. */
 export function StaveSpaceActions({
   environmentId,
@@ -38,6 +49,8 @@ export function StaveSpaceActions({
   stave: StaveProjectInfo;
   onFinished: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const [editor, setEditor] = useState<Editor | null>(null);
   const [confirmation, setConfirmation] = useState<StaveSpaceConfirmation | null>(null);
   const landAfterArchive = useStaveArchiveLanding();
@@ -46,7 +59,7 @@ export function StaveSpaceActions({
   const bound = stave.createdAt !== undefined;
   const status = useStaveStatus(environmentId);
   const unsupported = (kind: StaveOperation["kind"]) =>
-    staveOperationUnavailableReason(status.data, kind) !== null;
+    staveUnsupportedOperation(status.data, kind) !== null;
   const archived = stave.state === "archived";
   const saga = stave.isSaga || stave.kind === "saga";
   const confirm = (title: string, operation: StaveOperation) =>
@@ -55,13 +68,15 @@ export function StaveSpaceActions({
     <div className="flex flex-col gap-4 px-3 pb-4 sm:px-4">
       {!bound ? (
         <p className="text-xs text-muted-foreground">
-          This legacy manifest has no creation timestamp. Repair it with Stave before changing this
-          space here.
+          <T>
+            This legacy manifest has no creation timestamp. Repair it with Stave before changing
+            this space here.
+          </T>
         </p>
       ) : null}
       {archived ? (
         <p className="text-sm text-muted-foreground">
-          This space is archived. Restore it from New project → Stave.
+          <T>This space is archived. Restore it from New project → Stave.</T>
         </p>
       ) : (
         <>
@@ -72,7 +87,7 @@ export function StaveSpaceActions({
               disabled={!bound || unsupported("addRepo")}
               onClick={() => setEditor({ kind: "add" })}
             >
-              {saga ? "Add reference repo" : "Add repo"}
+              {saga ? gt("Add reference repo") : gt("Add repo")}
             </Button>
             {!saga ? (
               <>
@@ -81,10 +96,10 @@ export function StaveSpaceActions({
                   variant="outline"
                   disabled={!bound || unsupported("syncSpace")}
                   onClick={() =>
-                    confirm("Sync space", { kind: "syncSpace", ...scope, referencesOnly })
+                    confirm(gt("Sync space"), { kind: "syncSpace", ...scope, referencesOnly })
                   }
                 >
-                  Sync
+                  {gt("Sync", { $context: "verb, syncs a Stave space" })}
                 </Button>
                 <Label size="sm" className="flex items-center">
                   <Checkbox
@@ -92,7 +107,7 @@ export function StaveSpaceActions({
                     checked={referencesOnly}
                     onCheckedChange={(value) => setReferencesOnly(value === true)}
                   />
-                  References only
+                  <T>References only</T>
                 </Label>
               </>
             ) : null}
@@ -103,7 +118,8 @@ export function StaveSpaceActions({
               className="flex flex-wrap items-center gap-2 text-xs"
             >
               <span className="mr-auto font-mono">
-                {repo.name} <span className="text-muted-foreground">({repo.mode})</span>
+                {repo.name}{" "}
+                <span className="text-muted-foreground">({repoModeLabel(repo.mode, m)})</span>
               </span>
               {repo.mode === "edit" ? (
                 <Button
@@ -112,7 +128,7 @@ export function StaveSpaceActions({
                   disabled={!bound || unsupported("retarget")}
                   onClick={() => setEditor({ kind: "retarget", repo })}
                 >
-                  Retarget
+                  {gt("Retarget", { $context: "verb, changes the base of a repository" })}
                 </Button>
               ) : null}
               <Button
@@ -120,16 +136,22 @@ export function StaveSpaceActions({
                 variant="destructive-outline"
                 disabled={!bound || unsupported("removeRepo")}
                 onClick={() =>
-                  confirm(`Remove ${repo.name} (${repo.mode})`, {
-                    kind: "removeRepo",
-                    ...scope,
-                    repo: repo.name,
-                    mode: repo.mode,
-                    force: false,
-                  })
+                  confirm(
+                    gt("Remove {repo} ({mode})", {
+                      repo: repo.name,
+                      mode: repoModeLabel(repo.mode, m),
+                    }),
+                    {
+                      kind: "removeRepo",
+                      ...scope,
+                      repo: repo.name,
+                      mode: repo.mode,
+                      force: false,
+                    },
+                  )
                 }
               >
-                Remove
+                {gt("Remove", { $context: "verb, removes a repository from a Stave space" })}
               </Button>
             </div>
           ))}
@@ -141,7 +163,7 @@ export function StaveSpaceActions({
               disabled={!bound || unsupported("memoryAttach")}
               onClick={() => setEditor({ kind: "memory" })}
             >
-              Attach memory
+              <T>Attach memory</T>
             </Button>
             {stave.memories.map((memory) => (
               <div key={memory.name} className="flex flex-wrap items-center gap-2 text-xs">
@@ -151,7 +173,7 @@ export function StaveSpaceActions({
                   variant="outline"
                   disabled={!bound || unsupported("memoryDetach")}
                   onClick={() =>
-                    confirm(`Detach ${memory.name}`, {
+                    confirm(gt("Detach {memory}", { memory: memory.name }), {
                       kind: "memoryDetach",
                       ...scope,
                       alias: memory.name,
@@ -159,7 +181,7 @@ export function StaveSpaceActions({
                     })
                   }
                 >
-                  Detach and keep
+                  <T>Detach and keep</T>
                 </Button>
                 {memory.owned ? (
                   <Button
@@ -167,7 +189,7 @@ export function StaveSpaceActions({
                     variant="destructive-outline"
                     disabled={!bound || unsupported("memoryDetach")}
                     onClick={() =>
-                      confirm(`Destroy ${memory.name}`, {
+                      confirm(gt("Destroy {memory}", { memory: memory.name }), {
                         kind: "memoryDetach",
                         ...scope,
                         alias: memory.name,
@@ -175,7 +197,7 @@ export function StaveSpaceActions({
                       })
                     }
                   >
-                    Detach and destroy
+                    <T>Detach and destroy</T>
                   </Button>
                 ) : null}
               </div>
@@ -187,16 +209,18 @@ export function StaveSpaceActions({
                 size="sm"
                 variant="outline"
                 disabled={!bound || unsupported("archiveSpace")}
-                onClick={() => setConfirmation(staveArchiveSpaceConfirmation(workspaceRoot, stave))}
+                onClick={() =>
+                  setConfirmation(staveArchiveSpaceConfirmation(workspaceRoot, stave, m))
+                }
               >
-                Archive space
+                <T>Archive space</T>
               </Button>
               <Button
                 size="sm"
                 variant="destructive-outline"
                 disabled={!bound || unsupported("destroySpace")}
                 onClick={() =>
-                  confirm("Destroy space", {
+                  confirm(gt("Destroy space"), {
                     kind: "destroySpace",
                     ...scope,
                     force: false,
@@ -204,7 +228,7 @@ export function StaveSpaceActions({
                   })
                 }
               >
-                Destroy space
+                <T>Destroy space</T>
               </Button>
             </div>
           ) : null}
@@ -259,6 +283,8 @@ function SpaceEditDialog({
   onClose: () => void;
   onReview: (operation: StaveOperation, title: string) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const glass = useSettingsAccountGlass(environmentId);
   const repos = useEnvironmentQuery(
     editor.kind === "add" ? staveRepos({ environmentId, input: {} }) : null,
@@ -277,10 +303,10 @@ function SpaceEditDialog({
   const [linkMemory, setLinkMemory] = useState(false);
   const title =
     editor.kind === "add"
-      ? "Add repo"
+      ? gt("Add repo")
       : editor.kind === "memory"
-        ? "Attach memory"
-        : `Retarget ${repo}`;
+        ? gt("Attach memory")
+        : gt("Retarget {repo}", { repo });
   const valid =
     editor.kind === "memory"
       ? memory.trim().length > 0
@@ -299,14 +325,16 @@ function SpaceEditDialog({
         <div className="flex flex-col gap-4 px-6 pb-6">
           {editor.kind === "memory" ? (
             <Label className="flex flex-col">
-              Memory store
+              <T>Memory store</T>
               <Input
                 value={memory}
                 onChange={(event) => setMemory(event.target.value)}
-                placeholder=". or provider:store"
+                placeholder={gt(". or provider:store", {
+                  $context: "placeholder; the dot and provider:store are typed literally",
+                })}
               />
               <span className="text-xs text-muted-foreground">
-                Use . for a fresh store, or enter an existing provider:store.
+                <T>Use . for a fresh store, or enter an existing provider:store.</T>
               </span>
             </Label>
           ) : (
@@ -314,7 +342,7 @@ function SpaceEditDialog({
               {editor.kind === "add" ? (
                 <>
                   <Label className="flex flex-col">
-                    Registered repo
+                    <T>Registered repo</T>
                     <Input
                       list="stave-edit-repos"
                       value={repo}
@@ -327,7 +355,7 @@ function SpaceEditDialog({
                     </datalist>
                   </Label>
                   <Label className="flex flex-col">
-                    Mode
+                    {gt("Mode", { $context: "how a Stave space uses a repository" })}
                     <Select
                       value={mode}
                       onValueChange={(value) => {
@@ -336,16 +364,16 @@ function SpaceEditDialog({
                       }}
                     >
                       <SelectTrigger data-lecturn-hover>
-                        <SelectValue />
+                        <SelectValue>{() => repoModeLabel(mode, m)}</SelectValue>
                       </SelectTrigger>
                       <SelectPopup>
                         {!referencesOnly ? (
                           <SelectItem data-lecturn-hover value="edit">
-                            Editable
+                            {gt("Editable", { $context: "mode of a repository in a Stave space" })}
                           </SelectItem>
                         ) : null}
                         <SelectItem data-lecturn-hover value="reference">
-                          Reference
+                          {gt("Reference", { $context: "mode of a repository in a Stave space" })}
                         </SelectItem>
                       </SelectPopup>
                     </Select>
@@ -354,15 +382,17 @@ function SpaceEditDialog({
               ) : null}
               <Label className="flex flex-col">
                 {mode === "reference"
-                  ? "Ref (optional)"
+                  ? gt("Ref (optional)", { $context: "git ref" })
                   : editor.kind === "retarget"
-                    ? "New base"
-                    : "Base (optional)"}
+                    ? gt("New base", { $context: "git base branch" })
+                    : gt("Base (optional)", { $context: "git base branch" })}
                 <Input
                   list="stave-edit-bases"
                   value={base}
                   onChange={(event) => setBase(event.target.value)}
-                  placeholder="main or space:existing-space"
+                  placeholder={gt("main or space:existing-space", {
+                    $context: "placeholder; main and space:existing-space are typed literally",
+                  })}
                 />
                 <datalist id="stave-edit-bases">
                   {spaces.data?.map((space) => (
@@ -374,7 +404,7 @@ function SpaceEditDialog({
                 <>
                   {mode === "edit" ? (
                     <Label className="flex flex-col">
-                      Branch (optional)
+                      {gt("Branch (optional)", { $context: "git branch" })}
                       <Input value={branch} onChange={(event) => setBranch(event.target.value)} />
                     </Label>
                   ) : (
@@ -384,7 +414,7 @@ function SpaceEditDialog({
                         checked={linkMemory}
                         onCheckedChange={(value) => setLinkMemory(value === true)}
                       />
-                      Link reference memory
+                      <T>Link reference memory</T>
                     </Label>
                   )}
                   <Label className="flex items-center">
@@ -393,7 +423,7 @@ function SpaceEditDialog({
                       checked={noFetch}
                       onCheckedChange={(value) => setNoFetch(value === true)}
                     />
-                    Use cached refs without fetching
+                    <T>Use cached refs without fetching</T>
                   </Label>
                 </>
               ) : null}
@@ -402,7 +432,7 @@ function SpaceEditDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           <Button
             disabled={!valid}
@@ -431,7 +461,7 @@ function SpaceEditDialog({
                 );
             }}
           >
-            Review plan
+            <T>Review plan</T>
           </Button>
         </DialogFooter>
       </DialogPopup>

@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -16,14 +17,17 @@ const profiles = new Map([
 ]);
 
 const build = (input: Partial<Parameters<typeof buildConnectAccountMenu>[0]>) =>
-  buildConnectAccountMenu({
-    knownAccountIds: ["account-a", "account-b"],
-    needsSignIn: [],
-    activeAccountId: "account-a",
-    profiles,
-    gate: { available: true },
-    ...input,
-  });
+  buildConnectAccountMenu(
+    {
+      knownAccountIds: ["account-a", "account-b"],
+      needsSignIn: [],
+      activeAccountId: "account-a",
+      profiles,
+      gate: { available: true },
+      ...input,
+    },
+    m,
+  );
 
 describe("buildConnectAccountMenu", () => {
   it("lists every known account and marks the active one", () => {
@@ -101,11 +105,13 @@ describe("buildConnectAccountMenu", () => {
 describe("addAccountBlockedReason", () => {
   it("explains a closed gate, and lets a client without accounts sign in", () => {
     const closed = { available: false, reason: "account-limit" } as const;
-    expect(addAccountBlockedReason({ gate: { available: true }, knownAccountCount: 2 })).toBeNull();
-    expect(addAccountBlockedReason({ gate: closed, knownAccountCount: 5 })).toBe(
-      BLOCKED_REASONS["account-limit"],
+    expect(
+      addAccountBlockedReason({ gate: { available: true }, knownAccountCount: 2 }, m),
+    ).toBeNull();
+    expect(addAccountBlockedReason({ gate: closed, knownAccountCount: 5 }, m)).toBe(
+      m(BLOCKED_REASONS["account-limit"]),
     );
-    expect(addAccountBlockedReason({ gate: closed, knownAccountCount: 0 })).toBeNull();
+    expect(addAccountBlockedReason({ gate: closed, knownAccountCount: 0 }, m)).toBeNull();
   });
 });
 
@@ -154,7 +160,7 @@ describe("unexpectedSignInToReject", () => {
   };
 
   it("rejects somebody new who signed in past a closed gate", () => {
-    expect(unexpectedSignInToReject({ pending, ...after })).toEqual({
+    expect(unexpectedSignInToReject({ pending, ...after }, m)).toEqual({
       accountId: "account-new",
       reason: expect.stringContaining("Sign out of one"),
     });
@@ -162,14 +168,17 @@ describe("unexpectedSignInToReject", () => {
 
   it("lets the expected account back in, and a new one through an open gate", () => {
     expect(
-      unexpectedSignInToReject({
-        pending,
-        knownAccountIds: pending.knownAccountIds,
-        needsSignIn: [],
-      }),
+      unexpectedSignInToReject(
+        {
+          pending,
+          knownAccountIds: pending.knownAccountIds,
+          needsSignIn: [],
+        },
+        m,
+      ),
     ).toBeNull();
     expect(
-      unexpectedSignInToReject({ pending: { ...pending, gate: { available: true } }, ...after }),
+      unexpectedSignInToReject({ pending: { ...pending, gate: { available: true } }, ...after }, m),
     ).toBeNull();
   });
 });

@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { PlusIcon } from "lucide-react";
 
 import { Button } from "../ui/button";
@@ -22,6 +23,7 @@ export function EmbedThreadSwitcher({
   readonly onSelect: (threadId: string) => void;
   readonly onNewThread: () => void;
 }) {
+  const gt = useGT();
   const active = threads.find((thread) => thread.id === activeThreadId) ?? null;
   return (
     <div
@@ -38,10 +40,10 @@ export function EmbedThreadSwitcher({
           variant="ghost"
           size="compact-fixed"
           className="min-w-0 flex-1"
-          aria-label="Thread"
+          aria-label={gt("Thread")}
           disabled={threads.length === 0}
         >
-          <SelectValue>{active?.title ?? "No thread"}</SelectValue>
+          <SelectValue>{active?.title ?? gt("No thread")}</SelectValue>
         </SelectTrigger>
         <SelectPopup align="start" alignItemWithTrigger={false}>
           {threads.map((thread) => (
@@ -53,7 +55,7 @@ export function EmbedThreadSwitcher({
       </Select>
       <Button variant="ghost" size="xs-fixed" disabled={creating} onClick={onNewThread}>
         <PlusIcon aria-hidden="true" />
-        New thread
+        <T>New thread</T>
       </Button>
     </div>
   );

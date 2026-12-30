@@ -69,6 +69,10 @@ vi.mock("react", () => ({
     effect();
   },
 }));
+vi.mock("gt-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("gt-react")>()),
+  useMessages: () => m,
+}));
 vi.mock("@lecturn/client-runtime/relay", async (importOriginal) => ({
   ManagedRelay: (await importOriginal<typeof import("@lecturn/client-runtime/relay")>())
     .ManagedRelay,
@@ -108,6 +112,7 @@ vi.mock("./publicConfig", () => ({
   resolveCloudPublicConfig: () => ({ relayUrl: "https://relay.example.com" }),
 }));
 
+import { m } from "../i18n/messages";
 import { useCloudLinkController } from "./useCloudLinkController";
 
 const DESKTOP = EnvironmentId.make("desktop");

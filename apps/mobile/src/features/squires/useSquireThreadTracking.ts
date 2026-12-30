@@ -3,6 +3,7 @@ import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell
 import type { SquireEnvironmentState } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId } from "@lecturn/contracts";
 import { Atom } from "effect/reactivity";
+import { useMessages } from "gt-react-native";
 
 import { uuidv4 } from "../../lib/uuid";
 import { squireEnvironment, useSquireSupported } from "../../state/squire";
@@ -23,6 +24,7 @@ export function useSquireThreadTracking(
   readonly actions: ReadonlyArray<SquireTrackingAction>;
   readonly run: (action: SquireTrackingAction) => void;
 } {
+  const m = useMessages();
   const supported = useSquireSupported(environmentId);
   const state = useAtomValue(
     supported && environmentId !== null ? squireEnvironment.state(environmentId) : NO_STATE_ATOM,
@@ -32,7 +34,7 @@ export function useSquireThreadTracking(
   const track = useAtomCommand(squireEnvironment.track, "track thread with Squire");
   const untrack = useAtomCommand(squireEnvironment.untrack, "stop tracking thread with Squire");
   if (environmentId === null || thread === null) return { actions: [], run: () => {} };
-  const actions = squireTrackingActions(state, thread).filter((action) =>
+  const actions = squireTrackingActions(state, thread, m).filter((action) =>
     action.kind === "track" ? canTrack : canUntrack,
   );
   const run = (action: SquireTrackingAction) => {

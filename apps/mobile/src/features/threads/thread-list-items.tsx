@@ -5,6 +5,7 @@ import type {
   EnvironmentThreadShell,
 } from "@lecturn/client-runtime/state/shell";
 import type { StaveSagaMemberStatus } from "@lecturn/contracts";
+import { useGT } from "gt-react-native";
 import { memo, useCallback, useEffect } from "react";
 import Animated, {
   Easing,
@@ -93,6 +94,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   readonly newThreadTarget?: EnvironmentProject | null;
   readonly onNewThread?: (project: EnvironmentProject) => void;
 }) {
+  const gt = useGT();
   const { groupKey, onGroupAction, onNewThread } = props;
   const navigation = useNavigation();
   const decisionConfig = useAtomValue(
@@ -149,8 +151,14 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: !props.collapsed }}
-          accessibilityLabel={`${props.collapsed ? "Expand" : "Collapse"} ${props.title}`}
-          accessibilityHint={props.collapsed ? "Expands the project" : "Collapses the project"}
+          accessibilityLabel={
+            props.collapsed
+              ? gt("Expand {title}", { title: props.title })
+              : gt("Collapse {title}", { title: props.title })
+          }
+          accessibilityHint={
+            props.collapsed ? gt("Expands the project") : gt("Collapses the project")
+          }
           style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}
           onPress={handleToggle}
         >
@@ -158,11 +166,14 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`${props.title}, ${props.threadCount} threads`}
+          accessibilityLabel={gt("{title}, {count, plural, other {{count} threads}}", {
+            title: props.title,
+            count: props.threadCount,
+          })}
           accessibilityHint={
             props.firstThread
-              ? "Opens the most recent project thread"
-              : "Expands or collapses the project"
+              ? gt("Opens the most recent project thread")
+              : gt("Expands or collapses the project")
           }
           className="min-w-0 flex-1 flex-row items-center gap-2"
           style={{ minHeight: 44 }}
@@ -172,7 +183,9 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           }}
         >
           {props.project.stave ? (
-            <View accessibilityLabel={props.project.stave.isSaga ? "Stave saga" : "Stave space"}>
+            <View
+              accessibilityLabel={props.project.stave.isSaga ? gt("Stave saga") : gt("Stave space")}
+            >
               <StaveIcon size={compact ? 22 : 18} />
             </View>
           ) : null}
@@ -209,7 +222,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         {newThreadTarget && decisionConfig?.environment.capabilities.threadDecisions ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`Decisions for ${props.title}`}
+            accessibilityLabel={gt("Decisions for {title}", { title: props.title })}
             style={{ minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center" }}
             onPress={() =>
               navigation.navigate("Decisions", {
@@ -218,12 +231,14 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
               })
             }
           >
-            <Text className="text-primary">Decisions</Text>
+            <Text className="text-primary">
+              {gt("Decisions", { $context: "screen title, recorded project decisions" })}
+            </Text>
           </Pressable>
         ) : null}
         {showNewThreadButton ? (
           <Pressable
-            accessibilityLabel={`Create new thread in ${props.title}`}
+            accessibilityLabel={gt("Create new thread in {title}", { title: props.title })}
             accessibilityRole="button"
             onPress={handleNewThread}
             style={({ pressed }) => ({

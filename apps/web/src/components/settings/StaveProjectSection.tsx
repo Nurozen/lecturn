@@ -1,3 +1,5 @@
+import { msg, T, useGT, useMessages } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import { useSettingsAccountGlass } from "./useSettingsAccountGlass";
 import { staveRpcErrorMessage } from "@lecturn/client-runtime/errors";
 import type { EnvironmentId, StaveProjectInfo, StaveSpaceStatus } from "@lecturn/contracts";
@@ -28,6 +30,8 @@ export function StaveProjectSection({
   environmentId: EnvironmentId;
   workspaceRoot: string;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const glass = useSettingsAccountGlass(environmentId);
   const { available, status } = useStaveFeatureAvailable(environmentId);
   const live = useStaveSpaceStatus({
@@ -44,53 +48,69 @@ export function StaveProjectSection({
     live.data?.memories.map((memory) => [memory.name, memory]) ?? [],
   );
   const showLive = available && live.data !== null;
+  const repoHeader = [
+    gt("Name"),
+    gt("Mode", { $context: "how Stave manages a repo" }),
+    gt("Branch", { $context: "git branch" }),
+    gt("Base", { $context: "git base branch" }),
+    gt("Ref", { $context: "git ref" }),
+  ];
+  const memoryHeader = [
+    gt("Name"),
+    gt("Provider"),
+    gt("Ownership", { $context: "whether a space owns a memory store" }),
+  ];
   return (
     <SettingsSection
       {...glass}
       className="lecturn-account-surface lecturn-project-settings"
-      title={kind === "saga" ? "Stave saga" : "Stave space"}
+      title={kind === "saga" ? gt("Stave saga") : gt("Stave space")}
       headerAction={available ? <LiveStatusAction live={live} /> : null}
     >
       {available && live.error !== null ? (
         <p className="px-3 py-3 text-xs leading-relaxed text-muted-foreground sm:px-4">
-          {staveRpcErrorMessage(live.error) ??
-            (live.error instanceof Error ? live.error.message : "Live status unavailable.")}
+          {staveRpcErrorMessage(live.error, resolveMessage) ??
+            (live.error instanceof Error ? live.error.message : gt("Live status unavailable."))}
         </p>
       ) : null}
       <div className="px-3 py-3 sm:px-4">
         <StaveCompatibilityNotice status={status.data} />
       </div>
-      <SettingsRow title="Space id" control={<ManifestValue>{stave.spaceId}</ManifestValue>} />
-      <SettingsRow title="Kind" control={<ManifestValue>{kind}</ManifestValue>} />
       <SettingsRow
-        title="State"
+        title={gt("Space id")}
+        control={<ManifestValue>{stave.spaceId}</ManifestValue>}
+      />
+      <SettingsRow title={gt("Kind")} control={<ManifestValue>{kind}</ManifestValue>} />
+      <SettingsRow
+        title={gt("State", { $context: "whether a Stave space is live or archived" })}
         control={
           <span className="inline-flex items-center gap-2">
             <Badge variant={archived ? "warning" : "success"}>
-              {archived ? "Archived" : "Live"}
+              {archived
+                ? gt("Archived", { $context: "project state" })
+                : gt("Live", { $context: "Stave space state" })}
             </Badge>
             {stave.archiveBasename ? <ManifestValue>{stave.archiveBasename}</ManifestValue> : null}
           </span>
         }
       />
       {stave.memberOf ? (
-        <SettingsRow title="Member of" control={<ManifestValue>{stave.memberOf}</ManifestValue>} />
+        <SettingsRow
+          title={gt("Member of")}
+          control={<ManifestValue>{stave.memberOf}</ManifestValue>}
+        />
       ) : null}
       <SettingsRow
-        title="Repos"
+        title={gt("Repos")}
         description={
           stave.repos.length === 0
-            ? "No repos are listed in this space's manifest."
-            : "Repos checked out into this space and the mode Stave manages them in."
+            ? gt("No repos are listed in this space's manifest.")
+            : gt("Repos checked out into this space and the mode Stave manages them in.")
         }
       >
         {stave.repos.length > 0 ? (
           <ManifestTable
-            header={
-              showLive
-                ? ["Name", "Mode", "Branch", "Base", "Ref", "Status"]
-                : ["Name", "Mode", "Branch", "Base", "Ref"]
-            }
+            header={showLive ? [...repoHeader, gt("Status")] : repoHeader}
             rows={stave.repos.map((repo) => {
               const cells: ManifestCell[] = [
                 repo.name,
@@ -100,32 +120,36 @@ export function StaveProjectSection({
                 repo.ref ?? null,
               ];
               if (showLive)
-                cells.push(repoStatusCell(liveRepoByName.get(`${repo.mode}:${repo.name}`)));
+                cells.push(
+                  repoStatusCell(liveRepoByName.get(`${repo.mode}:${repo.name}`), resolveMessage),
+                );
               return cells;
             })}
           />
         ) : null}
       </SettingsRow>
       <SettingsRow
-        title="Memories"
+        title={gt("Memories")}
         description={
           stave.memories.length === 0
-            ? "No memories are attached to this space."
-            : "Memory stores this space owns or has attached."
+            ? gt("No memories are attached to this space.")
+            : gt("Memory stores this space owns or has attached.")
         }
       >
         {stave.memories.length > 0 ? (
           <ManifestTable
             header={
               showLive
-                ? ["Name", "Provider", "Ownership", "State"]
-                : ["Name", "Provider", "Ownership"]
+                ? [...memoryHeader, gt("State", { $context: "state of a memory store" })]
+                : memoryHeader
             }
             rows={stave.memories.map((memory) => {
               const cells: ManifestCell[] = [
                 memory.name,
                 memory.provider,
-                memory.owned ? "owned" : "attached",
+                memory.owned
+                  ? gt("owned", { $context: "memory store" })
+                  : gt("attached", { $context: "memory store" }),
               ];
               if (showLive) cells.push(liveMemoryByName.get(memory.name)?.state ?? null);
               return cells;
@@ -135,13 +159,15 @@ export function StaveProjectSection({
       </SettingsRow>
       {stave.memories.some((memory) => memory.provider === "marmot") ? (
         <SettingsRow
-          title="Provider memory"
+          title={gt("Provider memory")}
           description={
             archived
-              ? "Restore this space from New project → Stave before starting a provider session with its memory."
+              ? gt(
+                  "Restore this space from New project → Stave before starting a provider session with its memory.",
+                )
               : !available
-                ? "Enable Stave with a runnable binary to inspect memory wiring."
-                : staveMemoryConfigurationText(live.data?.memoryWiring)
+                ? gt("Enable Stave with a runnable binary to inspect memory wiring.")
+                : staveMemoryConfigurationText(live.data?.memoryWiring, resolveMessage)
           }
         >
           <div className="pb-3">
@@ -180,18 +206,26 @@ export function StaveProjectSection({
   );
 }
 
-function repoStatusCell(repo: StaveSpaceStatus["repos"][number] | undefined): ManifestCell {
+function repoStatusCell(
+  repo: StaveSpaceStatus["repos"][number] | undefined,
+  resolve: MessageResolver,
+): ManifestCell {
   if (repo === undefined) return null;
-  if (!repo.exists) return { text: "missing", tone: "warning" };
-  return formatStaveRepoStatus(repo);
+  if (!repo.exists)
+    return {
+      text: resolve(msg("missing", { $context: "a repo has no checkout on disk" })),
+      tone: "warning",
+    };
+  return formatStaveRepoStatus(repo, resolve);
 }
 
 // Section header slot: pending text while the probe runs, otherwise a
 // freshness caption and a manual re-probe.
 function LiveStatusAction({ live }: { live: ReturnType<typeof useStaveSpaceStatus> }) {
+  const gt = useGT();
   return (
     <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-      {live.isPending ? "Checking…" : live.data !== null ? "Live status" : null}
+      {live.isPending ? gt("Checking…") : live.data !== null ? gt("Live status") : null}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -200,13 +234,15 @@ function LiveStatusAction({ live }: { live: ReturnType<typeof useStaveSpaceStatu
               variant="ghost-muted"
               disabled={live.isPending}
               onClick={live.refresh}
-              aria-label="Refresh live status"
+              aria-label={gt("Refresh live status")}
             >
               <RefreshCwIcon />
             </Button>
           }
         />
-        <TooltipPopup side="top">Refresh live status</TooltipPopup>
+        <TooltipPopup side="top">
+          <T>Refresh live status</T>
+        </TooltipPopup>
       </Tooltip>
     </span>
   );

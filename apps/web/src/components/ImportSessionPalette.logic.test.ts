@@ -19,6 +19,7 @@ import {
   resolveImportModelSelection,
   sessionRanOutsideFolder,
 } from "./ImportSessionPalette.logic";
+import { m } from "../i18n/messages";
 
 const claude = ProviderInstanceId.make("claudeAgent");
 const codex = ProviderInstanceId.make("codex");
@@ -223,38 +224,49 @@ describe("collectImportedSessionIds", () => {
 
 describe("session row text", () => {
   it("falls back from title to first prompt to a placeholder", () => {
-    expect(externalSessionTitle({ title: "Fix nav", firstPrompt: "please fix" })).toBe("Fix nav");
-    expect(externalSessionTitle({ title: "", firstPrompt: "please fix" })).toBe("please fix");
-    expect(externalSessionTitle({ title: "" })).toBe("Untitled session");
+    expect(externalSessionTitle({ title: "Fix nav", firstPrompt: "please fix" }, m)).toBe(
+      "Fix nav",
+    );
+    expect(externalSessionTitle({ title: "", firstPrompt: "please fix" }, m)).toBe("please fix");
+    expect(externalSessionTitle({ title: "" }, m)).toBe("Untitled session");
   });
 
   it("lists origin, time, size and the imported mark in order", () => {
     expect(
-      externalSessionMetadataParts({
-        origin: "desktop",
-        updatedLabel: "2h ago",
-        sizeBytes: 3 * 1024 * 1024,
-        imported: true,
-      }),
+      externalSessionMetadataParts(
+        {
+          origin: "desktop",
+          updatedLabel: "2h ago",
+          sizeBytes: 3 * 1024 * 1024,
+          imported: true,
+        },
+        m,
+      ),
     ).toEqual(["Desktop app", "2h ago", "3.0 MB", "Imported"]);
   });
 
   it("omits an unknown or absent origin and a missing size", () => {
     expect(
-      externalSessionMetadataParts({
-        origin: "unknown",
-        updatedLabel: "2h ago",
-        sizeBytes: undefined,
-        imported: false,
-      }),
+      externalSessionMetadataParts(
+        {
+          origin: "unknown",
+          updatedLabel: "2h ago",
+          sizeBytes: undefined,
+          imported: false,
+        },
+        m,
+      ),
     ).toEqual(["2h ago"]);
     expect(
-      externalSessionMetadataParts({
-        origin: undefined,
-        updatedLabel: null,
-        sizeBytes: 0,
-        imported: false,
-      }),
+      externalSessionMetadataParts(
+        {
+          origin: undefined,
+          updatedLabel: null,
+          sizeBytes: 0,
+          imported: false,
+        },
+        m,
+      ),
     ).toEqual(["0 B"]);
   });
 

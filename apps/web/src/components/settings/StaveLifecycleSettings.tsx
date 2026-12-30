@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { DEFAULT_UNIFIED_SETTINGS } from "@lecturn/contracts";
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
 import { DraftInput } from "../ui/draft-input";
@@ -7,6 +8,7 @@ import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
 export function StaveLifecycleSettings() {
+  const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const settings = usePrimarySettings();
   const update = useUpdatePrimarySettings();
@@ -18,11 +20,13 @@ export function StaveLifecycleSettings() {
       <SettingsRow
         serverScoped
         {...searchableSetting("stave-on-project-delete")}
-        description="What happens to the space on disk when you remove its project from Lecturn."
+        description={gt(
+          "What happens to the space on disk when you remove its project from Lecturn.",
+        )}
         resetAction={
           policy.onProjectDelete !== defaults.onProjectDelete ? (
             <SettingResetButton
-              ariaLabel="Reset On project deletion to default"
+              ariaLabel={gt("Reset On project deletion to default")}
               onClick={() =>
                 update({ stave: { lifecycle: { onProjectDelete: defaults.onProjectDelete } } })
               }
@@ -42,13 +46,13 @@ export function StaveLifecycleSettings() {
             </SelectTrigger>
             <SelectPopup>
               <SelectItem data-lecturn-hover value="destroy">
-                Destroy space
+                <T>Destroy space</T>
               </SelectItem>
               <SelectItem data-lecturn-hover value="archive">
-                Archive space
+                <T>Archive space</T>
               </SelectItem>
               <SelectItem data-lecturn-hover value="keep">
-                Keep space
+                <T>Keep space</T>
               </SelectItem>
             </SelectPopup>
           </Select>
@@ -57,11 +61,13 @@ export function StaveLifecycleSettings() {
       <SettingsRow
         serverScoped
         {...searchableSetting("stave-on-all-threads-settled")}
-        description="Only applies when the project has threads and every thread is settled, archived, or deleted."
+        description={gt(
+          "Only applies when the project has threads and every thread is settled, archived, or deleted.",
+        )}
         resetAction={
           policy.onAllThreadsSettled !== defaults.onAllThreadsSettled ? (
             <SettingResetButton
-              ariaLabel="Reset On all threads settled to default"
+              ariaLabel={gt("Reset On all threads settled to default")}
               onClick={() =>
                 update({
                   stave: { lifecycle: { onAllThreadsSettled: defaults.onAllThreadsSettled } },
@@ -88,16 +94,16 @@ export function StaveLifecycleSettings() {
             </SelectTrigger>
             <SelectPopup>
               <SelectItem data-lecturn-hover value="archive-after-grace">
-                Archive after grace period
+                <T>Archive after grace period</T>
               </SelectItem>
               <SelectItem data-lecturn-hover value="archive">
-                Archive immediately
+                <T>Archive immediately</T>
               </SelectItem>
               <SelectItem data-lecturn-hover value="suggest">
-                Suggest archiving
+                <T>Suggest archiving</T>
               </SelectItem>
               <SelectItem data-lecturn-hover value="nothing">
-                Do nothing
+                <T>Do nothing</T>
               </SelectItem>
             </SelectPopup>
           </Select>
@@ -107,11 +113,13 @@ export function StaveLifecycleSettings() {
         <SettingsRow
           serverScoped
           {...searchableSetting("stave-archive-grace-days")}
-          description="Days to wait before automatic archiving. Starting work again cancels the countdown."
+          description={gt(
+            "Days to wait before automatic archiving. Starting work again cancels the countdown.",
+          )}
           resetAction={
             policy.archiveGraceDays !== defaults.archiveGraceDays ? (
               <SettingResetButton
-                ariaLabel="Reset Archive grace days to default"
+                ariaLabel={gt("Reset Archive grace days to default")}
                 onClick={() =>
                   update({ stave: { lifecycle: { archiveGraceDays: defaults.archiveGraceDays } } })
                 }
@@ -126,7 +134,7 @@ export function StaveLifecycleSettings() {
               min={0}
               step={1}
               value={String(policy.archiveGraceDays)}
-              aria-label="Archive grace days"
+              aria-label={gt("Archive grace days")}
               onCommit={(value) => {
                 const days = Number(value);
                 if (value.trim() && Number.isSafeInteger(days) && days >= 0)
@@ -140,11 +148,13 @@ export function StaveLifecycleSettings() {
         <SettingsRow
           serverScoped
           {...searchableSetting("stave-memory-fate-on-destroy")}
-          description="Destroy permanently removes owned memory stores. Stores owned elsewhere are kept."
+          description={gt(
+            "Destroy permanently removes owned memory stores. Stores owned elsewhere are kept.",
+          )}
           resetAction={
             policy.memoryFateOnDestroy !== defaults.memoryFateOnDestroy ? (
               <SettingResetButton
-                ariaLabel="Reset Memory on destroy to default"
+                ariaLabel={gt("Reset Memory on destroy to default")}
                 onClick={() =>
                   update({
                     stave: { lifecycle: { memoryFateOnDestroy: defaults.memoryFateOnDestroy } },
@@ -166,13 +176,13 @@ export function StaveLifecycleSettings() {
               </SelectTrigger>
               <SelectPopup>
                 <SelectItem data-lecturn-hover value="keep">
-                  Keep
+                  <T context="keep the space's memory stores">Keep</T>
                 </SelectItem>
                 <SelectItem data-lecturn-hover value="contribute">
-                  Contribute and keep
+                  <T>Contribute and keep</T>
                 </SelectItem>
                 <SelectItem data-lecturn-hover value="destroy">
-                  Destroy owned memory
+                  <T>Destroy owned memory</T>
                 </SelectItem>
               </SelectPopup>
             </Select>
@@ -182,11 +192,13 @@ export function StaveLifecycleSettings() {
       <SettingsRow
         serverScoped
         {...searchableSetting("stave-settle-on-saga-merge")}
-        description="Settle member threads when every pull request in the saga is merged. This is independent of inactivity-based settlement."
+        description={gt(
+          "Settle member threads when every pull request in the saga is merged. This is independent of inactivity-based settlement.",
+        )}
         resetAction={
           policy.settleOnSagaMerge !== defaults.settleOnSagaMerge ? (
             <SettingResetButton
-              ariaLabel="Reset Settle on saga merge to default"
+              ariaLabel={gt("Reset Settle on saga merge to default")}
               onClick={() =>
                 update({ stave: { lifecycle: { settleOnSagaMerge: defaults.settleOnSagaMerge } } })
               }
@@ -197,7 +209,7 @@ export function StaveLifecycleSettings() {
           <Switch
             data-lecturn-hover
             checked={policy.settleOnSagaMerge}
-            aria-label="Settle threads on saga merge"
+            aria-label={gt("Settle threads on saga merge")}
             onCheckedChange={(value) =>
               update({ stave: { lifecycle: { settleOnSagaMerge: value } } })
             }

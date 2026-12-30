@@ -4,6 +4,7 @@ import {
   type squireRuleOfferPrompt,
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireCardRow, SquireRuleOffer } from "@lecturn/contracts";
+import { T, useGT } from "gt-react";
 import { useState } from "react";
 
 import { randomUUID } from "../../../lib/utils";
@@ -23,6 +24,7 @@ export function SquireRuleOfferPrompt(props: {
   readonly prompt: ReturnType<typeof squireRuleOfferPrompt> | null;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
   const canCreate = useAtomValue(squireEnvironment.ruleCreate.permissionAtom(props.environmentId));
   const create = useAtomCommand(squireEnvironment.ruleCreate);
   const [target, setTarget] = useState<"offer" | "alternative">("offer");
@@ -58,16 +60,16 @@ export function SquireRuleOfferPrompt(props: {
           variant="ghost"
           onClick={() => setTarget(target === "offer" ? "alternative" : "offer")}
         >
-          {target === "offer" ? "Widen to the container" : "Only this thread"}
+          {target === "offer" ? gt("Widen to the container") : gt("Only this thread")}
         </Button>
       )}
       {prompt.canSave ? (
         <Button size="xs" disabled={saving} onClick={() => void save()}>
-          Save rule
+          <T>Save rule</T>
         </Button>
       ) : null}
       <Button size="xs" variant="outline" onClick={props.onClose}>
-        {prompt.canSave ? "Not now" : "OK"}
+        {prompt.canSave ? gt("Not now") : gt("OK")}
       </Button>
     </div>
   );

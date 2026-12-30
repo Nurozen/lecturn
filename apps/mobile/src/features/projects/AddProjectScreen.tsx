@@ -750,8 +750,9 @@ export function AddProjectSourceScreen(props: { readonly environmentId?: string 
               <ListRow
                 title={importFolderSourceLabel(
                   importAvailability.providers.map((provider) => provider.driver),
+                  messages,
                 )}
-                subtitle={IMPORT_FOLDER_SOURCE_DESCRIPTION}
+                subtitle={messages(IMPORT_FOLDER_SOURCE_DESCRIPTION)}
                 icon={
                   <SymbolView
                     name="clock"

@@ -1,3 +1,4 @@
+import { useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 
 import {
@@ -57,6 +58,7 @@ export function SetupNumber(props: {
   readonly disabled: boolean;
   readonly onChange: (value: number) => void;
 }) {
+  const gt = useGT();
   const { label, value, min, max } = props;
   return (
     <NumberField
@@ -74,7 +76,7 @@ export function SetupNumber(props: {
       }}
     >
       <NumberFieldGroup>
-        <NumberFieldDecrement aria-label={`Decrease ${label}`} />
+        <NumberFieldDecrement aria-label={gt("Decrease {label}", { label })} />
         <NumberFieldInput
           aria-label={label}
           size={String(value).length}
@@ -85,7 +87,7 @@ export function SetupNumber(props: {
             {props.unit}
           </span>
         )}
-        <NumberFieldIncrement aria-label={`Increase ${label}`} />
+        <NumberFieldIncrement aria-label={gt("Increase {label}", { label })} />
       </NumberFieldGroup>
     </NumberField>
   );
@@ -93,6 +95,7 @@ export function SetupNumber(props: {
 
 export interface SetupChoiceOption<T extends string> {
   readonly value: T;
+  /** A `msg()` text; the controls resolve it. */
   readonly label: string;
 }
 
@@ -104,6 +107,7 @@ export function SetupSegmented<T extends string>(props: {
   readonly disabled: boolean;
   readonly onChange: (value: T) => void;
 }) {
+  const m = useMessages();
   return (
     <ToggleGroup
       aria-label={props.label}
@@ -116,7 +120,7 @@ export function SetupSegmented<T extends string>(props: {
     >
       {props.options.map((option) => (
         <Toggle key={option.value} value={option.value}>
-          {option.label}
+          {m(option.label)}
         </Toggle>
       ))}
     </ToggleGroup>
@@ -131,6 +135,8 @@ export function SetupSelect<T extends string>(props: {
   readonly disabled: boolean;
   readonly onChange: (value: T) => void;
 }) {
+  const m = useMessages();
+  const selected = props.options.find((option) => option.value === props.value);
   return (
     <Select
       value={props.value}
@@ -141,14 +147,12 @@ export function SetupSelect<T extends string>(props: {
       }}
     >
       <SelectTrigger aria-label={props.label} size="sm" className="w-36">
-        <SelectValue>
-          {props.options.find((option) => option.value === props.value)?.label}
-        </SelectValue>
+        <SelectValue>{selected === undefined ? undefined : m(selected.label)}</SelectValue>
       </SelectTrigger>
       <SelectPopup>
         {props.options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
-            {option.label}
+            {m(option.label)}
           </SelectItem>
         ))}
       </SelectPopup>
@@ -156,10 +160,10 @@ export function SetupSelect<T extends string>(props: {
   );
 }
 
-const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
-
+/** `labels` holds a `msg()` text for each value; `values` sets the order. */
 export function setupOptions<T extends string>(
   values: ReadonlyArray<T>,
+  labels: Readonly<Record<T, string>>,
 ): ReadonlyArray<SetupChoiceOption<T>> {
-  return values.map((value) => ({ value, label: capitalize(value) }));
+  return values.map((value) => ({ value, label: labels[value] }));
 }

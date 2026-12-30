@@ -8,6 +8,7 @@ import type {
 } from "@lecturn/contracts";
 import { Link } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
@@ -64,9 +65,11 @@ export function SquirePage(props: {
           <WorkspacePageHeader electron={isElectron} />
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>Squire not available</EmptyTitle>
+              <EmptyTitle>
+                <T>Squire not available</T>
+              </EmptyTitle>
               <EmptyDescription>
-                This Squire was removed, or its environment does not run Squires.
+                <T>This Squire was removed, or its environment does not run Squires.</T>
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -146,9 +149,11 @@ function SquireConversation(props: {
   readonly isLead: boolean;
   readonly chatFirst: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, entry, isLead, chatFirst } = props;
   const squireId = entry.squire.id;
-  const pane = squireConversationPane(entry.squire);
+  const pane = squireConversationPane(entry.squire, m);
   const shownAbove = useSquireLeadOnboardingCardIds(environmentId, isLead ? squireId : null);
   const approvals = useSquireChatApprovals({
     environmentId,
@@ -160,7 +165,7 @@ function SquireConversation(props: {
 
   if (pane.kind === "needs_provider") {
     return (
-      <section aria-label="Conversation" className="min-h-0 flex-1 border-t border-border">
+      <section aria-label={gt("Conversation")} className="min-h-0 flex-1 border-t border-border">
         <Empty size="compact">
           <EmptyHeader>
             <EmptyTitle>{pane.title}</EmptyTitle>
@@ -171,7 +176,7 @@ function SquireConversation(props: {
                 search={{ environmentId }}
                 className="text-primary underline underline-offset-4"
               >
-                Provider settings
+                <T>Provider settings</T>
               </Link>
             </EmptyDescription>
           </EmptyHeader>
@@ -181,7 +186,7 @@ function SquireConversation(props: {
   }
   if (pane.kind !== "thread") return null;
   return (
-    <section aria-label="Conversation" className="flex min-h-0 flex-1">
+    <section aria-label={gt("Conversation")} className="flex min-h-0 flex-1">
       {/* ChatView fills a bounded flex box: its root is `flex min-h-0 flex-1 overflow-hidden`. */}
       <AppReferencesProvider environmentId={environmentId} threadId={pane.threadId}>
         <ChatView

@@ -1,5 +1,4 @@
 import {
-  SQUIRE_RULE_LIMIT_TEXT,
   UnknownUnionMember,
   WS_METHODS,
   type EnvironmentId,
@@ -23,7 +22,6 @@ import {
   type SquireRule,
   type SquireRuleOffer,
   type SquireSnapshot,
-  type SquireSteerKind,
   type SquireSubscribeEvent,
   SQUIRE_SPEAKING_TOOLS,
 } from "@lecturn/contracts";
@@ -32,6 +30,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { request, requestGuarded, type EnvironmentUnaryRpcTag } from "../rpc/client.ts";
@@ -491,33 +491,52 @@ export function squireSnapshotGestures(
 
 // ── Header lines ──────────────────────────────────────────────
 
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-
-export function squireStateLine(input: {
-  readonly squire: Pick<SquireSnapshot["squire"], "role" | "status" | "lifecycle">;
-  readonly indicator: SquireIndicatorState;
-  readonly openDecisionCount: number;
-  readonly heldCount: number;
-  /** False when no provider instance supports Squires at all. */
-  readonly hasSupportedProvider?: boolean;
-}): string {
+export function squireStateLine(
+  input: {
+    readonly squire: Pick<SquireSnapshot["squire"], "role" | "status" | "lifecycle">;
+    readonly indicator: SquireIndicatorState;
+    readonly openDecisionCount: number;
+    readonly heldCount: number;
+    /** False when no provider instance supports Squires at all. */
+    readonly hasSupportedProvider?: boolean;
+  },
+  resolve: MFunctionType,
+): string {
   const { squire, indicator } = input;
   if (squire.lifecycle === "needs_provider") {
-    if (input.hasSupportedProvider === false) return "No supported provider";
-    return squire.role === "lead" ? "Choose a provider for the Lead" : "Choose a provider";
+    if (input.hasSupportedProvider === false) return resolve(msg("No supported provider"));
+    return squire.role === "lead"
+      ? resolve(msg("Choose a provider for the Lead"))
+      : resolve(msg("Choose a provider"));
   }
-  if (squire.lifecycle === "creating") return "Setting up";
-  if (squire.lifecycle === "rehoming") return "Moving to a new home";
-  if (squire.lifecycle === "deleting") return "Deleting";
-  if (indicator.state === "working") return "Working";
+  if (squire.lifecycle === "creating")
+    return resolve(msg("Setting up", { $context: "Squire status" }));
+  if (squire.lifecycle === "rehoming")
+    return resolve(msg("Moving to a new home", { $context: "Squire status" }));
+  if (squire.lifecycle === "deleting")
+    return resolve(msg("Deleting", { $context: "Squire status" }));
+  if (indicator.state === "working") return resolve(msg("Working", { $context: "Squire status" }));
   const waiting =
     input.openDecisionCount > 0
-      ? `Waiting on you · ${input.openDecisionCount} ${input.openDecisionCount === 1 ? "needs" : "need"} a decision`
+      ? resolve(
+          msg(
+            "{count, plural, one {Waiting on you · {count} needs a decision} other {Waiting on you · {count} need a decision}}",
+            { count: input.openDecisionCount },
+          ),
+        )
       : input.heldCount > 0
-        ? `Waiting on you · ${plural(input.heldCount, "action", "actions")} held`
+        ? resolve(
+            msg(
+              "{count, plural, one {Waiting on you · {count} action held} other {Waiting on you · {count} actions held}}",
+              { count: input.heldCount },
+            ),
+          )
         : null;
-  if (squire.status === "paused") return waiting === null ? "Paused" : `Paused · ${waiting}`;
-  return waiting ?? "Idle";
+  if (squire.status === "paused") {
+    const paused = resolve(msg("Paused", { $context: "Squire status" }));
+    return waiting === null ? paused : `${paused} · ${waiting}`;
+  }
+  return waiting ?? resolve(msg("Idle", { $context: "Squire status" }));
 }
 
 /**
@@ -532,22 +551,45 @@ export function squireScopeLine(
     readonly containerNames: ReadonlyArray<string>;
   },
   team: ReadonlyArray<{ readonly trackedCount: number }>,
+  resolve: MFunctionType,
   onboardingProposals = 0,
 ): string {
   if (entry.squire.role === "lead") {
     const proposals =
-      onboardingProposals > 0 ? plural(onboardingProposals, "proposal", "proposals") : null;
+      onboardingProposals > 0
+        ? resolve(
+            msg("{count, plural, one {{count} proposal} other {{count} proposals}}", {
+              count: onboardingProposals,
+            }),
+          )
+        : null;
     if (team.length === 0) {
-      return proposals === null ? "No Squires yet" : `Setting up your Squires · ${proposals}`;
+      return proposals === null
+        ? resolve(msg("No Squires yet"))
+        : `${resolve(msg("Setting up your Squires"))} · ${proposals}`;
     }
     const watched = team.reduce((sum, member) => sum + member.trackedCount, 0);
-    const line = `Leading ${plural(team.length, "Squire", "Squires")} · ${plural(watched, "thread", "threads")} watched`;
+    const leading = resolve(
+      msg("{count, plural, one {Leading {count} Squire} other {Leading {count} Squires}}", {
+        count: team.length,
+      }),
+    );
+    const threads = resolve(
+      msg("{count, plural, one {{count} thread watched} other {{count} threads watched}}", {
+        count: watched,
+      }),
+    );
+    const line = `${leading} · ${threads}`;
     return proposals === null ? line : `${line} · ${proposals}`;
   }
   const watching =
     entry.trackedCount === 0
-      ? "Watching no threads yet"
-      : `Watching ${plural(entry.trackedCount, "thread", "threads")}`;
+      ? resolve(msg("Watching no threads yet"))
+      : resolve(
+          msg("{count, plural, one {Watching {count} thread} other {Watching {count} threads}}", {
+            count: entry.trackedCount,
+          }),
+        );
   return entry.containerNames.length === 0
     ? watching
     : `${watching} · ${entry.containerNames.join(", ")}`;
@@ -560,23 +602,29 @@ export function squireBudgetCaption(
     readonly squire: { readonly budgets: { steersPerDay: number; threadsPerDay: number } };
   },
   formatTime: (iso: string) => string,
+  resolve: MFunctionType,
 ): string | null {
   if (card.caption !== null) return card.caption;
   const budget =
     card.kind === "steer"
-      ? { left: entry.budget.steersLeft, total: entry.squire.budgets.steersPerDay, noun: "steers" }
+      ? { left: entry.budget.steersLeft, total: entry.squire.budgets.steersPerDay }
       : card.kind === "proposal"
         ? {
             left: entry.budget.threadsLeft,
             total: entry.squire.budgets.threadsPerDay,
-            noun: "threads",
           }
         : null;
   if (budget === null) return null;
   if (budget.left === 0 && entry.budget.recommendingUntil !== undefined) {
-    return `budget reached, recommending only until ${formatTime(entry.budget.recommendingUntil)}`;
+    return resolve(
+      msg("budget reached, recommending only until {time}", {
+        time: formatTime(entry.budget.recommendingUntil),
+      }),
+    );
   }
-  return `${budget.left} of ${budget.total} ${budget.noun} left today`;
+  return card.kind === "steer"
+    ? resolve(msg("{left} of {total} steers left today", budget))
+    : resolve(msg("{left} of {total} threads left today", budget));
 }
 
 /**
@@ -587,23 +635,18 @@ export function holdRemaining(receivedAt: number, executesInMs: number, now: num
   return Math.min(executesInMs, Math.max(0, receivedAt + executesInMs - now));
 }
 
-const HELD_WORDS: Partial<
-  Record<SquireCardKind, readonly [noun: string, verb: string, progressive: string]>
-> = {
-  steer: ["steer", "send", "sending"],
-  proposal: ["thread", "start", "creating"],
-};
-const heldWords = (kind: SquireCardKind) => HELD_WORDS[kind] ?? ["action", "run", "acting"];
-
 /** The open card's mark while a newer action of its kind waits out its hold. */
-export function squireSupersededNote(kind: SquireCardKind): string {
-  const [noun, verb] = heldWords(kind);
-  return `A newer ${noun} is about to ${verb}`;
+export function squireSupersededNote(kind: SquireCardKind, resolve: MFunctionType): string {
+  if (kind === "steer") return resolve(msg("A newer steer is about to send"));
+  if (kind === "proposal") return resolve(msg("A newer thread is about to start"));
+  return resolve(msg("A newer action is about to run"));
 }
 
 /** The paired hold's name, "Newer steer held", ahead of its countdown. */
-export function squireHeldLabel(kind: SquireCardKind): string {
-  return `Newer ${heldWords(kind)[0]} held`;
+export function squireHeldLabel(kind: SquireCardKind, resolve: MFunctionType): string {
+  if (kind === "steer") return resolve(msg("Newer steer held"));
+  if (kind === "proposal") return resolve(msg("Newer thread held"));
+  return resolve(msg("Newer action held"));
 }
 
 /**
@@ -650,6 +693,7 @@ const SQUIRE_OVERLAP_PATHS_SHOWN = 5;
 /** Overlap card: the shared files capped with "+N more", and the recommended order. */
 export function squireOverlapView(
   payload: Pick<SquireOverlapPayload, "paths" | "recommendation">,
+  resolve: MFunctionType,
   options: { readonly showAllPaths?: boolean } = {},
 ) {
   const shownPaths =
@@ -659,7 +703,7 @@ export function squireOverlapView(
   const moreCount = payload.paths.length - shownPaths.length;
   return {
     shownPaths,
-    moreLabel: moreCount > 0 ? `+${moreCount} more` : null,
+    moreLabel: moreCount > 0 ? resolve(msg("+{count} more", { count: moreCount })) : null,
     recommendation: payload.recommendation.trim() === "" ? null : payload.recommendation.trim(),
   };
 }
@@ -675,11 +719,12 @@ export function squireOverlapThreadLine(
     readonly instanceName: string | null;
     readonly driverName: (driver: string) => string | undefined;
   },
+  resolve: MFunctionType,
 ) {
   const title = names.title?.trim() ?? "";
   const branch = thread.branch?.trim() ?? "";
   return {
-    label: title === "" ? "Untitled thread" : title,
+    label: title === "" ? resolve(msg("Untitled thread")) : title,
     provider: names.instanceName ?? names.driverName(thread.provider) ?? thread.provider,
     branch: branch === "" ? null : branch,
     pullRequest: thread.pullRequest === undefined ? null : `#${thread.pullRequest}`,
@@ -688,25 +733,56 @@ export function squireOverlapThreadLine(
 
 // ── Rules and origin labels ───────────────────────────────────
 
-/** Mirrors the server's rule text so a saved rule reads exactly as its offer did. */
+/** Mirrors the server's rule text so in English a saved rule reads exactly as its offer did. */
 export function squireRuleText(
   rule: Pick<SquireRule, "effect" | "steerKind" | "targetKind">,
   names: { readonly squireName: string; readonly targetName: string },
+  resolve: MFunctionType,
 ): string {
-  const where = (prefix: string) =>
-    rule.targetKind === "thread" ? `on "${names.targetName}"` : `${prefix} ${names.targetName}`;
+  const onThread = rule.targetKind === "thread";
+  const { squireName: squire, targetName: target } = names;
   if (rule.steerKind === null) {
-    return rule.effect === "allow"
-      ? `${names.squireName} may auto-create threads ${where("in")}`
-      : `${names.squireName} asks first before creating threads ${where("in")}`;
+    if (rule.effect === "allow") {
+      return onThread
+        ? resolve(msg('{squire} may auto-create threads on "{target}"', { squire, target }))
+        : resolve(msg("{squire} may auto-create threads in {target}", { squire, target }));
+    }
+    return onThread
+      ? resolve(
+          msg('{squire} asks first before creating threads on "{target}"', { squire, target }),
+        )
+      : resolve(msg("{squire} asks first before creating threads in {target}", { squire, target }));
   }
-  const steers = `${steerKindLabel(rule.steerKind)} steers ${where("on threads in")}`;
-  return rule.effect === "allow"
-    ? `${names.squireName} may auto-send ${steers}`
-    : `${names.squireName} asks first before sending ${steers}`;
+  const values = { squire, target, kind: rule.steerKind.replaceAll("-", "_") };
+  if (rule.effect === "allow") {
+    return onThread
+      ? resolve(
+          msg(
+            '{squire} may auto-send {kind, select, rebase {rebase} rerun_checks {rerun checks} fix_failing_check {fix failing check} address_review {address review} continue {continue} other {other}} steers on "{target}"',
+            values,
+          ),
+        )
+      : resolve(
+          msg(
+            "{squire} may auto-send {kind, select, rebase {rebase} rerun_checks {rerun checks} fix_failing_check {fix failing check} address_review {address review} continue {continue} other {other}} steers on threads in {target}",
+            values,
+          ),
+        );
+  }
+  return onThread
+    ? resolve(
+        msg(
+          '{squire} asks first before sending {kind, select, rebase {rebase} rerun_checks {rerun checks} fix_failing_check {fix failing check} address_review {address review} continue {continue} other {other}} steers on "{target}"',
+          values,
+        ),
+      )
+    : resolve(
+        msg(
+          "{squire} asks first before sending {kind, select, rebase {rebase} rerun_checks {rerun checks} fix_failing_check {fix failing check} address_review {address review} continue {continue} other {other}} steers on threads in {target}",
+          values,
+        ),
+      );
 }
-
-const steerKindLabel = (kind: SquireSteerKind) => kind.replaceAll("-", " ");
 
 /** Origin labels, in the order the card shows them. */
 /**
@@ -723,30 +799,39 @@ export function squireCardOriginLabels(
     readonly effect: SquireRule["effect"];
     readonly text: string;
   } | null,
+  resolve: MFunctionType,
 ): ReadonlyArray<string> {
   const labels: string[] = [];
   if (card.origin === "voice") {
     labels.push(
-      card.speakerVerified === false ? "Voice note · speaker not verified" : "Voice note",
+      card.speakerVerified === false
+        ? resolve(msg("Voice note · speaker not verified"))
+        : resolve(msg("Voice note")),
     );
   }
-  if (card.origin === "sweep") labels.push("Found by Lead");
-  if (card.routedTaskId !== null) labels.push("Routed from Lead");
-  if (card.origin === "test") labels.push("Test");
+  if (card.origin === "sweep") labels.push(resolve(msg("Found by Lead")));
+  if (card.routedTaskId !== null) labels.push(resolve(msg("Routed from Lead")));
+  if (card.origin === "test")
+    labels.push(resolve(msg("Test", { $context: "origin of a Squire card" })));
   const rule = card.ruleId === null ? null : ruleFor(card.ruleId);
   if (rule !== null) {
     labels.push(
-      rule.effect === "allow" ? `Auto by rule: ${rule.text}` : `Asked first by rule: ${rule.text}`,
+      rule.effect === "allow"
+        ? resolve(msg("Auto by rule: {rule}", { rule: rule.text }))
+        : resolve(msg("Asked first by rule: {rule}", { rule: rule.text })),
     );
   }
   return labels;
 }
 
 /** The rule offer after an accept or an Undo; at the cap it reads the limit and cannot be saved. */
-export function squireRuleOfferPrompt(offer: SquireRuleOffer) {
+export function squireRuleOfferPrompt(offer: SquireRuleOffer, resolve: MFunctionType) {
   return {
-    action: offer.effect === "allow" ? "Always allow this" : "Always ask first for this",
-    text: offer.capReached ? SQUIRE_RULE_LIMIT_TEXT : offer.text,
+    action:
+      offer.effect === "allow"
+        ? resolve(msg("Always allow this"))
+        : resolve(msg("Always ask first for this")),
+    text: offer.capReached ? resolve(msg("Rule limit reached; remove one in setup")) : offer.text,
     canSave: !offer.capReached,
     alternative: offer.capReached ? null : (offer.alternative ?? null),
   };
@@ -760,25 +845,25 @@ export type SquireKnownPayload = Exclude<SquireCardPayload, UnknownUnionMember>;
 export const SQUIRE_ITEMS_PAGE_SIZE = 50;
 
 export const SQUIRE_KIND_LABEL: Readonly<Record<SquireCardKind, string>> = {
-  steer: "Action",
-  question: "Question",
-  overlap: "Overlap",
-  proposal: "Proposal",
-  fyi: "FYI",
+  steer: msg("Action", { $context: "kind of a Squire card" }),
+  question: msg("Question", { $context: "kind of a Squire card" }),
+  overlap: msg("Overlap", { $context: "kind of a Squire card" }),
+  proposal: msg("Proposal", { $context: "kind of a Squire card" }),
+  fyi: msg("FYI"),
 };
 
 const RESOLUTION_LABEL: Readonly<Partial<Record<SquireCardResolution, string>>> = {
-  accepted: "Accepted",
-  answered: "Answered",
-  declined: "Declined",
-  cancelled: "Cancelled",
-  dismissed: "Dismissed",
-  undone: "Undone",
-  executed: "Sent",
-  outdated: "Outdated",
-  expired: "Expired",
-  denied: "Denied",
-  failed: "Failed",
+  accepted: msg("Accepted", { $context: "how a Squire card ended" }),
+  answered: msg("Answered", { $context: "how a Squire card ended" }),
+  declined: msg("Declined", { $context: "how a Squire card ended" }),
+  cancelled: msg("Cancelled", { $context: "how a Squire card ended" }),
+  dismissed: msg("Dismissed", { $context: "how a Squire card ended" }),
+  undone: msg("Undone", { $context: "how a Squire card ended" }),
+  executed: msg("Sent", { $context: "how a Squire card ended" }),
+  outdated: msg("Outdated", { $context: "how a Squire card ended" }),
+  expired: msg("Expired", { $context: "how a Squire card ended" }),
+  denied: msg("Denied", { $context: "how a Squire card ended" }),
+  failed: msg("Failed", { $context: "how a Squire card ended" }),
 };
 
 /** How a card that left the queue ended, for the one-line confirmation where it was. */
@@ -786,12 +871,15 @@ export function squireSettledLabel(
   card: Pick<SquireCardRow, "status"> & {
     readonly resolution?: SquireCardResolution | null | undefined;
   },
+  resolve: MFunctionType,
 ): string {
   const byResolution = card.resolution == null ? undefined : RESOLUTION_LABEL[card.resolution];
-  if (byResolution !== undefined) return byResolution;
-  if (card.status === "dismissed") return "Dismissed";
-  if (card.status === "outdated") return "Outdated";
-  return "Done";
+  if (byResolution !== undefined) return resolve(byResolution);
+  if (card.status === "dismissed")
+    return resolve(msg("Dismissed", { $context: "how a Squire card ended" }));
+  if (card.status === "outdated")
+    return resolve(msg("Outdated", { $context: "how a Squire card ended" }));
+  return resolve(msg("Done", { $context: "how a Squire card ended" }));
 }
 
 /** Only an open card takes a decision; a held one belongs to the hold banner. */
@@ -812,23 +900,33 @@ export type SquireRowAction =
  */
 export function squireRowAction(
   row: Pick<SquireCardRow, "kind" | "status" | "fyiSource">,
+  resolve: MFunctionType,
 ): SquireRowAction {
   if (!squireCardActionable(row)) return null;
   switch (row.kind) {
     case "steer":
-      return { type: "accept", label: "Send steer" };
+      return { type: "accept", label: resolve(msg("Send steer")) };
     case "proposal":
-      return { type: "accept", label: "Accept" };
+      return {
+        type: "accept",
+        label: resolve(msg("Accept", { $context: "verb, accepts a proposal" })),
+      };
     case "question":
-      return { type: "expand", label: "Answer" };
+      return {
+        type: "expand",
+        label: resolve(msg("Answer", { $context: "verb, answers a question" })),
+      };
     case "overlap":
-      return { type: "expand", label: "Review" };
+      return {
+        type: "expand",
+        label: resolve(msg("Review", { $context: "verb, opens the card" })),
+      };
     case "fyi":
       // The inactivity check's accept is Keep and its dismiss pauses triggers, so it gets
       // both by name and never a plain Dismiss.
       return row.fyiSource === "inactivity"
         ? { type: "inactivity" }
-        : { type: "dismiss", label: "Dismiss" };
+        : { type: "dismiss", label: resolve(msg("Dismiss")) };
   }
 }
 
@@ -864,18 +962,24 @@ export function squireCardOrigins(
   card: SquireOriginCard,
   rules: ReadonlyArray<SquireRule>,
   names: SquireRuleNames,
+  resolve: MFunctionType,
 ): ReadonlyArray<string> {
-  return squireCardOriginLabels(card, (ruleId) => {
-    const rule = rules.find((candidate) => candidate.id === ruleId);
-    if (rule === undefined) return null;
-    return {
-      effect: rule.effect,
-      text: squireRuleText(rule, {
-        squireName: names.squireName(rule.squireId),
-        targetName: names.targetName(rule),
-      }),
-    };
-  });
+  return squireCardOriginLabels(
+    card,
+    (ruleId) => {
+      const rule = rules.find((candidate) => candidate.id === ruleId);
+      if (rule === undefined) return null;
+      return {
+        effect: rule.effect,
+        text: squireRuleText(
+          rule,
+          { squireName: names.squireName(rule.squireId), targetName: names.targetName(rule) },
+          resolve,
+        ),
+      };
+    },
+    resolve,
+  );
 }
 
 const OFFER_EXCLUDED_ORIGINS: ReadonlySet<string> = new Set([
@@ -894,6 +998,7 @@ const OFFER_EXCLUDED_ORIGINS: ReadonlySet<string> = new Set([
 export function squireAcceptOffer(
   card: Pick<SquireCardRow, "kind" | "origin" | "steerKind">,
   offer: SquireRuleOffer | undefined,
+  resolve: MFunctionType,
 ) {
   if (offer === undefined || offer.effect !== "allow") return null;
   if (card.kind !== "steer" && card.kind !== "proposal") return null;
@@ -901,15 +1006,17 @@ export function squireAcceptOffer(
   if (card.kind === "steer" && (card.steerKind === null || card.steerKind === "other")) {
     return null;
   }
-  return squireRuleOfferPrompt(offer);
+  return squireRuleOfferPrompt(offer, resolve);
 }
 
 /**
  * "Always ask first for this" after an Undo. The hold carries no origin, so this trusts
  * the server, which attaches the offer only to a card a rule could match.
  */
-export function squireUndoOffer(offer: SquireRuleOffer | undefined) {
-  return offer === undefined || offer.effect !== "ask-first" ? null : squireRuleOfferPrompt(offer);
+export function squireUndoOffer(offer: SquireRuleOffer | undefined, resolve: MFunctionType) {
+  return offer === undefined || offer.effect !== "ask-first"
+    ? null
+    : squireRuleOfferPrompt(offer, resolve);
 }
 
 /** The fields `squire.rule.create` takes for the offer or its one alternative target. */
@@ -966,21 +1073,28 @@ export function squireQuestionPanelQuestions<Question extends { readonly questio
 const formatConfidence = (confidence: number) => confidence.toFixed(2);
 
 /** Why a rule woke the recipients, in words; the server's `match` is detail, not the label. */
-function squireRuleReason(rule: string, match: string): string {
+function squireRuleReason(rule: string, match: string, resolve: MFunctionType): string {
+  const rules = resolve(msg("rules", { $context: "why a Squire got a room message" }));
   switch (rule) {
     case "mention":
       // A reroute records its own reason in `match`; a typed mention records the `@names`.
-      return match === "" || match.startsWith("@") ? "mentioned" : match;
+      return match === "" || match.startsWith("@")
+        ? resolve(msg("mentioned", { $context: "why a Squire got a room message" }))
+        : match;
     case "reply":
-      return "reply";
+      return resolve(msg("reply", { $context: "why a Squire got a room message" }));
     case "scope": {
       const covered = match.replace(/^named\s+/, "");
-      return covered === "" ? "rules" : `covers ${covered}`;
+      return covered === ""
+        ? rules
+        : resolve(
+            msg("covers {scope}", { scope: covered, $context: "why a Squire got a room message" }),
+          );
     }
     case "recent":
-      return "recent reply";
+      return resolve(msg("recent reply", { $context: "why a Squire got a room message" }));
     default:
-      return "rules";
+      return rules;
   }
 }
 
@@ -988,26 +1102,39 @@ function squireRuleReason(rule: string, match: string): string {
 export function squireRoutingChip(
   routing: SquireRouting,
   nameOf: (squireId: SquireId) => string,
+  resolve: MFunctionType,
 ): string {
   const via = routing.via;
-  if (via instanceof UnknownUnionMember) return "Routed";
-  if (via.kind === "pending") return "Routing…";
+  if (via instanceof UnknownUnionMember)
+    return resolve(msg("Routed", { $context: "a room message was delivered" }));
+  if (via.kind === "pending") return resolve(msg("Routing…"));
   if (via.kind === "jev" && via.noReplyNeeded) {
-    return `No reply needed · Jev ${formatConfidence(via.confidence)}`;
+    return resolve(
+      msg("No reply needed · Jev {confidence}", { confidence: formatConfidence(via.confidence) }),
+    );
   }
   if (routing.recipients.length === 0) {
+    const nobody = resolve(msg("Nobody woken"));
     return via.kind === "rule" && via.rule === "none" && via.match.trim() !== ""
-      ? `Nobody woken · ${via.match}`
-      : "Nobody woken";
+      ? `${nobody} · ${via.match}`
+      : nobody;
   }
-  const to = `Routed to ${routing.recipients.map(nameOf).join(", ")}`;
+  const to = resolve(
+    msg("Routed to {names}", { names: routing.recipients.map(nameOf).join(", ") }),
+  );
   switch (via.kind) {
     case "rule":
-      return `${to} · ${squireRuleReason(via.rule, via.match.trim())}`;
-    case "jev":
-      return `${to} · Jev ${formatConfidence(via.confidence)}${via.shownToLead ? " · shown to Lead" : ""}`;
+      return `${to} · ${squireRuleReason(via.rule, via.match.trim(), resolve)}`;
+    case "jev": {
+      const jev = resolve(
+        msg("Jev {confidence}", { confidence: formatConfidence(via.confidence) }),
+      );
+      return via.shownToLead
+        ? `${to} · ${jev} · ${resolve(msg("shown to Lead"))}`
+        : `${to} · ${jev}`;
+    }
     case "fallback":
-      return `${to} · rules`;
+      return `${to} · ${resolve(msg("rules", { $context: "why a Squire got a room message" }))}`;
   }
 }
 
@@ -1102,18 +1229,20 @@ export function squireRoomPostsInput(roomId: SquireRoomId, before: SquireRoomPos
 /** Names for every Squire in the environment; a Squire deleted since it posted reads as removed. */
 export function squireRoomNameOf(
   squires: ReadonlyArray<Pick<SquireSnapshotEntry, "squire">>,
+  resolve: MFunctionType,
 ): (squireId: SquireId) => string {
   const names = new Map(squires.map((entry) => [entry.squire.id, entry.squire.name]));
-  return (squireId) => names.get(squireId) ?? "Removed Squire";
+  return (squireId) => names.get(squireId) ?? resolve(msg("Removed Squire"));
 }
 
 export function squireRoomAuthorLabel(
   author: SquireParticipant,
   nameOf: (squireId: SquireId) => string,
+  resolve: MFunctionType,
 ): string {
   switch (author.kind) {
     case "user":
-      return "You";
+      return resolve(msg("You", { $context: "author of the user's own message" }));
     case "system":
       return "Lecturn";
     case "lead":
@@ -1171,9 +1300,15 @@ export function squireRoomRerouteTargets(
   return [...new Set(candidates)].filter((id) => id !== authorId && !reached.has(id));
 }
 
-export function squireRoomTtlLabel(hours: number): string {
-  if (hours % 24 === 0) return hours === 24 ? "1 day" : `${hours / 24} days`;
-  return hours === 1 ? "1 hour" : `${hours} hours`;
+export function squireRoomTtlLabel(hours: number, resolve: MFunctionType): string {
+  if (hours % 24 === 0) {
+    return resolve(
+      msg("{count, plural, one {{count} day} other {{count} days}}", { count: hours / 24 }),
+    );
+  }
+  return resolve(
+    msg("{count, plural, one {{count} hour} other {{count} hours}}", { count: hours }),
+  );
 }
 
 export const squireRoomTtlHours = (room: Pick<SquireRoom, "idleTtlSeconds">) =>
@@ -1225,8 +1360,13 @@ export function squireSameText(a: string, b: string): boolean {
 }
 
 /** Who raised an item, as rows and timelines name it: the Lead's own items read "Lead". */
-export function squireRaiserLabel(raiser: Pick<Squire, "name" | "role">): string {
-  return raiser.role === "lead" ? "Lead" : raiser.name;
+export function squireRaiserLabel(
+  raiser: Pick<Squire, "name" | "role">,
+  resolve: MFunctionType,
+): string {
+  return raiser.role === "lead"
+    ? resolve(msg("Lead", { $context: "the Squire that leads the others" }))
+    : raiser.name;
 }
 
 /**
@@ -1242,16 +1382,23 @@ export function squireRowTargetName(
     /** Overlap rows: how many threads it names, once its card loads. Its title names them. */
     readonly overlapThreads?: number | null;
   },
+  resolve: MFunctionType,
 ): string | null {
   if (row.targetThreadId !== null) return names.threadTitle;
   const project = names.projectTitle;
   if (row.kind === "overlap" && names.overlapThreads != null) {
-    const threads = `${names.overlapThreads} threads`;
+    const threads = resolve(
+      msg("{count, plural, one {{count} thread} other {{count} threads}}", {
+        count: names.overlapThreads,
+      }),
+    );
     return project === null ? threads : `${threads} · ${project}`;
   }
   if (project === null) return null;
   if (row.kind !== "proposal") return project;
-  return row.proposalProvider === undefined ? `New Squire · ${project}` : `New thread · ${project}`;
+  return row.proposalProvider === undefined
+    ? `${resolve(msg("New Squire"))} · ${project}`
+    : `${resolve(msg("New thread"))} · ${project}`;
 }
 
 /** The budget a card would spend; only an open card is still deciding. */
@@ -1259,9 +1406,10 @@ export function squireCardCaption(
   card: Pick<SquireCardRow, "kind" | "caption" | "status">,
   entry: Parameters<typeof squireBudgetCaption>[1] | null,
   formatTime: (iso: string) => string,
+  resolve: MFunctionType,
 ): string | null {
   if (card.status !== "open") return null;
-  return entry === null ? card.caption : squireBudgetCaption(card, entry, formatTime);
+  return entry === null ? card.caption : squireBudgetCaption(card, entry, formatTime, resolve);
 }
 
 export type SquireChipTone = "failing" | "passing" | "pending" | "neutral";
@@ -1272,44 +1420,79 @@ export interface SquireChip {
   readonly tone: SquireChipTone;
 }
 
+const MERGEABLE_LABEL: Readonly<
+  Record<NonNullable<SquirePullRequestSnapshot["mergeable"]>, string>
+> = {
+  mergeable: msg("mergeable", { $context: "pull request state" }),
+  "blocked-by-checks": msg("blocked by checks"),
+  "blocked-by-review": msg("blocked by review"),
+  conflicts: msg("conflicts", { $context: "pull request state" }),
+};
+
 /** PR chips: "2/14 failing", "review approved", "mergeable". */
-export function squirePullRequestChips(pr: SquirePullRequestSnapshot): ReadonlyArray<SquireChip> {
+export function squirePullRequestChips(
+  pr: SquirePullRequestSnapshot,
+  resolve: MFunctionType,
+): ReadonlyArray<SquireChip> {
   const chips: SquireChip[] = [];
   const total = pr.checks.passed + pr.checks.failed;
   if (total > 0) {
     chips.push(
       pr.checks.failed > 0
-        ? { key: "checks", label: `${pr.checks.failed}/${total} failing`, tone: "failing" }
-        : { key: "checks", label: `${total}/${total} passing`, tone: "passing" },
+        ? {
+            key: "checks",
+            label: resolve(msg("{failed}/{total} failing", { failed: pr.checks.failed, total })),
+            tone: "failing",
+          }
+        : {
+            key: "checks",
+            label: resolve(msg("{passed}/{total} passing", { passed: total, total })),
+            tone: "passing",
+          },
     );
   }
   switch (pr.review) {
     case "approved":
-      chips.push({ key: "review", label: "review approved", tone: "passing" });
+      chips.push({ key: "review", label: resolve(msg("review approved")), tone: "passing" });
       break;
     case "changes-requested":
-      chips.push({ key: "review", label: "changes requested", tone: "failing" });
+      chips.push({ key: "review", label: resolve(msg("changes requested")), tone: "failing" });
       break;
     case "review-required":
-      chips.push({ key: "review", label: "review required", tone: "pending" });
+      chips.push({ key: "review", label: resolve(msg("review required")), tone: "pending" });
       break;
     default:
       break;
   }
-  if (pr.merged) chips.push({ key: "state", label: "merged", tone: "neutral" });
-  else if (pr.closed) chips.push({ key: "state", label: "closed", tone: "neutral" });
+  if (pr.merged)
+    chips.push({
+      key: "state",
+      label: resolve(msg("merged", { $context: "pull request state" })),
+      tone: "neutral",
+    });
+  else if (pr.closed)
+    chips.push({
+      key: "state",
+      label: resolve(msg("closed", { $context: "pull request state" })),
+      tone: "neutral",
+    });
   else if (pr.mergeable !== null) {
     chips.push({
       key: "mergeable",
-      label: pr.mergeable === "mergeable" ? "mergeable" : pr.mergeable.replaceAll("-", " "),
+      label: resolve(MERGEABLE_LABEL[pr.mergeable]),
       tone: pr.mergeable === "mergeable" ? "passing" : "failing",
     });
   }
   return chips;
 }
 
-export function squireDiffStatsLabel(stats: { readonly files: number }): string {
-  return `${stats.files} ${stats.files === 1 ? "file" : "files"}`;
+export function squireDiffStatsLabel(
+  stats: { readonly files: number },
+  resolve: MFunctionType,
+): string {
+  return resolve(
+    msg("{count, plural, one {{count} file} other {{count} files}}", { count: stats.files }),
+  );
 }
 
 /**
@@ -1329,12 +1512,17 @@ export function squireWaitingSince(row: Pick<SquireCardRow, "createdAt" | "reque
 export function squireQuestionWhyFallback(
   threadTitle: string | null,
   age: "now" | { readonly text: string } | null,
+  resolve: MFunctionType,
 ): string {
-  const who =
-    threadTitle === null || threadTitle.trim() === "" ? "This thread" : threadTitle.trim();
-  if (age === null) return `${who} is waiting on you`;
-  if (age === "now") return `${who} is waiting on you since just now`;
-  return `${who} has been waiting on you for ${age.text}`;
+  const thread = threadTitle?.trim() ?? "";
+  if (thread === "") {
+    if (age === null) return resolve(msg("This thread is waiting on you"));
+    if (age === "now") return resolve(msg("This thread is waiting on you since just now"));
+    return resolve(msg("This thread has been waiting on you for {time}", { time: age.text }));
+  }
+  if (age === null) return resolve(msg("{thread} is waiting on you", { thread }));
+  if (age === "now") return resolve(msg("{thread} is waiting on you since just now", { thread }));
+  return resolve(msg("{thread} has been waiting on you for {time}", { thread, time: age.text }));
 }
 
 /**
@@ -1357,32 +1545,53 @@ export function squireControlText(
   payload: Pick<SquireControlPayload, "action" | "squireId" | "cardIds" | "toSquireId">,
   nameOf: (squireId: SquireId) => string,
   reason: string,
+  resolve: MFunctionType,
 ): string {
-  const who = payload.squireId === null ? "a Squire" : nameOf(payload.squireId);
-  const items = payload.cardIds?.length ?? 0;
-  const itemsText = `${items} ${items === 1 ? "item" : "items"}`;
+  const name = payload.squireId === null ? null : nameOf(payload.squireId);
+  const count = payload.cardIds?.length ?? 0;
   let text: string;
   switch (payload.action) {
     case "pause":
-      text = `Pause ${who}`;
+      text =
+        name === null ? resolve(msg("Pause a Squire")) : resolve(msg("Pause {name}", { name }));
       break;
     case "resume":
-      text = `Resume ${who}`;
+      text =
+        name === null ? resolve(msg("Resume a Squire")) : resolve(msg("Resume {name}", { name }));
       break;
     case "rescope":
-      text = `Change ${who}'s scope`;
+      text =
+        name === null
+          ? resolve(msg("Change a Squire's scope"))
+          : resolve(msg("Change {name}'s scope", { name }));
       break;
     case "forward":
-      text = `Forward ${items === 0 ? "an item" : itemsText} to ${
-        payload.toSquireId === undefined ? "another Squire" : nameOf(payload.toSquireId)
-      }`;
+      text =
+        payload.toSquireId === undefined
+          ? resolve(
+              msg(
+                "{count, plural, =0 {Forward an item to another Squire} one {Forward {count} item to another Squire} other {Forward {count} items to another Squire}}",
+                { count },
+              ),
+            )
+          : resolve(
+              msg(
+                "{count, plural, =0 {Forward an item to {name}} one {Forward {count} item to {name}} other {Forward {count} items to {name}}}",
+                { count, name: nameOf(payload.toSquireId) },
+              ),
+            );
       break;
     case "merge":
-      text = `Merge ${items === 0 ? "duplicate items" : `${itemsText} into one`}`;
+      text = resolve(
+        msg(
+          "{count, plural, =0 {Merge duplicate items} one {Merge {count} item into one} other {Merge {count} items into one}}",
+          { count },
+        ),
+      );
       break;
   }
   const why = reason.trim();
-  return why === "" ? text : `${text}: ${why}`;
+  return why === "" ? text : resolve(msg("{proposal}: {reason}", { proposal: text, reason: why }));
 }
 
 type SquireProposalCardPayload = Extract<SquireKnownPayload, { readonly type: "squire-proposal" }>;
@@ -1394,29 +1603,37 @@ export function squireProposalScopeLabels(
     readonly project: (projectId: string) => string | null;
     readonly thread: (threadId: string) => string | null;
   },
+  resolve: MFunctionType,
 ): ReadonlyArray<string> {
   const labels: string[] = [];
   let excluded = 0;
   for (const grant of grants) {
     switch (grant.kind) {
       case "project":
-        labels.push(names.project(grant.targetId) ?? "A project");
+        labels.push(names.project(grant.targetId) ?? resolve(msg("A project")));
         break;
       case "staveSpace":
-        labels.push(`Space ${grant.targetId}`);
+        labels.push(resolve(msg("Space {id}", { id: grant.targetId })));
         break;
       case "staveSaga":
-        labels.push(`Saga ${grant.targetId}`);
+        labels.push(resolve(msg("Saga {id}", { id: grant.targetId })));
         break;
       case "thread":
-        labels.push(names.thread(grant.targetId) ?? "A thread");
+        labels.push(names.thread(grant.targetId) ?? resolve(msg("A thread")));
         break;
       case "exclusion":
         excluded++;
         break;
     }
   }
-  if (excluded > 0) labels.push(`${excluded} ${excluded === 1 ? "thread" : "threads"} excluded`);
+  if (excluded > 0)
+    labels.push(
+      resolve(
+        msg("{count, plural, one {{count} thread excluded} other {{count} threads excluded}}", {
+          count: excluded,
+        }),
+      ),
+    );
   return labels;
 }
 
@@ -1427,23 +1644,24 @@ export function squireProposalScopeLabels(
 export function squireProposalCardText(
   proposal: Pick<SquireProposalCardPayload, "name" | "brief" | "grants" | "permissions">,
   names: Parameters<typeof squireProposalScopeLabels>[1],
+  resolve: MFunctionType,
 ) {
-  const scope = squireProposalScopeLabels(proposal.grants, names);
+  const scope = squireProposalScopeLabels(proposal.grants, names, resolve);
   const brief = proposal.brief.trim();
   return {
     name: proposal.name.trim(),
-    scope: scope.length === 0 ? "No scope yet" : scope.join(" · "),
-    permissions: squireProposalPermissionsLabel(proposal.permissions),
+    scope: scope.length === 0 ? resolve(msg("No scope yet")) : scope.join(" · "),
+    permissions: squireProposalPermissionsLabel(proposal.permissions, resolve),
     brief: brief === "" ? null : brief,
   };
 }
 
 const PALETTE_LABEL: Readonly<Record<SquireProposalCardPayload["companion"]["palette"], string>> = {
-  brass: "Brass",
-  moonstone: "Moonstone",
-  sage: "Sage",
-  rose: "Rose",
-  gold: "Gold",
+  brass: msg("Brass", { $context: "colour name" }),
+  moonstone: msg("Moonstone", { $context: "colour name" }),
+  sage: msg("Sage", { $context: "colour name" }),
+  rose: msg("Rose", { $context: "colour name" }),
+  gold: msg("Gold", { $context: "colour name" }),
 };
 
 /**
@@ -1453,21 +1671,23 @@ const PALETTE_LABEL: Readonly<Record<SquireProposalCardPayload["companion"]["pal
  */
 export function squireProposalPaletteLabel(
   palette: SquireProposalCardPayload["companion"]["palette"],
+  resolve: MFunctionType,
 ): string {
-  return PALETTE_LABEL[palette];
+  return resolve(PALETTE_LABEL[palette]);
 }
 
-const LEVEL_LABEL = { off: "Off", recommend: "Recommend", auto: "Auto" } as const;
-
 /** "Recommend only" for a Lead-proposed Squire's default; otherwise each class that differs from it. */
-export function squireProposalPermissionsLabel(permissions: SquirePermissions): string {
+export function squireProposalPermissionsLabel(
+  permissions: SquirePermissions,
+  resolve: MFunctionType,
+): string {
   const parts: string[] = [];
-  if (permissions.steer !== "recommend") parts.push(`Steer ${LEVEL_LABEL[permissions.steer]}`);
-  if (permissions.createThread !== "recommend") {
-    parts.push(`Create thread ${LEVEL_LABEL[permissions.createThread]}`);
-  }
-  const notify = permissions.notify === "on" ? null : "Notify off";
-  if (parts.length === 0) return notify === null ? "Recommend only" : `Recommend only · ${notify}`;
+  if (permissions.steer === "off") parts.push(resolve(msg("Steer Off")));
+  if (permissions.steer === "auto") parts.push(resolve(msg("Steer Auto")));
+  if (permissions.createThread === "off") parts.push(resolve(msg("Create thread Off")));
+  if (permissions.createThread === "auto") parts.push(resolve(msg("Create thread Auto")));
+  const notify = permissions.notify === "on" ? null : resolve(msg("Notify off"));
+  if (parts.length === 0) parts.push(resolve(msg("Recommend only")));
   return [...parts, ...(notify === null ? [] : [notify])].join(" · ");
 }
 
@@ -1477,32 +1697,64 @@ export function squireProposalPermissionsLabel(permissions: SquirePermissions): 
 const SQUIRE_LEAD_DEFAULT_NAME = "Lead";
 
 /** "Hi, I'm your Lead.", or under the name the user gave it. */
-export function squireLeadHello(name: string): string {
+export function squireLeadHello(name: string, resolve: MFunctionType): string {
   const trimmed = name.trim();
   return trimmed === "" || trimmed.toLowerCase() === SQUIRE_LEAD_DEFAULT_NAME.toLowerCase()
-    ? "Hi, I'm your Lead."
-    : `Hi, I'm ${trimmed}, your Lead.`;
+    ? resolve(msg("Hi, I'm your Lead."))
+    : resolve(msg("Hi, I'm {name}, your Lead.", { name: trimmed }));
 }
 
 /** Starts the paid onboarding turn from the intro. */
-export const SQUIRE_LEAD_INTRO_START_LABEL = "Look over my threads";
+export const SQUIRE_LEAD_INTRO_START_LABEL = msg("Look over my threads");
 
 /**
  * The Lead's fixed first message, so meeting it costs no provider turn. Mobile has no New
  * Squire or composer of its own on the Lead's screen, so it points elsewhere.
  */
-export function squireLeadIntro(surface: "desktop" | "mobile"): ReadonlyArray<string> {
+export function squireLeadIntro(
+  surface: "desktop" | "mobile",
+  resolve: MFunctionType,
+): ReadonlyArray<string> {
+  const label = resolve(SQUIRE_LEAD_INTRO_START_LABEL);
   return [
-    "Squires keep watch over your threads. When one finishes, stalls, or waits on you, its Squire stays quiet, asks you to decide, or acts within the permissions you set.",
+    resolve(
+      msg(
+        "Squires keep watch over your threads. When one finishes, stalls, or waits on you, its Squire stays quiet, asks you to decide, or acts within the permissions you set.",
+      ),
+    ),
     surface === "mobile"
-      ? "I can propose Squires that fit your work, or you can add one with New Squire on desktop or web."
-      : "I can propose Squires that fit your work, or you can add one with New Squire.",
+      ? resolve(
+          msg(
+            "I can propose Squires that fit your work, or you can add one with New Squire on desktop or web.",
+          ),
+        )
+      : resolve(
+          msg("I can propose Squires that fit your work, or you can add one with New Squire."),
+        ),
     surface === "mobile"
-      ? "Each Squire's rules are at the bottom of its screen. Accepting a recommendation can save one with Always allow this."
-      : "Each Squire's rules are in its settings. Accepting a recommendation can save one with Always allow this.",
+      ? resolve(
+          msg(
+            "Each Squire's rules are at the bottom of its screen. Accepting a recommendation can save one with Always allow this.",
+          ),
+        )
+      : resolve(
+          msg(
+            "Each Squire's rules are in its settings. Accepting a recommendation can save one with Always allow this.",
+          ),
+        ),
     surface === "mobile"
-      ? `Open Chat to ask me anything, or tap ${SQUIRE_LEAD_INTRO_START_LABEL} and I'll suggest a few. That runs one turn on my provider.`
-      : `Ask me anything below, or choose ${SQUIRE_LEAD_INTRO_START_LABEL} and I'll suggest a few. That runs one turn on my provider.`,
+      ? resolve(
+          msg(
+            "Open Chat to ask me anything, or tap {label} and I'll suggest a few. That runs one turn on my provider.",
+            { label },
+          ),
+        )
+      : resolve(
+          msg(
+            "Ask me anything below, or choose {label} and I'll suggest a few. That runs one turn on my provider.",
+            { label },
+          ),
+        ),
   ];
 }
 
@@ -1566,6 +1818,7 @@ export function squireApprovalEntries<
     readonly isLead: boolean;
     readonly chatFirst: boolean;
   },
+  resolve: MFunctionType,
 ): ReadonlyArray<SquireApprovalEntry<Row>> {
   const entries: Array<SquireApprovalEntry<Row>> = [];
   for (const row of rows) {
@@ -1582,7 +1835,7 @@ export function squireApprovalEntries<
       row,
       createdAt: row.createdAt,
       phase,
-      outcome: phase === "closed" ? squireSettledLabel(row) : null,
+      outcome: phase === "closed" ? squireSettledLabel(row, resolve) : null,
       expired: row.resolution === "expired",
     });
   }
@@ -1615,14 +1868,15 @@ export interface SquireApprovalControls {
 }
 
 const SQUIRE_PROPOSAL_ALLOW_LABEL: Readonly<Record<string, string>> = {
-  "squire-proposal": "Accept",
-  "room-proposal": "Open room",
+  "squire-proposal": msg("Accept", { $context: "verb, accepts a proposal" }),
+  "room-proposal": msg("Open room"),
 };
 
 /** The buttons a chat row offers. `payload` is null while the card loads; labels fall back. */
 export function squireApprovalControls(
   entry: SquireApprovalEntry<SquireAllowRuleRow & Pick<SquireCardRow, "kind" | "fyiSource">>,
   payload: SquireKnownPayload | null,
+  resolve: MFunctionType,
 ): SquireApprovalControls {
   const { row } = entry;
   const closed = {
@@ -1642,17 +1896,17 @@ export function squireApprovalControls(
     case "fyi":
       return row.fyiSource === "inactivity"
         ? { ...closed, inactivity: true }
-        : { ...closed, deny: "Dismiss" };
+        : { ...closed, deny: resolve(msg("Dismiss")) };
     case "question":
     case "overlap":
-      return { ...closed, deny: "Dismiss" };
+      return { ...closed, deny: resolve(msg("Dismiss")) };
     case "steer":
     case "proposal":
       return {
         ...closed,
-        allow: SQUIRE_PROPOSAL_ALLOW_LABEL[payload?.type ?? ""] ?? "Allow once",
+        allow: resolve(SQUIRE_PROPOSAL_ALLOW_LABEL[payload?.type ?? ""] ?? msg("Allow once")),
         alwaysAllow: squireAllowRuleInput(row) !== null,
-        deny: "Deny",
+        deny: resolve(msg("Deny")),
       };
   }
 }
@@ -1663,6 +1917,7 @@ export function squireApprovalControls(
  */
 export function squireOpenApprovalJump(
   entries: ReadonlyArray<SquireApprovalEntry<Pick<SquireCardRow, "id" | "kind" | "fyiSource">>>,
+  resolve: MFunctionType,
 ): { readonly cardId: SquireCardRow["id"]; readonly label: string } | null {
   const waiting = entries.filter(
     (entry) =>
@@ -1672,7 +1927,11 @@ export function squireOpenApprovalJump(
   if (oldest === undefined) return null;
   return {
     cardId: oldest.row.id,
-    label: `${waiting.length} ${waiting.length === 1 ? "needs" : "need"} you`,
+    label: resolve(
+      msg("{count, plural, one {{count} needs you} other {{count} need you}}", {
+        count: waiting.length,
+      }),
+    ),
   };
 }
 
@@ -1718,9 +1977,11 @@ export async function runSquireAlwaysAllow(
       input: NonNullable<ReturnType<typeof squireAllowRuleInput>>,
     ) => Promise<SquireApprovalResult>;
   },
+  resolve: MFunctionType,
 ): Promise<SquireApprovalResult> {
   const input = squireAllowRuleInput(row);
-  if (input === null) return { ok: false, error: "This approval cannot become a rule." };
+  if (input === null)
+    return { ok: false, error: resolve(msg("This approval cannot become a rule.")) };
   const accepted = await deps.accept();
   if (!accepted.ok) return accepted;
   return deps.saveRule(input);

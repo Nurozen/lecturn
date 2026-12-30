@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import type { ScopedThreadRef, ThreadNoteListItem } from "@lecturn/contracts";
 import { scopeThreadRef } from "@lecturn/client-runtime/environment";
 import { useNavigate } from "@tanstack/react-router";
@@ -46,6 +47,7 @@ import {
 import { DecisionsPanel } from "./DecisionsPanel";
 
 export function NotesPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const gt = useGT();
   const shell = useThreadShell(threadRef);
   const available =
     useServerConfigs().get(threadRef.environmentId)?.environment.capabilities.threadDecisions ===
@@ -53,10 +55,10 @@ export function NotesPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
   const [tab, setTab] = useState<"saved" | "decisions">("saved");
   const [scope, setScope] = useState<"project" | "thread">("project");
   return (
-    <section className="flex min-h-0 flex-1 flex-col" aria-label="Notes">
+    <section className="flex min-h-0 flex-1 flex-col" aria-label={gt("Notes")}>
       <div className="space-y-2 border-b border-border/50 p-3">
         {available ? (
-          <div role="tablist" aria-label="Note type" className="flex gap-1">
+          <div role="tablist" aria-label={gt("Note type")} className="flex gap-1">
             {(["saved", "decisions"] as const).map((value) => (
               <Button
                 key={value}
@@ -68,12 +70,12 @@ export function NotesPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
                 variant={tab === value ? "glass" : "ghost"}
                 onClick={() => setTab(value)}
               >
-                {value === "saved" ? "Saved" : "Decisions"}
+                {value === "saved" ? gt("Saved") : gt("Decisions")}
               </Button>
             ))}
           </div>
         ) : null}
-        <div className="flex gap-1" aria-label="Notes scope">
+        <div className="flex gap-1" aria-label={gt("Notes scope")}>
           {(["project", "thread"] as const).map((value) => (
             <Button
               key={value}
@@ -82,7 +84,7 @@ export function NotesPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
               aria-pressed={scope === value}
               onClick={() => setScope(value)}
             >
-              {value === "project" ? "Project" : "This thread"}
+              {value === "project" ? gt("Project") : gt("This thread")}
             </Button>
           ))}
         </div>
@@ -121,6 +123,8 @@ function SavedNotesPanel({
   threadRef: ScopedThreadRef;
   scope: "project" | "thread";
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const data = useThreadNotes(threadRef);
   const detail = useThreadProjection(threadRef);
   const [filter, setFilter] = useState("");
@@ -182,33 +186,33 @@ function SavedNotesPanel({
   if (!data.available)
     return (
       <div className="p-5 text-sm text-muted-foreground">
-        Notes are unavailable on this environment.
+        <T>Notes are unavailable on this environment.</T>
       </div>
     );
   return (
-    <section className="flex min-h-0 flex-1 flex-col" aria-label="Thread notes">
+    <section className="flex min-h-0 flex-1 flex-col" aria-label={gt("Thread notes")}>
       <div className="flex flex-col gap-3 border-b border-border/50 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-medium">
             <BookmarkIcon className="size-4 text-primary" />
-            Notes <span className="text-xs text-muted-foreground">{data.notes.length}</span>
+            <T>Notes</T> <span className="text-xs text-muted-foreground">{data.notes.length}</span>
           </div>
           <div className="flex items-center gap-1">
             {action(
-              highlights ? "Hide highlights" : "Show highlights",
+              highlights ? gt("Hide highlights") : gt("Show highlights"),
               highlights ? <EyeIcon className="size-4" /> : <EyeOffIcon className="size-4" />,
               () => useThreadNoteUI.setState({ highlights: !highlights }),
             )}
             <Button size="xs" variant="ghost" onClick={data.refresh}>
-              Refresh
+              <T>Refresh</T>
             </Button>
           </div>
         </div>
         <label className="lecturn-panel-tile flex items-center gap-2 px-3 py-2">
           <SearchIcon className="size-3.5 text-muted-foreground" />
           <input
-            aria-label="Filter notes"
-            placeholder="Find a quote or comment…"
+            aria-label={gt("Filter notes")}
+            placeholder={gt("Find a quote or comment…")}
             value={filter}
             onChange={(e) => {
               setFilter(e.target.value);
@@ -232,39 +236,45 @@ function SavedNotesPanel({
           <div role="alert" className="lecturn-panel-tile mb-3 p-3 text-sm">
             {data.error}
             <Button size="xs" variant="ghost" onClick={data.refresh}>
-              Try again
+              <T>Try again</T>
             </Button>
           </div>
         ) : null}
         {data.isPending && !data.notes.length ? (
           <p role="status" className="p-4 text-sm text-muted-foreground">
-            Loading notes…
+            <T>Loading notes…</T>
           </p>
         ) : null}
         {!data.isPending && !rows.length ? (
           <div className="lecturn-panel-tile flex flex-col items-center gap-3 px-5 py-10 text-center">
             <BookmarkIcon className="size-7 text-primary/70" />
-            <p className="text-sm">{filter ? "No matching notes" : "Keep the parts that matter"}</p>
+            <p className="text-sm">
+              {filter ? gt("No matching notes") : gt("Keep the parts that matter")}
+            </p>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {filter
-                ? "Try another quote or comment."
-                : "Select text in a message, then choose Save note."}
+                ? gt("Try another quote or comment.")
+                : gt("Select text in a message, then choose Save note.")}
             </p>
           </div>
         ) : null}
         {groups.map((group) => (
           <div key={group.threadId} className="mb-4">
             <h3 className="truncate px-2 pb-2 pt-1 text-xs font-medium text-muted-foreground">
-              {group.title}
-              {group.threadId === threadRef.threadId ? " · Current thread" : ""}
+              {group.title ?? gt("Untitled thread")}
+              {group.threadId === threadRef.threadId ? ` · ${gt("Current thread")}` : ""}
             </h3>
-            <div className="flex flex-col gap-2" role="list" aria-label={`Notes in ${group.title}`}>
+            <div
+              className="flex flex-col gap-2"
+              role="list"
+              aria-label={gt("Notes in {title}", { title: group.title ?? gt("Untitled thread") })}
+            >
               {group.notes.map((note) => {
                 const index = rows.indexOf(note),
                   pending =
                     data.pending.get(JSON.stringify([threadRef.environmentId, note.id]))?.busy ===
                     true;
-                const reason = noteUnavailableReason(note);
+                const reason = noteUnavailableReason(note, resolveMessage);
                 return (
                   <article
                     key={note.id}
@@ -305,9 +315,11 @@ function SavedNotesPanel({
                         ) : (
                           <BotIcon className="size-3" />
                         )}
-                        <span>{note.messageRole === "user" ? "You" : "Assistant"}</span>
+                        <span>{note.messageRole === "user" ? gt("You") : gt("Assistant")}</span>
                         <span className="ml-auto">
-                          {pending ? "Saving…" : formatRelativeTimeLabel(note.createdAt)}
+                          {pending
+                            ? gt("Saving…")
+                            : formatRelativeTimeLabel(note.createdAt, undefined, resolveMessage)}
                         </span>
                       </div>
                       <blockquote className="line-clamp-2 border-l-2 border-primary/40 pl-2.5 text-sm leading-relaxed">
@@ -344,15 +356,15 @@ function SavedNotesPanel({
                     ) : null}
                     <div className="mt-2 flex justify-end gap-1 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                       {action(
-                        "Edit comment",
+                        gt("Edit comment"),
                         <PencilIcon className="size-3.5" />,
                         () => setEditing(note.id),
                         pending,
                       )}
                       {action(
                         note.messageRole === "user"
-                          ? "Only assistant notes can be inserted into chat"
-                          : "Insert into chat",
+                          ? gt("Only assistant notes can be inserted into chat")
+                          : gt("Insert into chat"),
                         <QuoteIcon className="size-3.5" />,
                         () => {
                           if (
@@ -362,21 +374,21 @@ function SavedNotesPanel({
                           )
                             toastManager.add({
                               type: "warning",
-                              title: "The composer is not ready",
-                              description: "Try again once the current operation finishes.",
+                              title: gt("The composer is not ready"),
+                              description: gt("Try again once the current operation finishes."),
                             });
                         },
                         pending || note.messageRole === "user",
                       )}
-                      {action("Copy note", <CopyIcon className="size-3.5" />, () => {
+                      {action(gt("Copy note"), <CopyIcon className="size-3.5" />, () => {
                         void navigator.clipboard
                           .writeText([note.text, note.comment].filter(Boolean).join("\n\n"))
                           .catch(() =>
-                            toastManager.add({ type: "error", title: "Could not copy note" }),
+                            toastManager.add({ type: "error", title: gt("Could not copy note") }),
                           );
                       })}
                       {action(
-                        "Delete note",
+                        gt("Delete note"),
                         <Trash2Icon className="size-3.5" />,
                         () => {
                           void data.deleteNote(note);
@@ -392,7 +404,7 @@ function SavedNotesPanel({
         ))}
         {data.data?.truncated ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">
-            Showing the newest 500 notes in this project.
+            <T>Showing the newest 500 notes in this project.</T>
           </p>
         ) : null}
       </div>

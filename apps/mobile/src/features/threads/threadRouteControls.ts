@@ -1,3 +1,6 @@
+import { msg } from "gt-react-native";
+
+import type { MessageResolver } from "../../i18n/messages";
 import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell";
 
 /**
@@ -148,8 +151,9 @@ export function threadWithDraftSettings(
 /** "Plan mode" for a thread the server still has in plan mode; nothing for any other. */
 export function threadModeLabels(
   thread: Pick<EnvironmentThreadShell, "interactionMode">,
+  resolve: MessageResolver,
 ): ReadonlyArray<string> {
-  return thread.interactionMode === "plan" ? ["Plan mode"] : [];
+  return thread.interactionMode === "plan" ? [resolve(msg("Plan mode"))] : [];
 }
 
 /** The thread actions both platforms offer, in menu order, less what `controls` leaves out. */
@@ -170,31 +174,47 @@ export function homeSquireRef(
   return { environmentId: thread.environmentId, squireId: marker.squireId };
 }
 
-export function threadRouteHeaderActions(input: {
-  readonly controls: ThreadRouteControls | undefined;
-  readonly decisionsSupported: boolean;
-  readonly forkSupported: boolean;
-  /** The Squire whose chat this is; null on any other thread. */
-  readonly homeSquireId: string | null;
-  readonly tracking: ReadonlyArray<{
-    readonly kind: "track" | "untrack";
-    readonly label: string;
-    readonly squireId: string;
-  }>;
-}): ReadonlyArray<ThreadRouteHeaderAction> {
+export function threadRouteHeaderActions(
+  input: {
+    readonly controls: ThreadRouteControls | undefined;
+    readonly decisionsSupported: boolean;
+    readonly forkSupported: boolean;
+    /** The Squire whose chat this is; null on any other thread. */
+    readonly homeSquireId: string | null;
+    readonly tracking: ReadonlyArray<{
+      readonly kind: "track" | "untrack";
+      readonly label: string;
+      readonly squireId: string;
+    }>;
+  },
+  resolve: MessageResolver,
+): ReadonlyArray<ThreadRouteHeaderAction> {
   const allows = (control: ThreadRouteControl) => allowsThreadRouteControl(input.controls, control);
   const details: ReadonlyArray<ThreadRouteHeaderAction> =
     input.homeSquireId !== null && allows("squire-details")
-      ? [{ kind: "squire-details", label: "Squire details", squireId: input.homeSquireId }]
+      ? [
+          {
+            kind: "squire-details",
+            label: resolve(msg("Squire details")),
+            squireId: input.homeSquireId,
+          },
+        ]
       : [];
   if (!allows("thread-actions")) return details;
   return [
     ...details,
     ...(input.decisionsSupported && allows("decisions")
-      ? [{ kind: "decisions" as const, label: "Decisions" }]
+      ? [
+          {
+            kind: "decisions" as const,
+            label: resolve(
+              msg("Decisions", { $context: "screen title, recorded project decisions" }),
+            ),
+          },
+        ]
       : []),
     ...(input.forkSupported && allows("fork")
-      ? [{ kind: "fork" as const, label: "Fork thread" }]
+      ? [{ kind: "fork" as const, label: resolve(msg("Fork thread")) }]
       : []),
     ...(allows("squire-tracking") ? input.tracking : []),
   ];
@@ -206,9 +226,10 @@ export function threadRouteHeaderActions(input: {
  */
 export function squireComposerPlaceholder(
   squire: { readonly name: string; readonly role: "lead" | "squire" } | null,
+  resolve: MessageResolver,
 ): string | null {
   if (squire === null) return null;
   return squire.role === "lead"
-    ? "Ask the Lead to route a task or check on your Squires…"
-    : `Ask ${squire.name} about anything it watches…`;
+    ? resolve(msg("Ask the Lead to route a task or check on your Squires…"))
+    : resolve(msg("Ask {name} about anything it watches…", { name: squire.name }));
 }

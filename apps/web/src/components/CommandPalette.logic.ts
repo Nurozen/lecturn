@@ -415,7 +415,7 @@ export function buildSquireRoomPaletteItems(
   const named = input.environments.length > 1;
   const label = (environmentId: EnvironmentId) =>
     named ? input.environmentLabel(environmentId) : null;
-  const openItems = squireRoomPaletteEntries(input.environments).map(
+  const openItems = squireRoomPaletteEntries(input.environments, resolve).map(
     ({ environmentId, roomId, title }): CommandPaletteActionItem => {
       const description = label(environmentId);
       return {

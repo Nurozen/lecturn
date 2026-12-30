@@ -1,4 +1,6 @@
+import { useGT, useMessages } from "gt-react";
 import {
+  activityStateLabel,
   activityVisualPresentation,
   activityVisualColor,
   type ActivityVisualState,
@@ -55,63 +57,77 @@ export function ActivityWatchState({
   state: ActivityVisualState;
   detail: string;
 }) {
-  const presentation = activityVisualPresentation[state];
+  const label = activityStateLabel(state, useMessages());
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <span
             tabIndex={0}
-            aria-label={`${presentation.label}: ${detail}`}
+            aria-label={`${label}: ${detail}`}
             className="lecturn-watch-state inline-flex size-6 shrink-0 items-center justify-center rounded-full text-base font-semibold"
             style={{ color: stateColor(state) }}
           />
         }
       >
-        <span aria-hidden>{presentation.glyph}</span>
+        <span aria-hidden>{activityVisualPresentation[state].glyph}</span>
       </TooltipTrigger>
       <TooltipPopup>
-        {presentation.label} · {detail}
+        {label} · {detail}
       </TooltipPopup>
     </Tooltip>
   );
 }
 
 const CHECK_STATES = [
-  { key: "failure", label: "Failed", color: stateColor("failed") },
-  {
-    key: "action-required",
-    label: "Needs attention",
-    color: stateColor("attention"),
-  },
-  { key: "pending", label: "Running or queued", color: stateColor("active") },
-  { key: "success", label: "Passed", color: stateColor("complete") },
-  {
-    key: "other",
-    label: "Skipped, neutral or cancelled",
-    color: stateColor("idle"),
-  },
+  { key: "failure", color: stateColor("failed") },
+  { key: "action-required", color: stateColor("attention") },
+  { key: "pending", color: stateColor("active") },
+  { key: "success", color: stateColor("complete") },
+  { key: "other", color: stateColor("idle") },
 ] as const;
+
+function checkGroupLabel(
+  key: (typeof CHECK_STATES)[number]["key"],
+  count: number,
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (key) {
+    case "failure":
+      return gt("{count} failed", { count, $context: "CI jobs" });
+    case "action-required":
+      return gt("{count} needs attention", { count, $context: "CI jobs" });
+    case "pending":
+      return gt("{count} running or queued", { count, $context: "CI jobs" });
+    case "success":
+      return gt("{count} passed", { count, $context: "CI jobs" });
+    case "other":
+      return gt("{count} skipped, neutral or cancelled", { count, $context: "CI jobs" });
+  }
+}
 
 export function ActivityCheckBar({
   checks,
 }: {
   checks: readonly { status: PullRequestCheckStatus }[];
 }) {
-  const counts = CHECK_STATES.map((group) => ({
-    ...group,
-    count: checks.filter((check) =>
+  const gt = useGT();
+  const counts = CHECK_STATES.map((group) => {
+    const count = checks.filter((check) =>
       group.key === "other"
         ? !["failure", "action-required", "pending", "success"].includes(check.status)
         : check.status === group.key,
-    ).length,
-  })).filter((group) => group.count > 0);
+    ).length;
+    return { ...group, count, label: checkGroupLabel(group.key, count, gt) };
+  }).filter((group) => group.count > 0);
   if (checks.length === 0) return null;
   return (
     <div className="space-y-1.5">
       <div
         role="img"
-        aria-label={`CI: ${counts.map((group) => `${group.count} ${group.label.toLowerCase()}`).join(", ")}`}
+        aria-label={gt("CI: {summary}", {
+          summary: counts.map((group) => group.label).join(", "),
+        })}
         className="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted/30"
       >
         {counts.map((group) => (
@@ -125,7 +141,7 @@ export function ActivityCheckBar({
               render={
                 <span
                   tabIndex={0}
-                  aria-label={`${group.count} ${group.label.toLowerCase()}`}
+                  aria-label={group.label}
                   className="inline-flex items-center gap-1.5 rounded"
                 />
               }
@@ -137,12 +153,15 @@ export function ActivityCheckBar({
               />
               {group.count}
             </TooltipTrigger>
-            <TooltipPopup>
-              {group.count} {group.label.toLowerCase()}
-            </TooltipPopup>
+            <TooltipPopup>{group.label}</TooltipPopup>
           </Tooltip>
         ))}
-        <span className="ml-auto text-muted-foreground">{checks.length} jobs</span>
+        <span className="ml-auto text-muted-foreground">
+          {gt("{count, plural, other {{count} jobs}}", {
+            count: checks.length,
+            $context: "CI jobs",
+          })}
+        </span>
       </div>
     </div>
   );

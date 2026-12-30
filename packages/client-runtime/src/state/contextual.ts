@@ -15,7 +15,10 @@ import {
 } from "./environmentHttpAuth.ts";
 import { WS_METHODS, type EnvironmentId, type ContextualEffectiveState } from "@lecturn/contracts";
 import { Effect, Option, Stream, SubscriptionRef } from "effect";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import { withI18nMessage } from "../errors/translatable.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   createAtomCommandScheduler,
@@ -43,38 +46,70 @@ export function fundingSupersedesChallenge(
   );
 }
 
-export function contextualStateLabel(state: ContextualEffectiveState): string {
-  return {
-    ready: "Ready for your next message",
-    off: "Off for this thread",
-    "funding-required": "Membership funding required",
-    "allowance-exhausted": "Shared allowance exhausted",
-    "helper-unavailable": "Local collection unavailable on this host",
-    "source-unavailable": "No permitted sources available",
-    "unsupported-provider": "This provider does not support Contextual",
-    unavailable: "Contextual is temporarily unavailable",
-  }[state.reason];
+const CONTEXTUAL_STATE_LABELS: Readonly<Record<ContextualEffectiveState["reason"], string>> = {
+  ready: msg("Ready for your next message"),
+  off: msg("Off for this thread"),
+  "funding-required": msg("Membership funding required"),
+  "allowance-exhausted": msg("Shared allowance exhausted"),
+  "helper-unavailable": msg("Local collection unavailable on this host"),
+  "source-unavailable": msg("No permitted sources available"),
+  "unsupported-provider": msg("This provider does not support Contextual"),
+  unavailable: msg("Contextual is temporarily unavailable"),
+};
+
+export function contextualStateLabel(
+  state: ContextualEffectiveState,
+  resolve: MFunctionType,
+): string {
+  return resolve(CONTEXTUAL_STATE_LABELS[state.reason]);
 }
 
-/** Explains the same prerequisites that disable starting collection on every client. */
-export function contextualCollectionPresentation(input: {
+const CAPTURE_REASONS: Readonly<Record<ContextualCaptureStatusResult["reason"], string>> = {
+  requested: msg("Collection is paused. Start collection when you’re ready."),
+  ready: msg("Collecting from selected Slack desktop caches on this host."),
+  "funding-required": msg("Approve Contextual membership access before starting collection."),
+  "eligibility-expired": msg("Refresh membership status before resuming collection."),
+  revoked: msg("Contextual membership access was revoked. New collection is paused."),
+  "unsupported-format": msg(
+    "This Slack cache format is not supported. Saved Decisions remain available independently.",
+  ),
+  "storage-limit": msg(
+    "Collection reached a local storage limit. Export or forget unused archive data before resuming.",
+  ),
+  "source-unavailable": msg(
+    "No selected Slack desktop cache is available on this host. Review the selected sources below.",
+  ),
+  "helper-unavailable": msg(
+    "Local collection is unavailable on this host. Reconnect the host and refresh status. Saved Decisions remain available independently.",
+  ),
+};
+
+interface ContextualCollectionInput {
   capture: Pick<ContextualCaptureStatusResult, "state" | "reason"> | null | undefined;
   funding: Pick<ExtensionFundingStatusResult, "state" | "eligible" | "reason"> | null | undefined;
   captureFailed?: boolean;
   fundingFailed?: boolean;
-}): { canStart: boolean; message: string } {
+}
+
+/** Explains the same prerequisites that disable starting collection on every client. */
+export function contextualCollectionPresentation(
+  input: ContextualCollectionInput,
+  resolve: MFunctionType,
+): { canStart: boolean; message: string } {
   const { capture, funding } = input;
   if (!capture)
     return {
       canStart: false,
       message: input.captureFailed
-        ? "Collection status could not be checked. Reconnect this host and refresh status."
-        : "Checking this host’s collection status…",
+        ? resolve(
+            msg("Collection status could not be checked. Reconnect this host and refresh status."),
+          )
+        : resolve(msg("Checking this host’s collection status…")),
     };
   if (capture.state === "running")
     return {
       canStart: true,
-      message: "Collecting from selected Slack desktop caches on this host.",
+      message: resolve(msg("Collecting from selected Slack desktop caches on this host.")),
     };
   if (
     input.fundingFailed ||
@@ -84,82 +119,107 @@ export function contextualCollectionPresentation(input: {
   )
     return {
       canStart: false,
-      message:
-        "Collection cannot start because membership access could not be verified. Check this host’s connection and refresh status.",
+      message: resolve(
+        msg(
+          "Collection cannot start because membership access could not be verified. Check this host’s connection and refresh status.",
+        ),
+      ),
     };
   if (!funding)
-    return { canStart: false, message: "Checking membership access before collection can start…" };
+    return {
+      canStart: false,
+      message: resolve(msg("Checking membership access before collection can start…")),
+    };
   if (funding.state === "pending")
     return {
       canStart: false,
-      message: "Complete membership approval below, then refresh status to start collection.",
+      message: resolve(
+        msg("Complete membership approval below, then refresh status to start collection."),
+      ),
     };
   if (funding.reason === "disabled" || funding.reason === "cohort")
     return {
       canStart: false,
-      message:
-        "Contextual is not currently available for this membership. Review membership access below.",
+      message: resolve(
+        msg(
+          "Contextual is not currently available for this membership. Review membership access below.",
+        ),
+      ),
     };
   if (funding.state !== "active" || !funding.eligible)
     return {
       canStart: false,
-      message: "Link an eligible membership for Contextual below before starting collection.",
+      message: resolve(
+        msg("Link an eligible membership for Contextual below before starting collection."),
+      ),
     };
-  return { canStart: capture.state !== "unavailable", message: captureReason(capture.reason) };
-}
-
-function captureReason(reason: ContextualCaptureStatusResult["reason"]): string {
   return {
-    requested: "Collection is paused. Start collection when you’re ready.",
-    ready: "Collecting from selected Slack desktop caches on this host.",
-    "funding-required": "Approve Contextual membership access before starting collection.",
-    "eligibility-expired": "Refresh membership status before resuming collection.",
-    revoked: "Contextual membership access was revoked. New collection is paused.",
-    "unsupported-format":
-      "This Slack cache format is not supported. Saved Decisions remain available independently.",
-    "storage-limit":
-      "Collection reached a local storage limit. Export or forget unused archive data before resuming.",
-    "source-unavailable":
-      "No selected Slack desktop cache is available on this host. Review the selected sources below.",
-    "helper-unavailable":
-      "Local collection is unavailable on this host. Reconnect the host and refresh status. Saved Decisions remain available independently.",
-  }[reason];
+    canStart: capture.state !== "unavailable",
+    message: resolve(CAPTURE_REASONS[capture.reason]),
+  };
 }
 
 /** Historical preparations only explain causes recorded when that turn ran. */
 export function contextualPreparationOutcome(
   preparation: Pick<ContextualPreparation, "state" | "skipReason"> | null | undefined,
+  resolve: MFunctionType,
 ): string | null {
   if (!preparation) return null;
   if (preparation.state === "skipped") {
     switch (preparation.skipReason) {
       case "evaluation-incomplete":
-        return "Contextual could not finish checking this context within the message’s limit. Your message was sent without it.";
+        return resolve(
+          msg(
+            "Contextual could not finish checking this context within the message’s limit. Your message was sent without it.",
+          ),
+        );
       case "user-requested":
-        return "Sent without context at your request.";
+        return resolve(msg("Sent without context at your request."));
       case "funding-required":
-        return "No context added: membership access is required. Review Contextual settings before your next message.";
+        return resolve(
+          msg(
+            "No context added: membership access is required. Review Contextual settings before your next message.",
+          ),
+        );
       case "allowance-exhausted":
-        return "No context added: the shared allowance is exhausted. Check membership usage in Contextual settings.";
+        return resolve(
+          msg(
+            "No context added: the shared allowance is exhausted. Check membership usage in Contextual settings.",
+          ),
+        );
       case "source-unavailable":
-        return "No context added: selected sources were unavailable. Check Contextual sources before your next message.";
+        return resolve(
+          msg(
+            "No context added: selected sources were unavailable. Check Contextual sources before your next message.",
+          ),
+        );
       case "unavailable":
-        return "Context was unavailable for this message. Check this host’s connection and Contextual settings before trying again.";
+        return resolve(
+          msg(
+            "Context was unavailable for this message. Check this host’s connection and Contextual settings before trying again.",
+          ),
+        );
       default:
-        return "No context was added to this message. The reason was not recorded. Check Contextual settings before your next message.";
+        return resolve(
+          msg(
+            "No context was added to this message. The reason was not recorded. Check Contextual settings before your next message.",
+          ),
+        );
     }
   }
   switch (preparation.state) {
     case "no-useful-context":
-      return "No useful context found for this message.";
+      return resolve(msg("No useful context found for this message."));
     case "already-supplied":
-      return "Useful context was already supplied.";
+      return resolve(msg("Useful context was already supplied."));
     case "failed":
-      return "Context preparation failed. Check Contextual settings before your next message.";
+      return resolve(
+        msg("Context preparation failed. Check Contextual settings before your next message."),
+      );
     case "canceled":
-      return "Context preparation canceled.";
+      return resolve(msg("Context preparation canceled."));
     case "delivery-unknown":
-      return "Context delivery could not be confirmed.";
+      return resolve(msg("Context delivery could not be confirmed."));
     default:
       return null;
   }
@@ -168,14 +228,18 @@ export function contextualPreparationOutcome(
 /** Routine empty or previously supplied results belong in settings, not repeated transcript cards. */
 export function contextualTranscriptOutcome(
   preparation: Pick<ContextualPreparation, "state" | "skipReason"> | null | undefined,
+  resolve: MFunctionType,
 ): string | null {
   return preparation?.state === "no-useful-context" || preparation?.state === "already-supplied"
     ? null
-    : contextualPreparationOutcome(preparation);
+    : contextualPreparationOutcome(preparation, resolve);
 }
 
 /** Display copy never substitutes for the exact packet delivered to the agent. */
-export function contextualDisclosurePreview(disclosure: ContextualDisclosure): string | null {
+export function contextualDisclosurePreview(
+  disclosure: ContextualDisclosure,
+  resolve: MFunctionType,
+): string | null {
   if (
     disclosure.retention !== "available" ||
     disclosure.receipt.acceptance !== "accepted" ||
@@ -193,8 +257,22 @@ export function contextualDisclosurePreview(disclosure: ContextualDisclosure): s
   const sourceCount = new Set(evidence.map((item) => item.sourceId)).size;
   return quotes.length <= 700
     ? quotes
-    : `Relevant context from ${sourceCount} ${sourceCount === 1 ? "source" : "sources"} was added. Expand the original sources to read the full context.`;
+    : resolve(
+        msg(
+          "{count, plural, one {Relevant context from {count} source was added.} other {Relevant context from {count} sources was added.}} Expand the original sources to read the full context.",
+          { count: sourceCount },
+        ),
+      );
 }
+
+const contextualFailure = (code: ContextualError["code"], message: string) =>
+  withI18nMessage(new ContextualError({ code, message }), message);
+
+const EXPORT_FAILURES = {
+  "not-found": msg("This export expired or was forgotten. Create a new export."),
+  refused: msg("The export could not be downloaded with this connection."),
+  unreachable: msg("Could not download the export."),
+} as const;
 
 /** Query identities include the environment and full RPC payload. Mutations are serialized per host. */
 export function createContextualEnvironmentAtoms<R, E>(
@@ -244,16 +322,13 @@ export function createContextualEnvironmentAtoms<R, E>(
         artifactId: string;
       }) {
         if (!/^[a-zA-Z0-9_-]{1,240}(?:\.jsonl)?$/.test(artifactId))
-          return yield* new ContextualError({
-            code: "invalid",
-            message: "Invalid export artifact",
-          });
+          return yield* contextualFailure("invalid", msg("Invalid export artifact"));
         const supervisor = yield* EnvironmentSupervisor;
         if (Option.isNone(yield* SubscriptionRef.get(supervisor.prepared)))
-          return yield* new ContextualError({
-            code: "unavailable",
-            message: "Reconnect this environment to download the export.",
-          });
+          return yield* contextualFailure(
+            "unavailable",
+            msg("Reconnect this environment to download the export."),
+          );
         const request = Effect.gen(function* () {
           const response = yield* openConnectedEnvironmentDownload({
             path: `/api/contextual/exports/${encodeURIComponent(artifactId)}`,
@@ -261,14 +336,10 @@ export function createContextualEnvironmentAtoms<R, E>(
           }).pipe(
             Effect.mapError((error) => {
               const failure = environmentDownloadFailure(error);
-              return new ContextualError({
-                code: failure === "not-found" ? "not-found" : "unavailable",
-                message: {
-                  "not-found": "This export expired or was forgotten. Create a new export.",
-                  refused: "The export could not be downloaded with this connection.",
-                  unreachable: "Could not download the export.",
-                }[failure],
-              });
+              return contextualFailure(
+                failure === "not-found" ? "not-found" : "unavailable",
+                EXPORT_FAILURES[failure],
+              );
             }),
           );
           const content = yield* response.stream.pipe(
@@ -277,10 +348,10 @@ export function createContextualEnvironmentAtoms<R, E>(
               (state, chunk) => {
                 if (state.length + chunk.length > 64 * 1024 * 1024)
                   return Effect.fail(
-                    new ContextualError({
-                      code: "unavailable",
-                      message: "This export exceeds the download limit. Export fewer sources.",
-                    }),
+                    contextualFailure(
+                      "unavailable",
+                      msg("This export exceeds the download limit. Export fewer sources."),
+                    ),
                   );
                 state.chunks.push(chunk);
                 state.length += chunk.length;
@@ -300,10 +371,7 @@ export function createContextualEnvironmentAtoms<R, E>(
           Effect.mapError((error) =>
             error._tag === "ContextualError"
               ? error
-              : new ContextualError({
-                  code: "unavailable",
-                  message: "Could not download the export.",
-                }),
+              : contextualFailure("unavailable", EXPORT_FAILURES.unreachable),
           ),
         );
       }, Effect.timeout("60 seconds")),

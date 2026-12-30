@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { m } from "../../i18n/messages";
 import {
   EnvironmentId,
   ProjectId,
@@ -53,13 +54,13 @@ describe("saga workbench navigation and freshness", () => {
       expect(sagaSummarySourceTarget(url, environment).kind).toBe("reference");
   });
   it("never presents stale completion as current completion", () => {
-    expect(sagaWorkflowLabel({ ...workflow, evidenceState: "stale" })).toBe(
+    expect(sagaWorkflowLabel({ ...workflow, evidenceState: "stale" }, m)).toBe(
       "Completion needs verification",
     );
-    expect(sagaWorkflowLabel({ ...workflow, evidenceState: "unverified" })).toBe(
+    expect(sagaWorkflowLabel({ ...workflow, evidenceState: "unverified" }, m)).toBe(
       "Completed · last verified",
     );
-    expect(sagaWorkflowLabel(null)).toBe("Unavailable");
+    expect(sagaWorkflowLabel(null, m)).toBe("Unavailable");
   });
   it("matches keyboard order to visible hierarchy, retaining shelf order within projects", () => {
     const child = {

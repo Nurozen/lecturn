@@ -8,6 +8,7 @@ import {
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireId } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import { memo, type ComponentProps } from "react";
 
@@ -143,7 +144,7 @@ export const SquiresSidebarGroup = memo(function SquiresSidebarGroup(
           onClick={() => context.onToggle({ kind: "group" })}
           className="mr-auto flex h-6 items-center gap-1 rounded px-1 font-medium"
         >
-          Squires
+          <T>Squires</T>
           <ChevronDownIcon
             aria-hidden
             className={cn("lecturn-hierarchy-chevron size-3", groupCollapsed && "-rotate-90")}
@@ -180,6 +181,7 @@ export const SquiresSidebarGroup = memo(function SquiresSidebarGroup(
 });
 
 function NewSquireMenu(props: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
   const { environmentId } = props;
   const canCreate = useAtomValue(squireEnvironment.create.permissionAtom(environmentId));
   const canCreateRoom = useAtomValue(squireEnvironment.roomCreate.permissionAtom(environmentId));
@@ -194,7 +196,7 @@ function NewSquireMenu(props: { readonly environmentId: EnvironmentId }) {
           <Button
             size="icon-micro"
             variant="ghost-muted"
-            aria-label="New Squire or room"
+            aria-label={gt("New Squire or room")}
             data-testid="squires-sidebar-new"
           />
         }
@@ -209,7 +211,7 @@ function NewSquireMenu(props: { readonly environmentId: EnvironmentId }) {
             openSquireSetup({ kind: "create", environmentId });
           }}
         >
-          New Squire
+          <T>New Squire</T>
         </MenuItem>
         <MenuItem
           disabled={!canCreateRoom}
@@ -218,7 +220,7 @@ function NewSquireMenu(props: { readonly environmentId: EnvironmentId }) {
             openSquireRoomCreate({ environmentId });
           }}
         >
-          New room
+          <T>New room</T>
         </MenuItem>
       </MenuPopup>
     </Menu>
@@ -245,7 +247,7 @@ function SquireEnvironmentBlock(props: {
               data-testid="squire-sidebar-no-lead"
               className="flex h-8 items-center px-7 text-sm text-sidebar-muted-foreground"
             >
-              No Lead yet
+              <T>No Lead yet</T>
             </p>
           </SidebarMenuItem>
           {block.squires.length > 0 ? (
@@ -351,6 +353,8 @@ function SquireRow(props: {
   /** Set on the Lead's row, which folds its Squires as well as its own items. */
   readonly block?: SquireLeadBlock;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, entry, leadId, context, nested = false, block } = props;
   const squire = entry.squire;
   const homeShell = useQuietThreadShell(
@@ -358,10 +362,10 @@ function SquireRow(props: {
   );
   const indicator = squireEntryIndicator(entry, homeShell);
   const state = squireSidebarState(entry, homeShell);
-  const statusLine = squireRowStatusLine(entry, indicator);
+  const statusLine = squireRowStatusLine(entry, indicator, m);
   const isLead = squire.id === leadId;
   const palette = isLead ? "gold" : squire.companion.palette;
-  const label = squireRowLabel(squire.name, indicator, state);
+  const label = squireRowLabel(squire.name, indicator, state, m);
   const active = squireRowSelected(context.route, environmentId, squire.id);
   const foldTarget: SquireFoldTarget = { kind: "lead", environmentId };
   const fold =
@@ -382,7 +386,11 @@ function SquireRow(props: {
           <Button
             size="icon-micro"
             variant="ghost-muted"
-            aria-label={`${fold.expanded ? "Collapse" : "Expand"} ${squire.name}`}
+            aria-label={
+              fold.expanded
+                ? gt("Collapse {name}", { name: squire.name })
+                : gt("Expand {name}", { name: squire.name })
+            }
             aria-expanded={fold.expanded}
             data-testid="squire-sidebar-expand"
             onClick={() => context.onToggle(foldTarget)}
@@ -424,7 +432,9 @@ function SquireRow(props: {
           </SquireHoverCard>
           <span className="min-w-0 flex-1 truncate text-sidebar-foreground">{squire.name}</span>
           {trailing.kind === "working" ? (
-            <span className="shrink-0 text-xs font-normal text-muted-foreground">working</span>
+            <span className="shrink-0 text-xs font-normal text-muted-foreground">
+              <T>working</T>
+            </span>
           ) : trailing.kind === "unread" ? (
             <span
               aria-hidden
@@ -438,10 +448,13 @@ function SquireRow(props: {
               tooltip={
                 block === undefined
                   ? null
-                  : squireLeadBadgeTooltip({
-                      lead: block.lead,
-                      squires: squireTeamRaisedCounts(block.squires),
-                    })
+                  : squireLeadBadgeTooltip(
+                      {
+                        lead: block.lead,
+                        squires: squireTeamRaisedCounts(block.squires),
+                      },
+                      m,
+                    )
               }
             />
           ) : null}

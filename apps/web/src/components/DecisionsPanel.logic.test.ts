@@ -7,6 +7,7 @@ import {
   ProjectId,
   ThreadId,
 } from "@lecturn/contracts";
+import { m } from "../i18n/messages";
 import {
   decisionStatusLabel,
   decisionRelationshipLabel,
@@ -46,33 +47,35 @@ describe("decision presentation", () => {
       successorId: DecisionId.make("postgres"),
       state: "proposed" as const,
     };
-    expect(decisionRelationshipLabel("sqlite", relation)).toBe(
+    expect(decisionRelationshipLabel("sqlite", relation, m)).toBe(
       "A newer decision may replace this one. Approval is required.",
     );
-    expect(decisionRelationshipLabel("postgres", relation)).toBe(
+    expect(decisionRelationshipLabel("postgres", relation, m)).toBe(
       "May replace an earlier decision. Approval is required.",
     );
-    expect(decisionRelationshipLabel("sqlite", { ...relation, state: "accepted" })).toBe(
+    expect(decisionRelationshipLabel("sqlite", { ...relation, state: "accepted" }, m)).toBe(
       "Replaced by a newer decision.",
     );
-    expect(decisionRelationshipLabel("postgres", { ...relation, state: "accepted" })).toBe(
+    expect(decisionRelationshipLabel("postgres", { ...relation, state: "accepted" }, m)).toBe(
       "Replaces an earlier decision.",
     );
   });
 
   it("distinguishes disabled, foreground wait, membership, allowance and incomplete states", () => {
-    expect(decisionStatusLabel({ ...status, blockedReason: "disabled" })).toBe("Tracking is off");
-    expect(decisionStatusLabel({ ...status, blockedReason: "provider-foreground" })).toContain(
+    expect(decisionStatusLabel({ ...status, blockedReason: "disabled" }, m)).toBe(
+      "Tracking is off",
+    );
+    expect(decisionStatusLabel({ ...status, blockedReason: "provider-foreground" }, m)).toContain(
       "conversation",
     );
-    expect(decisionStatusLabel({ ...status, blockedReason: "access-expired" })).toContain(
+    expect(decisionStatusLabel({ ...status, blockedReason: "access-expired" }, m)).toContain(
       "expired",
     );
-    expect(decisionStatusLabel({ ...status, blockedReason: "allowance-exhausted" })).toContain(
+    expect(decisionStatusLabel({ ...status, blockedReason: "allowance-exhausted" }, m)).toContain(
       "exhausted",
     );
-    expect(decisionStatusLabel({ ...status, state: "incomplete" })).toContain("unprocessed");
-    expect(decisionStatusLabel({ ...status, paused: true })).toContain("Paused");
+    expect(decisionStatusLabel({ ...status, state: "incomplete" }, m)).toContain("unprocessed");
+    expect(decisionStatusLabel({ ...status, paused: true }, m)).toContain("Paused");
   });
   it("highlights only an exact bounded source, in UTF-16 offsets", () => {
     expect(decisionSourceHighlight(source, "m")).toEqual({

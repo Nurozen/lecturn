@@ -2203,6 +2203,7 @@ export class SquireRigElement extends HTMLElement {
     this._svg.setAttribute(
       "aria-label",
       c.label ||
+        // oxlint-disable-next-line lecturn/no-untranslated-copy -- Every caller sets the label; this names a bare element in English.
         `${c.appearance === "male" ? "Male" : "Female"} squire, hood ${c.hood}, ${equipment}; ${palette}.`,
     );
     const lim = art.limits;

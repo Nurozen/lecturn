@@ -1,3 +1,5 @@
+import { msg, T, useGT } from "gt-react";
+import { m } from "~/i18n/messages";
 import { useUser } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import { ExternalLinkIcon, RadioTowerIcon } from "lucide-react";
@@ -17,6 +19,7 @@ export function ConnectSubscriptionGate({
   readonly onRefresh: () => Promise<boolean>;
   readonly preserveChoices?: boolean;
 }) {
+  const gt = useGT();
   const titleId = useId();
   const { user } = useUser();
   const profiles = useAtomValue(connectAccountProfilesAtom);
@@ -32,7 +35,7 @@ export function ConnectSubscriptionGate({
     const refresh = () => {
       setActionError(null);
       void onRefresh().catch(() =>
-        setActionError("Your access could not be checked. Refresh to try again."),
+        setActionError(m(msg("Your access could not be checked. Refresh to try again."))),
       );
     };
     window.addEventListener("focus", refresh);
@@ -45,26 +48,34 @@ export function ConnectSubscriptionGate({
       aria-labelledby={titleId}
     >
       <h3 id={titleId} className="flex items-center gap-2 font-medium">
-        <RadioTowerIcon className="size-4 text-primary" aria-hidden /> Connect your devices
+        <RadioTowerIcon className="size-4 text-primary" aria-hidden /> <T>Connect your devices</T>
       </h3>
       <p className="text-sm text-muted-foreground">
-        {namedAccount ?? "Your account"} needs Connect access before publishing.{" "}
+        {namedAccount
+          ? gt("{account} needs Connect access before publishing.", { account: namedAccount })
+          : gt("Your account needs Connect access before publishing.")}{" "}
         {preserveChoices
-          ? "Your choices above are saved while you set up your plan."
-          : "After setting up your plan, enable the Connect features you want below."}
+          ? gt("Your choices above are saved while you set up your plan.")
+          : gt("After setting up your plan, enable the Connect features you want below.")}
       </p>
       <p className="text-lg font-semibold">
-        $10/month{" "}
-        <span className="text-sm font-normal text-muted-foreground">or $100/year · USD</span>
+        <T>
+          $10/month{" "}
+          <span className="text-sm font-normal text-muted-foreground">or $100/year · USD</span>
+        </T>
       </p>
       <p className="text-xs text-muted-foreground">
-        Three managed environments, push notifications, and Live Activities. Eligible accounts
-        receive a 14-day trial with a card required. After the trial, your chosen plan renews
-        automatically until canceled.
+        <T>
+          Three managed environments, push notifications, and Live Activities. Eligible accounts
+          receive a 14-day trial with a card required. After the trial, your chosen plan renews
+          automatically until canceled.
+        </T>
       </p>
       <p className="text-xs">
-        Use {email ?? "the same Lecturn account"} in your browser. You can choose or manage your
-        plan there.
+        {email
+          ? gt("Use {email} in your browser.", { email })
+          : gt("Use the same Lecturn account in your browser.")}{" "}
+        <T>You can choose or manage your plan there.</T>
       </p>
       <div className="flex flex-wrap gap-2">
         <a
@@ -79,12 +90,15 @@ export function ConnectSubscriptionGate({
             void window.desktopBridge
               .openExternal(billingUrl)
               .then((opened) => {
-                if (!opened) setActionError("The browser could not be opened. Please try again.");
+                if (!opened)
+                  setActionError(gt("The browser could not be opened. Please try again."));
               })
-              .catch(() => setActionError("The browser could not be opened. Please try again."));
+              .catch(() =>
+                setActionError(gt("The browser could not be opened. Please try again.")),
+              );
           }}
         >
-          Choose or manage plan <ExternalLinkIcon className="size-3.5" aria-hidden />
+          <T>Choose or manage plan</T> <ExternalLinkIcon className="size-3.5" aria-hidden />
         </a>
         <Button
           variant="outline"
@@ -95,17 +109,19 @@ export function ConnectSubscriptionGate({
             try {
               await onRefresh();
             } catch {
-              setActionError("Your access could not be checked. Refresh to try again.");
+              setActionError(gt("Your access could not be checked. Refresh to try again."));
             }
             setRefreshing(false);
           }}
         >
-          {refreshing ? "Checking…" : "Refresh access"}
+          {refreshing ? gt("Checking…") : gt("Refresh access")}
         </Button>
       </div>
       <p className="text-xs text-muted-foreground" role="status">
-        After subscribing, return here and continue. Opening billing does not start a subscription
-        or charge your card. Local and direct connections remain free.
+        <T>
+          After subscribing, return here and continue. Opening billing does not start a subscription
+          or charge your card. Local and direct connections remain free.
+        </T>
       </p>
       {actionError ? (
         <p className="text-xs text-destructive" role="alert">

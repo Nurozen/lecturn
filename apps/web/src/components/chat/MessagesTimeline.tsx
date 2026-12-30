@@ -563,6 +563,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   historyControls,
 }: MessagesTimelineProps) {
   const gt = useGT();
+  const m = useMessages();
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
@@ -1841,7 +1842,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
 
   const approvalJump =
-    squireApprovals === undefined ? null : squireOpenApprovalJump(squireApprovals.entries);
+    squireApprovals === undefined ? null : squireOpenApprovalJump(squireApprovals.entries, m);
   const jumpToApproval = () => {
     if (approvalJump === null) return;
     const index = rows.findIndex((row) => row.id === squireApprovalRowId(approvalJump.cardId));

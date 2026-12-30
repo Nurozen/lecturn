@@ -6,6 +6,7 @@ import type {
   SquireRoomRow,
   SquireRoomUpdateInput,
 } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -31,6 +32,8 @@ export function SquireRoomHeader(props: {
   readonly nameOf: (squireId: SquireId) => string;
   readonly leadName: string | null;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, row, room } = props;
   const canUpdate = useAtomValue(squireEnvironment.roomUpdate.permissionAtom(environmentId));
   const canClose = useAtomValue(squireEnvironment.roomClose.permissionAtom(environmentId));
@@ -50,7 +53,7 @@ export function SquireRoomHeader(props: {
     setError(null);
     const result = await action();
     setPending(false);
-    if (result._tag === "Failure") setError("The room could not be updated. Try again.");
+    if (result._tag === "Failure") setError(gt("The room could not be updated. Try again."));
   };
 
   const patch = (change: RoomPatch) => {
@@ -87,25 +90,30 @@ export function SquireRoomHeader(props: {
             {row.topic}
           </Text>
           <Text className="font-sans text-xs text-foreground-muted" numberOfLines={2}>
-            {squireRoomStatusLine({
-              row,
-              room,
-              nameOf: props.nameOf,
-              leadName: props.leadName,
-            })}
+            {squireRoomStatusLine(
+              {
+                row,
+                room,
+                nameOf: props.nameOf,
+                leadName: props.leadName,
+              },
+              m,
+            )}
           </Text>
         </View>
       </View>
       {canUpdate ? (
         <View className="flex-row items-center justify-between gap-3">
           <View className="min-w-0 flex-1">
-            <Text className="font-lecturn-medium text-sm text-foreground">Bot messaging</Text>
+            <Text className="font-lecturn-medium text-sm text-foreground">
+              <T>Bot messaging</T>
+            </Text>
             <Text className="font-sans text-xs text-foreground-muted">
-              Squires' posts can wake other Squires.
+              <T>Squires' posts can wake other Squires.</T>
             </Text>
           </View>
           <ThemedSwitch
-            accessibilityLabel="Bot messaging"
+            accessibilityLabel={gt("Bot messaging")}
             disabled={!editable || closed}
             value={room?.botMessaging ?? true}
             onValueChange={(botMessaging) => patch({ botMessaging })}
@@ -116,16 +124,16 @@ export function SquireRoomHeader(props: {
         <View className="flex-row flex-wrap gap-2">
           {canUpdate ? (
             <RequestActionButton
-              label={row.muted ? "Unmute" : "Mute"}
+              label={row.muted ? gt("Unmute") : gt("Mute")}
               tone="secondary"
               disabled={!editable}
-              accessibilityHint="A muted room shows no unread dot"
+              accessibilityHint={gt("A muted room shows no unread dot")}
               onPress={() => patch({ muted: !row.muted })}
             />
           ) : null}
           {canToggleOpen ? (
             <RequestActionButton
-              label={closed ? "Reopen" : "Close room"}
+              label={closed ? gt("Reopen") : gt("Close room")}
               tone="secondary"
               disabled={pending}
               onPress={toggleOpen}

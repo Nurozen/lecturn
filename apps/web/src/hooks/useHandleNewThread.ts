@@ -222,7 +222,7 @@ export function createNewThreadHandler(
         candidate.id === projectRef.projectId &&
         candidate.environmentId === projectRef.environmentId,
     );
-    const staveStartMessage = staveThreadStartMessage(project);
+    const staveStartMessage = staveThreadStartMessage(project, m);
     if (staveStartMessage !== null) {
       toastManager.add({
         type: "warning",

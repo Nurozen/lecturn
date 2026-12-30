@@ -12,6 +12,7 @@ import {
 } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import type { HomeGroupDisplayState } from "../home/homeListItems";
 import {
@@ -163,25 +164,28 @@ function build(input: {
   });
   return {
     cards,
-    items: buildAppsTabItems({
-      cards,
-      displayStates: input.displayStates ?? new Map(),
-      searchQuery: input.searchQuery ?? "",
-      now: NOW,
-      environmentLabels: labels,
-    }),
+    items: buildAppsTabItems(
+      {
+        cards,
+        displayStates: input.displayStates ?? new Map(),
+        searchQuery: input.searchQuery ?? "",
+        now: NOW,
+        environmentLabels: labels,
+      },
+      m,
+    ),
   };
 }
 
 describe("app status", () => {
   it("gives each status its card tone", () => {
-    expect(appStatusPresentation(makeStatus())).toEqual({ label: "Running", tone: "running" });
-    expect(appStatusPresentation(makeStatus({ live: null })).tone).toBe("closed");
-    expect(appStatusPresentation(makeStatus({ state: "pairing-requested" })).tone).toBe(
+    expect(appStatusPresentation(makeStatus(), m)).toEqual({ label: "Running", tone: "running" });
+    expect(appStatusPresentation(makeStatus({ live: null }), m).tone).toBe("closed");
+    expect(appStatusPresentation(makeStatus({ state: "pairing-requested" }), m).tone).toBe(
       "attention",
     );
-    expect(appStatusPresentation(makeStatus({ state: "denied", live: null })).tone).toBe("off");
-    expect(appStatusPresentation(makeStatus({ state: "revoked", live: null })).tone).toBe("off");
+    expect(appStatusPresentation(makeStatus({ state: "denied", live: null }), m).tone).toBe("off");
+    expect(appStatusPresentation(makeStatus({ state: "revoked", live: null }), m).tone).toBe("off");
   });
 });
 
@@ -206,7 +210,7 @@ describe("app cards", () => {
     expect(cards).toHaveLength(1);
     const card = cards[0]!;
     expect(card.primary?.environmentId).toBe(SERVER);
-    expect(appStatusPresentation(card.primary!.app).label).toBe("Running");
+    expect(appStatusPresentation(card.primary!.app, m).label).toBe("Running");
     expect(card.workingCount).toBe(2);
     expect(card.spansEnvironments).toBe(true);
     expect(card.workspaces.map((workspace) => workspace.machineLabel)).toEqual(["Mac", "Server"]);
@@ -408,14 +412,14 @@ describe("app thread rows", () => {
   const project = makeProject("hopper", MAC);
 
   it("prefer the app's subtitle, then the status, and leave idle threads plain", () => {
-    expect(appThreadSubtitle(makeThread("a", project, { appSubtitle: "baseline / 305 m" }))).toBe(
-      "baseline / 305 m",
-    );
-    expect(appThreadSubtitle(makeThread("b", project, { runtime: running }))).toBe("Working");
-    expect(appThreadSubtitle(makeThread("c", project, { hasPendingApprovals: true }))).toBe(
+    expect(
+      appThreadSubtitle(makeThread("a", project, { appSubtitle: "baseline / 305 m" }), m),
+    ).toBe("baseline / 305 m");
+    expect(appThreadSubtitle(makeThread("b", project, { runtime: running }), m)).toBe("Working");
+    expect(appThreadSubtitle(makeThread("c", project, { hasPendingApprovals: true }), m)).toBe(
       "Needs approval",
     );
-    expect(appThreadSubtitle(makeThread("d", project, { appSubtitle: "  " }))).toBeNull();
+    expect(appThreadSubtitle(makeThread("d", project, { appSubtitle: "  " }), m)).toBeNull();
   });
 });
 
@@ -456,16 +460,18 @@ describe("closed banner", () => {
   };
 
   it("shows for a granted app without a live lease, with no way to open it on the phone", () => {
-    expect(appClosedBannerState({ context, binding })).toEqual({
+    expect(appClosedBannerState({ context, binding }, m)).toEqual({
       title: "RocketWright closed: live tools unavailable",
     });
   });
 
   it("stays hidden while the app runs, after a revoke, and on normal projects", () => {
     expect(
-      appClosedBannerState({ context: { ...context, live: { expiresAt: NOW } }, binding }),
+      appClosedBannerState({ context: { ...context, live: { expiresAt: NOW } }, binding }, m),
     ).toBeNull();
-    expect(appClosedBannerState({ context: { ...context, state: "revoked" }, binding })).toBeNull();
-    expect(appClosedBannerState({ context, binding: undefined })).toBeNull();
+    expect(
+      appClosedBannerState({ context: { ...context, state: "revoked" }, binding }, m),
+    ).toBeNull();
+    expect(appClosedBannerState({ context, binding: undefined }, m)).toBeNull();
   });
 });

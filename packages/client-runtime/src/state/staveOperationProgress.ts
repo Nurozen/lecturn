@@ -4,6 +4,8 @@ import type {
   StaveOperationState,
 } from "./staveOperation.ts";
 import type { StaveOperationError, StaveRemovePartialSpaceOperation } from "@lecturn/contracts";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 import { buildRemovePartialSpaceOperation, partialSpaceFromError } from "./staveSpaceWizard.ts";
 
@@ -74,8 +76,9 @@ export type StaveRemovePartialSpaceAvailability =
   | { readonly kind: "available"; readonly operation: StaveRemovePartialSpaceOperation }
   | { readonly kind: "unavailable"; readonly hint: string };
 
-export const NO_PARTIAL_SPACE_HINT =
-  "The server could not identify a partial space that is safe to remove. Check the space directory before retrying creation.";
+export const NO_PARTIAL_SPACE_HINT = msg(
+  "The server could not identify a partial space that is safe to remove. Check the space directory before retrying creation.",
+);
 
 /**
  * Whether a failed `createSpace` left something the wizard can remove: only
@@ -85,33 +88,39 @@ export const NO_PARTIAL_SPACE_HINT =
 export function removePartialSpaceAvailability(
   state: StaveOperationState,
   spaceId: string,
+  resolve: MFunctionType,
 ): StaveRemovePartialSpaceAvailability {
   const partial = partialSpaceFromError(state.error, spaceId);
   if (partial === null) {
-    return { kind: "unavailable", hint: NO_PARTIAL_SPACE_HINT };
+    return { kind: "unavailable", hint: resolve(NO_PARTIAL_SPACE_HINT) };
   }
   const operation = buildRemovePartialSpaceOperation(partial);
   if (operation === null) {
     return {
       kind: "unavailable",
-      hint: `Stave reported a partial space at ${partial.spacePath} but its manifest stamp is unknown; remove it with \`stave space destroy ${partial.spaceId}\` after checking it is yours.`,
+      hint: resolve(
+        msg(
+          "Stave reported a partial space at {path} but its manifest stamp is unknown; remove it with `stave space destroy {spaceId}` after checking it is yours.",
+          { path: partial.spacePath, spaceId: partial.spaceId },
+        ),
+      ),
     };
   }
   return { kind: "available", operation };
 }
 
-export function overallStatusLabel(state: StaveOperationState): string {
+export function overallStatusLabel(state: StaveOperationState, resolve: MFunctionType): string {
   switch (state.status) {
     case "idle":
-      return "Not started";
+      return resolve(msg("Not started", { $context: "Stave operation status" }));
     case "running":
-      return "Running…";
+      return resolve(msg("Running…"));
     case "finished":
-      return "Finished";
+      return resolve(msg("Finished", { $context: "Stave operation status" }));
     case "failed":
-      return "Failed";
+      return resolve(msg("Failed", { $context: "Stave operation status" }));
     case "disconnected":
-      return "Disconnected";
+      return resolve(msg("Disconnected"));
   }
 }
 
@@ -145,9 +154,13 @@ export function outputRuns(
   return runs;
 }
 
-export function truncatedNotice(state: StaveOperationState): string | null {
+export function truncatedNotice(state: StaveOperationState, resolve: MFunctionType): string | null {
   if (!state.truncated) return null;
   return state.earliestSequence === undefined
-    ? "Earlier output was evicted."
-    : `Earlier output was evicted; showing from sequence ${state.earliestSequence}.`;
+    ? resolve(msg("Earlier output was evicted."))
+    : resolve(
+        msg("Earlier output was evicted; showing from sequence {sequence}.", {
+          sequence: state.earliestSequence,
+        }),
+      );
 }

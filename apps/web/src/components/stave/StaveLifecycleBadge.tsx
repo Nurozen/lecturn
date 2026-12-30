@@ -1,4 +1,5 @@
 import type { StaveProjectNotice } from "@lecturn/contracts";
+import { useMessages } from "gt-react";
 import { Badge } from "../ui/badge";
 import { lifecycleNoticeLabel } from "./staveLifecycle.logic";
 
@@ -7,7 +8,12 @@ export function StaveLifecycleBadge({
 }: {
   notices: readonly (StaveProjectNotice | null | undefined)[];
 }) {
-  const labels = [...new Set(notices.map(lifecycleNoticeLabel).filter((value) => value !== null))];
+  const m = useMessages();
+  const labels = [
+    ...new Set(
+      notices.map((notice) => lifecycleNoticeLabel(notice, m)).filter((value) => value !== null),
+    ),
+  ];
   if (labels.length === 0) return null;
   return (
     <Badge

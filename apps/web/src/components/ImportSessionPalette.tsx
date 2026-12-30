@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import {
   type ExternalSessionFolder,
   groupExternalSessionsByFolder,
@@ -68,13 +69,17 @@ export function ExternalSessionSubtitle(props: {
   blockedReason: string | null;
   showFolder: boolean;
 }) {
+  const resolveMessage = useMessages();
   const { session } = props;
-  const parts = externalSessionMetadataParts({
-    origin: session.origin,
-    updatedLabel: formatRelativeTimeLabel(session.updatedAt),
-    sizeBytes: session.sizeBytes,
-    imported: props.imported,
-  });
+  const parts = externalSessionMetadataParts(
+    {
+      origin: session.origin,
+      updatedLabel: formatRelativeTimeLabel(session.updatedAt, undefined, resolveMessage),
+      sizeBytes: session.sizeBytes,
+      imported: props.imported,
+    },
+    resolveMessage,
+  );
   return (
     <span className="flex min-w-0 max-w-full items-center gap-1">
       {props.blockedReason ? (
@@ -131,6 +136,8 @@ export function useImportSessionPalette(input: {
   readonly trailingGroups: ReadonlyArray<CommandPaletteGroup>;
   readonly notes: ReadonlyArray<string>;
 } {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const { onToggleAllFolders, projects, scope, threads } = input;
   const importThread = useImportThread();
   const scopeProject =
@@ -159,9 +166,11 @@ export function useImportSessionPalette(input: {
     const resolveTarget = createImportTargetResolver({
       projects: environmentProjects,
       threads: environmentThreads,
-      unmatchedReason: scope.allFolders
-        ? IMPORT_SESSION_UNMATCHED_FOLDER_REASON
-        : IMPORT_SESSION_OTHER_FOLDER_REASON,
+      unmatchedReason: resolveMessage(
+        scope.allFolders
+          ? IMPORT_SESSION_UNMATCHED_FOLDER_REASON
+          : IMPORT_SESSION_OTHER_FOLDER_REASON,
+      ),
     });
     const items = merged.sessions.map((session): CommandPaletteActionItem => {
       const target = resolveTarget(session.cwd);
@@ -169,7 +178,7 @@ export function useImportSessionPalette(input: {
         kind: "action",
         value: `import-session:${session.providerInstanceId}:${session.sessionId}`,
         searchTerms: externalSessionSearchTerms(session),
-        title: externalSessionTitle(session),
+        title: externalSessionTitle(session, resolveMessage),
         description: (
           <ExternalSessionSubtitle
             session={session}
@@ -197,7 +206,7 @@ export function useImportSessionPalette(input: {
         },
       };
     });
-    return [{ value: "import-sessions", label: "Sessions", items }];
+    return [{ value: "import-sessions", label: gt("Sessions"), items }];
   })();
 
   const trailingGroups = ((): ReadonlyArray<CommandPaletteGroup> => {
@@ -205,15 +214,17 @@ export function useImportSessionPalette(input: {
     return [
       {
         value: "import-session-folders",
-        label: "Folders",
+        label: gt("Folders"),
         items: [
           {
             kind: "action",
             value: "import-session:toggle-all-folders",
             searchTerms: [],
             title: scope.allFolders
-              ? `Show only sessions from ${scopeProject?.title ?? "this project"}`
-              : "Show sessions from all folders",
+              ? scopeProject
+                ? gt("Show only sessions from {project}", { project: scopeProject.title })
+                : gt("Show only sessions from this project")
+              : gt("Show sessions from all folders"),
             icon: <FolderSearchIcon className={ITEM_ICON_CLASS} />,
             keepOpen: true,
             run: async () => {
@@ -229,12 +240,16 @@ export function useImportSessionPalette(input: {
     if (merged === null || scope === null) return [];
     return [
       ...(merged.sessions.length === 0
-        ? [scope.allFolders ? "No sessions found." : "No sessions found for this project's folder."]
-        : [IMPORT_SESSION_COST_NOTE]),
-      ...externalSessionListNotes({
+        ? [
+            scope.allFolders
+              ? gt("No sessions found.")
+              : gt("No sessions found for this project's folder."),
+          ]
+        : [resolveMessage(IMPORT_SESSION_COST_NOTE)]),
+      ...externalSessionListNotes(resolveMessage, {
         merged,
         providerEntries,
-        truncatedNote: IMPORT_SESSION_TRUNCATED_NOTE,
+        truncatedNote: resolveMessage(IMPORT_SESSION_TRUNCATED_NOTE),
       }),
     ];
   })();
@@ -247,12 +262,14 @@ function ExternalSessionFolderSubtitle(props: {
   providerEntries: ReadonlyArray<ProviderInstanceEntry>;
 }) {
   const { folder } = props;
-  const updatedLabel = formatRelativeTimeLabel(folder.latestUpdatedAt);
+  const updatedLabel = formatRelativeTimeLabel(folder.latestUpdatedAt, undefined, useMessages());
   return (
     <span className="flex min-w-0 max-w-full items-center gap-1">
       {folder.project ? (
         <>
-          <span className="shrink-0">Already a project</span>
+          <span className="shrink-0">
+            <T>Already a project</T>
+          </span>
           <CommandPaletteMetaDot />
         </>
       ) : null}
@@ -302,6 +319,8 @@ export function useImportFolderPalette(input: {
   readonly folderGroups: ReadonlyArray<CommandPaletteGroup>;
   readonly notes: ReadonlyArray<string>;
 } {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const { environmentId, onPickFolder, projects } = input;
   const { merged, providerEntries, isLoading } = useExternalSessionList({
     environmentId,
@@ -326,17 +345,17 @@ export function useImportFolderPalette(input: {
       keepOpen: true,
       run: () => onPickFolder(folder),
     }));
-    return [{ value: "import-folders", label: "Folders", items }];
+    return [{ value: "import-folders", label: gt("Folders"), items }];
   })();
 
   const notes = (() => {
     if (merged === null || environmentId === null) return [];
     return [
-      ...(merged.sessions.length === 0 ? ["No sessions found."] : []),
-      ...externalSessionListNotes({
+      ...(merged.sessions.length === 0 ? [gt("No sessions found.")] : []),
+      ...externalSessionListNotes(resolveMessage, {
         merged,
         providerEntries,
-        truncatedNote: IMPORT_FOLDERS_TRUNCATED_NOTE,
+        truncatedNote: resolveMessage(IMPORT_FOLDERS_TRUNCATED_NOTE),
       }),
     ];
   })();

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
 import { memo } from "react";
 
@@ -22,6 +23,7 @@ import { openSquireRoomCreate } from "./squireRoomStore";
 export const SquireRoomsMenu = memo(function SquireRoomsMenu(props: {
   readonly environmentId: EnvironmentId;
 }) {
+  const gt = useGT();
   const { environmentId } = props;
   const state = useSquireEnvironmentState(environmentId);
   const canCreate = useAtomValue(squireEnvironment.roomCreate.permissionAtom(environmentId));
@@ -39,17 +41,22 @@ export const SquireRoomsMenu = memo(function SquireRoomsMenu(props: {
     <Menu>
       <MenuTrigger render={<Button size="xs" variant="ghost" data-testid="squire-rooms-menu" />}>
         <MessagesSquareIcon aria-hidden />
-        Rooms
+        <T context="chat rooms of several Squires">Rooms</T>
       </MenuTrigger>
       <MenuPopup align="end">
         {open.length > 0 ? (
           <MenuGroup>
-            <MenuGroupLabel>Open</MenuGroupLabel>
+            <MenuGroupLabel>
+              <T context="room group heading, rooms that are open">Open</T>
+            </MenuGroupLabel>
             {open.map((room) => (
               <MenuItem key={room.id} onClick={() => go(room.id)}>
                 <span className="min-w-0 flex-1 truncate">{room.topic}</span>
                 {room.unread ? (
-                  <span aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />
+                  <span
+                    aria-label={gt("Unread", { $context: "this room has unread posts" })}
+                    className="size-1.5 shrink-0 rounded-full bg-info"
+                  />
                 ) : null}
               </MenuItem>
             ))}
@@ -57,7 +64,9 @@ export const SquireRoomsMenu = memo(function SquireRoomsMenu(props: {
         ) : null}
         {closed.length > 0 ? (
           <MenuGroup>
-            <MenuGroupLabel>Closed</MenuGroupLabel>
+            <MenuGroupLabel>
+              <T context="room group heading, rooms that are closed">Closed</T>
+            </MenuGroupLabel>
             {closed.map((room) => (
               <MenuItem key={room.id} onClick={() => go(room.id)}>
                 <span className="min-w-0 flex-1 truncate text-muted-foreground">{room.topic}</span>
@@ -68,7 +77,9 @@ export const SquireRoomsMenu = memo(function SquireRoomsMenu(props: {
         {canCreate ? (
           <>
             {open.length > 0 || closed.length > 0 ? <MenuSeparator /> : null}
-            <MenuItem onClick={() => openSquireRoomCreate({ environmentId })}>New room</MenuItem>
+            <MenuItem onClick={() => openSquireRoomCreate({ environmentId })}>
+              <T>New room</T>
+            </MenuItem>
           </>
         ) : null}
       </MenuPopup>
