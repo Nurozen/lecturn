@@ -55,7 +55,8 @@ const foldersAbove = (file: string) => {
   return folders;
 };
 
-const isIgnoreFile = (file: string) => /(?:^|\/)\.gitignore$/i.test(file);
+/** `.GITIGNORE` counts too, which Git reads where the volume ignores case. */
+export const isIgnoreFile = (file: string) => /(?:^|\/)\.gitignore$/i.test(file);
 const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 const folderOf = (file: string) => file.slice(0, file.lastIndexOf("/") + 1);
 
@@ -77,6 +78,13 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     fileSystem.readFileString(file).pipe(
       Effect.map(rulesIn),
       Effect.orElseSucceed(() => ""),
+    );
+
+  /** Git does not read a .gitignore that is a symlink. */
+  const readWorkspaceRules = (file: string) =>
+    fileSystem.readLink(file).pipe(
+      Effect.as(""),
+      Effect.catch(() => readRules(file)),
     );
 
   const readSharedRules = Effect.fn("CheckpointIgnoreRules.readSharedRules")(function* (
@@ -148,22 +156,38 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     return matched;
   });
 
+  /** The .gitignore files above the workspace, which a checkpoint of it does not hold. */
+  const readParents = Effect.fn("CheckpointIgnoreRules.readParents")(function* (
+    cwd: string,
+    prefix: string,
+    read: typeof readRules = readRules,
+  ) {
+    if (prefix === "") return [];
+    let folder = yield* fileSystem.realPath(cwd);
+    const parents: Array<readonly [string, string]> = [];
+    for (const parent of foldersAbove(prefix).slice(0, -1).toReversed()) {
+      folder = path.dirname(folder);
+      parents.push([parent, yield* read(path.join(folder, ".gitignore"))]);
+    }
+    return parents;
+  });
+
+  const readFiles = (cwd: string, prefix: string, files: ReadonlyArray<string>, read = readRules) =>
+    Effect.forEach(
+      files,
+      (file) =>
+        read(path.join(cwd, file)).pipe(
+          Effect.map((rules) => [prefix + folderOf(file), rules] as const),
+        ),
+      { concurrency: 16 },
+    );
+
   /** The rules on disk that a checkpoint's tree does not hold. */
   const readUntracked = Effect.fn("CheckpointIgnoreRules.readUntracked")(function* (
     operation: string,
     cwd: string,
     { gitCommonDir, prefix }: Repository,
   ) {
-    const readParents = Effect.gen(function* () {
-      if (prefix === "") return [];
-      let folder = yield* fileSystem.realPath(cwd);
-      const parents: Array<readonly [string, string]> = [];
-      for (const parent of foldersAbove(prefix).slice(0, -1).toReversed()) {
-        folder = path.dirname(folder);
-        parents.push([parent, yield* readRules(path.join(folder, ".gitignore"))]);
-      }
-      return parents;
-    });
     // --directory keeps Git out of folders that a rule ignores as a whole.
     const readHidden = execute({
       operation,
@@ -183,18 +207,11 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
       outputMode: "error",
     }).pipe(
       Effect.flatMap((listed) =>
-        Effect.forEach(
-          listed.stdout.split("\0").filter(isIgnoreFile),
-          (file) =>
-            readRules(path.join(cwd, file)).pipe(
-              Effect.map((rules) => [prefix + folderOf(file), rules] as const),
-            ),
-          { concurrency: 16 },
-        ),
+        readFiles(cwd, prefix, listed.stdout.split("\0").filter(isIgnoreFile)),
       ),
     );
     const [shared, parents, hidden] = yield* Effect.all(
-      [readSharedRules(operation, cwd, gitCommonDir), readParents, readHidden],
+      [readSharedRules(operation, cwd, gitCommonDir), readParents(cwd, prefix), readHidden],
       { concurrency: "unbounded" },
     );
     const files = Object.fromEntries(
@@ -236,7 +253,9 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
 
   /**
    * Returns a filter for quoted paths from the repository root: those the checkpoint's rules
-   * ignore, and those whose rules cannot be read any more. It never fetches.
+   * ignore, and those whose rules cannot be read any more. It never fetches. With `remaining`, the
+   * rules that hold after a restore: the tree's, those the restore does not touch, and those of
+   * these .gitignore files in the workspace, which it leaves.
    */
   const open = Effect.fn("CheckpointIgnoreRules.open")(function* (input: {
     readonly operation: string;
@@ -244,6 +263,7 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     readonly commitOid: string;
     readonly repository: Repository;
     readonly ignoreCase: boolean;
+    readonly remaining?: ReadonlyArray<string>;
   }) {
     const { operation, cwd, commitOid } = input;
     const { gitCommonDir, prefix } = input.repository;
@@ -288,7 +308,7 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     const encoded = TRAILER_PATTERN.exec(message.stdout)?.[1];
     const hash = HASH_TRAILER_PATTERN.exec(message.stdout)?.[1];
     const present =
-      hash === undefined
+      hash === undefined || input.remaining !== undefined
         ? undefined
         : yield* readUntracked(operation, cwd, input.repository).pipe(
             Effect.catchTags({ PlatformError: (cause) => Effect.fail(failure(cause)) }),
@@ -296,10 +316,26 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     // The checkpoint's rules were too long to save and are different now, so any file might have
     // been ignored.
     const rulesLost = present !== undefined && sha256(present.encoded) !== hash;
+    const afterRestore =
+      input.remaining === undefined
+        ? undefined
+        : yield* Effect.all([
+            readSharedRules(operation, cwd, gitCommonDir),
+            readParents(cwd, prefix, readWorkspaceRules),
+            readFiles(cwd, prefix, input.remaining, readWorkspaceRules),
+          ]).pipe(
+            Effect.map(([present, parents, files]) => ({
+              ...present,
+              files: Object.fromEntries([...parents, ...files]),
+            })),
+            Effect.catchTags({ PlatformError: (cause) => Effect.fail(failure(cause)) }),
+          );
     const saved =
-      encoded === undefined
-        ? Option.fromUndefinedOr(present?.saved)
-        : decodeSavedRules(Buffer.from(encoded, "base64").toString("utf8"));
+      afterRestore !== undefined
+        ? Option.some(afterRestore)
+        : encoded === undefined
+          ? Option.fromUndefinedOr(present?.saved)
+          : decodeSavedRules(Buffer.from(encoded, "base64").toString("utf8"));
     const shared = Option.isSome(saved)
       ? saved.value
       : yield* readSharedRules(operation, cwd, gitCommonDir);
@@ -384,12 +420,32 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
       }
     });
 
+    // Git compares a path that ends in a slash as a file without a name inside the folder. For the
+    // folder itself it must exist in the copy, and its name goes without the slash.
+    const askAsFolder = Effect.fnUntraced(function* (entry: string) {
+      const name = entry.replace(/\/("?)$/, "$1");
+      const folder = unquoteGitPatchPath(name);
+      if (!folder.split("/").some((part) => part === ".." || part === ".git"))
+        yield* fileSystem
+          .makeDirectory(path.join(rules, folder), { recursive: true })
+          .pipe(Effect.ignore);
+      return name;
+    });
+
+    /** An entry that ends in a slash is a folder, and the answer is for the folder itself. */
     const ignored = Effect.fn("CheckpointIgnoreRules.ignored")(function* (
-      quoted: ReadonlyArray<string>,
+      entries: ReadonlyArray<string>,
     ) {
       const kept = new Set<string>();
-      if (quoted.length === 0) return kept;
-      if (rulesLost) return new Set(quoted);
+      if (entries.length === 0) return kept;
+      if (rulesLost) return new Set(entries);
+      const folders = new Map<string, string>();
+      for (const entry of entries)
+        if (/\/"?$/.test(entry)) folders.set(yield* askAsFolder(entry), entry);
+      const quoted = [
+        ...folders.keys(),
+        ...(folders.size === 0 ? entries : entries.filter((entry) => !/\/"?$/.test(entry))),
+      ];
       const above = quoted.map((entry) => foldersAbove(unquoteGitPatchPath(entry)));
       yield* load(new Set(above.flat()));
       quoted.forEach((entry, index) => {
@@ -407,6 +463,7 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
         { GIT_DIR: gitDir, GIT_WORK_TREE: rules },
       );
       for (const entry of matched) kept.add(entry);
+      for (const [name, entry] of folders) if (kept.delete(name)) kept.add(entry);
       return kept;
     });
 

@@ -474,9 +474,10 @@ const FLAGGED_INDEX_ENTRIES_MAX_BYTES = 1024 * 1024;
 const CHECKPOINT_RECOVERY_MAX_CANDIDATES = 64;
 const CHECKPOINT_RECOVERY_TIMEOUT = "5 seconds";
 const GIT_CHECK_IGNORE_MAX_STDIN_BYTES = 256 * 1024;
-// Path listings only, so this is far below the diff budget. A repository large
-// enough to exceed it reports `truncated` rather than a silently short list.
-const CHECKPOINT_DELETION_PREVIEW_MAX_OUTPUT_BYTES = 2_000_000;
+// How often a restore runs `git clean`. Each pass can expose what a removed .gitignore hid.
+const CHECKPOINT_CLEAN_PASSES = 4;
+// Windows allows 32,767 characters for a whole command line.
+const PATHSPEC_BATCH_MAX_CHARACTERS = 16_000;
 // Reflog subjects that only point a ref at an existing commit. Anything else counts as creating
 // one, so an unknown subject keeps its commit attributed.
 const REF_MOVE_REFLOG_SUBJECT =
@@ -555,6 +556,20 @@ function parseGitRemoteVerboseOutput(
   }
   return remotes;
 }
+
+const batchPathspecs = (paths: ReadonlyArray<string>) => {
+  const batches: Array<Array<string>> = [];
+  let size = PATHSPEC_BATCH_MAX_CHARACTERS;
+  for (const entry of paths) {
+    size += entry.length + 1;
+    if (size > PATHSPEC_BATCH_MAX_CHARACTERS) {
+      batches.push([]);
+      size = entry.length + 1;
+    }
+    batches.at(-1)!.push(entry);
+  }
+  return batches;
+};
 
 // Trace output and deprecation warnings can precede Git's own message, so check every line.
 const hasStderrLine = (stderr: string, prefixes: ReadonlyArray<string>) =>
@@ -1059,7 +1074,16 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       ".",
     ]);
 
-  // Of those, the ones a restore keeps: Git ignores them now, or did at the checkpoint.
+  /** Also true for a symlink whose target is missing. */
+  const isOnDisk = (file: string) =>
+    fileSystem.readLink(file).pipe(
+      Effect.as(true),
+      Effect.catch(() => fileSystem.exists(file)),
+      Effect.orElseSucceed(() => false),
+    );
+
+  // Of those, the ones a restore leaves to `git clean`: Git ignores them now, or did at the
+  // checkpoint. clean deletes one that only the turn's own rules ignore.
   const selectKeptAdditions = Effect.fnUntraced(function* (
     operation: string,
     cwd: string,
@@ -1773,64 +1797,136 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         return { paths: [], truncated: false };
       }
 
-      // `restoreCheckpoint` runs `git clean -fd`, so untracked files the target does not bring
-      // back are at risk, unless Git ignores them now or did at the checkpoint. `ls-files --others`
-      // lists each file; `git status` would collapse a new directory and under-report the loss.
-      const [untrackedResult, added] = yield* Effect.all(
-        [
-          execute({
-            operation,
-            cwd: input.cwd,
-            args: ["ls-files", "--others", "--exclude-standard", "-z"],
-            maxOutputBytes: CHECKPOINT_DELETION_PREVIEW_MAX_OUTPUT_BYTES,
-            appendTruncationMarker: false,
+      let truncated = false;
+      const list = (
+        args: ReadonlyArray<string>,
+        env?: NodeJS.ProcessEnv,
+      ): Effect.Effect<ReadonlyArray<string>, VcsError> =>
+        execute({
+          operation,
+          cwd: input.cwd,
+          args: [...longPaths, ...args],
+          ...(env === undefined ? {} : { env }),
+          maxOutputBytes: CheckpointIgnoreRules.IGNORE_LISTING_MAX_OUTPUT_BYTES,
+          appendTruncationMarker: false,
+        }).pipe(
+          Effect.map((result) => {
+            truncated ||= result.stdoutTruncated;
+            return splitNullSeparatedGitStdoutPaths(result);
           }),
-          listAddedPaths(operation, input.cwd, commitOid),
-        ],
-        { concurrency: "unbounded" },
+        );
+      const listIgnored = ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"];
+      // Git refuses --directory when it would name a folder above the workspace.
+      const listHidden = list([...listIgnored, "--directory"]).pipe(
+        Effect.catchTags({ VcsProcessExitError: () => list(listIgnored) }),
       );
-      const untrackedPaths = splitNullSeparatedGitStdoutPaths(untrackedResult);
-      if (untrackedPaths.length === 0 && added.length === 0) {
-        return { paths: [], truncated: untrackedResult.stdoutTruncated };
-      }
 
-      const [restoredResult, repository, { ignoreCase }] = yield* Effect.all(
+      // `ls-files --others` lists each file; `git status` would collapse a new directory. Of what
+      // Git ignores, --directory lists a folder that is ignored as a whole, such as node_modules,
+      // without its files.
+      const [visible, hidden, restoredList, added, repository, { ignoreCase }] = yield* Effect.all(
         [
-          execute({
-            operation,
-            cwd: input.cwd,
-            args: ["ls-tree", "-r", "--name-only", "-z", commitOid],
-            maxOutputBytes: CHECKPOINT_DELETION_PREVIEW_MAX_OUTPUT_BYTES,
-            appendTruncationMarker: false,
-          }),
+          list(["ls-files", "--others", "--exclude-standard", "-z"]),
+          listHidden,
+          list(["ls-tree", "-r", "--name-only", "-z", commitOid]),
+          listAddedPaths(operation, input.cwd, commitOid),
           resolveCaptureRepository(input.cwd, operation),
           readRestoreConfig(operation, input.cwd),
         ],
         { concurrency: "unbounded" },
       );
-      const restoredPaths = new Set(splitNullSeparatedGitStdoutPaths(restoredResult));
-      const atRisk = untrackedPaths.filter((path) => !restoredPaths.has(path));
-      const { prefix } = repository;
-      const { ignored } = yield* ignoreRules.open({
-        operation,
-        cwd: input.cwd,
-        commitOid,
-        repository,
-        ignoreCase,
-      });
-      const exposed = yield* ignored(atRisk.map((entry) => quoteGitPatchPath(prefix + entry)));
-      const kept = new Set(Array.from(exposed, unquoteGitPatchPath));
-      const keptAdditions = yield* selectKeptAdditions(operation, input.cwd, added, ignored);
+      if (visible.length === 0 && hidden.length === 0 && added.length === 0) {
+        return { paths: [], truncated };
+      }
 
-      return {
-        paths: atRisk.filter((entry) => !kept.has(prefix + entry)),
-        // A truncated restore listing can only make us claim a file survives
-        // when it would actually be deleted, so both listings feed the flag.
-        truncated: untrackedResult.stdoutTruncated || restoredResult.stdoutTruncated,
-        keptPaths: [...keptAdditions.map(unquoteGitPatchPath), ...kept].map((entry) =>
-          entry.slice(prefix.length),
+      const restored = new Set(restoredList);
+      const { prefix } = repository;
+      const rulesInput = { operation, cwd: input.cwd, commitOid, repository, ignoreCase };
+      const atCheckpoint = yield* ignoreRules.open(rulesInput);
+      const ignoredBy = (
+        rules: typeof atCheckpoint,
+        entries: ReadonlyArray<string>,
+      ): Effect.Effect<ReadonlySet<string>, VcsError> =>
+        rules
+          .ignored(entries.map((entry) => quoteGitPatchPath(prefix + entry)))
+          .pipe(
+            Effect.map(
+              (matched) =>
+                new Set(
+                  Array.from(matched, (entry) => unquoteGitPatchPath(entry).slice(prefix.length)),
+                ),
+            ),
+          );
+      const additions = new Set(
+        yield* selectKeptAdditions(operation, input.cwd, added, atCheckpoint.ignored).pipe(
+          Effect.map((entries) =>
+            entries.map((entry) => unquoteGitPatchPath(entry).slice(prefix.length)),
+          ),
+          Effect.flatMap(Effect.filter((entry) => isOnDisk(path.join(input.cwd, entry)))),
         ),
-      };
+      );
+
+      // `restoreCheckpoint` runs `git clean -fd` until nothing is left to remove, because an ignore
+      // file that goes exposes the files it hid. This follows the same passes with the rules that
+      // hold after the restore. A path with a trailing slash is a nested repository, which clean
+      // never enters, or from --directory a folder that is opened once those rules expose it.
+      const isFile = (entry: string) => !entry.endsWith("/") && !restored.has(entry);
+      const isIgnoreFile = (entry: string) =>
+        CheckpointIgnoreRules.isIgnoreFile(entry) && (ignoreCase || entry.endsWith(".gitignore"));
+      const files = new Set([...visible.filter(isFile), ...hidden.filter(isFile), ...additions]);
+      // A folder whose content is listed after it is not ignored itself.
+      const folders = new Set(
+        hidden.filter(
+          (entry, index) => entry.endsWith("/") && !hidden[index + 1]?.startsWith(entry),
+        ),
+      );
+      const paths: Array<string> = [];
+      const kept = new Set<string>();
+      for (let pass = 0, again = true; again && pass < CHECKPOINT_CLEAN_PASSES; pass++) {
+        let rules = yield* ignoreRules.open({
+          ...rulesInput,
+          remaining: [...files].filter(isIgnoreFile),
+        });
+        const stays = new Set<string>();
+        let unchecked: ReadonlyArray<string> = [...folders, ...files];
+        while (unchecked.length > 0) {
+          for (const entry of yield* ignoredBy(rules, unchecked)) stays.add(entry);
+          const opened = [...folders].filter((folder) => !stays.has(folder));
+          for (const folder of opened) folders.delete(folder);
+          const found: Array<string> = [];
+          for (const batch of batchPathspecs(opened)) {
+            const inside = yield* list([...listIgnored, "--", ...batch], {
+              GIT_LITERAL_PATHSPECS: "1",
+            });
+            for (const entry of inside) if (isFile(entry)) found.push(entry);
+          }
+          for (const entry of found) files.add(entry);
+          unchecked = found;
+          if (found.some(isIgnoreFile)) {
+            rules = yield* ignoreRules.open({
+              ...rulesInput,
+              remaining: [...files].filter(isIgnoreFile),
+            });
+            stays.clear();
+            unchecked = [...folders, ...files];
+          }
+        }
+        const exposed = [...files].filter((entry) => !stays.has(entry) && !kept.has(entry));
+        const shielded = yield* ignoredBy(atCheckpoint, exposed);
+        again = false;
+        for (const entry of exposed) {
+          if (shielded.has(entry)) {
+            kept.add(entry);
+            continue;
+          }
+          files.delete(entry);
+          again ||= isIgnoreFile(entry);
+          // One from the index is a tracked change, which the list does not name.
+          if (!additions.delete(entry)) paths.push(entry);
+        }
+      }
+
+      return { paths, truncated, keptPaths: [...new Set([...additions, ...kept])] };
     }, Effect.scoped),
 
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
@@ -1866,6 +1962,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const kept = new Set(
         yield* selectKeptAdditions(operation, input.cwd, added, ignoredAtCheckpoint),
       );
+      const keptAdditions = [...kept];
 
       // Keeping a file means changing its index entry. That happens in a copy of the index, so a
       // restore that stops halfway leaves the user's own index without such entries.
@@ -2122,7 +2219,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // Removing a new .gitignore exposes the files it hid; clean again until nothing is left.
       for (
         let pass = 1;
-        pass < 4 && cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout);
+        pass < CHECKPOINT_CLEAN_PASSES &&
+        cleaned.exitCode === 0 &&
+        /^Removing /m.test(cleaned.stdout);
         pass++
       ) {
         yield* recreateWorkspace;
@@ -2168,6 +2267,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       }
       yield* resetIndex;
+      const isKept = (entry: string) =>
+        isOnDisk(path.join(input.cwd, unquoteGitPatchPath(entry).slice(repository.prefix.length)));
+      for (const entry of keptAdditions) if (!(yield* isKept(entry))) kept.delete(entry);
       if (kept.size > 0) {
         input.onKept?.(
           Array.from(kept, (entry) => unquoteGitPatchPath(entry).slice(repository.prefix.length)),
