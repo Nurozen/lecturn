@@ -121,6 +121,10 @@ const ALEX = person("alex-rivera", "Alex Rivera");
 const SAM = person("sam-okafor", "Sam Okafor");
 const MINA = person("mina-lind", "Mina Lind");
 const label = (name: string, color: string) => ({ name, color, description: null });
+// Capture-only (batch-d4000a): the issue statuses of the github.com preview.
+const STATUSES = [["Todo", "OPEN", null], ["In progress", "OPEN", null], ["Done", "CLOSED", "COMPLETED"]].map(([name, state, stateReason], index) => ({
+  __typename: "PlanningStatus", id: `status-${index}`, name, category: { __typename: "PlanningStatusCategory", key: `category-${index}`, state, stateReason },
+}));
 const LABELS = [label("bug", "d73a4a"), label("handoff", "1d76db"), label("mobile", "0e8a16"), label("needs design", "fbca04"), label("good first issue", "7057ff")];
 const connection = (nodes: ReadonlyArray<unknown>) => ({ totalCount: nodes.length, nodes });
 
@@ -137,7 +141,8 @@ const ISSUES = [
   url: `https://github.com/nurozen/lecturn/issues/${issue.number}`, createdAt: ago(issue.hours + 40), updatedAt: ago(issue.hours), closedAt: issue.state === "CLOSED" ? ago(issue.hours) : null,
   author: issue.author, assignees: connection(issue.assignees), labels: connection(issue.labels.map((index) => LABELS[index])),
   body: "The phone turns to landscape while a command runs.\n\n1. Open a thread with a running command\n2. Hand it off to another machine\n3. Rotate the phone\n\n- [x] Happens on every machine\n- [ ] Happens with an external keyboard\n\n```bash\npnpm handoff check --rotate\n```\n\nThe terminal keeps **80 columns** until it is opened again.",
-  viewerCanUpdate: true, viewerCanClose: true, viewerCanReopen: true, reactionGroups: [],
+  viewerCanUpdate: true, viewerCanClose: true, viewerCanReopen: true, viewerCanSetStatus: true, reactionGroups: [],
+  status: STATUSES[issue.state === "CLOSED" ? 2 : issue.number === 118 ? 1 : 0],
   comments: {
     totalCount: issue.comments,
     nodes: issue.comments === 0 ? [] : [
@@ -205,7 +210,7 @@ const repositoryOf = (name: string): Obj | null => {
     pullRequest: (input: Obj) => list.find((entry) => entry.number === input.number) ?? null,
     issueOrPullRequest: (input: Obj) => [...issues, ...list].find((entry) => entry.number === input.number) ?? null,
     pullRequests: (input: Obj) => connection(input.headRefName === undefined || input.headRefName === null ? list : list.filter((entry) => entry.headRefName === input.headRefName)),
-    labels: connection(LABELS), assignableUsers: connection([ALEX, SAM, MINA]), mentionableUsers: connection([ALEX, SAM, MINA]), issueTemplates: [], templateDirectory: null,
+    labels: connection(LABELS), assignableUsers: connection([ALEX, SAM, MINA]), mentionableUsers: connection([ALEX, SAM, MINA]), issueTemplates: [], templateDirectory: null, planningStatuses: connection(STATUSES),
   };
 };
 const search = (input: Obj) => {
