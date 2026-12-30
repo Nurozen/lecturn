@@ -55,7 +55,7 @@ import type { ComposerDocumentAttachment } from "../../lib/composerContext";
 import {
   useProject,
   useThreadListingCapabilities,
-  useVisibleThreadShells,
+  useSearchableThreadShells,
 } from "../../state/entities";
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
@@ -449,7 +449,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
     environmentId: props.environmentId,
-    threadShells: useVisibleThreadShells(),
+    threadShells: useSearchableThreadShells(),
     threadListing: useThreadListingCapabilities(),
     environments: offersLinkedEnvironments(props.serverConfig)
       ? mentionableEnvironments

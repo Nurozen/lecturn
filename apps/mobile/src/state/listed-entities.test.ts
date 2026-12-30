@@ -13,6 +13,8 @@ import {
   listedProjects,
   listedThreadShells,
   newThreadTargetProjects,
+  offeredProjects,
+  searchableThreadShells,
 } from "./listed-entities";
 
 function makeProject(
@@ -112,6 +114,33 @@ describe("listed projects and threads", () => {
   it("lets a new thread target an app workspace but not an archived space", () => {
     const app = makeAppProject("rocket", "mac");
     expect(newThreadTargetProjects([plain, app, archived])).toEqual([plain, app]);
+  });
+
+  it("offers a hidden project only where it is already chosen", () => {
+    const app = makeAppProject("rocket", "mac");
+    const projects = [plain, app, archived];
+    expect(offeredProjects(projects)).toEqual([plain]);
+    expect(offeredProjects(projects, (project) => project.id === app.id)).toEqual([plain, app]);
+    expect(offeredProjects(projects, (project) => project.id === archived.id)).toEqual([
+      plain,
+      archived,
+    ]);
+    const listed = [plain, live];
+    expect(offeredProjects(listed)).toBe(listed);
+  });
+
+  it("finds app threads by search but none of an archived Stave space", () => {
+    const app = makeAppProject("rocket", "mac");
+    const threads = [
+      makeThread("t-plain", plain),
+      makeThread("t-app", app),
+      makeThread("t-archived", archived),
+      makeThread("t-elsewhere", sameIdElsewhere),
+    ];
+    expect(
+      searchableThreadShells([plain, app, archived, sameIdElsewhere], threads).map(({ id }) => id),
+    ).toEqual(["t-plain", "t-app", "t-elsewhere"]);
+    expect(searchableThreadShells([plain, app], threads)).toBe(threads);
   });
 
   it("returns empty Apps selections without app workspaces", () => {

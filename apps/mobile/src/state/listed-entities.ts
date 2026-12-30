@@ -59,6 +59,41 @@ export function newThreadTargetProjects(
   return projects.some(isArchivedStaveProject) ? withoutArchivedStaveProjects(projects) : projects;
 }
 
+/**
+ * Projects a picker offers: the listed ones, plus the hidden one already chosen so the form
+ * can still name it. Unlike `listedProjects` it takes one environment's unscoped projects too.
+ */
+export function offeredProjects<
+  Project extends Parameters<typeof isAppProject>[0] & Parameters<typeof isArchivedStaveProject>[0],
+>(
+  projects: ReadonlyArray<Project>,
+  isChosen: (project: Project) => boolean = () => false,
+): ReadonlyArray<Project> {
+  const isOffered = (project: Project) =>
+    (!isAppProject(project) && !isArchivedStaveProject(project)) || isChosen(project);
+  return projects.every(isOffered) ? projects : projects.filter(isOffered);
+}
+
+/**
+ * Threads a search or a mention may name: those of app workspaces too, but none of an
+ * archived Stave space, which comes back only through New project.
+ */
+export function searchableThreadShells(
+  projects: ReadonlyArray<EnvironmentProject>,
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlyArray<EnvironmentThreadShell> {
+  const archivedKeys = new Set(
+    projects
+      .filter(isArchivedStaveProject)
+      .map((project) => scopedProjectKey(project.environmentId, project.id)),
+  );
+  return archivedKeys.size === 0
+    ? threads
+    : threads.filter(
+        (thread) => !archivedKeys.has(scopedProjectKey(thread.environmentId, thread.projectId)),
+      );
+}
+
 /** The Apps tab's projects: every connected app's workspaces, in every environment. */
 export function appListedProjects(
   projects: ReadonlyArray<EnvironmentProject>,

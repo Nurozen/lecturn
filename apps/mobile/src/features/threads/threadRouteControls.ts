@@ -59,6 +59,8 @@ export type ThreadRouteControl =
   | "contextual"
   /** The queue sheet, Resume queue, and editing a queued run. */
   | "queued-runs"
+  /** Closing a question without an answer. */
+  | "dismiss-question"
   /** Opening an issue link in the app; without it the link goes to the browser. */
   | "issue-links"
   | "agents"

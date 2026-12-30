@@ -18,6 +18,7 @@ import { normalizeProjectPathForComparison } from "@lecturn/shared/path";
 import { msg } from "gt-react-native";
 import type { MessageResolver } from "../../i18n/messages";
 import type { ModelOption } from "../../lib/modelOptions";
+import { offeredProjects } from "../../state/listed-entities";
 
 /** Per-instance page size: the contract's maximum, fetched once and filtered on device. */
 export const IMPORT_SESSION_LIST_LIMIT = EXTERNAL_SESSIONS_LIST_MAX_LIMIT;
@@ -158,6 +159,18 @@ export function createImportTargetResolver<TProject extends ImportTargetProject>
   }
   const blocked: ImportTarget<TProject> = { kind: "blocked", reason: input.unmatchedReason };
   return (sessionCwd) => targetByPath.get(normalizeProjectPathForComparison(sessionCwd)) ?? blocked;
+}
+
+/**
+ * The projects a session may be imported into: never a hidden one, unless the picker was opened
+ * from it. That one comes last, so it wins over a normal project on the same folder.
+ */
+export function importTargetProjects<
+  Project extends Parameters<typeof offeredProjects>[0][number] & { readonly id: string },
+>(projects: ReadonlyArray<Project>, currentProjectId: string): ReadonlyArray<Project> {
+  const isCurrent = (project: Project) => project.id === currentProjectId;
+  const offered = offeredProjects(projects, isCurrent);
+  return [...offered.filter((project) => !isCurrent(project)), ...offered.filter(isCurrent)];
 }
 
 /** Whether a row should name its folder: the session ran somewhere other than the scoped project's root. */

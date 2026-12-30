@@ -1,5 +1,19 @@
-import type { ExternalSessionFolderProviderCount } from "@lecturn/client-runtime/external-session-import";
-import type { ProviderInstanceId } from "@lecturn/contracts";
+import {
+  groupExternalSessionsByFolder,
+  type ExternalSessionFolderProviderCount,
+} from "@lecturn/client-runtime/external-session-import";
+import type { ExternalSessionSummary, ProviderInstanceId } from "@lecturn/contracts";
+
+import { offeredProjects } from "../../state/listed-entities";
+
+/** The folders to import from; a hidden project on one does not count as already added. */
+export function importFolders<
+  Project extends Parameters<typeof offeredProjects>[0][number] & {
+    readonly workspaceRoot: string;
+  },
+>(sessions: ReadonlyArray<ExternalSessionSummary>, projects: ReadonlyArray<Project>) {
+  return groupExternalSessionsByFolder({ sessions, projects: offeredProjects(projects) });
+}
 
 /** A folder row's per-provider tally, "Claude Code (4) · Codex (2)", most sessions first. */
 export function folderProviderCountsLabel(

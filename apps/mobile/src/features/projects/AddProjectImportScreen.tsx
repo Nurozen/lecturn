@@ -7,7 +7,6 @@ import {
   bulkImportSummary,
   defaultImportSelection,
   externalSessionKey,
-  groupExternalSessionsByFolder,
   importSessionsActionLabel,
   importSessionsSequentially,
   latestImported,
@@ -60,6 +59,7 @@ import { useImportThreadAttempt, useThreadImportAvailability } from "../threads/
 import {
   bulkImportFailureDetails,
   folderProviderCountsLabel,
+  importFolders,
 } from "./AddProjectImportScreen.logic";
 import { errorMessage, PrimaryActionButton, useDispatchProjectCreate } from "./AddProjectScreen";
 
@@ -341,7 +341,7 @@ export function AddProjectImportFoldersScreen(props: {
     (): ReadonlyArray<FolderRowModel> =>
       merged === null
         ? []
-        : groupExternalSessionsByFolder({ sessions: merged.sessions, projects }).map((folder) => ({
+        : importFolders(merged.sessions, projects).map((folder) => ({
             key: folder.cwd,
             folder,
             metadata: [

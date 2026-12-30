@@ -48,6 +48,27 @@ describe("mobile connection catalog storage", () => {
     }),
   );
 
+  it.effect("keeps the other connections when one entry is unreadable", () =>
+    Effect.gen(function* () {
+      const relay = { _tag: "RelayConnectionTarget", environmentId: "remote", label: "Remote" };
+      const raw = JSON.stringify({
+        schemaVersion: 1,
+        targets: [relay, { _tag: "FutureConnectionTarget", environmentId: "future" }],
+        profiles: [],
+        credentials: [],
+        remoteDpopTokens: [],
+      });
+      const memory = makeStorage({ [CONNECTION_CATALOG_KEY]: raw });
+      const catalog = yield* make().pipe(
+        Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
+      );
+
+      expect((yield* catalog.read).targets).toEqual([expect.objectContaining(relay)]);
+      expect(memory.deleted).toEqual([]);
+      expect(memory.values.get(CONNECTION_CATALOG_KEY)).toBe(raw);
+    }),
+  );
+
   it.effect("replaces and removes a corrupt legacy catalog", () =>
     Effect.gen(function* () {
       const memory = makeStorage({

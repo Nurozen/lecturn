@@ -45,6 +45,7 @@ const rendered = {
   } | null,
   statusLines: [] as ReadonlyArray<ThreadStatusLineModel>,
   usageLimitCard: null as { readonly readOnly?: boolean } | null,
+  questionCard: null as { readonly onDismiss: unknown } | null,
 };
 
 // What the screens read but these tests do not look at: hook results, config, and helpers.
@@ -141,6 +142,12 @@ beforeAll(() => {
           return null;
         },
       }),
+      "./PendingUserInputCard": {
+        PendingUserInputCard: (props: { readonly onDismiss: unknown }) => {
+          rendered.questionCard = props;
+          return null;
+        },
+      },
       "./UsageLimitRecoveryCard": {
         UsageLimitRecoveryCard: (props: { readonly readOnly?: boolean }) => {
           rendered.usageLimitCard = props;
@@ -591,8 +598,24 @@ describe("usage-limit card", () => {
     expect(SQUIRE_THREAD_CONTROLS.has("usage-limits")).toBe(false);
     renderDetailScreen({ controls: homeControls });
     expect(rendered.usageLimitCard?.readOnly).toBe(true);
-    renderDetailScreen({});
+    renderDetailScreen({ fields: { canOperateThread: true } });
     expect(rendered.usageLimitCard?.readOnly).toBe(false);
+  });
+
+  it("shows read-only to a viewer who may not change the thread", () => {
+    renderDetailScreen({ fields: { canOperateThread: false } });
+    expect(rendered.usageLimitCard?.readOnly).toBe(true);
+  });
+
+  it("lets a question be dismissed anywhere but on a Squire's home thread", () => {
+    const fields = {
+      activePendingUserInput: onlyTheFields({ requestId: "request" }),
+      onDismissUserInput: async () => {},
+    };
+    renderDetailScreen({ fields });
+    expect(rendered.questionCard?.onDismiss).toBe(fields.onDismissUserInput);
+    renderDetailScreen({ controls: homeControls, fields });
+    expect(rendered.questionCard?.onDismiss).toBeNull();
   });
 });
 

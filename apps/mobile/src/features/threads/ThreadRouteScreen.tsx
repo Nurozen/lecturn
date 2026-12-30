@@ -83,7 +83,7 @@ import {
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useSelectedThreadDetailState } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
-import { useThreadShell, useThreadShells, useProjects } from "../../state/entities";
+import { useListedProjects, useThreadShell, useThreadShells } from "../../state/entities";
 import { useForkThread } from "../home/useThreadListActions";
 import { GitActionProgressOverlay } from "./GitActionProgressOverlay";
 import { resolveThreadForkAvailability } from "./thread-fork-menu";
@@ -246,9 +246,12 @@ function ThreadUnavailableScreen(props: {
 /** A thread that can't load opens a new task in its environment instead of a dead end. */
 function UnavailableThreadDraftRedirect(props: { readonly environmentId: EnvironmentId }) {
   const navigation = useNavigation();
-  const projects = useProjects();
+  const projects = useListedProjects();
   const openDraft = useEffectEvent(() => {
-    const project = projects.find((candidate) => candidate.environmentId === props.environmentId);
+    const project = projects.find(
+      (candidate) =>
+        candidate.environmentId === props.environmentId && candidate.archivedAt == null,
+    );
     navigation.dispatch(
       StackActions.replace("Thread", {
         draft: project
@@ -1304,7 +1307,7 @@ function ThreadRouteContent(
               ? {
                   snapshot: worktreeSetup,
                   turnStarted: setupTurnStartedAt !== null,
-                  onCancel: handleCancelWorktreeSetup,
+                  onCancel: canOperateThread ? handleCancelWorktreeSetup : null,
                   onWorkLocally: setupMessage && selectedThreadProject ? handleWorkLocally : null,
                 }
               : null

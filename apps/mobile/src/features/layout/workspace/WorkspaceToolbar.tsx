@@ -106,42 +106,41 @@ export function WorkspaceToolbar(props: {
     searchRef.current?.setActive(true);
     if (tab.searchMode === "active") searchRef.current?.focus();
   };
-  const restoreSearch = () => {
+  const restoreSearch = (queryBefore: string) => {
     // A search cancelled while its screen was covered leaves its text in the native field.
     if (tab.searchMode === "resting") setNativeQuery("");
-    if (searchOpen()) setNativeQuery(tab.query);
+    // A field in use may hold a letter not reported yet, so only a query that was there before
+    // goes back: UIKit can empty a closed field without reporting it.
+    const typing = tab.searchMode === "active" && (tab.query === "" || tab.query !== queryBefore);
+    if (searchOpen() && !typing) setNativeQuery(tab.query);
     reopenSearch();
   };
-  const onSearchReappear = useEffectEvent(restoreSearch);
-  const onSearchModeChange = useEffectEvent((queryAtChange: string) => {
-    // A field the user has just focused may hold a letter not reported yet, so only a query that
-    // was there before goes back: UIKit can empty a closed field without reporting it.
-    const typing = tab.searchMode === "active" && (tab.query === "" || tab.query !== queryAtChange);
-    if (typing) reopenSearch();
-    else restoreSearch();
-  });
+  const onSearchChange = useEffectEvent(restoreSearch);
   // Clearing the text of a Duo's search must not close it, even with the keyboard away.
   const emptiedWhileExpanded = tab.searchMode === "expanded" && tab.query === "";
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to restore the native search bar's text and focus when its screen gets the focus back
   useEffect(() => {
     if (!focused) return;
-    const frame = requestAnimationFrame(() => onSearchReappear());
+    const queryBefore = tab.query;
+    const frame = requestAnimationFrame(() => onSearchChange(queryBefore));
     return () => cancelAnimationFrame(frame);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The focus is the trigger, not the query it reads.
   }, [focused]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to restore the native search bar's text and focus when its tab becomes active
   useEffect(() => {
     if (!tabActive) return;
-    const frame = requestAnimationFrame(() => onSearchReappear());
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Moving the search bar to the bottom toolbar restores its focus and query.
+    const queryBefore = tab.query;
+    const frame = requestAnimationFrame(() => onSearchChange(queryBefore));
     return () => cancelAnimationFrame(frame);
     // Never on a query change: the field already has typed text, and writing it back a frame
     // later drops the letters typed since.
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Moving the search bar to the bottom toolbar restores its focus and query.
   }, [tabActive, bottomSearch, searchHostVisible, searchVisible, selectedTab]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to keep the native search open after its keyboard closes or its header is rebuilt
   useEffect(() => {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The mode change itself is the trigger, not the query it reads.
-    const queryAtChange = tab.query;
-    const frame = requestAnimationFrame(() => onSearchModeChange(queryAtChange));
+    const queryBefore = tab.query;
+    const frame = requestAnimationFrame(() => onSearchChange(queryBefore));
     return () => cancelAnimationFrame(frame);
   }, [tab.searchMode, emptiedWhileExpanded]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- the native search bar keeps its own text; a query changed elsewhere, such as by a filter, has to be pushed into it
@@ -172,7 +171,7 @@ export function WorkspaceToolbar(props: {
     <>
       <NativeStackScreenOptions
         optionsVersion={[selectedTab, tab.searchMode]}
-        listeners={{ transitionEnd: restoreSearch }}
+        listeners={{ transitionEnd: () => restoreSearch(tab.query) }}
         options={{
           // Without Liquid Glass, Settings keeps its search field out instead of a search button,
           // which would take the header's trailing items from the scope filter.

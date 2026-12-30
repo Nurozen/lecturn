@@ -57,6 +57,7 @@ import {
   useProjects,
   useEnvironmentServerConfig,
 } from "../../state/entities";
+import { listedThreadShells } from "../../state/listed-entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { pullRequestWatchEnvironment } from "../../state/pull-request-watch";
 import { environmentSession } from "../../state/session";
@@ -312,7 +313,7 @@ function PullRequestWatchControls({
   const [mergeQueuedTo, setMergeQueuedTo] = useState<string | null>(null);
   const observation = watch?.observation;
   const eligibleManagers = watch
-    ? threads.filter(
+    ? listedThreadShells(projects, threads).filter(
         (thread) =>
           !thread.archivedAt &&
           isRepositoryWatchManagerEligible({ projects, sagaIndex, environmentId, thread, watch }),

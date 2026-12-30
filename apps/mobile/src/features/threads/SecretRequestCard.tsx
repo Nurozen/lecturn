@@ -23,7 +23,7 @@ import {
   type SecretProviderId,
 } from "@lecturn/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useGT, useMessages } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { View, type ColorValue } from "react-native";
 
@@ -90,6 +90,9 @@ function PendingSecretRequestForm(props: {
     reportFailure: false,
     reportDefect: false,
   });
+  const canAnswer = useAtomValue(
+    serverEnvironment.answerSecretRequest.permissionAtom(props.environmentId),
+  );
   const inputs = secretRequestInputs(item, m);
   const multiple = item.fields !== undefined;
   const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
@@ -147,17 +150,31 @@ function PendingSecretRequestForm(props: {
       ? secretRequestAnswerInput(item, { type: "save", values }) !== null
       : reference.trim().length > 0;
   const link = secretRequestLink(item);
+  const heading = (
+    <View className="gap-1">
+      <Text className="font-lecturn-bold text-base text-foreground">{item.label}</Text>
+      {item.reason.trim() ? (
+        <Text className="font-sans text-sm leading-5 text-foreground-muted" selectable>
+          {item.reason}
+        </Text>
+      ) : null}
+    </View>
+  );
+  // Lecturn: a viewer never types a secret the server would then refuse.
+  if (!canAnswer) {
+    return (
+      <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
+        {heading}
+        <Text className="font-sans text-xs text-foreground-muted">
+          <T>Only someone who can run agents on this machine can answer it.</T>
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
-      <View className="gap-1">
-        <Text className="font-lecturn-bold text-base text-foreground">{item.label}</Text>
-        {item.reason.trim() ? (
-          <Text className="font-sans text-sm leading-5 text-foreground-muted" selectable>
-            {item.reason}
-          </Text>
-        ) : null}
-      </View>
+      {heading}
       {link !== null ? (
         <View className="gap-1.5">
           <Button

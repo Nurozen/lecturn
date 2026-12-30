@@ -22,7 +22,8 @@ import { useVisibleSecondClock } from "./use-visible-second-clock";
 export interface WorktreeSetupCardProps {
   snapshot: WorktreeSetupSnapshot;
   turnStarted: boolean;
-  onCancel: () => void;
+  /** Null where this connection may not change the thread: the card then only reports. */
+  onCancel: (() => void) | null;
   onWorkLocally: (() => void) | null;
 }
 
@@ -304,7 +305,7 @@ function SetupDetailsSheet({
 }: WorktreeSetupCardProps & { onClose: () => void; now: number }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
-  const canCancel = snapshot.phase === "running" && !turnStarted;
+  const canCancel = onCancel !== null && snapshot.phase === "running" && !turnStarted;
   return (
     <Sheet title={gt("Worktree setup")} onClose={onClose}>
       <ScrollView

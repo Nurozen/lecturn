@@ -33,6 +33,7 @@ import { findLinkedRoute, findStackRoute, updateLinkedRoute } from "../../lib/ap
 import { rootNavigationRef } from "../../lib/rootNavigation";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { listedThreadShells } from "../../state/listed-entities";
 import { environmentProjects, projectEnvironment } from "../../state/projects";
 import { composerPullRequests } from "../../state/pull-requests";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -382,7 +383,14 @@ function resolveLink(linkSearch: string) {
       : { prompt: link.prompt, provider: null, model: null, pullRequest: link.pullRequest };
 
   if (link.kind === "pull-request") {
-    const thread = findPromptLinkPullRequestThread(threads, link.pullRequest);
+    // Lecturn: a link never jumps into a thread the lists hide.
+    const thread = findPromptLinkPullRequestThread(
+      listedThreadShells(
+        appAtomRegistry.get(environmentProjects.projectsAtom),
+        appAtomRegistry.get(environmentThreadShells.visibleThreadShellsAtom),
+      ),
+      link.pullRequest,
+    );
     if (thread) {
       openThread(thread, link.prompt);
       return;

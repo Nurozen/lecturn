@@ -38,6 +38,7 @@ import {
   listedProjects,
   listedThreadShells,
   newThreadTargetProjects,
+  searchableThreadShells,
 } from "./listed-entities";
 import { threadChipTargets } from "../lib/enrichedLinkPresentation";
 import { resolveProjectChipIcon } from "../lib/projectIcon";
@@ -118,6 +119,12 @@ export const LISTED_THREAD_SHELLS_ATOM = Atom.make((get) =>
 const NEW_THREAD_TARGET_PROJECTS_ATOM = Atom.make((get) =>
   newThreadTargetProjects(get(environmentProjects.projectsAtom)),
 ).pipe(Atom.withLabel("mobile-projects:new-thread-targets"));
+const SEARCHABLE_THREAD_SHELLS_ATOM = Atom.make((get) =>
+  searchableThreadShells(
+    get(environmentProjects.projectsAtom),
+    get(environmentThreadShells.visibleThreadShellsAtom),
+  ),
+).pipe(Atom.withLabel("mobile-thread-shells:searchable"));
 const APP_PROJECTS_ATOM = Atom.make((get) =>
   appListedProjects(get(environmentProjects.projectsAtom)),
 ).pipe(Atom.withLabel("mobile-projects:apps"));
@@ -270,6 +277,11 @@ export function useThreadListingCapabilities(): ThreadListingCapabilitiesByEnvir
 /** Shells offered to the user: hidden Squire threads and tag-filtered threads are left out. */
 export function useVisibleThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.visibleThreadShellsAtom);
+}
+
+/** Visible thread shells less those of archived Stave spaces, for search and mentions. */
+export function useSearchableThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(SEARCHABLE_THREAD_SHELLS_ATOM);
 }
 
 /** Tasks linked environments run for a listed thread, by thread key; lists show them under it. */

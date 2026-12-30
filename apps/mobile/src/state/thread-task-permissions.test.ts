@@ -616,6 +616,17 @@ describe("mobile task permissions", () => {
     expect(state.draft.text).toBe("Keep my draft");
   });
 
+  it("queues no goal command on a Squire's home thread", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.thread.squire = { squireId: "release", role: "home" };
+    state.serverConfig = {
+      ...state.serverConfig,
+      environment: { capabilities: { freshContext: true, squire: true } },
+    } as ServerConfig;
+    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendCommand("/goal clear")).toBeNull();
+    expect(state.enqueue).not.toHaveBeenCalled();
+  });
+
   it("rechecks the operate grant before queueing a command", async () => {
     state.grantedEnvironments.add("secondary");
     const composer = useThreadComposerState(NO_SIDE_CHATS);

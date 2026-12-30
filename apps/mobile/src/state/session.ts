@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentSessionAtoms,
+  sessionCanConfigureRelay,
   sessionDeniesScope,
 } from "@lecturn/client-runtime/state/session";
 import {
@@ -100,6 +101,13 @@ export function readEnvironmentScopeDenied(
   return sessionDeniesScope(
     appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId)),
     scope,
+  );
+}
+
+export function readEnvironmentCanConfigureRelay(environmentId: EnvironmentId): boolean {
+  return sessionCanConfigureRelay(
+    appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId)),
+    appAtomRegistry.get(environmentSession.initialConfigValueAtom(environmentId)),
   );
 }
 

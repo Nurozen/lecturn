@@ -13,7 +13,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 const { Children, mocks } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
-  mocks: { upsert: vi.fn(), alert: vi.fn(), tasks: [] as ScheduledTask[] },
+  mocks: {
+    upsert: vi.fn(),
+    alert: vi.fn(),
+    tasks: [] as ScheduledTask[],
+    projects: [
+      { environmentId: "environment", id: "app", title: "App workspace", appBinding: {} },
+      { environmentId: "target", id: "target-app", title: "Target app", appBinding: {} },
+      { environmentId: "environment", id: "project", title: "Project" },
+      { environmentId: "target", id: "target-project", title: "Target project" },
+    ] as { environmentId: string; id: string; title: string; appBinding?: object }[],
+  },
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
@@ -94,10 +104,8 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({
   }) => <button onClick={() => onValueChange(!value)}>Toggle enabled</button>,
 }));
 vi.mock("../../state/entities", () => ({
-  useProjects: () => [
-    { environmentId: "environment", id: "project", title: "Project" },
-    { environmentId: "target", id: "target-project", title: "Target project" },
-  ],
+  useProjects: () => mocks.projects,
+  useListedProjects: () => mocks.projects.filter((project) => !project.appBinding),
   useServerConfigs: () => new Map(),
   useEnvironmentServerConfig: () => null,
   useThreadShell: () => null,
@@ -249,6 +257,21 @@ describe("scheduled task batched edits", () => {
     expect(
       appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.schedule.filters,
     ).toHaveLength(2);
+  });
+  it("offers no hidden project, unless the task already runs in it", () => {
+    const offered = () =>
+      Array.from(container.querySelectorAll("button"), (element) => element.textContent);
+    expect(offered()).toContain("Select Project");
+    expect(offered()).not.toContain("Select App workspace");
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() =>
+      startScheduledTaskEditor({
+        ...editor,
+        draft: { ...editor.draft, projectId: ProjectId.make("app") },
+      }),
+    );
+    expect(offered()).toContain("Select App workspace");
   });
   it("keeps the target project when an old picker fires after changing environments", () => {
     const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;

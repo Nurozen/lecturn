@@ -4,7 +4,7 @@ import { scopeThreadRef } from "@lecturn/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@lecturn/contracts";
 import { useMemo, useCallback, type Dispatch, type SetStateAction } from "react";
 
-import { useProjects, useServerConfigs, useThreadShell } from "../../state/entities";
+import { useListedProjects, useServerConfigs, useThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadFamilies } from "../../state/threads";
 import { createDraft, scheduledTaskDefaultModel } from "./scheduledTaskDraft";
@@ -54,7 +54,7 @@ export function useScheduledTaskEditor() {
   const { selectedTargets, selectedProjectKey, projectGroups } = useSettingsEnvironmentFilter();
   const selectedGroup = projectGroups.find((group) => group.key === selectedProjectKey);
   const configs = useServerConfigs();
-  const projects = useProjects();
+  const projects = useListedProjects();
   const defaultTarget = settingsTargetsForProject(
     selectedTargets,
     selectedProjectKey === null ? null : selectedGroup,

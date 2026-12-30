@@ -33,6 +33,7 @@ import { useNewTaskFlow } from "./new-task-flow-provider";
 import {
   collectImportedSessionIds,
   createImportTargetResolver,
+  importTargetProjects,
   externalSessionMetadataParts,
   externalSessionTitle,
   filterSessionRows,
@@ -240,7 +241,7 @@ export function ImportSessionPickerRouteScreen() {
     if (merged === null || project === null) return [];
     const importedSessionIds = collectImportedSessionIds(environmentThreads);
     const resolveTarget = createImportTargetResolver({
-      projects: environmentProjectShells,
+      projects: importTargetProjects(environmentProjectShells, project.id),
       threads: environmentThreads,
       unmatchedReason: allFolders
         ? m(IMPORT_SESSION_UNMATCHED_FOLDER_REASON)

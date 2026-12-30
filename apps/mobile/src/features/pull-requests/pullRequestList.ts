@@ -13,6 +13,7 @@ import {
 import { msg } from "gt-react-native";
 import type { PullRequestListControls } from "../../persistence/mobile-preferences";
 import { compareTimestamps } from "../../lib/time";
+import { offeredProjects } from "../../state/listed-entities";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 export const PR_LIST_PAGE_SIZE = 30;
@@ -38,7 +39,8 @@ export function withoutScratchProjectScope(
     : controls;
 }
 
-type FilterProject = Parameters<typeof pullRequestFilterProjects>[0][number];
+type FilterProject = Parameters<typeof pullRequestFilterProjects>[0][number] &
+  Parameters<typeof offeredProjects>[0][number];
 
 export function pullRequestProjectChoices<
   Project extends FilterProject & { readonly isScratch?: true },
@@ -55,7 +57,7 @@ export function pullRequestProjectChoices<
     project.id === input.controls.projectId &&
     project.environmentId === input.controls.projectEnvironmentId;
   return pullRequestFilterProjects(
-    projects.filter(
+    offeredProjects(projects, isSelected).filter(
       (project) =>
         !project.isScratch &&
         (input.environmentId === null || project.environmentId === input.environmentId) &&

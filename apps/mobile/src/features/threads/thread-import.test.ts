@@ -1,4 +1,5 @@
 import {
+  AppId,
   DEFAULT_RUNTIME_MODE,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -15,6 +16,7 @@ import {
   externalSessionTitle,
   filterExternalSessions,
   filterSessionRows,
+  importTargetProjects,
   IMPORT_SESSION_OTHER_FOLDER_REASON,
   IMPORT_SESSION_UNMATCHED_FOLDER_REASON,
   mergeExternalSessionResults,
@@ -195,6 +197,26 @@ describe("createImportTargetResolver", () => {
       worktreePath: null,
       branch: null,
     });
+  });
+
+  it("imports into the project the picker is for, never into a hidden one on its folder", () => {
+    const appBinding = {
+      appId: AppId.make("com.example.rocket"),
+      workspaceRoot: "/work/lecturn",
+    };
+    const app = { id: "app", workspaceRoot: "/work/lecturn", appBinding };
+    const target = (currentProjectId: string) =>
+      createImportTargetResolver({
+        projects: importTargetProjects(
+          [app, projects[0]!, { ...app, id: "app-2" }],
+          currentProjectId,
+        ),
+        threads: [],
+        unmatchedReason: IMPORT_SESSION_OTHER_FOLDER_REASON,
+      })("/work/lecturn");
+    expect(target("p1")).toMatchObject({ project: { id: "p1" } });
+    // A picker opened from the app's own workspace stays there.
+    expect(target("app")).toMatchObject({ project: { id: "app" } });
   });
 
   it("imports a known thread worktree into that thread's project, on the worktree", () => {
