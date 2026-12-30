@@ -7,6 +7,7 @@ import {
   CommandId,
   KeybindingsConfigError,
   OrchestrationV2DispatchCommandError,
+  OrchestrationV2GetShellSnapshotError,
   OrchestrationV2SearchThreadError,
   ThreadId,
   WS_METHODS,
@@ -222,6 +223,17 @@ describe("app RPC authorization", () => {
       new AppsError({ code: "unavailable", message: "Could not read the project." }),
     );
     const own = new AppsError({ code: "invalid", message: "Name a tool prefix." });
+    expect(filterCallError(own)).toEqual(own);
+  });
+
+  it("leaves the host's folders out of a failed read's own words", () => {
+    const failed = new OrchestrationV2GetShellSnapshotError({
+      message: "Could not read '/work/other project/state.sqlite'.",
+      cause: new Error("disk"),
+    });
+    expect(filterCallError(failed).message).toBe("Could not read 'withheld'.");
+    // The app sent this folder itself.
+    const own = new AppsError({ code: "invalid", message: "/work/rocket is not a usable folder." });
     expect(filterCallError(own)).toEqual(own);
   });
 
