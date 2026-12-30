@@ -3615,7 +3615,7 @@ Object.assign(CAPTURE_STEPS, {
   "pulls-views": { steps: [{ tap: /^Saved pull request views$/ }], close: "dismiss" },
   "pr-diff": { steps: [{ wait: 4_000 }] },
   "pr-large": { steps: [{ wait: 4_000 }] },
-  "pr-large-open": { steps: [{ wait: 4_000 }, { tap: /too large to display/i, optional: true }, { tapAt: [0.45, 0.17] }, { wait: 2_000 }, { tapAt: [0.45, 0.315] }, { wait: 4_000 }] },
+  "pr-large-open": { steps: [{ wait: 4_000 }, { tap: /too large to display/i, optional: true }, { tapAt: [0.45, 0.17] }, { wait: 2_000 }, { tapAt: [0.45, 0.315], only: "android" }, { tapAt: [0.45, 0.262], only: "ios" }, { wait: 4_000 }] },
   "squire-slash": { steps: [{ field: /.*/, last: true }, { type: "/mo" }] },
   "composer-slash": { steps: [{ field: /.*/, last: true }, { type: "/mo" }] },
 } satisfies typeof CAPTURE_STEPS);
