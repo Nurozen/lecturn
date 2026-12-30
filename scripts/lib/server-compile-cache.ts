@@ -141,6 +141,10 @@ export function enablePreparedServerCache(entry: string, cacheRoot: string): boo
   }
 }
 
+// Smaller chunks compile in under half a millisecond each, so they are not worth a loose file in
+// the installer.
+const MIN_PREPARED_CHUNK_BYTES = 32 * 1024;
+
 export async function generatePreparedServerCache(resourcesInput: string): Promise<void> {
   const resources = NodeFS.realpathSync(resourcesInput);
   const prepared = NodePath.join(resources, "server-compile-cache");
@@ -165,7 +169,13 @@ export async function generatePreparedServerCache(resourcesInput: string): Promi
   NodeModule.flushCompileCache();
   const active = NodeModule.getCompileCacheDir()!;
   const entries = files
-    .filter((file) => file.endsWith(".mjs"))
+    .filter(
+      (file) =>
+        file.endsWith(".mjs") &&
+        (file === cli ||
+          file === server ||
+          NodeFS.statSync(NodePath.join(dist, file)).size >= MIN_PREPARED_CHUNK_BYTES),
+    )
     .flatMap((file) => {
       const key = cacheKey(active, NodePath.join(dist, file));
       if (!NodeFS.existsSync(NodePath.join(active, key))) return [];

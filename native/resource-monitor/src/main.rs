@@ -1367,8 +1367,13 @@ mod tests {
     #[test]
     fn process_table_preserves_snapshot_cpu_baseline() {
         let mut collector = Collector::new();
-        collector.prime_cpu_usage();
+        collector.prime_cpu_usage(&CollectorConfig {
+            root_pid: std::process::id(),
+            sample_interval: None,
+            external_processes: HashMap::new(),
+        });
         let baseline = collector.cpu_baseline_refreshed_at;
+        assert!(baseline.is_some());
         let processes = collector.process_table();
         assert!(processes.iter().all(|process| process.pid > 0));
         assert!(

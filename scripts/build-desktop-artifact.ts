@@ -1147,8 +1147,8 @@ export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type)
 // validateWindowsPackagedPayload warns when a real build ships more.
 export const WINDOWS_PAYLOAD_FILES_OUTSIDE_SERVER = 44;
 // Loose files slow NSIS installs. An x64 build ships 86: the 44 above, 21 server natives (13 for
-// speech, nine of them CPU variants), and 21 compile-cache files (one per startup chunk and a
-// manifest). 8 are headroom.
+// speech, nine of them CPU variants), and 21 compile-cache files (one per startup chunk of 32 KB
+// or more and a manifest). 8 are headroom.
 export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 94;
 export const WINDOWS_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/windows-server";
 export const WINDOWS_SERVER_EXTRA_RESOURCES = [
