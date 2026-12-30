@@ -7387,7 +7387,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
 
   it.effect.each([
     { end: "OpenCode reads it", reports: ["pending", "completed"], status: "completed" },
-    { end: "another client takes it back", reports: ["pending", "pending"], status: "completed" },
+    { end: "another client takes it back", reports: ["pending", "refused"], status: "completed" },
     { end: "the turn fails", reports: ["pending", "unconfirmed"], status: "failed" },
     { end: "Stop ends the turn", reports: ["pending", "unconfirmed"], status: "interrupted" },
   ] as const)("reports a steer as unread until $end", ({ end, reports, status }) =>
@@ -7460,9 +7460,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
 
   it.effect.each([
     { first: "the turn ends", reports: [], taken: false },
-    { first: "OpenCode gives it back", reports: ["pending"], taken: true },
+    { first: "OpenCode gives it back", reports: ["refused"], taken: true },
   ] as const)(
-    "never says a steer was refused when $first before the answer that accepts it",
+    "reports a steer as $reports when $first before the answer that accepts it",
     ({ first, reports, taken }) =>
       Effect.gen(function* () {
         const gate = makeProviderReplayGate(["execution-end"]);

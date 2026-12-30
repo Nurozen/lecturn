@@ -770,7 +770,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const emitSteerStatus = (
         turn: ActivePiTurn,
         messageId: MessageId,
-        status: "pending" | "completed" | "cancelled" | "unconfirmed",
+        status: "pending" | "completed" | "cancelled" | "refused",
       ) =>
         emit({
           type: "steer.updated",
@@ -2142,27 +2142,16 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
         }
         yield* cancelPendingPrompts(completedAt);
-        // Pi reads its queue before it settles. What an aborted or ended Pi left stays unread, but one
-        // that Lecturn interrupted may still hold what it did not hand back.
-        const mayHoldSteers = turn.interrupted && !closed;
-        const unread = [
-          ...turn.unreadSteers.splice(0),
-          ...(mayHoldSteers
-            ? pendingPromptResponses.flatMap(({ providerTurnId, messageId }) =>
-                providerTurnId === turn.providerTurn.id && messageId !== undefined
-                  ? [messageId]
-                  : [],
-              )
-            : []),
-        ];
-        for (const messageId of unread) {
-          if (mayHoldSteers) yield* emitSteerStatus(turn, messageId, "unconfirmed");
-          else if (!interrupted && !closed) yield* emitSteerStatus(turn, messageId, "completed");
+        const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
+        // Pi reads its queue before it completes a turn.
+        if (!interrupted && failure === null) {
+          for (const messageId of turn.unreadSteers.splice(0)) {
+            yield* emitSteerStatus(turn, messageId, "completed");
+          }
         }
         const treeRefs =
           turn.stopTreeRefs !== undefined ? turn.stopTreeRefs : yield* captureTurnTreeRefs();
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
-        const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
         yield* emit({
           type: "provider_turn.updated",
           driver: PI_PROVIDER,
@@ -2773,8 +2762,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             if (event["success"] !== false) return;
             if (command === "steer" || pendingPrompt?.kind === "steer") {
-              // A rejected steer refuses only that message; its target turn keeps running. Its item
-              // stays unread, so the orchestrator sends it as the next turn once this run ends.
+              // A rejected steer refuses only that message; its target turn keeps running.
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "refused");
+              }
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
               });

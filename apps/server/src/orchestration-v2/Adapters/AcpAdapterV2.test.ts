@@ -14503,21 +14503,26 @@ describe("AcpAdapterV2", () => {
       reports: ["pending", "completed"],
     },
     { next: "the turn ends", steps: ["end"], atOnce: false, reports: ["pending"] },
-    {
-      next: "the turn fails",
-      steps: ["fail"],
-      atOnce: false,
-      reports: ["pending", "unconfirmed"],
-    },
+    { next: "the turn fails", steps: ["fail"], atOnce: false, reports: ["pending"] },
     {
       next: "both happen at once",
       steps: ["read", "end"],
       atOnce: true,
       reports: ["pending", "completed"],
     },
-    { next: "nothing, as the turn had ended", steps: ["end"], reports: [], refused: true },
-    { next: "nothing, as the turn had failed", steps: ["fail"], reports: [], refused: false },
-    { next: "nothing, as the turn was cut", steps: ["cut"], reports: [], refused: false },
+    {
+      next: "nothing, as the turn had ended",
+      steps: ["end"],
+      reports: ["pending"],
+      refused: false,
+    },
+    {
+      next: "nothing, as the turn had failed",
+      steps: ["fail"],
+      reports: ["pending"],
+      refused: false,
+    },
+    { next: "nothing, as the turn was cut", steps: ["cut"], reports: ["pending"], refused: false },
   ] as ReadonlyArray<{
     readonly next: string;
     readonly steps: ReadonlyArray<"read" | "end" | "fail" | "cut">;

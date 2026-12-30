@@ -868,7 +868,7 @@ const isSettledSteer = (
 type UserMessageItem = Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
 
 /**
- * A pending steer without a provider turn: the provider refused it because its turn had ended.
+ * A pending steer without a provider turn: the provider refused it, or gave it back unread.
  * One an adapter reports as unread keeps the turn that took it.
  */
 const isRefusedSteer = (item: UserMessageItem) =>
@@ -3638,10 +3638,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  // A steer the provider left pending at its turn's end certainly never arrived, so it runs next, in
-  // its place among waiting messages. A run completes before its turn-end checkpoint capture. Steers
-  // and queued turns advance when the capture commits and repeats the update, after the deliveries
-  // ahead of it on the lane.
+  // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when the
+  // capture commits and repeats the update, after the deliveries ahead of it on the lane.
   const awaitsCheckpointCapture = (run: OrchestrationV2Run) =>
     run.status !== "completed" || run.checkpointId !== null
       ? Effect.succeed(false)
@@ -3662,7 +3660,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (effect) => Effect.ignore(effect),
   );
 
-  // Stop drops a steer it reached; say so, as the adapter does for steers it still held.
   const droppedSteerEvents = (
     input: Omit<Parameters<typeof unconfirmedSteerEvents>[0], "idAllocator" | "end"> & {
       readonly archived: boolean;
@@ -3674,6 +3671,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       end: input.archived ? "the thread was archived" : "Stop",
     });
 
+  /**
+   * Decides for every provider about a steer that nobody reported read. It runs next, in its place
+   * among waiting messages, if the provider refused it or completed the turn without it. After any
+   * other end the agent may have it, so its text comes back in a notice and is never sent again.
+   */
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -3717,31 +3719,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       const archived = projection.thread.archivedAt !== null;
-      if (
-        archived ||
-        (item.type === "user_message" &&
-          !refused &&
-          (yield* projectionStore.hasRunInterruptRequest(threadId, run.id)))
-      ) {
+      const stopped = !refused && (yield* projectionStore.hasRunInterruptRequest(threadId, run.id));
+      if (archived || stopped) {
         yield* writeSystemEvents(
           droppedSteerEvents({ run, item, message, archived, now: yield* DateTime.now }),
         );
         continue;
       }
-      if (!refused && (run.status === "cancelled" || run.status === "failed")) {
+      if (!refused) {
+        // The turn decides, not the run: one that moved to another workspace completes its run.
         const { providerTurns } = yield* projectionStore.getThreadRecords(
           threadId,
           ["providerTurns"],
           { providerTurnIds: item.providerTurnId == null ? [] : [item.providerTurnId] },
         );
-        const turnStatus = providerTurns[0]?.status;
-        // A restart or a lost session ended the run, not the provider: its last report can be
-        // missing, and the agent may have read the steer.
-        if (turnStatus !== "completed" && turnStatus !== "failed") {
-          const end = run.status === "cancelled" ? "the server restarted" : undefined;
+        if (providerTurns[0]?.status !== "completed") {
           const now = yield* DateTime.now;
           yield* writeSystemEvents(
-            unconfirmedSteerEvents({ idAllocator, run, item, message, end, now }),
+            unconfirmedSteerEvents({ idAllocator, run, item, message, now }),
           );
           continue;
         }

@@ -2687,7 +2687,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         const emitSteerStatus = (
           context: ActiveCursorTurn,
           messageId: MessageId,
-          status: "pending" | "completed" | "unconfirmed",
+          status: "pending" | "completed" | "refused" | "unconfirmed",
         ) =>
           emitProviderEvent({
             type: "steer.updated",
@@ -2698,18 +2698,22 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             status,
           });
 
-        /** One Cursor hands back stays unread: the end of the run queues it. */
         const settleWaitingSteer = Effect.fnUntraced(function* (
           context: ActiveCursorTurn,
           messageId: MessageId,
           answer: Exit.Exit<SteerAckOutcome, unknown> | undefined,
         ) {
           if (!context.waitingSteers.has(messageId)) return;
-          if (answer === undefined || Exit.isFailure(answer)) {
-            yield* emitSteerStatus(context, messageId, "unconfirmed");
-          } else if (answer.value === "complete_delivered") {
-            yield* emitSteerStatus(context, messageId, "completed");
-          }
+          const outcome = answer !== undefined && Exit.isSuccess(answer) ? answer.value : undefined;
+          yield* emitSteerStatus(
+            context,
+            messageId,
+            outcome === "complete_delivered"
+              ? "completed"
+              : outcome === "revert_to_followup"
+                ? "refused"
+                : "unconfirmed",
+          );
           context.waitingSteers.delete(messageId);
         });
 
@@ -3616,6 +3620,14 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               const outcome = Option.isSome(early) ? early.value : yield* Fiber.join(answer);
               if (outcome === "complete_delivered") {
                 return;
+              }
+              if (outcome !== "revert_to_followup") {
+                return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
+                  driver: CursorAgentSdk.CURSOR_PROVIDER,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                  cause: "Cursor queued the steer as its own follow-up.",
+                });
               }
               if (context.interrupted) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({

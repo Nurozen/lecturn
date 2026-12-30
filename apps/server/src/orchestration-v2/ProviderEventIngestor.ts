@@ -701,14 +701,17 @@ export const layer: Layer.Layer<
                     }),
                 );
               }
+              const refused = input.event.status === "refused";
+              const status = input.event.status === "refused" ? "pending" : input.event.status;
               return [
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    status,
+                    ...(refused ? { providerTurnId: null } : {}),
+                    completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,

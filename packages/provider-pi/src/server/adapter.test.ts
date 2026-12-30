@@ -5145,11 +5145,12 @@ describe("PiAdapterV2", () => {
           error: accepted ? undefined : "Input refused",
         });
         if (!accepted) {
-          // Unread, so the orchestrator sends it as the next turn.
-          const refused = yield* takeEvent((event) => event.type === "steer.updated");
+          const refused = yield* takeEvent(
+            (event) => event.type === "steer.updated" && event.status !== "pending",
+          );
           assert.deepInclude(refused, {
             messageId: "message:handled-steer-first" as never,
-            status: "pending",
+            status: "refused",
           });
         }
         yield* fake.emit({
@@ -7504,7 +7505,7 @@ describe("PiAdapterV2", () => {
     (["waits for a compaction", "gets no answer", "is in Pi's queue"] as const).flatMap((steer) =>
       (["Stop", "Pi's exit"] as const).map((end) => ({ steer, end })),
     ),
-  )("queues a steer only when Pi cannot have it: it $steer at $end", ({ steer, end }) =>
+  )("leaves an unread steer to the end of the run: it $steer at $end", ({ steer, end }) =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -7561,10 +7562,7 @@ describe("PiAdapterV2", () => {
         if (event.type === "steer.updated") reports.push(event.status);
         return event.type === "turn.terminal";
       });
-      assert.deepEqual(reports, [
-        ...(steer === "is in Pi's queue" ? [] : ["pending"]),
-        ...(end === "Stop" && steer !== "waits for a compaction" ? ["unconfirmed"] : []),
-      ]);
+      assert.deepEqual(reports, steer === "is in Pi's queue" ? [] : ["pending"]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

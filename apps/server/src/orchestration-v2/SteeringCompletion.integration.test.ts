@@ -2173,15 +2173,16 @@ it.effect.each([
     {
       report: "nothing" as const,
       ends,
-      fate:
-        ends === "completed"
-          ? ("the next turn" as const)
-          : ends === "Stop"
-            ? ("a notice" as const)
-            : ("held in the queue" as const),
+      fate: ends === "completed" ? ("the next turn" as const) : ("a notice" as const),
+    },
+    {
+      report: "refused" as const,
+      ends,
+      fate: ends === "completed" ? ("the next turn" as const) : ("held in the queue" as const),
     },
   ]),
   { report: "nothing", ends: "a lost session", fate: "a notice" },
+  { report: "nothing", ends: "a move to another worktree", fate: "a notice" },
   { report: "nothing", ends: "completed, the next start not stored", fate: "in the queue" },
 ] as const)(
   "a steer waiting to be read gets the report $report as the run ends by $ends: $fate",
@@ -2224,7 +2225,7 @@ it.effect.each([
           createdBy: "user",
           creationSource: "web",
         });
-        const reports = (status: "pending" | "completed" | "unconfirmed") =>
+        const reports = (status: "pending" | "completed" | "refused" | "unconfirmed") =>
           Queue.offer(events, {
             type: "steer.updated",
             driver,
@@ -2261,7 +2262,20 @@ it.effect.each([
         } else if (ends === "a lost session") {
           yield* Queue.shutdown(events);
         } else {
-          const status = ends.startsWith("completed") ? "completed" : "failed";
+          const moved = ends === "a move to another worktree";
+          if (moved) {
+            yield* orchestrator.dispatch({
+              type: "thread.metadata.update",
+              commandId: CommandId.make("move"),
+              threadId,
+              worktreePath: yield* checkpointWorkspace("waiting-steer-moved"),
+            });
+          }
+          const status = ends.startsWith("completed")
+            ? "completed"
+            : moved
+              ? "interrupted"
+              : "failed";
           yield* Queue.offer(events, {
             type: "provider_turn.updated",
             driver,
@@ -2277,7 +2291,7 @@ it.effect.each([
           } as const;
           yield* Queue.offer(
             events,
-            status === "completed"
+            status !== "failed"
               ? { ...terminal, status, failure: null }
               : {
                   ...terminal,
@@ -2300,6 +2314,8 @@ it.effect.each([
         }
 
         const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+        // Its run counts as completed, although the turn was cut.
+        if (ends === "a move to another worktree") assert.equal(runs[0]?.status, "completed");
         assert.deepEqual(
           [
             turnItems.flatMap((item) =>
@@ -2317,7 +2333,7 @@ it.effect.each([
             "a notice": [["cancelled"], 1, []],
             "the next turn": [["completed"], 0, [[messageId, "running", false]]],
             // The limit itself holds the queue until the thread is resumed, so its runs carry no hold.
-            "held in the queue": [["pending"], 0, [[messageId, "queued", ends === "failed"]]],
+            "held in the queue": [["pending"], 0, [[messageId, "queued", ends !== "usage limit"]]],
             "in the queue": [["pending"], 0, [[messageId, "queued", false]]],
           }[fate],
         );
@@ -2356,7 +2372,7 @@ type UnreadSteerOrder = {
 const isRestart = (end: UnreadSteerOrder["end"]) =>
   end === "server restart" || end === "completed, then server restart";
 
-/** What must become of the steer, from the facts alone: the moment of the refusal is not one. */
+/** What must become of the steer, from the facts alone. */
 const unreadSteerFate = (order: UnreadSteerOrder): "dropped" | "runs" | "held" | "gone" => {
   if (order.thread === "deleted") return "gone";
   if (order.thread === "archived") return "dropped";
@@ -2368,8 +2384,12 @@ const unreadSteerFate = (order: UnreadSteerOrder): "dropped" | "runs" | "held" |
   if (unknown && !order.reported) return "dropped";
   // Stop also drops what the agent holds unread. What certainly never arrived waits in the queue.
   if (order.stop !== "never") return unknown ? "dropped" : "held";
-  // The restart also cut the turn, so the provider's last word on the steer is missing.
-  if (order.refused === "while it was sent" && order.end === "server restart") return "dropped";
+  // Only a completed turn proves that the agent did not take what it held unread. At any other end
+  // the notice does not wait for a refusal that is still to come.
+  // A server that goes down after the refusal goes down after the turn completed, too.
+  const inTime = order.refused === "before the end";
+  const completed = order.end.startsWith("completed") || (order.end === "server restart" && inTime);
+  if (order.reported && !completed && (unknown || !inTime)) return "dropped";
   // A failed run holds its queue for the user; so does one that a restart cut off.
   return order.end === "failed" || isRestart(order.end) ? "held" : "runs";
 };
@@ -2759,7 +2779,11 @@ it.effect.each(
             event.payload.status === status,
         );
         const swept = yield* watch(
-          (event) => event.type === "run.created" && event.payload.userMessageId === messageId,
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_message" &&
+            event.payload.messageId === messageId &&
+            event.payload.status === "cancelled",
         );
         const terminal = {
           type: "turn.terminal",

@@ -3793,7 +3793,8 @@ describe("CursorAdapterV2", () => {
         );
         const steered: string[] = [];
         let cancelled = 0;
-        let outcome: "complete_delivered" | "revert_to_followup" = "complete_delivered";
+        let outcome: "complete_delivered" | "revert_to_followup" | { readonly outcome: "queued" } =
+          "complete_delivered";
         const finished = yield* Deferred.make<{
           readonly id: string;
           readonly requestId: string;
@@ -3962,6 +3963,26 @@ describe("CursorAdapterV2", () => {
         assert.equal(cancelled, 0);
         const declinedError = Cause.squash(declined.cause);
         assert.instanceOf(declinedError, ProviderAdapter.ProviderAdapterSteerDeclinedError);
+
+        // Cursor runs a steer it queued itself, so nobody may send it again.
+        outcome = { outcome: "queued" };
+        const queued = yield* runtime
+          .steerTurn({
+            threadId,
+            runId: turn.runId,
+            providerThread,
+            providerTurnId,
+            message: {
+              messageId: MessageId.make("cursor-steer-queued"),
+              createdBy: "user",
+              creationSource: "web",
+              text: "Then do this.",
+              attachments: [],
+            },
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(queued, ProviderAdapter.ProviderAdapterSteerRunError);
+        assert.isFalse(ProviderAdapter.isSteerNotDelivered(queued));
         yield* runtime.interruptTurn({
           providerThread,
           providerTurnId,
@@ -3978,19 +3999,20 @@ describe("CursorAdapterV2", () => {
   it.effect.each([
     { answer: "takes it", last: "the run's end", reports: ["pending", "completed"] },
     { answer: "takes it", last: "the answer", reports: ["pending", "completed"] },
-    { answer: "hands it back", last: "the run's end", reports: ["pending"] },
-    { answer: "hands it back", last: "the answer", reports: ["pending"] },
+    { answer: "hands it back", last: "the run's end", reports: ["pending", "refused"] },
+    { answer: "hands it back", last: "the answer", reports: ["pending", "refused"] },
+    { answer: "queues it itself", last: "the run's end", reports: ["pending", "unconfirmed"] },
     { answer: "loses it", last: "the run's end", reports: ["pending", "unconfirmed"] },
     { answer: "loses it", last: "the answer", reports: ["pending", "unconfirmed"] },
     { answer: "never answers", last: "the run's end", reports: ["pending", "unconfirmed"] },
-    { answer: "hands it back", last: "Stop", reports: ["pending"] },
+    { answer: "hands it back", last: "Stop", reports: ["pending", "refused"] },
     { answer: "never answers", last: "Stop", reports: ["pending", "unconfirmed"] },
   ] as const)(
     "reports a steer unread after 20 seconds, then what became of it when Cursor $answer, $last last",
     ({ answer, last, reports }) =>
       Effect.gen(function* () {
         const answered = yield* Deferred.make<
-          "complete_delivered" | "revert_to_followup",
+          "complete_delivered" | "revert_to_followup" | { readonly outcome: "queued" },
           CursorAgentSdk.CursorAgentSdkRunnerError
         >();
         const finished = yield* Deferred.make<{
@@ -4013,15 +4035,17 @@ describe("CursorAdapterV2", () => {
             ? Deferred.succeed(answered, "complete_delivered")
             : answer === "hands it back"
               ? Deferred.succeed(answered, "revert_to_followup")
-              : answer === "loses it"
-                ? Deferred.fail(
-                    answered,
-                    new CursorAgentSdk.CursorAgentSdkRunnerError({
-                      method: "run.steer",
-                      cause: "connection lost",
-                    }),
-                  )
-                : Effect.void;
+              : answer === "queues it itself"
+                ? Deferred.succeed(answered, { outcome: "queued" })
+                : answer === "loses it"
+                  ? Deferred.fail(
+                      answered,
+                      new CursorAgentSdk.CursorAgentSdkRunnerError({
+                        method: "run.steer",
+                        cause: "connection lost",
+                      }),
+                    )
+                  : Effect.void;
         const { runtime, turn, providerTurnId } = yield* startCursorTurn(() =>
           Effect.succeed({
             agentId: "native-cursor-agent",

@@ -1047,8 +1047,8 @@ it.effect("offers a continuation for a later wake after a queued continuation is
   ),
 );
 
-// A steer Claude never read runs as the next turn, between the messages sent before and after
-// it, even when they share a millisecond and the later one picks another model.
+// A steer Claude gives back keeps its place between the messages sent before and after it,
+// even when they share a millisecond and the later one picks another model.
 it.effect.each([
   "Claude cancels it twice",
   "the Claude process exits",
@@ -1270,27 +1270,6 @@ it.effect.each([
       }
 
       if (outcome === "the Claude process exits") {
-        const requeued = yield* watch(
-          (event) =>
-            event.type === "run.updated" &&
-            event.payload.userMessageId === steerId &&
-            event.payload.status === "queued",
-        );
-        yield* Queue.shutdown(sdkMessages);
-        yield* Fiber.join(requeued);
-        yield* worker.drain();
-        // The provider failure holds the queue, the follow-up included, until someone resumes it.
-        assert.deepEqual(yield* queuedOrder, [
-          [MessageId.make("before"), true],
-          [steerId, true],
-          [MessageId.make("after"), true],
-        ]);
-        assert.equal(offers.length, 2);
-        return;
-      }
-
-      if (outcome === "Claude cancels it and the user stops") {
-        yield* cancel(offers[1]!);
         const dropped = yield* watch(
           (event) =>
             event.type === "turn-item.updated" &&
@@ -1298,6 +1277,47 @@ it.effect.each([
             event.payload.messageId === steerId &&
             event.payload.status === "cancelled",
         );
+        // The provider failure holds the queue until someone resumes it.
+        const held = yield* watch(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.userMessageId === MessageId.make("after") &&
+            event.payload.queueHeld === true,
+        );
+        yield* Queue.shutdown(sdkMessages);
+        yield* Fiber.join(dropped);
+        yield* Fiber.join(held);
+        yield* worker.drain();
+        assert.isTrue(
+          (yield* orchestrator.getThreadProjection(threadId)).turnItems.some(
+            (item) => item.type === "system_notice" && item.message?.includes("Message steer"),
+          ),
+        );
+        assert.deepEqual(yield* queuedOrder, [
+          [MessageId.make("before"), true],
+          [MessageId.make("after"), true],
+        ]);
+        assert.equal(offers.length, 2);
+        return;
+      }
+
+      if (outcome === "Claude cancels it and the user stops") {
+        const refused = yield* watch(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_message" &&
+            event.payload.messageId === steerId &&
+            event.payload.status === "pending" &&
+            event.payload.providerTurnId === null,
+        );
+        const requeued = yield* watch(
+          (event) =>
+            event.type === "run.created" &&
+            event.payload.userMessageId === steerId &&
+            event.payload.status === "queued",
+        );
+        yield* cancel(offers[1]!);
+        yield* Fiber.join(refused);
         yield* orchestrator.dispatch({
           type: "run.interrupt",
           commandId: CommandId.make("stop"),
@@ -1306,22 +1326,14 @@ it.effect.each([
           holdQueue: true,
         });
         yield* worker.drain();
-        yield* Fiber.join(dropped);
-        const after = yield* orchestrator.getThreadProjection(threadId);
-        assert.equal(
-          after.turnItems.find((item) => item.type === "user_message" && item.messageId === steerId)
-            ?.status,
-          "cancelled",
-        );
-        assert.isTrue(
-          after.turnItems.some(
-            (item) => item.type === "system_notice" && item.message?.includes("Message steer"),
-          ),
-        );
+        yield* Fiber.join(requeued);
+        yield* worker.drain();
         assert.deepEqual(yield* queuedOrder, [
           [MessageId.make("before"), true],
+          [steerId, true],
           [MessageId.make("after"), true],
         ]);
+        assert.equal(offers.length, 2);
         return;
       }
 

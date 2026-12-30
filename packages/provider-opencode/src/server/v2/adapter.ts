@@ -1106,11 +1106,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
 
     const hasBackground = (thread: ThreadState) => sessionsOf(thread).some(owesWork);
 
-    /** One OpenCode gives back unread stays pending, so the orchestrator queues it. */
     const emitSteerStatus = (
       turn: ActiveTurn,
       inboxID: string,
-      status: "pending" | "completed" | "unconfirmed",
+      status: "pending" | "completed" | "refused" | "unconfirmed",
     ) => {
       const messageId = turn.steers.get(inboxID)?.messageId;
       const { threadId, runId } = turn.input;
@@ -3640,7 +3639,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           yield* emitSteerStatus(
             turn,
             event.data.inboxID,
-            event.type === "session.inbox.delivered" ? "completed" : "pending",
+            event.type === "session.inbox.delivered" ? "completed" : "refused",
           );
           turn.steers.delete(event.data.inboxID);
           turn.settledInbox.add(event.data.inboxID);

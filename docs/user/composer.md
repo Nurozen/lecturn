@@ -119,16 +119,18 @@ these:
 
 - **It arrived.** The message appears in the running turn. The agent may read it only when its
   current step is done.
-- **It did not arrive.** The message goes back to the queue, in its old place and with its
-  attachments, and is sent when the turn ends. If you pressed Stop, the turn failed, or the server
-  restarted, it is held with the other queued messages until you press **Resume**.
+- **It did not arrive.** The agent refused the message, or finished its turn without reading it. The
+  message goes back to the queue, in its old place and with its attachments, and is sent when the
+  turn ends. If you pressed Stop, the turn failed, or the server restarted, it is held with the
+  other queued messages until you press **Resume**.
 - **Lecturn cannot tell.** The thread shows the notice **Steer delivery not confirmed** with the
-  text of the message. This happens when the connection fails while the message is sent, when the
-  agent gives no sign for 45 seconds that it has the message, or when the turn fails, you press Stop
-  or the server restarts before the agent reads it. Lecturn does not send the message again on its
-  own, because the agent could then act on it twice. After a failed turn, for example at a usage
-  limit, an agent that is still running can read the message later; what it does then appears as a
-  new turn. Check what the agent does, and send the message again if it is needed.
+  text of the message. This happens when the turn is cut short before the agent reads the message:
+  the turn fails, the agent exits, you press Stop or archive the thread, or the server restarts. It
+  also happens when the connection fails while the message is sent, or when the agent gives no sign
+  for 45 seconds that it has the message. Lecturn does not send the message again on its own,
+  because the agent could then act on it twice. After a failed turn, for example at a usage limit,
+  an agent that is still running can read the message later; what it does then appears as a new
+  turn. Check what the agent does, and send the message again if it is needed.
 
 Stop works at once, also while a steer is being sent.
 
