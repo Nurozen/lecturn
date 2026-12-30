@@ -703,16 +703,22 @@ export const layerWithOptions = (
                 const agentDeviceEnvironment = deviceToolsAvailable
                   ? yield* resolveAgentDeviceEnvironment()
                   : undefined;
+                const app =
+                  squire === undefined
+                    ? yield* appCredentialFields(projectionStore, projectService, threadId)
+                    : undefined;
                 yield* mcpSessionRegistry.revokeThread(threadId);
+                // Lecturn: the thread may be an app's, so without an answer it gets no session
+                // rather than one without the app's limits. The next prepare asks again.
+                if (app?.resolved === false) return yield* withoutMcpSession(threadId);
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
                   providerInstanceId,
                   browserToolsAvailable,
                   capabilities,
                   subagent,
-                  ...(squire === undefined
-                    ? yield* appCredentialFields(projectionStore, projectService, threadId)
-                    : { squire }),
+                  ...app?.fields,
+                  ...(squire === undefined ? {} : { squire }),
                 });
                 yield* mcpSessions.set({
                   ...credential.config,

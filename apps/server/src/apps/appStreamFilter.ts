@@ -70,6 +70,7 @@ import {
   withheldEvent,
   withoutFields,
   withoutFolder,
+  withoutHostPlaces,
 } from "../orchestration-v2/outsideView.ts";
 import { isWrittenByServer } from "../orchestration-v2/UserFacingErrors.ts";
 import { messageForApps } from "./appsErrors.ts";
@@ -830,7 +831,10 @@ const callErrorMessage = (error: object & { readonly message?: unknown }) => {
   const isDispatch = Predicate.isTagged(error, "OrchestrationV2DispatchCommandError");
   const cause = Predicate.hasProperty(error, "cause") ? error.cause : undefined;
   if (isDispatch && !isWrittenByServer(cause)) return "The server could not do this.";
-  return messageForApps(error) ?? error.message;
+  // An `AppsError` answers the app itself and may repeat the folder the app sent.
+  const { message } = error;
+  if (Predicate.isTagged(error, "AppsError")) return messageForApps(error) ?? message;
+  return typeof message === "string" ? withoutHostPlaces(message) : message;
 };
 
 /**

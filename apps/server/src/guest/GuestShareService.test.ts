@@ -30,6 +30,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -160,14 +161,47 @@ const layerTest = GuestShareService.layer.pipe(
 
 const threadId = ThreadId.make("thread:guest-share-service");
 
+const sharedProjectId = ProjectId.make("project:guest-share-service");
+
+const createProject = Effect.fn(function* (
+  projectId: ProjectId,
+  appBinding?: { readonly appId: AppId; readonly workspaceRoot: string },
+) {
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  if (Option.isSome(yield* projects.get(projectId))) return;
+  yield* projects.apply({
+    sequence: 1,
+    eventId: EventId.make(`event:${projectId}`),
+    aggregateKind: "project",
+    aggregateId: projectId,
+    occurredAt: "2026-11-01T00:00:00.000Z",
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    type: "project.created",
+    payload: {
+      projectId,
+      title: "Project",
+      workspaceRoot: `/projects/${projectId}`,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: "2026-11-01T00:00:00.000Z",
+      ...(appBinding === undefined ? {} : { appBinding }),
+    },
+  });
+});
+
 const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
   yield* Ref.set(hostname, "env.lecturn.test");
+  yield* createProject(sharedProjectId);
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* orchestrator.dispatch({
     type: "thread.create",
     commandId: CommandId.make(`create:${threadId}`),
     threadId,
-    projectId: ProjectId.make("project:guest-share-service"),
+    projectId: sharedProjectId,
     title: "Review me",
     modelSelection: { instanceId, model: "gpt-5.1-codex" },
     runtimeMode: "full-access",
@@ -291,36 +325,15 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("refuses a guest link for a Squire thread or a Lecturn App thread", () =>
+it.effect("refuses a guest link for a Squire, app or project-less thread", () =>
   Effect.gen(function* () {
     yield* Ref.set(hostname, "env.lecturn.test");
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const guestShares = yield* GuestShareService.GuestShareService;
     const appProjectId = ProjectId.make("project:guest-share-app");
-    yield* (yield* ProjectStore.ProjectStoreV2).apply({
-      sequence: 1,
-      eventId: EventId.make("event:guest-share-app-project"),
-      aggregateKind: "project",
-      aggregateId: appProjectId,
-      occurredAt: "2026-11-01T00:00:00.000Z",
-      commandId: null,
-      causationEventId: null,
-      correlationId: null,
-      metadata: {},
-      type: "project.created",
-      payload: {
-        projectId: appProjectId,
-        title: "RocketWright",
-        workspaceRoot: "/apps/rocketwright",
-        defaultModelSelection: null,
-        scripts: [],
-        createdAt: "2026-11-01T00:00:00.000Z",
-        updatedAt: "2026-11-01T00:00:00.000Z",
-        appBinding: {
-          appId: AppId.make("dev.rocketwright.app"),
-          workspaceRoot: "/apps/rocketwright",
-        },
-      },
+    yield* createProject(appProjectId, {
+      appId: AppId.make("dev.rocketwright.app"),
+      workspaceRoot: "/apps/rocketwright",
     });
     const create = (id: ThreadId, projectId: ProjectId, squire?: { readonly squireId: SquireId }) =>
       orchestrator.dispatch({
@@ -341,10 +354,13 @@ it.effect("refuses a guest link for a Squire thread or a Lecturn App thread", ()
     const appThread = ThreadId.make("thread:guest-share-app");
     const squireThread = ThreadId.make("thread:guest-share-squire");
     yield* create(appThread, appProjectId);
-    yield* create(squireThread, ProjectId.make("project:guest-share-service"), {
+    yield* create(squireThread, sharedProjectId, {
       squireId: SquireId.make("squire-1"),
     });
-    for (const refused of [appThread, squireThread]) {
+    yield* createProject(sharedProjectId);
+    const lostThread = ThreadId.make("thread:guest-share-lost-project");
+    yield* create(lostThread, ProjectId.make("project:guest-share-lost"));
+    for (const refused of [appThread, squireThread, lostThread]) {
       const error = yield* Effect.flip(guestShares.create({ threadId: refused }));
       assert.equal(error.reason, "not_shareable");
       const { thread } = yield* orchestrator.getThreadRecords(refused, []);

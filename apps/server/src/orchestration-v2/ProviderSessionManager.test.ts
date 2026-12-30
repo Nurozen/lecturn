@@ -7,6 +7,7 @@ import {
   DeviceHostUnavailableError,
   EnvironmentId,
   type ModelSelection,
+  type OrchestrationProjectShell,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2PromptSuggestion,
@@ -859,6 +860,7 @@ function runBrowserAccessScenario(input: {
   readonly projectExists?: boolean;
   readonly deviceLayer?: Layer.Layer<DeviceService.DeviceService | ServerConfig.ServerConfig>;
   readonly delegatedBy?: ThreadId;
+  readonly projectShell?: ProjectService.ProjectService["Service"]["getShell"];
 }) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -874,6 +876,7 @@ function runBrowserAccessScenario(input: {
             ? Option.none()
             : Option.some(makeBrowserAccessProject(requestedProjectId)),
         ),
+      getShell: input.projectShell ?? (() => Effect.succeedSome({} as OrchestrationProjectShell)),
     });
 
     yield* Effect.gen(function* () {
@@ -5567,6 +5570,34 @@ it.effect(
         projectExists: false,
       });
       assert.isFalse(denied?.capabilities?.has("device"));
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 gives an app's thread its limits, and no session when it cannot tell (Lecturn)",
+  () =>
+    Effect.gen(function* () {
+      const open = (projectShell: ProjectService.ProjectService["Service"]["getShell"]) =>
+        runBrowserAccessScenario({
+          enableAgentBrowserAccess: false,
+          projectOverride: false,
+          projectShell,
+        });
+      const issueTools = (projectShell: ProjectService.ProjectService["Service"]["getShell"]) =>
+        open(projectShell).pipe(
+          Effect.map((config) => {
+            assert.isTrue(config?.capabilities?.has("pull-requests"));
+            return { app: config?.capabilities?.has("app") };
+          }),
+        );
+      const shell = (fields: object) => () =>
+        Effect.succeedSome(fields as OrchestrationProjectShell);
+      assert.deepEqual(yield* issueTools(shell({})), { app: false });
+      const appTools = yield* issueTools(shell({ appBinding: { appId: "dev.fixture" } }));
+      assert.deepEqual(appTools, { app: true });
+      // An unreadable project may be an app's: a session without its limits would reach further.
+      assert.isUndefined(yield* open(() => Effect.die("unreadable")));
+      assert.isUndefined(yield* open(() => Effect.succeedNone));
     }),
 );
 

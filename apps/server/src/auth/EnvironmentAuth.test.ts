@@ -362,6 +362,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         ).toBe(true);
         expect(yield* authenticates(embed.token, "/api/projects/mutate")).toBe(false);
         expect(yield* authenticates(embed.token, "/api/connect/link-state")).toBe(false);
+        // A session that names no readable app is not the owner's either.
+        for (const subject of ["app:NoDots", "embed:dev.rocketwright.app"]) {
+          const malformed = yield* sessions.issue({ subject });
+          expect(yield* authenticates(malformed.token, "/api/orchestration/shell")).toBe(false);
+          expect(yield* authenticates(malformed.token, "/api/auth/websocket-ticket")).toBe(false);
+        }
 
         const legacyTicket = yield* serverAuth.issueWebSocketTicket({ sessionId: app.sessionId });
         const rpcTicket = yield* serverAuth.issueWebSocketTicket(
