@@ -426,6 +426,86 @@ it.effect.each([
   }).pipe(Effect.provide(layerTest));
 });
 
+it.effect.each(
+  (["user", "agent"] as const).flatMap((createdBy) =>
+    (["approval-required", "auto-accept-edits", "auto", "full-access"] as const).map(
+      (runtimeMode) => ({ createdBy, runtimeMode }),
+    ),
+  ),
+)(
+  "sendToThread from $createdBy in $runtimeMode restores the worktree by who asked",
+  ({ createdBy, runtimeMode }) => {
+    const projectId = ProjectId.make("project:thread-management:restore-asker");
+    const threadId = ThreadId.make("thread:thread-management:restore-asker");
+    const senderThreadId = ThreadId.make("thread:thread-management:restore-sender");
+    const answers: Array<string> = [];
+    const layerTest = ThreadManagementService.layerWithLegacyImporter.pipe(
+      Layer.provide(
+        Layer.succeed(ThreadWorktreeRestore, {
+          restore: (_thread, projectCommands) =>
+            projectCommands.pipe(
+              Effect.tap((answer) => Effect.sync(() => answers.push(answer))),
+              Effect.asVoid,
+            ),
+          takeRecreated: () => Effect.undefined,
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
+          ensureTranscript: () =>
+            Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
+        }),
+      ),
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: { id: threadId, projectId, deletedAt: null, archivedAt: null },
+              runs: [],
+              providerTurns: [],
+            } as unknown as OrchestrationV2ThreadProjection),
+          getThreadShell: (id) =>
+            Effect.succeed(
+              id === senderThreadId
+                ? ({
+                    runtimeMode,
+                    interactionMode: "default",
+                    deletedAt: null,
+                  } as OrchestrationV2ThreadShell)
+                : null,
+            ),
+          dispatch: () => Effect.die("the restore is what this test reads"),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provideMerge(layerReceiptsTest),
+    );
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* Effect.exit(
+        threads.sendToThread({
+          projectId,
+          threadId,
+          senderThreadId,
+          commandId: CommandId.make("command:thread-management:restore-asker"),
+          messageId: MessageId.make("message:thread-management:restore-asker"),
+          text: "Continue.",
+          attachments: [],
+          mode: "auto",
+          createdBy,
+          creationSource: "mcp",
+        }),
+      );
+      expect(answers).toEqual([
+        createdBy === "user" || runtimeMode === "full-access"
+          ? "permitted"
+          : "agent-below-full-access",
+      ]);
+    }).pipe(Effect.provide(layerTest));
+  },
+);
+
 it.effect("waitForThread follows a restart continuation instead of the cut run", () =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:thread-management:wait-restart");

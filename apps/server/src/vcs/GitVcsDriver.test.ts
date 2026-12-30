@@ -1249,6 +1249,46 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("a clean folder's checkpoint and a kept index start no repository hook", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const liveProcess = yield* VcsProcess.VcsProcess;
+    const updates: Array<ReadonlyArray<string>> = [];
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) => {
+          if (input.args.includes("update-index")) updates.push(input.args);
+          return liveProcess.run(input);
+        },
+      }),
+    );
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-checkpoint-hooks-" });
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const head = (yield* git(["rev-parse", "HEAD"])).stdout.trim();
+    const ran = path.join(cwd, ".git", "hook-ran");
+    const hook = path.join(cwd, ".git", "hooks", "reference-transaction");
+    yield* fs.makeDirectory(path.dirname(hook), { recursive: true });
+    yield* fs.writeFileString(hook, `#!/bin/sh\necho ran >> '${ran}'\n`);
+    yield* fs.chmod(hook, 0o755);
+    yield* driver.checkpoints.captureHeadCheckpoint({ cwd, checkpointRef, head });
+    assert.isTrue(yield* driver.checkpoints.hasCheckpointRef({ cwd, checkpointRef }));
+    assert.isFalse(yield* fs.exists(ran));
+
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    // HEAD gains a file, which the kept index has to learn.
+    yield* fs.writeFileString(path.join(cwd, "next.txt"), "next\n");
+    yield* git(["add", "next.txt"]);
+    yield* git(["commit", "-qm", "next"]);
+    updates.length = 0;
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    assert.deepEqual(
+      updates.map((args) => args.includes("core.hooksPath=/dev/null")),
+      [true],
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("a capture through a kept index skips the index rebuild and its scan", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

@@ -8,7 +8,10 @@ import {
   type WorktreeSetupSnapshot,
   type WorktreeSetupStage,
 } from "@lecturn/contracts";
-import { worktreeSetupAgentStarted } from "@lecturn/client-runtime/worktree-setup";
+import {
+  worktreeSetupAgentStarted,
+  worktreeSetupScriptNotRun,
+} from "@lecturn/client-runtime/worktree-setup";
 import { formatDuration } from "@lecturn/shared/orchestrationTimingCopy";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -89,7 +92,9 @@ function WorktreeSetupHeaderCard(props: WorktreeSetupCardProps & SetupDetailsCon
         ? gt("Worktree setup failed")
         : failed
           ? gt("Setup script failed")
-          : gt("Worktree ready");
+          : worktreeSetupScriptNotRun(snapshot)
+            ? gt("Setup script not run")
+            : gt("Worktree ready");
 
   return (
     <View accessibilityLabel={gt("Worktree setup")} className="py-1">

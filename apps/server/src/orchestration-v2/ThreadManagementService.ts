@@ -76,6 +76,10 @@ import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isSquireThread } from "../squire/squireThread.ts";
+import {
+  projectCommandsForMessage,
+  settleAfterRunCommandId,
+} from "../workspace/ProjectCommands.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 
@@ -177,6 +181,8 @@ export interface ThreadManagementSendInput {
   readonly freshContext?: boolean;
   /** Ask the run for a result as data matching this JSON Schema; it is queued, never steered. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
+  /** Report a steer only once the provider took it, for a sender that will not look at the thread. */
+  readonly confirmSteer?: boolean;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -297,6 +303,17 @@ export class ThreadManagementNoSteerableRunError extends Schema.TaggedError<Thre
   }
 }
 
+export class ThreadManagementSteerUnconfirmedError extends Schema.TaggedError<ThreadManagementSteerUnconfirmedError>()(
+  "ThreadManagementSteerUnconfirmedError",
+  {
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} did not confirm the message, so it may not have received it. Read the thread before you send it again.`;
+  }
+}
+
 export class ThreadManagementRunOutputRejectedError extends Schema.TaggedError<ThreadManagementRunOutputRejectedError>()(
   "ThreadManagementRunOutputRejectedError",
   {
@@ -414,6 +431,7 @@ export const ThreadManagementError = Schema.Union([
   ThreadManagementRunNotFoundError,
   ThreadManagementThreadArchivedError,
   ThreadManagementNoSteerableRunError,
+  ThreadManagementSteerUnconfirmedError,
   ThreadManagementRunOutputRejectedError,
   ThreadManagementThreadNotInterruptibleError,
   ThreadManagementProjectionLoadError,
@@ -647,6 +665,8 @@ function latestSteerableRun(
 }
 
 const SETTLE_AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
+/** Longer than a steer waits for its provider. */
+const STEER_CONFIRMATION_WAIT = "60 seconds";
 const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
@@ -967,7 +987,16 @@ const make = Effect.gen(function* () {
     // A live steer and a receipt replay without a target turn need no workspace.
     if (!missingSteeringTarget && dispatchMode.type !== "steer_active") {
       yield* worktreeRestore
-        .restore(target.thread)
+        .restore(
+          target.thread,
+          projectCommandsForMessage({
+            linkOrigin: target.thread.linkOrigin,
+            threadId: input.threadId,
+            message: input,
+            readThread: orchestrator.getThreadShell,
+            maxRuntimeMode: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
+          }),
+        )
         .pipe(
           Effect.catch((cause) =>
             hasReceipt(input.commandId).pipe(
@@ -1001,6 +1030,14 @@ const make = Effect.gen(function* () {
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });
+    const confirmed =
+      input.confirmSteer !== true ||
+      dispatchMode.type !== "steer_active" ||
+      Option.isSome(
+        yield* orchestrator
+          .awaitSteerSettled(input.threadId, input.messageId)
+          .pipe(Effect.timeoutOption(STEER_CONFIRMATION_WAIT)),
+      );
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
       turnItemTypes: ["user_message"],
@@ -1026,6 +1063,9 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         messageId: input.messageId,
       });
+    }
+    if (!confirmed || (input.confirmSteer === true && turnItem?.status === "cancelled")) {
+      return yield* new ThreadManagementSteerUnconfirmedError({ threadId: input.threadId });
     }
     // A provider without interrupt-and-restart stops the turn and runs the
     // restart as the next turn. Read from this command's own events, so a replay agrees.
@@ -1353,7 +1393,7 @@ const make = Effect.gen(function* () {
       if (latest === undefined) return true;
       return yield* dispatch({
         type: "thread.settle",
-        commandId: CommandId.make(`server:settle-after-run:${input.runId}:${sequence}`),
+        commandId: settleAfterRunCommandId(input.runId, sequence),
         threadId: input.threadId,
         expectedLatestRunId: latest.id,
       }).pipe(

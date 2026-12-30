@@ -471,7 +471,9 @@ describe("AzureDevOpsIssueTracker", () => {
       });
       const own = { cwd: "/w", host: "dev.azure.com", scope: "acme/Web App", key: "7" };
       yield* api.setState!({ ...own, state: "Shipped" });
-      expect(writes.map((args) => args[args.indexOf("--state") + 1])).toEqual(["Shipped"]);
+      expect(writes.flatMap((args) => args.filter((arg) => arg.startsWith("--state")))).toEqual([
+        "--state=Shipped",
+      ]);
       // A type that reports no states falls back to the stock workflow, plus where the item is.
       const stock = yield* tracker((args) =>
         args[args.indexOf("--resource") + 1] === "workitemtypes"
@@ -489,6 +491,54 @@ describe("AzureDevOpsIssueTracker", () => {
         "Removed",
         "Shipped",
       ]);
+    }),
+  );
+
+  it.effect("passes names to az as values, also those that look like an option or a file", () =>
+    Effect.gen(function* () {
+      const calls: Array<{ args: ReadonlyArray<string>; stdin: string | undefined }> = [];
+      const types = {
+        value: [
+          { name: "@notes", states: [{ name: "Open", category: "Proposed" }] },
+          {
+            name: "-Wish",
+            states: ["@done", "-later"].map((name) => ({ name, category: "InProgress" })),
+          },
+        ],
+      };
+      const item = {
+        ...WORK_ITEM,
+        fields: {
+          ...WORK_ITEM.fields,
+          "System.TeamProject": "-ops",
+          "System.WorkItemType": "-Wish",
+        },
+      };
+      const api = yield* tracker((args, stdin) => {
+        calls.push({ args, stdin });
+        if (args.includes("workitemtypes")) return encode(types);
+        if (args[0] === "boards") return encode(item);
+        if (args[2] === "list") return encode([{ id: "-team", name: "Ops" }]);
+        return args[2] === "list-member" ? encode([]) : encode({ value: [] });
+      });
+      const own = { cwd: "/w", host: "dev.azure.com", scope: "acme/-ops" };
+      yield* api.create!({ ...own, title: "Hi", body: "", labels: [], assignees: [] });
+      for (const state of ["-later", "@done"]) yield* api.setState!({ ...own, key: "7", state });
+      yield* api.listCandidates!(own);
+
+      const sent = (command: string) =>
+        calls.filter(({ args }) => args.slice(0, 3).join(" ").endsWith(command));
+      expect(sent("work-item create")[0]?.args).toEqual(
+        expect.arrayContaining(["--project=-ops", "--type=-Wish"]),
+      );
+      expect(sent("work-item update").map(({ args, stdin }) => [args.at(-4), stdin])).toEqual([
+        ["--state=-later", undefined],
+        ["--state=@-", "@done"],
+      ]);
+      expect(sent("team list")[0]?.args).toContain("--project=-ops");
+      expect(sent("team list-member")[0]?.args).toEqual(
+        expect.arrayContaining(["--project=-ops", "--team=-team"]),
+      );
     }),
   );
 

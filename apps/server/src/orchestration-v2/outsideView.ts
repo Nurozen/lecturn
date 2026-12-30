@@ -422,6 +422,71 @@ const withPlainFailure = <Value extends object>(record: Value): Value => {
   return failure === whole ? record : { ...record, failure };
 };
 
+/** Places Codex names in words, or that every host has. */
+const COMMON_PLACES = new Set([
+  "/",
+  "/*",
+  "/**",
+  "/ (entire filesystem)",
+  "/tmp",
+  "/tmp/*",
+  "/tmp/**",
+]);
+const ABSOLUTE = /^(?:~|\/|[a-z]:[\\/]|\\\\)/i;
+/** An entry that is one whole folder, such as OpenCode's `/home/me/docs/*`. */
+const FOLDER_ENTRY = /^(?:~?\/|[a-z]:[\\/]|\\\\)(?:.*[\\/])?\*{0,2}$/i;
+
+const withoutFolderEntry = (entry: string): string =>
+  FOLDER_ENTRY.test(entry) && !COMMON_PLACES.has(entry) ? WITHHELD : entry;
+
+const withoutAskedFolder = (line: string): string => {
+  const [, access, place = ""] = /^(read|write|deny) (.+)$/.exec(line) ?? [];
+  if (access === undefined) return withoutFolderEntry(line);
+  return ABSOLUTE.test(place) && !COMMON_PLACES.has(place) ? `${access} ${WITHHELD}` : line;
+};
+
+/** OpenCode names what a grant for the session covers. */
+const withoutGrantedFolders = (label: string): string =>
+  label.replace(
+    /^(Allow )(.+)( this session)$/,
+    (_label, start: string, entries: string, end: string) =>
+      `${start}${entries.split(", ").map(withoutFolderEntry).join(", ")}${end}`,
+  );
+
+type ApprovalRecord = {
+  readonly requestKind?: unknown;
+  readonly prompt?: unknown;
+  readonly options?: unknown;
+};
+
+/**
+ * An approval lists the folder a command runs in, or the ones it asks to read or write, a line
+ * each. Those are folders of the host. What is asked stays, for the reader who may answer it: the
+ * command, the files, the kind of access and the reason.
+ */
+function withoutApprovalFolders<Item extends object>(item: Item & ApprovalRecord): Item {
+  let shown: Item = item;
+  if (typeof item.prompt === "string") {
+    const lines = item.prompt.split("\n");
+    // The folder follows the command, before the network line; an earlier "cwd " is the command's own.
+    const folderAt = lines.length - (lines.at(-1)?.startsWith("network ") ? 2 : 1);
+    const prompt = (
+      item.requestKind === "command"
+        ? lines.filter((line, index) => index !== folderAt || !line.startsWith("cwd "))
+        : lines.map(withoutAskedFolder)
+    ).join("\n");
+    if (prompt === "") shown = withoutFields(shown, ["prompt"]);
+    else if (prompt !== item.prompt) shown = { ...shown, prompt };
+  }
+  if (!Array.isArray(item.options)) return shown;
+  const whole: ReadonlyArray<{ readonly label: string }> = item.options;
+  const options = whole.map((option) => {
+    const label = withoutGrantedFolders(option.label);
+    return label === option.label ? option : { ...option, label };
+  });
+  return options.some((option, index) => option !== whole[index]) ? { ...shown, options } : shown;
+}
+
 /** Null for an item type that `TURN_ITEM_TYPES` withholds or does not name. */
 export function outsideTurnItem<
   Item extends {
@@ -439,6 +504,8 @@ export function outsideTurnItem<
       return String(item.id).startsWith(LINK_ANSWER_ITEM_ID)
         ? { ...withoutFields(item, ["detail"]), summary: linkAnswerText(item.outcome) }
         : withPlainSource(item);
+    case "approval_request":
+      return withoutApprovalFolders(item);
     case "error":
       return withPlainFailure(item);
     case "system_notice":

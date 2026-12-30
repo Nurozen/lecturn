@@ -59,10 +59,12 @@ import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
+import { RepositoryHooks } from "./vcs/RepositoryHooks.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
+import { projectCommandsForLink } from "./workspace/ProjectCommands.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
@@ -1704,7 +1706,7 @@ const make = Effect.gen(function* () {
                 root: taskFolder.root,
                 force: false,
                 forget: deleted,
-                projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
+                projectCommands: projectCommandsForLink(thread.linkOrigin),
                 inspect: (checkout) =>
                   worktreeAdminDir(checkout.worktreePath).pipe(
                     Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
@@ -2169,13 +2171,16 @@ const make = Effect.gen(function* () {
           );
         });
         if (refs.length === 0) return;
-        yield* git.execute({
-          operation: "StorageCleanup.deleteCheckpointRefs",
-          cwd,
-          // Remove a symbolic checkpoint itself, never its branch/tag target.
-          args: ["update-ref", "--no-deref", "-z", "--stdin"],
-          stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
-        });
+        yield* git
+          .execute({
+            operation: "StorageCleanup.deleteCheckpointRefs",
+            cwd,
+            // Remove a symbolic checkpoint itself, never its branch/tag target.
+            args: ["update-ref", "--no-deref", "-z", "--stdin"],
+            stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+            // The refs are Lecturn's own, so no repository hook hears of them.
+          })
+          .pipe(Effect.provideService(RepositoryHooks, "off"));
         yield* Effect.logInfo("storage cleanup removed checkpoint refs", { refCount: refs.length });
       }).pipe(
         Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),

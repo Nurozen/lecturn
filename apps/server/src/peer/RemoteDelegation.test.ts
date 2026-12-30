@@ -17,6 +17,7 @@ import {
   type Project,
   type RepositoryIdentity,
   RunId,
+  RuntimeMode,
   type ServerProvider,
   ThreadId,
   TurnItemId,
@@ -750,6 +751,7 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  providers: ReadonlyArray<ServerProvider> = [],
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -819,7 +821,9 @@ const makeLaptop = (
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(layerThreads),
       Layer.provide(
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(providers),
+        }),
       ),
       Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
       Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
@@ -1478,6 +1482,73 @@ it.effect.each([
         expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual(
           keepsMode ? [effort, mode] : [effort],
         );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(
+  RuntimeMode.literals.map((limit) => ({ limit, keepsMode: limit === "full-access" })),
+)(
+  "a managed limit of $limit also holds for a task sent there: agent mode kept $keepsMode",
+  ({ limit, keepsMode }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const folderMode = { id: "folder-mode", value: "yolo" };
+        const a = yield* makeLaptop(database, offers, undefined, undefined, [
+          {
+            ...boxClaude,
+            instanceId,
+            workspaceSnapshots: [
+              {
+                cwd: "/home/me/app",
+                checkedAt: "2026-09-13T00:00:00.000Z",
+                slashCommands: [],
+                skills: [],
+                optionDescriptors: [
+                  {
+                    id: folderMode.id,
+                    label: "Mode",
+                    type: "select",
+                    agentMode: true,
+                    options: [{ id: "yolo", label: "YOLO" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ]);
+        yield* linkTo(a.links, b, "full-access");
+        const effort = { id: "reasoningEffort", value: "high" };
+        yield* seedParent(a, { ...modelSelection, options: [effort, folderMode] });
+        const limited = { ...parentScope, runtimeModeCeiling: limit };
+
+        const inherited = yield* a.call(
+          "delegate_task",
+          { task: "Run the suite on the box.", target: { environmentId: box.environmentId } },
+          limited,
+        );
+        expect(inherited.isError, JSON.stringify(inherited.content)).toBe(false);
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual(
+          keepsMode ? [effort, folderMode] : [effort],
+        );
+
+        const asked = yield* a.call(
+          "delegate_task",
+          {
+            task: "Run the suite on the box.",
+            target: { environmentId: box.environmentId },
+            runtimeMode: "full-access",
+            clientRequestId: "asked",
+          },
+          limited,
+        );
+        expect(asked.isError).toBe(!keepsMode);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

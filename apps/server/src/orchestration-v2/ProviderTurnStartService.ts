@@ -48,7 +48,8 @@ import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
-import type * as TaskFolders from "../workspace/TaskFolders.ts";
+import { projectCommandsForMessage } from "../workspace/ProjectCommands.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
@@ -73,6 +74,7 @@ import {
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
+import { readSetupNotRunNotice, reportProjectScriptNotRun } from "./ProjectScriptNotice.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@lecturn/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -336,6 +338,7 @@ export const layer: Layer.Layer<
     const lecturnHooks = yield* LecturnOrchestrationHooks.resolve;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
@@ -868,7 +871,17 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
+      // Asked again before each piece of the project's code, since a checkout can take minutes.
+      const projectCommandsNow = projectCommandsForMessage({
+        linkOrigin: projection.thread.linkOrigin,
+        threadId: projection.thread.id,
+        message: providerMessage,
+        readThread: (id) => projectionStore.getThreadShell(id),
+        maxRuntimeMode: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
+      });
+      const recreateResult = yield* Effect.result(
+        restoreMissingWorktree(projection.thread, projectCommandsNow),
+      );
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
         yield* settleStartFailure({
@@ -892,20 +905,40 @@ export const layer: Layer.Layer<
           worktreeSetup: Effect.gen(function* () {
             const setupResult = yield* Effect.result(
               Effect.gen(function* () {
+                const setupPermittedNow = projectCommandsNow.pipe(
+                  Effect.tap(
+                    Effect.fnUntraced(function* (reason) {
+                      if (reason === "permitted") return;
+                      yield* reportProjectScriptNotRun({
+                        threadId: projection.thread.id,
+                        trigger: "setup",
+                        reason,
+                        worktreePath,
+                        project,
+                      });
+                    }),
+                  ),
+                  Effect.map((policy) => policy === "permitted"),
+                  Effect.provideService(EventSink.EventSinkV2, eventSink),
+                  Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+                  Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+                );
+                if (!(yield* setupPermittedNow)) return;
                 const setup = yield* setupScripts.runForThread({
                   threadId: projection.thread.id,
                   projectId: project.id,
                   projectCwd: project.workspaceRoot,
                   worktreePath,
                   project,
+                  canWriteCommand: setupPermittedNow,
                   observeCompletion: {},
                 });
                 if (setup.status !== "started" || !setup.completion) return;
                 if (setup.async) {
                   yield* setup.completion.pipe(Effect.forkDetach);
                 } else {
-                  const { exitCode } = yield* setup.completion;
-                  if (exitCode !== 0)
+                  const { exitCode, skipped } = yield* setup.completion;
+                  if (exitCode !== 0 && !skipped)
                     return yield* new WorktreeSetupScriptFailedError({ worktreePath, exitCode });
                 }
               }),
@@ -1223,11 +1256,34 @@ export const layer: Layer.Layer<
                 { subagentRunIds: stoppedRunIds },
               )).subagents,
             });
+      const setupNotRun = compactionMessageIds().has(run.userMessageId)
+        ? null
+        : yield* readSetupNotRunNotice(projection.thread).pipe(
+            Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+            Effect.orElseSucceed(() => null),
+          );
+      // The agent hears once that its worktree was not set up: with the first prompt after the notice.
+      const setupNotRunTold =
+        setupNotRun === null ||
+        projection.providerTurns.some((turn) => {
+          const turnAttempt = projection.attempts.find(({ id }) => id === turn.runAttemptId);
+          const turnRun = projection.runs.find(({ id }) => id === turnAttempt?.runId);
+          return (
+            isDeliveredProviderTurn(turn) &&
+            turn.startedAt !== null &&
+            DateTime.isGreaterThanOrEqualTo(turn.startedAt, setupNotRun.updatedAt) &&
+            turnRun !== undefined &&
+            !compactionMessageIds().has(turnRun.userMessageId)
+          );
+        });
       const restartNote = [
         restartCancelledWork.length === 0
           ? ""
           : restartCancelledBackgroundWorkNote(restartCancelledWork),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
+        setupNotRunTold
+          ? ""
+          : `Note from Lecturn: ${setupNotRun.message} Tell the user if your work needs it.`,
       ]
         .filter((part) => part !== "")
         .join("\n\n");

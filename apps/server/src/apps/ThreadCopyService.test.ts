@@ -30,6 +30,7 @@ import {
   ProviderTurnId,
   NodeId,
   RunId,
+  RuntimeRequestId,
   SquireId,
   ThreadId,
   TurnItemId,
@@ -846,6 +847,15 @@ describe("ThreadCopyService", () => {
                 prompt: "Check the health endpoint",
                 result: null,
               },
+              {
+                ...base,
+                id: TurnItemId.make("item:approval"),
+                ordinal: 22,
+                type: "approval_request" as const,
+                requestId: RuntimeRequestId.make("request:approval"),
+                requestKind: "file-change" as const,
+                prompt: "update src/a.ts\nwrite /home/me/wt",
+              },
             ].map((payload) => ({
               id: EventId.make(`event:${payload.id}`),
               type: "turn-item.updated" as const,
@@ -860,6 +870,7 @@ describe("ThreadCopyService", () => {
       const wire = JSON.stringify(bundle.projects);
       assert.include(wire, "Deploy on [Box](t3-context://v1/environment/withheld-");
       assert.include(wire, "Check the health endpoint");
+      assert.include(wire, "update src/a.ts\\nwrite withheld");
       // A mentioned thread on the exporting machine keeps its ids, for the import to follow.
       assert.include(wire, `"environmentId":"${user.environmentId}"`);
       assert.notMatch(wire, /vps/i);

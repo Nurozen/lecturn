@@ -242,6 +242,7 @@ import * as PortScanner from "./preview/PortScanner.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
+import type { ProjectCommands } from "./workspace/ProjectCommands.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
@@ -1817,7 +1818,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
         };
   // A project's layout command is its owner's code: only a session that may already run
   // commands on the host has it run from a worktree request.
-  const projectCommands: TaskFolders.ProjectCommands =
+  const projectCommands: ProjectCommands =
     currentSession.scopes.includes(AuthOrchestrationOperateScope) ||
     currentSession.scopes.includes(AuthTerminalOperateScope)
       ? "permitted"

@@ -6201,6 +6201,7 @@
   "6657de14eaa305f3": "Configuração do worktree cancelada",
   "83734945bbc83594": "Falha ao configurar o worktree",
   "d8eb0a9823292c27": "O script de setup falhou",
+  "2fe252519481cf61": "Script de setup não executado",
   "030b98b5a873a78a": "Worktree pronto",
   "c2a1ccfd0e37bae4": "Configuração do worktree",
   "b10d4c2521816882": "Detalhes da configuração do worktree",

@@ -24,6 +24,9 @@ import * as Option from "effect/Option";
 import type * as PlatformError from "effect/PlatformError";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { reportProjectScriptNotRun } from "../orchestration-v2/ProjectScriptNotice.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -31,6 +34,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as StaveAdmission from "../stave/StaveAdmission.ts";
+import { type ProjectCommands, projectCommandsForAgent } from "../workspace/ProjectCommands.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 
@@ -73,6 +77,8 @@ const asOperationFailed = (prefix: string) =>
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -193,10 +199,10 @@ const make = Effect.gen(function* () {
     // as they are when each piece is about to run, since the fetch in between can take a while.
     const projectCommandsNow = loadThread(scope).pipe(
       Effect.map(({ thread }) =>
-        TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode),
+        projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode),
       ),
       // A thread that cannot be read might be below Full access.
-      Effect.orElseSucceed((): TaskFolders.ProjectCommands => "agent-below-full-access"),
+      Effect.orElseSucceed((): ProjectCommands => "agent-below-full-access"),
     );
     const withHooksNow = withRepositoryHooksFor(projectCommandsNow);
 
@@ -427,17 +433,33 @@ const make = Effect.gen(function* () {
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
         // The saved setup script is the project's code too: below Full access it waits for a person.
-        const setupPermission = input.runSetupScript === false ? null : yield* projectCommandsNow;
-        if (setupPermission === "permitted") {
+        let setupNotRun: string | null = null;
+        const setupPermittedNow = projectCommandsNow.pipe(
+          Effect.tap(
+            Effect.fnUntraced(function* (reason) {
+              if (reason === "permitted") return;
+              setupNotRun = yield* reportProjectScriptNotRun({
+                threadId: scope.thread.threadId,
+                trigger: "setup",
+                reason,
+                worktreePath,
+                project,
+              });
+            }),
+          ),
+          Effect.map((policy) => policy === "permitted"),
+          Effect.provideService(EventSink.EventSinkV2, eventSink),
+          Effect.provideService(ProjectionStore.ProjectionStoreV2, projections),
+          Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+        );
+        if (input.runSetupScript !== false && (yield* setupPermittedNow)) {
           setupScript = yield* setupScriptRunner
             .runForThread({
               threadId: scope.thread.threadId,
               projectId: projection.thread.projectId,
               projectCwd,
               worktreePath,
-              canWriteCommand: projectCommandsNow.pipe(
-                Effect.map((policy) => policy === "permitted"),
-              ),
+              canWriteCommand: setupPermittedNow,
               project: {
                 id: project.id,
                 workspaceRoot: project.workspaceRoot,
@@ -458,6 +480,7 @@ const make = Effect.gen(function* () {
               ),
               reportFailed("worktree handoff setup script failed"),
             );
+          if (setupNotRun !== null) setupScript = { status: "skipped" };
         }
 
         const result: WorktreeMcpHandoffResult = {
@@ -471,11 +494,7 @@ const make = Effect.gen(function* () {
             continuation.status === "scheduled"
               ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn inside the worktree with the conversation preserved. The worktree is not removed automatically when the thread is deleted."
               : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
-          }${
-            setupPermission === "agent-below-full-access"
-              ? " Project setup scripts do not run for a handoff from a thread below Full access."
-              : ""
-          }`,
+          }${setupNotRun === null ? "" : ` ${setupNotRun} Tell the user if your work needs it.`}`,
         };
         return result;
       }),
@@ -547,6 +566,8 @@ export const layer: Layer.Layer<
   never,
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
+  | EventSink.EventSinkV2
+  | ProjectionStore.ProjectionStoreV2
   | StaveAdmission.StaveAdmission
   | ThreadManagementService.ThreadManagementService
   | ProjectService.ProjectService

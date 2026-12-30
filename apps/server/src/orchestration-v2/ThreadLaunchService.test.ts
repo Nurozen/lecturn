@@ -68,6 +68,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { readSetupNotRunNotice } from "./ProjectScriptNotice.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
@@ -78,6 +79,7 @@ import {
 import * as LecturnOrchestrationHooks from "./fork/LecturnOrchestrationHooks.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -4650,3 +4652,124 @@ it.effect("replays an accepted send after the project disables the instance", ()
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
+
+// "delegated task" is what OrchestratorMcpService does: a deferred message, then prepareRun.
+it.effect.each(
+  (
+    ["person", "agent in another thread", "agent's scheduled task", "delegated task"] as const
+  ).flatMap((asker) =>
+    (["approval-required", "auto-accept-edits", "auto", "full-access"] as const).map(
+      (runtimeMode) => ({ asker, runtimeMode }),
+    ),
+  ),
+)(
+  "a worktree for a $asker in $runtimeMode runs hooks and the setup script by who asked",
+  ({ asker, runtimeMode }) => {
+    const hooks: Array<string> = [];
+    const harness = makeHarness({
+      serverSettings: {
+        projectSettingsOverrides: {
+          [projectId]: {
+            defaultProjectScripts: [
+              {
+                id: "setup",
+                name: "Setup",
+                command: "vp i",
+                icon: "configure",
+                runOnWorktreeCreate: true,
+              },
+            ],
+          },
+        },
+      },
+      createWorktree: (input) =>
+        Effect.map(RepositoryHooks, (value) => {
+          hooks.push(value);
+          return {
+            worktree: { path: "/repo-worktrees/feature", refName: input.newRefName, headSha: "a" },
+          } as never;
+        }),
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const workspace = {
+        type: "worktree",
+        baseRef: "main",
+        branch: "feature",
+        startFromOrigin: false,
+      } as const;
+      const input = {
+        ...launchInput({
+          command: "command:asker",
+          thread: "thread:asked",
+          message: "Go",
+          workspace,
+        }),
+        ...(asker === "person" ? {} : { createdBy: "agent" as const }),
+      };
+      if (asker === "person" || asker === "agent's scheduled task") {
+        yield* launches.launch({ ...input, runtimeMode });
+      } else {
+        const sender = yield* launches.launch({
+          ...launchInput({ command: "command:sender", thread: "thread:sender" }),
+          runtimeMode,
+        });
+        const initialMessage = { ...input.initialMessage!, senderThreadId: sender.threadId };
+        if (asker === "agent in another thread") {
+          yield* launches.launch({ ...input, initialMessage });
+        } else {
+          const { workspaceStrategy, initialMessage: _message, ...created } = input;
+          yield* threads.dispatch({
+            ...created,
+            type: "thread.create",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* threads.dispatch({
+            ...initialMessage,
+            type: "message.dispatch",
+            commandId: CommandId.make("command:asker:message"),
+            threadId: input.threadId,
+            modelSelection,
+            dispatchMode: { type: "defer_start", workspaceStrategy },
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          const { runs } = yield* threads.getThreadProjection(input.threadId);
+          yield* launches.prepareRun({
+            commandId: input.commandId,
+            threadId: input.threadId,
+            runId: runs[0]!.id,
+          });
+        }
+      }
+      const { thread, turnItems } = yield* preparationSettled(input.threadId);
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const setupStage = (yield* tracker.get(input.threadId))?.stages.find(
+        (stage) => stage.id === "setup-script",
+      );
+      const permitted = asker === "person" || runtimeMode === "full-access";
+      assert.deepEqual(hooks, [permitted ? "run" : "off"]);
+      assert.equal(harness.runSetup.mock.calls.length, permitted ? 1 : 0);
+      const notices = turnItems.filter((item) => item.type === "system_notice");
+      assert.deepEqual(
+        notices.map((item) => item.title),
+        permitted ? [] : ["Setup script not run"],
+      );
+      if (!permitted) {
+        assert.match(
+          notices[0]!.message,
+          /setup script "Setup" did not run.*Run it by hand.*Full access/,
+        );
+        assert.equal(setupStage?.status, "skipped");
+        assert.equal(setupStage?.detail, "not run, needs Full access");
+      }
+      // What the agent is told with its first prompt, see ProviderTurnStartService.
+      const forAgent = yield* readSetupNotRunNotice(thread).pipe(
+        Effect.provide(ProjectionStore.layer),
+      );
+      assert.equal(forAgent?.message, notices[0]?.message);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);

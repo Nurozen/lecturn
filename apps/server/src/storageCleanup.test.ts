@@ -999,6 +999,29 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("starts no repository hook for Lecturn's own checkpoint refs", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, addThread, listRefs, command } =
+          yield* checkpointCleanupFixture();
+        yield* addThread("hooked-checkpoints", { deleted: true });
+        const hook = `${repo}/.git/hooks/reference-transaction`;
+        yield* fs.makeDirectory(`${repo}/.git/hooks`, { recursive: true });
+        yield* fs.writeFileString(hook, `#!/bin/sh\ncat >> '${repo}/.git/hook-ran'\n`);
+        yield* fs.chmod(hook, 0o755);
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([]);
+        const ran = yield* fs
+          .readFileString(`${repo}/.git/hook-ran`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        expect(ran).not.toContain("refs/lecturn/");
+        // The hook itself works.
+        yield* command(repo, ["update-ref", "refs/heads/by-hand", "HEAD"]);
+        expect(yield* fs.readFileString(`${repo}/.git/hook-ran`)).toContain("by-hand");
+      }).pipe(Effect.provide(databaseWith(eraseNew))),
+    ),
+  );
+
   it.live("cleans more checkpoint refs than default git output holds", () =>
     runCleanupTest(
       Effect.gen(function* () {

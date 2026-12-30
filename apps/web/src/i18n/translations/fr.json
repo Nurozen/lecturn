@@ -6011,6 +6011,7 @@
   "24eea689f67a94a3": "Workflow démarré",
   "0ba1f43e53ce79b7": "Configuration du worktree…",
   "8b3d09e8905dda54": "Worktree prêt, échec du script de configuration",
+  "68666b11a08b5920": "Worktree prêt, script de configuration non exécuté",
   "030b98b5a873a78a": "Worktree prêt",
   "83734945bbc83594": "Échec de la configuration du worktree",
   "6657de14eaa305f3": "Configuration du worktree annulée",

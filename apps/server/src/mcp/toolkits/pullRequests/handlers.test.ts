@@ -6,6 +6,7 @@ import {
   ThreadId,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
   PullRequestOperationError,
+  RuntimeMode,
   type OrchestrationProjectShell,
   type PullRequestActionInput,
   type PullRequestDiffResult,
@@ -61,8 +62,10 @@ const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
   app?: McpInvocationContext.McpAppCaller,
+  runtimeModeCeiling?: RuntimeMode,
 ): McpInvocationContext.McpInvocationScope => ({
   ...(app === undefined ? {} : { app }),
+  ...(runtimeModeCeiling === undefined ? {} : { runtimeModeCeiling }),
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
   thread: {
@@ -160,6 +163,8 @@ interface HarnessOptions {
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
   /** Calls as a connected app's thread whose own project is this one. */
   readonly app?: McpInvocationContext.McpAppCaller;
+  /** The broadest mode a managed policy allows here. */
+  readonly runtimeModeCeiling?: RuntimeMode | undefined;
   readonly generate?: (
     input: PullRequestRef,
   ) => Effect.Effect<
@@ -256,6 +261,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
         invocation(
           options.app === undefined ? capabilities : [...capabilities, "app"],
           options.app,
+          options.runtimeModeCeiling,
         ),
       ),
       Effect.provide(layerDependencies),
@@ -1372,16 +1378,25 @@ describe("source control tools", () => {
     }),
   );
 
-  it.effect.each([
-    ["approval-required", "off"],
-    ["full-access", "run"],
-  ] as const)(
-    "opens a PR from a thread in %s with the repository's hooks %s",
-    ([runtimeMode, hooks]) =>
+  it.effect.each(
+    RuntimeMode.literals.flatMap((runtimeMode) =>
+      [undefined, ...RuntimeMode.literals].map((limit) => ({
+        runtimeMode,
+        limit,
+        hooks:
+          runtimeMode === "full-access" && (limit === undefined || limit === "full-access")
+            ? "run"
+            : "off",
+      })),
+    ),
+  )(
+    "opens a PR from a thread in $runtimeMode under the managed limit $limit with hooks $hooks",
+    ({ runtimeMode, limit, hooks }) =>
       Effect.gen(function* () {
         const seen: Array<string> = [];
         const harness = yield* makeHarness({
           thread: { ...makeThread([]), runtimeMode },
+          runtimeModeCeiling: limit,
           git: {
             createPullRequest: (input) =>
               Effect.map(RepositoryHooks, (value) => {

@@ -2441,7 +2441,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...durableWrite, "update-ref", input.checkpointRef, commit.stdout.trim()],
+          // The ref is Lecturn's own, so no repository hook hears of it.
+          args: [
+            "-c",
+            "core.hooksPath=/dev/null",
+            ...durableWrite,
+            "update-ref",
+            input.checkpointRef,
+            commit.stdout.trim(),
+          ],
         });
       },
     ),

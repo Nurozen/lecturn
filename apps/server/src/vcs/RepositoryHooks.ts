@@ -1,7 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
-import type { ProjectCommands } from "../workspace/TaskFolders.ts";
+import type { ProjectCommands } from "../workspace/ProjectCommands.ts";
 
 /**
  * Whether Git starts the repository's own hooks for the calling work. "off" also refuses a push

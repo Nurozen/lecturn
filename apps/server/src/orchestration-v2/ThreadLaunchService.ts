@@ -18,6 +18,7 @@ import {
   type ProviderDriverKind,
   type ProviderInteractionMode,
   ProjectId,
+  type ProjectScript,
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
@@ -69,11 +70,13 @@ import type * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@lecturn/provider-core/server/failure";
 import * as LecturnOrchestrationHooks from "./fork/LecturnOrchestrationHooks.ts";
 import { guardWorktreeRemoval } from "./fork/WorktreeRemovalGuard.ts";
+import { reportProjectScriptNotRun } from "./ProjectScriptNotice.ts";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 import type * as ProjectStore from "./ProjectStore.ts";
 import { randomUuidV4 } from "@lecturn/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { type ProjectCommands, projectCommandsForMessage } from "../workspace/ProjectCommands.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
@@ -357,20 +360,16 @@ const make = Effect.gen(function* () {
     input: PreparationInput,
     threadId: ThreadId,
   ) {
-    if (input.askedByAgent === undefined)
-      return TaskFolders.projectCommandsForLink(input.linkOrigin);
-    const live = (id: ThreadId) =>
-      threads.getThreadShell(id).pipe(
-        Effect.map((shell) => (shell === null || shell.deletedAt !== null ? null : shell)),
-        Effect.orElseSucceed(() => null),
-      );
-    const asker = yield* live(input.askedByAgent.threadId ?? threadId);
-    // A thread that cannot be read might be below Full access, the one that asked included.
-    return TaskFolders.projectCommandsForAgent(
-      input.linkOrigin,
-      asker ?? { runtimeMode: "approval-required", interactionMode: "default" },
+    return yield* projectCommandsForMessage({
+      linkOrigin: input.linkOrigin,
+      threadId,
+      message: input.askedByAgent && {
+        createdBy: "agent",
+        senderThreadId: input.askedByAgent.threadId,
+      },
+      readThread: threads.getThreadShell,
       maxRuntimeMode,
-    );
+    });
   });
 
   // Who sent a run's message asked for the run; preparing it again asks for the same run.
@@ -421,6 +420,32 @@ const make = Effect.gen(function* () {
       Effect.logWarning("Could not record the branch rename failure", { cause }),
     ),
   );
+
+  // The setup stage and the thread both say so: a script left out must not look like a finished one.
+  const reportSetupNotRun = Effect.fn("ThreadLaunchService.reportSetupNotRun")(function* (
+    threadId: ThreadId,
+    project: { readonly id: ProjectId; readonly scripts: ReadonlyArray<ProjectScript> },
+    worktreePath: string,
+    reason: Exclude<ProjectCommands, "permitted">,
+  ) {
+    const message = yield* reportProjectScriptNotRun({
+      threadId,
+      trigger: "setup",
+      reason,
+      worktreePath,
+      project,
+    }).pipe(
+      Effect.provideService(EventSink.EventSinkV2, eventSink),
+      Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+      Effect.provide(worktreeUseContext),
+    );
+    yield* setupTracker.stageStatus(
+      threadId,
+      "setup-script",
+      "skipped",
+      message === null ? null : "not run, needs Full access",
+    );
+  });
 
   const readReceipt = (input: ThreadLaunchInput, commandId: CommandId) =>
     receipts
@@ -1028,6 +1053,7 @@ const make = Effect.gen(function* () {
                       ...(exactName ? { exactName: true } : {}),
                     }),
             ).pipe(
+              withHooksNow,
               // A cancel must see the renamed branch, or its cleanup deletes the old name.
               Effect.tap((renamed) =>
                 Effect.sync(() => {
@@ -1121,8 +1147,21 @@ const make = Effect.gen(function* () {
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       // The saved setup script is the project's code too.
+      const setupWorktreePath = worktreePath;
+      const setupPermittedNow =
+        setupWorktreePath === null
+          ? Effect.succeed(false)
+          : projectCommandsNow.pipe(
+              Effect.tap((policy) =>
+                policy === "permitted"
+                  ? Effect.void
+                  : reportSetupNotRun(threadId, project, setupWorktreePath, policy),
+              ),
+              Effect.map((policy) => policy === "permitted"),
+            );
+      const setupPermitted = yield* setupPermittedNow;
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
+        worktreePath === null || !setupPermitted
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1130,9 +1169,7 @@ const make = Effect.gen(function* () {
                 projectId: input.projectId,
                 projectCwd: project.workspaceRoot,
                 worktreePath,
-                canWriteCommand: projectCommandsNow.pipe(
-                  Effect.map((policy) => policy === "permitted"),
-                ),
+                canWriteCommand: setupPermittedNow,
                 ...(tracked
                   ? {
                       observeCompletion: {
@@ -1163,10 +1200,7 @@ const make = Effect.gen(function* () {
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
-            if (completion.skipped) {
-              yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
-              return;
-            }
+            if (completion.skipped) return;
             yield* setupTracker.stageStatus(
               threadId,
               "setup-script",

@@ -8,6 +8,7 @@ import {
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
   type RuntimeMode,
+  type ServerProvider,
 } from "@lecturn/contracts";
 import { ACP_SESSION_MODE_OPTION_ID } from "@lecturn/provider-acp/server/sessionConfig";
 import * as Effect from "effect/Effect";
@@ -133,20 +134,18 @@ export const withoutAgentModePicks = (
 ): ReadonlyArray<ProviderOptionSelection> | undefined =>
   options?.filter((selection) => !isAgentModePick(selection, descriptors));
 
-/** Every option a provider instance advertises, across its models. */
+/** Every option a provider instance advertises, across its models and the folders it was probed in. */
 export const providerOptionDescriptors = (
-  provider:
-    | {
-        readonly models: ReadonlyArray<{
-          readonly capabilities?:
-            | { readonly optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor> | undefined }
-            | null
-            | undefined;
-        }>;
-      }
-    | undefined,
-): ReadonlyArray<ProviderOptionDescriptor> =>
-  provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
+  provider: Pick<ServerProvider, "models" | "workspaceSnapshots"> | undefined,
+): ReadonlyArray<ProviderOptionDescriptor> => {
+  const snapshots = provider?.workspaceSnapshots ?? [];
+  return [
+    ...[...(provider?.models ?? []), ...snapshots.flatMap(({ models }) => models ?? [])].flatMap(
+      (model) => model.capabilities?.optionDescriptors ?? [],
+    ),
+    ...snapshots.flatMap(({ optionDescriptors }) => optionDescriptors ?? []),
+  ];
+};
 
 /** The task as its child receives it, with the role the caller asked for. */
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {

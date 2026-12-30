@@ -22,6 +22,8 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../../config.ts";
 import * as GitWorkflowService from "../../../git/GitWorkflowService.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
@@ -66,6 +68,14 @@ type HandoffServices =
   | Layer.Success<ReturnType<typeof layerTaskFoldersWithGit>>
   | FileSystem.FileSystem;
 
+const setupScript = {
+  id: "setup",
+  name: "Install",
+  command: "vp install",
+  icon: "configure",
+  runOnWorktreeCreate: true,
+} as const;
+
 /**
  * A project folder that is one repository, and the handoff tool as a live thread in `modes`
  * calls it. `layout` writes a `worktreeLayout` whose create command leaves a marker file.
@@ -81,6 +91,7 @@ const handoffFrom = <A, E>(
     readonly writeLayout: Effect.Effect<void>;
     readonly layoutRan: Effect.Effect<boolean>;
     readonly setupScriptRuns: ReadonlyArray<string>;
+    readonly notices: ReadonlyArray<string>;
   }) => Effect.Effect<A, E, HandoffServices>,
   managedPolicy?: ManagedPolicySummary,
 ) => {
@@ -99,6 +110,7 @@ const handoffFrom = <A, E>(
   };
   const shell = () => ({ ...McpToolAccessTestkit.liveThreadShell(threadId, modes), projectId });
   const setupScriptRuns: Array<string> = [];
+  const notices: Array<string> = [];
   const git = GitVcsDriver.layer.pipe(
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-handoff-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -117,7 +129,7 @@ const handoffFrom = <A, E>(
               id: projectId,
               title: "Project",
               workspaceRoot: state.workspaceRoot,
-              scripts: [],
+              scripts: [setupScript],
             } as unknown as Project),
         }),
         Layer.unwrap(
@@ -144,6 +156,18 @@ const handoffFrom = <A, E>(
               setupScriptRuns.push(input.worktreePath);
               return { status: "no-script" } as const;
             }),
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          write: ({ events }) =>
+            Effect.sync(() => {
+              for (const event of events)
+                if (event.type === "turn-item.updated" && event.payload.type === "system_notice")
+                  notices.push(event.payload.message);
+              return [];
+            }),
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getNextTurnItemOrdinal: () => Effect.succeed(1),
         }),
         // Lecturn: no project here is a Stave space.
         Layer.mock(StaveAdmission.StaveAdmission)({ check: () => Effect.void }),
@@ -222,6 +246,7 @@ const handoffFrom = <A, E>(
         .pipe(Effect.orDie),
       layoutRan: fileSystem.exists(marker).pipe(Effect.orDie),
       setupScriptRuns,
+      notices,
     });
   }).pipe(Effect.provide(dependencies), Effect.scoped);
 };
@@ -247,13 +272,16 @@ it.live.each(belowFullAccess)(
 it.live.each(belowFullAccess)(
   "lecturn_worktree_handoff from a $runtimeMode/$interactionMode thread leaves the setup script unrun",
   (modes) =>
-    handoffFrom(modes, ({ handoff, setupScriptRuns }) =>
+    handoffFrom(modes, ({ handoff, setupScriptRuns, notices }) =>
       Effect.gen(function* () {
         const result = yield* handoff;
 
         assert.isString(result.worktreePath);
         assert.deepEqual(result.setupScript, { status: "skipped" });
-        assert.include(result.note, "Project setup scripts do not run");
+        // The thread and the calling agent read the same words.
+        assert.lengthOf(notices, 1);
+        assert.include(notices.join(), 'The setup script "Install" did not run: an agent asked');
+        assert.include(result.note, notices.join());
         assert.deepEqual(setupScriptRuns, []);
       }),
     ),

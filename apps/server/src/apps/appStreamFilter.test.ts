@@ -689,14 +689,22 @@ describe("linked machines", () => {
   const subagent = { id: "task", childThreadId: null, prompt: "Check" };
   const task = { ...subagent, type: "subagent" };
   const workflow = { phases: [], agents: [] };
+  const approval = { id: "ask", type: "approval_request", requestKind: "file-change" };
   const items = [
     asked,
+    { ...approval, prompt: "update src/a.ts\nwrite /home/me/wt" },
     { ...task, remoteChild },
     { id: "link", type: "link_request", url: "https://vps.example" },
     ...answers.map((answer) => answer.item),
     plan,
   ];
-  const shownItems = [shownAsk, task, ...shownAnswers.map((answer) => answer.item), plan];
+  const shownItems = [
+    shownAsk,
+    { ...approval, prompt: "update src/a.ts\nwrite withheld" },
+    task,
+    ...shownAnswers.map((answer) => answer.item),
+    plan,
+  ];
   const rows = (of: ReadonlyArray<object>) => of.map((item) => ({ visibility: "local", item }));
   const checkout = { type: "existing_worktree", branch: "main" };
   const runHandles = { transcriptDir: "/home/me/.claude/x", scriptPath: "/home/me/x.js" };
@@ -769,7 +777,7 @@ describe("linked machines", () => {
         ]);
         const read = (item: object) =>
           filterTurnItemForSubject(subject, own)({ item } as never).item;
-        expect(items.map(read)).toEqual([...shownItems.slice(0, 2), null, ...shownItems.slice(2)]);
+        expect(items.map(read)).toEqual([...shownItems.slice(0, 3), null, ...shownItems.slice(3)]);
         const timeline = filterTimelineForSubject(subject, own)({ items: rows(items) as never });
         expect(timeline.items).toEqual(rows(shownItems));
         const wire = JSON.stringify([first, events, timeline]);

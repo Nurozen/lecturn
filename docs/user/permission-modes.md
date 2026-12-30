@@ -20,8 +20,18 @@ and modes you choose in a draft keep their permissions.
 An administrator can cap the modes available on a machine with a
 [managed policy](./managed-policy.md#permission-modes); modes above the cap show who manages them.
 
-When an agent below **Full access** opens a pull request with Lecturn's own tool, the repository's
-Git hooks do not run. If the repository has a push hook, Lecturn does not push and says so: push the
+A project's setup and settle scripts and the repository's Git hooks run outside the agent's
+approvals. When you create a worktree or settle a thread yourself, they run in every mode. When an
+agent asks for it, by starting a thread, handing off to a worktree, sending a message to a thread
+whose worktree has to be created again, or settling a thread, they run only if that agent's thread
+is in **Full access** and not in Plan mode. Otherwise the worktree is created without them, and the
+thread names the script that did not run. Run it by hand from the project actions, or switch the
+agent's thread to **Full access** so that it runs the next time. Work that comes from a linked
+environment paired without Full access never runs the scripts.
+
+Commits, pushes and pull requests you start in the app run the repository's hooks in every mode.
+When an agent below **Full access** opens a pull request with Lecturn's own tool, the hooks do not
+run. If the repository has a push hook, Lecturn does not push and says so: push the
 branch with `git push` yourself, then ask the agent again. An agent that runs `git push` in its own
 shell goes through the approvals above, and the hooks run.
 

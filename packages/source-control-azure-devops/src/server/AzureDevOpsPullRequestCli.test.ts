@@ -1142,21 +1142,26 @@ layer("AzureDevOpsPullRequestCli.layer", (it) => {
     }),
   );
 
-  it.effect("refuses a reviewer az would read as a flag, before running anything", () =>
-    Effect.gen(function* () {
-      const cli = yield* AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli;
+  it.effect.each([
+    { name: "--query", as: "a flag" },
+    { name: "@notes.txt", as: "a file" },
+  ])(
+    "refuses the reviewer $name, which az would read as $as, before running anything",
+    ({ name }) =>
+      Effect.gen(function* () {
+        const cli = yield* AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli;
 
-      const error = yield* Effect.flip(
-        cli.setPullRequestReviewers({
-          cwd: "/w",
-          number: 42,
-          reviewers: ["--query"],
-          requested: true,
-        }),
-      );
+        const error = yield* Effect.flip(
+          cli.setPullRequestReviewers({
+            cwd: "/w",
+            number: 42,
+            reviewers: [name],
+            requested: true,
+          }),
+        );
 
-      assert.strictEqual(error._tag, "AzureDevOpsReviewerNameError");
-      assert.strictEqual(mockedExecute.mock.calls.length, 0);
-    }),
+        assert.strictEqual(error._tag, "AzureDevOpsReviewerNameError");
+        assert.strictEqual(mockedExecute.mock.calls.length, 0);
+      }),
   );
 });

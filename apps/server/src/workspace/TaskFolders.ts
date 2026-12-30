@@ -1,14 +1,9 @@
 import {
   GitCommandError,
-  isRuntimeModeAbove,
-  linkOriginIsFenced,
   managedPolicyDeniedMessage,
   managedRuntimeModeDenial,
-  type OrchestrationV2LinkOrigin,
   type ProjectId,
   type ProjectTrackedFolder,
-  type ProviderInteractionMode,
-  type RuntimeMode,
   TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
   type TaskFolder,
   TaskFolderError,
@@ -56,6 +51,7 @@ import {
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
+import type { ProjectCommands } from "./ProjectCommands.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
@@ -222,45 +218,11 @@ const isTaskFolderError = Schema.is(TaskFolderError);
  * A caller's answer for who asked. Whether a person approved the command's text and whether
  * policy allows it are not the caller's to answer: this service checks both at every run.
  */
-export type ProjectCommands = "permitted" | "request-not-permitted" | "agent-below-full-access";
-
 /**
  * The answer as a caller hands it over: settled when it cannot change while the request lasts,
  * or one to ask again each time a command's turn comes, as for a thread whose modes can change.
  */
 export type ProjectCommandsNow = ProjectCommands | Effect.Effect<ProjectCommands>;
-
-/**
- * A layout command is the project owner's own code. A link paired below full access grants Lecturn's
- * tools only (see `mcp/linkOrigin.ts`), so work it started never runs one.
- */
-export const projectCommandsForLink = (
-  origin: OrchestrationV2LinkOrigin | undefined,
-): ProjectCommands =>
-  origin === undefined || !linkOriginIsFenced(origin) ? "permitted" : "request-not-permitted";
-
-/**
- * For a worktree an agent asked for. Below Full access the agent's own commands wait for a
- * person, so the project's do not run for it either, approved or not. `maxRuntimeMode` is the
- * administrator's limit: a thread recorded above it starts no work in that mode, so it is not in
- * Full access here whatever it records.
- */
-export const projectCommandsForAgent = (
-  origin: OrchestrationV2LinkOrigin | undefined,
-  modes: {
-    readonly runtimeMode: RuntimeMode;
-    readonly interactionMode: ProviderInteractionMode;
-  },
-  maxRuntimeMode: RuntimeMode | undefined,
-): ProjectCommands => {
-  const link = projectCommandsForLink(origin);
-  if (link !== "permitted") return link;
-  return modes.runtimeMode === "full-access" &&
-    !isRuntimeModeAbove(modes.runtimeMode, maxRuntimeMode) &&
-    modes.interactionMode === "default"
-    ? "permitted"
-    : "agent-below-full-access";
-};
 
 /** Only `layoutCommand` makes one, so nothing runs that was not checked there. */
 const cleared: unique symbol = Symbol("lecturn/workspace/TaskFolders/cleared");
@@ -320,6 +282,16 @@ export const layoutAnchor = (
 };
 
 const isGitCommandError = Schema.is(GitCommandError);
+
+/** The error when Git did not make the new branch, say because another creation made it first. */
+const branchError = <A, E>(exit: Exit.Exit<A, E>): GitCommandError | undefined =>
+  Exit.isFailure(exit)
+    ? exit.cause.reasons
+        .flatMap((reason) =>
+          Cause.isFailReason(reason) && isGitCommandError(reason.error) ? [reason.error] : [],
+        )
+        .find((error) => error.operation === "GitVcsDriver.createWorktree.createBranch")
+    : undefined;
 
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -890,6 +862,23 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** Git itself refuses to delete a branch some worktree has checked out. */
+  const removeUnusedBranch = Effect.fnUntraced(function* (
+    cwd: string,
+    branch: string,
+    /** Where it was started: a branch that has moved on is somebody's by now. */
+    startedAt: string,
+  ) {
+    if (!(yield* git.listLocalBranchNames(cwd)).includes(branch)) return;
+    const [now, start] = yield* Effect.all([
+      gitDriver.resolveCommit({ cwd, revision: `refs/heads/${branch}` }),
+      gitDriver.resolveCommit({ cwd, revision: startedAt }),
+    ]);
+    if (now.commitSha === start.commitSha) {
+      yield* git.deleteLocalBranch({ cwd, refName: branch, force: true });
+    }
+  });
+
   // Folders whose creation ended before the project's layout command started, while their
   // record is still there: a later removal has nothing of the project's to tear down either.
   const neverLaidOut = new Set<string>();
@@ -1187,15 +1176,7 @@ const make = Effect.gen(function* () {
         (cwd: string) =>
         <A, E>(exit: Exit.Exit<A, E>) =>
           Effect.sync(() => {
-            const refused =
-              Exit.isFailure(exit) &&
-              exit.cause.reasons.some(
-                (reason) =>
-                  Cause.isFailReason(reason) &&
-                  isGitCommandError(reason.error) &&
-                  reason.error.operation === "GitVcsDriver.createWorktree.createBranch",
-              );
-            if (branchMissingIn.has(cwd) && !refused) branchMadeIn.push(cwd);
+            if (branchMissingIn.has(cwd) && branchError(exit) === undefined) branchMadeIn.push(cwd);
           });
       return yield* Effect.gen(function* () {
         yield* fileSystem.makeDirectory(root, { recursive: true });
@@ -1526,6 +1507,8 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(fail("add-repository", "Could not list branches")))).includes(
           branch,
         );
+        // Where this call started the branch, once Git has made it.
+        let startedAt: string | undefined;
         yield* Effect.gen(function* () {
           yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
           if (existing) {
@@ -1537,13 +1520,22 @@ const make = Effect.gen(function* () {
             });
           } else {
             const start = yield* repositoryStart(repositoryPath, startFromOrigin);
-            yield* git.createWorktree({
-              cwd: repositoryPath,
-              refName: start.refName,
-              newRefName: branch,
-              baseRefName: start.baseRefName,
-              path: worktreePath,
-            });
+            yield* git
+              .createWorktree({
+                cwd: repositoryPath,
+                refName: start.refName,
+                newRefName: branch,
+                baseRefName: start.baseRefName,
+                path: worktreePath,
+              })
+              .pipe(
+                Effect.onExit((exit) =>
+                  Effect.sync(() => {
+                    // A Git that was killed has no exit code, and may have made the branch before.
+                    if (branchError(exit)?.exitCode === undefined) startedAt = start.refName;
+                  }),
+                ),
+              );
           }
         }).pipe(
           // Git keeps a worktree whose post-checkout hook failed; nothing records it, so it goes.
@@ -1554,9 +1546,11 @@ const make = Effect.gen(function* () {
                   ? removeCheckout(
                       { repositoryPath, worktreePath },
                       true,
-                      existing ? undefined : branch,
+                      startedAt === undefined ? undefined : branch,
                     )
-                  : Effect.void,
+                  : startedAt === undefined
+                    ? Effect.void
+                    : removeUnusedBranch(repositoryPath, branch, startedAt),
               ),
               Effect.ignoreCause({ log: true }),
               Effect.andThen(relink),

@@ -317,7 +317,8 @@ function actionArgs(
 
 function isReviewerName(value: string): boolean {
   const name = value.trim();
-  return name.length > 0 && !name.startsWith("-");
+  // az reads the file a value starting with `@` names.
+  return name.length > 0 && !/^[-@]/u.test(name);
 }
 
 /** @public */

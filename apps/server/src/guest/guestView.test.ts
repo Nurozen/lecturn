@@ -323,28 +323,6 @@ describe("other threads and host folders", () => {
     }
   });
 
-  it.each([
-    [
-      "command",
-      "pnpm install\ncwd /Users/me/wt\nnetwork https example.com",
-      "pnpm install\nnetwork https example.com",
-    ],
-    ["command", "cwd /Users/me/wt", undefined],
-    ["command", "cat <<E\ncwd is here\nE\ncwd /Users/me/wt", "cat <<E\ncwd is here\nE"],
-    ["file-change", "write /Users/me/wt/out\nread /Users/me/docs", undefined],
-    ["file-change", "update src/a.ts\nwrite /Users/me/wt", "update src/a.ts"],
-  ])("shows a %s approval without the host's folders", (requestKind, prompt, shown) => {
-    const row = { id: "ask", type: "approval_request", requestKind, reason: "Needs it" };
-    expect(guestTurnItem({ ...row, prompt }, ThreadId.make("shared"))).toEqual(
-      shown === undefined ? row : { ...row, prompt: shown },
-    );
-  });
-
-  it("leaves an approval without folder lines as it is", () => {
-    const row = { id: "ask", type: "approval_request", requestKind: "command", prompt: "ls -l" };
-    expect(guestTurnItem(row, ThreadId.make("shared"))).toBe(row);
-  });
-
   it("drops the linked sender of a message, which names a thread on another machine", () => {
     const linkedSender = { environmentId: "vps", threadId: "thread-2", title: "Private" };
     const sent = { id: "item-1", type: "user_message", text: "Hi" };

@@ -754,7 +754,10 @@ export const make: Effect.Effect<
         Effect.flatMap((scope) =>
           workItemTypes({ ...scope, cwd: input.cwd, operation: "create" }).pipe(
             Effect.flatMap((types) => {
-              const names = types.flatMap((type) => (type.isDisabled ? [] : [type.name]));
+              const names = types.flatMap((type) =>
+                // `az` would read `--type=@name` as that local file.
+                type.isDisabled || type.name.startsWith("@") ? [] : [type.name],
+              );
               const type = CREATE_TYPES.find((name) => names.includes(name)) ?? names[0];
               return type === undefined
                 ? Effect.fail(refused("create", "The project offers no work item type to file."))
@@ -777,10 +780,9 @@ export const make: Effect.Effect<
                   "false",
                   "--organization",
                   scope.organization,
-                  "--project",
-                  scope.project,
-                  "--type",
-                  type,
+                  // Joined, so a name that starts with `-` stays the option's value.
+                  `--project=${scope.project}`,
+                  `--type=${type}`,
                   title.arg,
                   ...(body === undefined || bodyFollows ? [] : [body.arg]),
                   ...(fields.length === 0 ? [] : ["--fields", ...fields]),
@@ -897,14 +899,16 @@ export const make: Effect.Effect<
               (states) => states.some((state) => state.name === input.state),
               () => refused("setState", `This work item has no "${input.state}" state.`),
             ),
-            Effect.flatMap(() =>
-              update({
+            Effect.flatMap(() => {
+              const state = AzureDevOpsCli.textOption("--state", input.state);
+              return update({
                 ...scope,
                 cwd: input.cwd,
                 operation: "setState",
-                args: ["--state", input.state],
-              }),
-            ),
+                args: [state.arg],
+                stdin: state.stdin,
+              });
+            }),
           ),
         ),
       ),
@@ -973,8 +977,7 @@ export const make: Effect.Effect<
                   "false",
                   "--organization",
                   scope.organization,
-                  "--project",
-                  scope.project,
+                  `--project=${scope.project}`,
                   "--top",
                   "10",
                 ],
@@ -995,10 +998,8 @@ export const make: Effect.Effect<
                           "false",
                           "--organization",
                           scope.organization,
-                          "--project",
-                          scope.project,
-                          "--team",
-                          team.id,
+                          `--project=${scope.project}`,
+                          `--team=${team.id}`,
                           "--top",
                           String(PAGE_SIZE),
                         ],

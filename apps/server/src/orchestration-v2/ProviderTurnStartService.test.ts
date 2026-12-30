@@ -25,6 +25,10 @@ import {
   ScheduledTaskId,
   SquireId,
   ThreadId,
+  type OrchestrationV2LinkOrigin,
+  type OrchestrationV2ThreadShell,
+  type ProjectScript,
+  type RuntimeMode,
   TurnItemId,
   ProjectId,
   EnvironmentId,
@@ -55,6 +59,7 @@ import {
   withCheckpointRestoreReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
+import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import {
   layerThreadWorktreeRestore,
@@ -112,12 +117,27 @@ const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
     ServerSettings.layerTest(),
   );
 
+const setupScript: ProjectScript = {
+  id: "setup",
+  name: "Install",
+  command: "vp install",
+  icon: "configure",
+  runOnWorktreeCreate: true,
+};
+
 function startWithMissingWorktree(
   worktreePath: string,
   realPaths: Record<string, string> = {
     [managedWorktreesDir]: managedWorktreesDir,
     [`${managedWorktreesDir}/project`]: `${managedWorktreesDir}/project`,
   },
+  request: {
+    readonly createdBy: "user" | "agent";
+    readonly senderThreadId?: ThreadId;
+    readonly senderMode?: RuntimeMode;
+    readonly scripts?: ReadonlyArray<ProjectScript>;
+    readonly linkOrigin?: OrchestrationV2LinkOrigin;
+  } = { createdBy: "user" },
 ) {
   const threadId = ThreadId.make("thread_provider_turn_start_projection_failure");
   const runId = RunId.make("run_provider_turn_start_projection_failure");
@@ -138,6 +158,7 @@ function startWithMissingWorktree(
       id: threadId,
       projectId: ProjectId.make("project_provider_turn_start_projection_failure"),
       branch: "feature/restore",
+      ...(request.linkOrigin === undefined ? {} : { linkOrigin: request.linkOrigin }),
       worktreePath,
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
     },
@@ -155,7 +176,15 @@ function startWithMissingWorktree(
     nodes: [{ id: rootNodeId, checkpointScopeId }],
     attempts: [{ id: attemptId }],
     providerThreads: [{ id: providerThreadId, providerSessionId }],
-    messages: [{ id: messageId, text: "Continue", attachments: [] }],
+    messages: [
+      {
+        id: messageId,
+        text: "Continue",
+        attachments: [],
+        createdBy: request.createdBy,
+        senderThreadId: request.senderThreadId,
+      },
+    ],
     checkpointScopes: [{ id: checkpointScopeId }],
     contextHandoffs: [],
     contextTransfers: [],
@@ -167,23 +196,36 @@ function startWithMissingWorktree(
   );
   const startRootRun = vi.fn(() => Effect.void);
   const pruneWorktrees = vi.fn(() => Effect.void);
+  const hooks: Array<string> = [];
   let worktreeExists = false;
   const createWorktree = vi.fn(() =>
-    Effect.sync(() => {
+    Effect.map(RepositoryHooks, (value) => {
+      hooks.push(value);
       worktreeExists = true;
       return {} as never;
     }),
   );
   const listLocalBranchNames = vi.fn(() => Effect.succeed(["feature/restore"]));
+  const notices: Array<string> = [];
+  const runSetup = vi.fn(() => Effect.succeed({ status: "no-script" } as const));
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
-          runForThread: () => Effect.succeed({ status: "no-script" }),
+          runForThread: runSetup,
         }),
         Layer.mock(ThreadWorktreeRestore)({ takeRecreated: () => Effect.undefined }),
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
-        Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
+        Layer.mock(EventSink.EventSinkV2)({
+          writeIfRunCurrent,
+          write: ({ events }) =>
+            Effect.sync(() => {
+              for (const event of events)
+                if (event.type === "turn-item.updated" && event.payload.type === "system_notice")
+                  notices.push(event.payload.message);
+              return [];
+            }),
+        }),
         IdAllocator.layer,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         Layer.succeed(FileSystem.FileSystem, {
@@ -209,14 +251,25 @@ function startWithMissingWorktree(
         }),
         Layer.mock(ProjectService.ProjectService)({
           getById: () =>
-            Effect.succeedSome({ workspaceRoot: "/tmp/provider-turn-start-project" } as never),
+            Effect.succeedSome({
+              id: "project",
+              workspaceRoot: "/tmp/provider-turn-start-project",
+              scripts: request.scripts ?? [setupScript],
+            } as never),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getNextTurnItemOrdinal: () => Effect.succeed(1),
           getForkSourceRunIds: () => Effect.succeed(projection.runs.map((run) => run.id)),
           getThreadRecords: () => {
             projectionReadCount += 1;
             return Effect.succeed(projection);
           },
+          getThreadShell: (id) =>
+            Effect.succeed(
+              (id === (request.senderThreadId ?? threadId)
+                ? { runtimeMode: request.senderMode, interactionMode: "default", deletedAt: null }
+                : null) as OrchestrationV2ThreadShell | null,
+            ),
           getTurnStartContext: () => {
             projectionReadCount += 1;
             return Effect.succeed({
@@ -257,6 +310,9 @@ function startWithMissingWorktree(
     start,
     pruneWorktrees,
     createWorktree,
+    hooks,
+    notices,
+    runSetup,
     writeIfRunCurrent,
     startRootRun,
     projectionReads: () => projectionReadCount,
@@ -318,6 +374,62 @@ it.each([
   expect(harness.createWorktree).toHaveBeenCalledTimes(input.recreated ? 1 : 0);
 });
 
+it.each(
+  (["person", "agent in another thread", "agent's scheduled task"] as const).flatMap((asker) =>
+    (["approval-required", "auto-accept-edits", "auto", "full-access"] as const).map(
+      (senderMode) => ({ asker, senderMode }),
+    ),
+  ),
+)("recreates a worktree for a $asker in $senderMode by who asked", async (input) => {
+  const { asker, senderMode } = input;
+  const harness = startWithMissingWorktree(
+    `${managedWorktreesDir}/project/feature-restore`,
+    undefined,
+    {
+      createdBy: asker === "person" ? "user" : "agent",
+      senderMode,
+      ...(asker === "agent in another thread" ? { senderThreadId: ThreadId.make("sender") } : {}),
+    },
+  );
+  await harness.start;
+  const permitted = asker === "person" || senderMode === "full-access";
+  expect(harness.hooks).toEqual([permitted ? "run" : "off"]);
+  expect(harness.runSetup).toHaveBeenCalledTimes(permitted ? 1 : 0);
+  expect(harness.notices).toEqual(
+    permitted
+      ? []
+      : [
+          expect.stringMatching(
+            /setup script "Install" did not run.*Run it by hand.*switch the agent's thread to Full access/,
+          ),
+        ],
+  );
+});
+
+it.each([
+  { access: "approval-required", scripts: [setupScript], permitted: false, told: true },
+  { access: "auto", scripts: [setupScript], permitted: false, told: true },
+  { access: "auto", scripts: [], permitted: false, told: false },
+  { access: "full-access", scripts: [setupScript], permitted: true, told: false },
+] as const)(
+  "recreates the worktree of a thread from a $access link by that link: told $told",
+  async ({ access, scripts, permitted, told }) => {
+    const harness = startWithMissingWorktree(
+      `${managedWorktreesDir}/project/feature-restore`,
+      undefined,
+      {
+        createdBy: "user",
+        scripts,
+        linkOrigin: { sessionId: "mcp-session:linked" as never, label: "Laptop", access },
+      },
+    );
+    await harness.start;
+    expect(harness.hooks).toEqual([permitted ? "run" : "off"]);
+    expect(harness.runSetup).toHaveBeenCalledTimes(permitted ? 1 : 0);
+    expect(harness.notices).toEqual(told ? [expect.stringContaining("linked environment")] : []);
+  },
+);
+
 const restoreLeaseExists = vi.fn(() => Effect.succeed(false));
 const restoreLeaseCreateWorktree = vi.fn(() => Effect.succeed({} as never));
 const layerRestoreLeaseTest = layerThreadWorktreeRestore.pipe(
@@ -349,12 +461,15 @@ effectIt.effect("restores a missing worktree before a send only under the worksp
     yield* withWorkspaceLease(
       worktreePath,
       Effect.gen(function* () {
-        const restoring = yield* restore({
-          id: ThreadId.make("thread_send_restore_lease"),
-          projectId: ProjectId.make("project_send_restore_lease"),
-          worktreePath,
-          branch: "feature/restore",
-        }).pipe(Effect.forkChild({ startImmediately: true }));
+        const restoring = yield* restore(
+          {
+            id: ThreadId.make("thread_send_restore_lease"),
+            projectId: ProjectId.make("project_send_restore_lease"),
+            worktreePath,
+            branch: "feature/restore",
+          },
+          Effect.succeed("permitted"),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
         expect(restoreLeaseExists).not.toHaveBeenCalled();
         return restoring;
       }),
@@ -371,12 +486,15 @@ effectIt.effect("recreates no missing worktree for a project in a Stave space", 
   const createWorktree = vi.fn(() => Effect.succeed({} as never));
   return Effect.gen(function* () {
     const { restore } = yield* ThreadWorktreeRestore;
-    const refused = yield* restore({
-      id: ThreadId.make("thread_space_restore"),
-      projectId: ProjectId.make("project_space_restore"),
-      worktreePath: `${managedWorktreesDir}/project/feature-restore`,
-      branch: "feature/restore",
-    }).pipe(Effect.flip);
+    const refused = yield* restore(
+      {
+        id: ThreadId.make("thread_space_restore"),
+        projectId: ProjectId.make("project_space_restore"),
+        worktreePath: `${managedWorktreesDir}/project/feature-restore`,
+        branch: "feature/restore",
+      },
+      Effect.succeed("permitted"),
+    ).pipe(Effect.flip);
     expect(refused.message).toContain("worktrees are not used");
     expect(createWorktree).not.toHaveBeenCalled();
   }).pipe(
@@ -424,12 +542,15 @@ effectIt.effect("restores into a leftover worktree folder that cannot itself be 
   const createWorktree = vi.fn(() => Effect.succeed({} as never));
   return Effect.gen(function* () {
     const { restore } = yield* ThreadWorktreeRestore;
-    yield* restore({
-      id: ThreadId.make("thread_leftover_restore"),
-      projectId: ProjectId.make("project_leftover_restore"),
-      worktreePath,
-      branch: "feature/restore",
-    });
+    yield* restore(
+      {
+        id: ThreadId.make("thread_leftover_restore"),
+        projectId: ProjectId.make("project_leftover_restore"),
+        worktreePath,
+        branch: "feature/restore",
+      },
+      Effect.succeed("permitted"),
+    );
     expect(remove).toHaveBeenCalledWith(`${worktreePath}/node_modules`, { recursive: true });
     expect(createWorktree).toHaveBeenCalledTimes(1);
   }).pipe(
@@ -484,12 +605,15 @@ it.each([
   const makeDirectory = vi.fn(() => Effect.void);
   await Effect.gen(function* () {
     const { restore } = yield* ThreadWorktreeRestore;
-    yield* restore({
-      id: ThreadId.make("thread_scratch_restore"),
-      projectId: ProjectId.make("project_scratch_restore"),
-      worktreePath: input.folder,
-      branch: null,
-    });
+    yield* restore(
+      {
+        id: ThreadId.make("thread_scratch_restore"),
+        projectId: ProjectId.make("project_scratch_restore"),
+        worktreePath: input.folder,
+        branch: null,
+      },
+      Effect.succeed("permitted"),
+    );
   }).pipe(
     Effect.provide(
       layerThreadWorktreeRestore.pipe(
@@ -1466,6 +1590,9 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
+          getTurnItem: ({ itemId }) =>
+            Effect.succeed(projection.turnItems.find((item) => item.id === itemId) ?? null),
+          getNextTurnItemOrdinal: () => Effect.succeed(1),
           getThreadRecords,
           getTurnStartContext,
           getRuntimeRecoveryProjection,
@@ -2185,6 +2312,96 @@ effectIt.effect("leaves a managed worktree folder without .git that holds user f
     expect(harness.createWorktree).not.toHaveBeenCalled();
     expect(yield* fileSystem.readFileString(path.join(worktreePath, "notes.md"))).toBe("keep me");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+effectIt.effect.each([
+  { text: "Fix the build", worktree: "same", earlierTurn: "none", told: true },
+  { text: "Fix the build", worktree: "same", earlierTurn: "before the notice", told: true },
+  { text: "Fix the build", worktree: "same", earlierTurn: "after the notice", told: false },
+  { text: "Fix the build", worktree: "another", earlierTurn: "none", told: false },
+  { text: "/goal Fix the build", worktree: "same", earlierTurn: "none", told: false },
+] as const)(
+  "tells the agent once that its worktree was not set up: %j",
+  ({ text, worktree, earlierTurn, told }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text,
+        sideChat: { contextRun: "delivered" },
+        promptCommandHandled: false,
+      });
+      const before = harness.projection();
+      const updatedAt = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+      const worktreePath = "/worktrees/project/feature";
+      const message = 'The setup script "Install" did not run';
+      const earlierAttempt = RunAttemptId.make("earlier-attempt");
+      const earlierRun = RunId.make("earlier-run");
+      harness.setProjection({
+        ...before,
+        thread: { ...before.thread, worktreePath },
+        runs: [
+          ...before.runs,
+          {
+            ...before.runs.at(-1)!,
+            id: earlierRun,
+            userMessageId: MessageId.make("earlier"),
+            status: "completed",
+          },
+        ],
+        attempts: [
+          ...before.attempts,
+          { ...before.attempts.at(-1)!, id: earlierAttempt, runId: earlierRun },
+        ],
+        providerTurns:
+          earlierTurn === "none"
+            ? []
+            : [
+                {
+                  id: ProviderTurnId.make("earlier-turn"),
+                  providerThreadId: before.providerThreads.at(-1)!.id,
+                  nodeId: NodeId.make("earlier-node"),
+                  runAttemptId: earlierAttempt,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: "completed",
+                  startedAt: DateTime.add(updatedAt, {
+                    minutes: earlierTurn === "before the notice" ? -1 : 1,
+                  }),
+                  completedAt: null,
+                },
+              ],
+        turnItems: [
+          {
+            id: TurnItemId.make(
+              `turn-item:project-script-not-run:setup:${before.thread.id}:${encodeURIComponent(
+                worktree === "same" ? worktreePath : "/worktrees/project/other",
+              )}`,
+            ),
+            threadId: before.thread.id,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "system_notice",
+            status: "completed",
+            title: "Setup script not run",
+            message,
+            startedAt: updatedAt,
+            completedAt: updatedAt,
+            updatedAt,
+          },
+        ],
+      });
+
+      yield* harness.start;
+
+      const prompts = harness.startTurn.mock.calls.map(([turn]) => turn.message.text);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(text);
+      expect(prompts[0]!.includes(message)).toBe(told);
+    }),
 );
 
 effectIt.effect.each([

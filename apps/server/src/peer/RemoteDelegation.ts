@@ -13,6 +13,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
+  isRuntimeModeAbove,
   type ProjectId,
   type ProviderInstanceId,
   ProviderDriverKind,
@@ -329,10 +330,13 @@ const make = Effect.gen(function* () {
           : undefined;
       // Only full access may pick an agent's own mode there, and the other side cannot see
       // that this thread already runs in one. Below that the task starts in the agent's default.
+      const callerMode = isRuntimeModeAbove(parent.thread.runtimeMode, scope.runtimeModeCeiling)
+        ? (scope.runtimeModeCeiling ?? parent.thread.runtimeMode)
+        : parent.thread.runtimeMode;
       const options =
         target.options ??
         (inheritedOptions === undefined ||
-        (parent.thread.runtimeMode === "full-access" &&
+        (callerMode === "full-access" &&
           (yield* links.get(target.environmentId).pipe(
             Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
             Effect.orElseSucceed(() => false),
@@ -352,7 +356,7 @@ const make = Effect.gen(function* () {
       const runtimeMode =
         input.runtimeMode === undefined || input.runtimeMode === "inherit"
           ? undefined
-          : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
+          : yield* resolveRuntimeMode(callerMode, input.runtimeMode);
       const interactionMode =
         input.interactionMode === undefined || input.interactionMode === "inherit"
           ? undefined

@@ -6011,6 +6011,7 @@
   "24eea689f67a94a3": "Arbetsflödet startades",
   "0ba1f43e53ce79b7": "Konfigurerar worktree…",
   "8b3d09e8905dda54": "Worktree:n är redo, konfigurationsskriptet misslyckades",
+  "68666b11a08b5920": "Worktree:n är redo, konfigurationsskriptet kördes inte",
   "030b98b5a873a78a": "Worktree:n är redo",
   "83734945bbc83594": "Konfigurationen av worktree misslyckades",
   "6657de14eaa305f3": "Konfigurationen av worktree avbröts",

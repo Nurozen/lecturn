@@ -6200,6 +6200,7 @@
   "6657de14eaa305f3": "Se canceló la configuración del worktree",
   "83734945bbc83594": "Falló la configuración del worktree",
   "d8eb0a9823292c27": "Falló el script de configuración",
+  "2fe252519481cf61": "No se ejecutó el script de configuración",
   "030b98b5a873a78a": "Worktree listo",
   "c2a1ccfd0e37bae4": "Configuración del worktree",
   "b10d4c2521816882": "Detalles de la configuración del worktree",

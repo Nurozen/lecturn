@@ -23,6 +23,7 @@ import type * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type { ProjectCommands } from "./ProjectCommands.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import {
@@ -1095,6 +1096,46 @@ it.live("keeps the link to a repository inside a linked folder when adding it fa
   ),
 );
 
+it.live("takes back only a branch it made itself when Git leaves no checkout", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      const { taskFolder } = yield* create("feature", [{ path: api }]);
+      state.thread = { worktreePath: taskFolder.root, branch: "feature" };
+      const web = yield* repository("shop/web");
+      const kept = yield* repository("shop/kept");
+      yield* run(kept, "branch", "feature");
+      const branchOf = (cwd: string) => run(cwd, "branch", "--list", "feature");
+      const moved = yield* repository("shop/moved");
+      yield* run(moved, "commit", "--allow-empty", "-m", "second");
+      // Git ends as soon as it has made the branch, which in one repository somebody then moves on.
+      const endGit = '[ "$1" = committed ] && grep -q refs/heads/feature && kill -9 $PPID\n';
+      const endAfterMove = `[ -n "$MOVING" ] && exit 0\n[ "$1" = committed ] && grep -q refs/heads/feature && MOVING=1 git update-ref refs/heads/feature main~1 && kill -9 $PPID\n`;
+      for (const [cwd, script] of [
+        [web, endGit],
+        [moved, endAfterMove],
+      ] as const) {
+        const hook = path.join(cwd, ".git", "hooks", "reference-transaction");
+        yield* fileSystem.writeFileString(hook, `#!/bin/sh\n${script}exit 0\n`);
+        yield* fileSystem.chmod(hook, 0o755);
+      }
+      // Git can still make a branch here, but not register a worktree.
+      yield* fileSystem.writeFileString(path.join(kept, ".git", "worktrees"), "");
+
+      for (const repositoryPath of [web, moved, kept])
+        yield* taskFolders.addRepository({ threadId, repositoryPath }).pipe(Effect.flip);
+      assert.equal(yield* branchOf(web), "");
+      assert.include(yield* branchOf(moved), "feature");
+      assert.include(yield* branchOf(kept), "feature");
+      assert.lengthOf((yield* taskFolders.find(taskFolder.root))!.repositories, 1);
+    }),
+  ),
+);
+
 it.live("takes back a checkout whose hook failed and restores the repository's link", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -1619,7 +1660,7 @@ it.live(
         yield* writeLayout("create-1", "remove-1");
         state.workspaceRoot = project;
         yield* approveLayoutCommands;
-        let asker: TaskFolders.ProjectCommands = "permitted";
+        let asker: ProjectCommands = "permitted";
 
         const second = yield* afterWaitingItsTurn(
           state,
@@ -1685,7 +1726,7 @@ it.live.each([
       yield* writeLayout("create-1", "remove-1");
       state.workspaceRoot = project;
       yield* approveLayoutCommands;
-      let asker: TaskFolders.ProjectCommands = "permitted";
+      let asker: ProjectCommands = "permitted";
       const change = detail.includes("Full access")
         ? Effect.sync(() => {
             asker = "agent-below-full-access";

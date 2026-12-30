@@ -7,6 +7,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@lecturn/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { modelSelectionCommandType } from "@lecturn/shared/model";
 import { topOfPinnedRunOrderKey } from "@lecturn/shared/pinOrderKey";
@@ -27,6 +28,7 @@ import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageInt
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
+import { agentSettleCommandId } from "../../../workspace/ProjectCommands.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 function queueEntry(
@@ -418,12 +420,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   lecturn_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
       const { threads, projection, caller } = yield* readThread(input.threadId);
-      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {
+        const random = yield* SecureRandom.SecureRandom;
         return yield* threads
-          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
+          .settleThread({
+            commandId: agentSettleCommandId(caller?.id, yield* random.uuidV4()),
+            threadId: projection.thread.id,
+            byOwnAgent: caller?.id === projection.thread.id,
+          })
           .pipe(Effect.mapError(dispatchFailure));
       }
+      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       let command: OrchestrationV2Command;
       switch (input.action) {
         case "snooze":

@@ -36,7 +36,7 @@ import {
 } from "../../../pullRequest/pullRequestSyncKey.ts";
 import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
 import { withRepositoryHooksFor } from "../../../vcs/RepositoryHooks.ts";
-import { projectCommandsForAgent } from "../../../workspace/TaskFolders.ts";
+import { projectCommandsForAgent } from "../../../workspace/ProjectCommands.ts";
 import {
   normalizeThreadPullRequestKey,
   resolveThreadPullRequestChains,
@@ -1063,6 +1063,8 @@ const make = Effect.gen(function* () {
     ),
     pull_request_create: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
+        const { runtimeModeCeiling } =
+          yield* McpInvocationContext.requireMcpCapability("pull-requests");
         const thread = yield* requireThread(PullRequestForgeError, undefined);
         const project = yield* projectOf(thread, PullRequestForgeError);
         if (project === undefined) {
@@ -1081,7 +1083,9 @@ const make = Effect.gen(function* () {
           .pipe(
             // The push could start hooks the agent wrote in this checkout.
             withRepositoryHooksFor(
-              Effect.succeed(projectCommandsForAgent(thread.linkOrigin, thread, undefined)),
+              Effect.succeed(
+                projectCommandsForAgent(thread.linkOrigin, thread, runtimeModeCeiling),
+              ),
             ),
             Effect.mapError(forgeFailure),
           );

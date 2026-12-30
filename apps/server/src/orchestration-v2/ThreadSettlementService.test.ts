@@ -2,6 +2,7 @@ import { SourceControlProviderKind } from "@lecturn/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitManagerError,
@@ -21,6 +22,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
+  type ProjectScript,
   type PullRequestSummary,
   type ServerSettings as ContractServerSettings,
   type ServerSettingsPatch,
@@ -48,6 +50,8 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { agentSettleCommandId, settleAfterRunCommandId } from "../workspace/ProjectCommands.ts";
+import * as EventSink from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -683,6 +687,9 @@ interface HarnessOptions {
   readonly hasActiveSubprocess?: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
+  /** The command that settled every thread of the test. */
+  readonly settleCommandId?: CommandId;
+  readonly projectScripts?: ReadonlyArray<ProjectScript>;
 }
 
 const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options: HarnessOptions) {
@@ -712,6 +719,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
   const domainEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
   const observedEvents = yield* Queue.unbounded<EventId>();
   const closedIdle = yield* Queue.unbounded<{ readonly threadId: string }>();
+  const notices = yield* Queue.unbounded<string>();
   const scriptRuns =
     yield* Queue.unbounded<ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput>();
 
@@ -777,12 +785,30 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
   });
 
   const layerDependencies = Layer.mergeAll(
+    Layer.mock(EventSink.EventSinkV2)({
+      write: ({ events }) =>
+        Queue.offerAll(
+          notices,
+          events.flatMap((event) =>
+            event.type === "turn-item.updated" && event.payload.type === "system_notice"
+              ? [event.payload.title ?? ""]
+              : [],
+          ),
+        ).pipe(Effect.as([])),
+    }),
     Layer.mock(ProjectStore.ProjectStoreV2)({
       listShells: () => Ref.get(snapshots).pipe(Effect.map((snapshot) => snapshot.projects)),
       getShell: (projectId) =>
         Ref.get(snapshots).pipe(
           Effect.map((snapshot) =>
-            Option.fromNullishOr(snapshot.projects.find((project) => project.id === projectId)),
+            Option.fromNullishOr(
+              snapshot.projects.find((project) => project.id === projectId),
+            ).pipe(
+              Option.map((project) => ({
+                ...project,
+                scripts: options.projectScripts ?? project.scripts,
+              })),
+            ),
           ),
         ),
     }),
@@ -820,11 +846,27 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
           ? Effect.succeed(thread)
           : Effect.die(new Error(`Unexpected thread read: ${threadId}`));
       },
+      getThreadShell: (threadId) =>
+        Effect.succeed(
+          (options.currentThreads?.find((candidate) => candidate.id === threadId) ??
+            null) as unknown as OrchestrationV2ThreadShell | null,
+        ),
+      getNextTurnItemOrdinal: () => Effect.succeed(1),
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       streamDomainEvents: Stream.fromPubSub(domainEvents).pipe(
         Stream.tap((event) => Queue.offer(observedEvents, event.id)),
       ),
+      streamStoredEventsFrom: (input) => {
+        const thread = options.currentThreads?.find(({ id }) => id === input?.threadId);
+        return thread === undefined
+          ? Stream.empty
+          : Stream.make({
+              sequence: 1,
+              commandId: options.settleCommandId ?? null,
+              event: settledEvent(thread),
+            });
+      },
       dispatch,
     }),
     Layer.mock(TerminalManager.TerminalManager)({
@@ -884,6 +926,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     invalidatedCwds,
     closedIdle,
     scriptRuns,
+    notices,
     observedEvents,
     publishEvent: (event: OrchestrationV2DomainEvent) => PubSub.publish(domainEvents, event),
     updateSettings,
@@ -2505,6 +2548,63 @@ describe("ThreadSettlementServiceV2 terminals", () => {
           ),
         ),
       );
+    }),
+  );
+
+  it.effect.each(
+    (
+      ["person", "server", "agent in another thread", "agent's own turn", "agent client"] as const
+    ).flatMap((asker) =>
+      (["approval-required", "auto-accept-edits", "auto", "full-access"] as const).map(
+        (runtimeMode) => ({ asker, runtimeMode }),
+      ),
+    ),
+  )("a settle by a $asker in $runtimeMode runs the settle script by who asked", (testCase) =>
+    Effect.gen(function* () {
+      const { asker, runtimeMode } = testCase;
+      const own = asker === "agent's own turn";
+      const caller = { ...appThread("settling-thread", null), runtimeMode };
+      const settled = {
+        ...appThread("asked-thread", "settled", "/worktrees/asked"),
+        ...(own || asker === "person" || asker === "server" ? { runtimeMode } : {}),
+      };
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads: [caller, settled],
+        existingWorktreePaths: ["/worktrees/asked"],
+        settleCommandId: {
+          person: CommandId.make("web:settle"),
+          server: CommandId.make("server:auto-settle:asked-thread"),
+          "agent in another thread": agentSettleCommandId(caller.id, "uuid"),
+          "agent's own turn": settleAfterRunCommandId(RunId.make("run:asked"), 3),
+          "agent client": agentSettleCommandId(undefined, "uuid"),
+        }[asker],
+        projectScripts: [
+          {
+            id: "settle",
+            name: "Settle",
+            command: "./down.sh",
+            icon: "configure",
+            runOnWorktreeCreate: false,
+            runOnSettle: true,
+          },
+        ],
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(settled));
+        const outcome = yield* Effect.raceFirst(
+          Queue.take(fixture.scriptRuns).pipe(Effect.as("ran")),
+          Queue.take(fixture.notices),
+        );
+        const permitted =
+          asker === "person" ||
+          asker === "server" ||
+          (asker !== "agent client" && runtimeMode === "full-access");
+        assert.strictEqual(outcome, permitted ? "ran" : "Settle script not run");
+        assert.strictEqual(yield* Queue.size(fixture.scriptRuns), 0);
+      }).pipe(Effect.provide(fixture.layer));
     }),
   );
 

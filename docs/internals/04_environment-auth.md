@@ -72,10 +72,14 @@ model.
   read. A command that waited for another one's turn is checked again, who asked, file and
   approval, before it starts; one refused then ran nothing, so the project's `remove` does not run
   for it either.
-  By the same rule a thread below Full access opens a pull request or hands off a worktree with the
-  repository's Git hooks off ([`RepositoryHooks`](../../apps/server/src/vcs/RepositoryHooks.ts)). A
-  push from a repository that has a push hook is then refused, not sent without its hook, which can
-  carry part of the push (Git LFS).
+  The same rule ([`ProjectCommands`](../../apps/server/src/workspace/ProjectCommands.ts)) covers the
+  settle script and the repository's Git hooks
+  ([`RepositoryHooks`](../../apps/server/src/vcs/RepositoryHooks.ts)) wherever an agent asks: for a
+  new thread, a handoff, a pull request, a settle, or a message to a thread whose worktree has to be
+  made again. A push from a repository that has a push hook is then refused, not sent without its
+  hook, which can carry part of the push (Git LFS). A script left out is reported in the thread, in
+  the setup stage and to the agent
+  ([`ProjectScriptNotice`](../../apps/server/src/orchestration-v2/ProjectScriptNotice.ts)).
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `lecturn auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather
