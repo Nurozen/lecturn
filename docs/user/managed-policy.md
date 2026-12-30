@@ -124,6 +124,11 @@ holds the same settings, then paste its `settings` and `limits.providers.instanc
 two JSON policies. A policy written for a newer version can use keys an older one
 cannot enforce, so upgrade Lecturn before you deploy a policy that uses them.
 
+Locking `linkedEnvironmentsEnabled` to `false` also disables existing links. Lecturn stops reading,
+waiting on, or interrupting threads through those links and stops checking whether linked machines
+are reachable. You can still unlink and revoke access. Saved links work again after you remove the
+policy and restart Lecturn, if they are still valid and linked environments are enabled.
+
 ## Settings
 
 Each key under `settings` is a setting's path in the server's `settings.json`, such as
