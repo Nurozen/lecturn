@@ -403,6 +403,7 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
   "image-open": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "md-media" } }]),
   feed: homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
   "feed-up": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
+  "feed-time": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
   "feed-expand": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
   "feed-collapse": homeAnd((c) => [{ name: "Thread", params: { environmentId: c.environmentId, threadId: "lexer-tour" } }]),
   "composer-model": homeAnd((c) => [threadRoute(c)]),
