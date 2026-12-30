@@ -1,5 +1,6 @@
 import {
   EventId,
+  isRuntimeModeAbove,
   type OrchestrationV2TurnItem,
   type ProjectId,
   type ProjectScript,
@@ -27,18 +28,32 @@ const noticeId = (trigger: Trigger, threadId: ThreadId, worktreePath: string) =>
 const noticeItemId = (trigger: Trigger, threadId: ThreadId, worktreePath: string) =>
   TurnItemId.make(`turn-item:${noticeId(trigger, threadId, worktreePath)}`);
 
-const notRunMessage = (trigger: Trigger, name: string, reason: ProjectCommands) => {
+const notRunMessage = (
+  trigger: Trigger,
+  name: string,
+  reason: ProjectCommands,
+  fullAccess: "possible" | "not-allowed-here" | "outside-agent" | "unknown",
+) => {
   const setup = trigger === "setup";
-  const agentAsked = `an agent ${setup ? "asked for this worktree" : "settled this thread"}, and for an agent the script runs only in Full access and outside Plan mode`;
+  const asked = setup ? "asked for this worktree" : "settled this thread";
+  const agentAsked = {
+    possible: `an agent ${asked}, and for an agent the script runs only in Full access and outside Plan mode`,
+    "not-allowed-here": `an agent ${asked}, and for an agent the script runs only in Full access, which an administrator does not allow here`,
+    "outside-agent": `an agent outside Lecturn ${asked}, and for an agent the script runs only when its own Lecturn thread is in Full access`,
+    unknown: `Lecturn could not tell who ${asked}, so it counts as an agent below Full access`,
+  }[fullAccess];
   const linkAsked = "this thread came from a linked environment that is paired without Full access";
   const outcome = setup ? " The worktree may miss what the script prepares." : "";
   const fromLink = reason === "request-not-permitted";
+  // Only a way that works: no mode helps an agent without a thread or under an administrator's limit.
   const nextTime = fromLink
-    ? "pair that environment again with Full access"
-    : "switch the agent's thread to Full access";
+    ? ", or pair that environment again with Full access so that it runs the next time"
+    : fullAccess === "possible"
+      ? ", or switch the agent's thread to Full access so that it runs the next time"
+      : "";
   return `The ${trigger} script "${name}" did not run: ${
     fromLink ? linkAsked : agentAsked
-  }.${outcome} Run it by hand from the project actions, or ${nextTime} so that it runs the next time.`;
+  }.${outcome} Run it by hand from the project actions${nextTime}.`;
 };
 
 /**
@@ -49,6 +64,8 @@ export const reportProjectScriptNotRun = Effect.fn("ProjectScriptNotice.report")
   readonly threadId: ThreadId;
   readonly trigger: Trigger;
   readonly reason: ProjectCommands;
+  /** Set when no thread's mode decides: an agent client outside Lecturn, or nobody it can name. */
+  readonly asker?: "outside-agent" | "unknown";
   readonly worktreePath: string;
   readonly project: { readonly id: ProjectId; readonly scripts: ReadonlyArray<ProjectScript> };
 }) {
@@ -60,7 +77,15 @@ export const reportProjectScriptNotRun = Effect.fn("ProjectScriptNotice.report")
   );
   const script = trigger === "settle" ? settleProjectScript(scripts) : setupProjectScript(scripts);
   if (script === null) return null;
-  const message = notRunMessage(trigger, script.name, reason);
+  const message = notRunMessage(
+    trigger,
+    script.name,
+    reason,
+    input.asker ??
+      (isRuntimeModeAbove("full-access", settings.managedPolicy?.limits?.maxRuntimeMode)
+        ? "not-allowed-here"
+        : "possible"),
+  );
   const eventSink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   yield* Effect.gen(function* () {

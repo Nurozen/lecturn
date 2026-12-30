@@ -4079,12 +4079,20 @@ describe("storage cleanup reports and local file policies", () => {
           yield* command(repo, ["push", "origin", "main:trunk"]);
           yield* command(repo, ["update-ref", "-d", "refs/remotes/origin/trunk"]);
           expect((yield* command(repo, ["for-each-ref", "refs/remotes/origin"])).stdout).toBe("");
+          // The fetch of the default branch and the removal of the worktree would start these.
+          const ran = `${remote}/hook-ran`;
+          for (const event of ["reference-transaction", "post-index-change"]) {
+            const hook = `${repo}/.git/hooks/${event}`;
+            yield* fs.writeFileString(hook, `#!/bin/sh\necho ${event} >> '${ran}'\n`);
+            yield* fs.chmod(hook, 0o755);
+          }
 
           const report = yield* service.runNow;
           expect(report.entries[0]).toMatchObject({
             outcome: "removed",
             reason: "No commits beyond the default branch",
           });
+          expect(yield* fs.exists(ran)).toBe(false);
           expect(yield* fs.exists(worktree)).toBe(false);
         }),
       ),

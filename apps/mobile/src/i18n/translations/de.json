@@ -4710,8 +4710,10 @@
   "0e2233fb297f7c07": "Intervalle müssen mindestens 1 Minute betragen. Passe dieses Intervall vor dem Speichern an.",
   "5910fee0e62286fd": "Diese Aufgabe lief bisher mehr als einmal pro Minute. Zum Speichern ist ein Intervall von mindestens 1 Minute nötig.",
   "831c6136a8c83755": "Die Uhrzeit verwendet die Zeitzone der Umgebung, die von der deines Smartphones abweichen kann.",
+  "73c6dd3f5d1d12fc": "Ein Agent hat diese Aufgabe erstellt oder geändert. Durch Speichern hier wird sie nicht zu deiner. Speichere sie dafür in der Web- oder Desktop-App und gib ihr Signaturgeheimnis ein.",
   "377aa4ea24aa0c3b": "Speichere die Aufgabe, um ihre Webhook-URL zu erhalten.",
   "b10990191d5d5b76": "Signaturprüfung auf Desktop/Web konfiguriert.",
+  "0372a653d6d743d9": "Keine Signaturprüfung. Richte sie auf Desktop/Web ein.",
   "adae883fd7189da7": "Aufgaben werden geladen…",
   "6ad38baa7c6fc96e": [
     "Letzte Ausführung fehlgeschlagen: ",

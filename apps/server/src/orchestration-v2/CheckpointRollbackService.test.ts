@@ -336,6 +336,7 @@ it.effect.each([
                     path: worktreePath,
                   });
                   calls.push("create");
+                  // A person asked for the rollback, but a fenced link still runs no hooks.
                   assert.equal(yield* RepositoryHooks, link === "auto" ? "off" : "run");
                   if (createFails) return yield* Effect.die("the branch is gone");
                   yield* fileSystem

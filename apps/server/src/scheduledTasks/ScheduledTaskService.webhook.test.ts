@@ -1128,20 +1128,31 @@ it.effect("retrying a running window keeps the prompt it was dispatched with", (
           type: "webhook",
           dedupe: { coalesceKey: "{{body}}", coalesceWindowSeconds: 10 },
         };
-        const save = (prompt: string) =>
-          Effect.flatMap(webhookTaskInput({ prompt, schedule }), service.upsert);
+        const save = (prompt: string, createdBy = "user") =>
+          Effect.flatMap(
+            webhookTaskInput({
+              prompt,
+              createdBy,
+              threadMode: "new_thread",
+              schedule: { ...schedule, filters: [] },
+            }),
+            service.upsert,
+          );
         const { task } = yield* save("Prompt when the window opened");
         yield* service.triggerWebhook(requestFor(task));
-        yield* save("Prompt at dispatch");
+        yield* save("Prompt at dispatch", "agent");
         yield* sql`CREATE TRIGGER fail_completion BEFORE UPDATE ON scheduled_tasks
           WHEN NEW.last_run_status = 'succeeded' BEGIN SELECT RAISE(FAIL, 'completion unavailable'); END`;
         yield* TestClock.adjust("10 seconds");
         yield* drainPendingDispatch(workers);
         const launched = yield* Queue.take(launches);
         assert.equal(launched.initialMessage?.text, "Prompt at dispatch");
-        yield* save("Prompt saved after dispatch");
+        assert.equal((yield* save("Prompt saved after dispatch")).task.createdBy, "user");
         yield* sql`DROP TRIGGER fail_completion`;
         yield* drainPendingDispatch(workers);
+        const retried = yield* Queue.take(launches);
+        assert.equal(retried.commandId, launched.commandId);
+        assert.deepEqual([launched.createdBy, retried.createdBy], ["agent", "agent"]);
         assert.equal((yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`).length, 0);
         const owner = (yield* service.listWebhookDeliveries({ id: task.id })).deliveries[0]!;
         const { delivery } = yield* service.getWebhookDelivery({
@@ -1153,6 +1164,64 @@ it.effect("retrying a running window keeps the prompt it was dispatched with", (
     { workers },
   );
 });
+
+it.effect.each([
+  { held: "waiting for the running one", dedupe: {}, openedBy: "agent" },
+  { held: "in a window", dedupe: { coalesceKey: "{{body}}" }, openedBy: "agent" },
+  {
+    held: "in a window opened before the agent's change",
+    dedupe: { coalesceKey: "{{body}}" },
+    openedBy: "user",
+  },
+])("a delivery $held stays the agent's after a person's save", (testCase) =>
+  Effect.gen(function* () {
+    const workers = new Map<string, Effect.Effect<void>>();
+    const gate = yield* Deferred.make<void>();
+    yield* withService(
+      ({ service, sql, launches }) =>
+        Effect.gen(function* () {
+          const save = (prompt: string, createdBy: string) =>
+            Effect.flatMap(
+              webhookTaskInput({
+                prompt,
+                createdBy,
+                threadMode: "new_thread",
+                schedule: { type: "webhook", filters: [], dedupe: testCase.dedupe },
+              }),
+              service.upsert,
+            );
+          const { task } = yield* save("The first prompt", testCase.openedBy);
+          yield* service.triggerWebhook(requestFor(task));
+          yield* save("The agent's prompt", "agent");
+          yield* service.triggerWebhook(requestFor(task));
+          assert.equal((yield* save("The person's prompt", "user")).task.createdBy, "user");
+          yield* Deferred.succeed(gate, undefined);
+          const launchedBy = (runs: Queue.Queue<LaunchInput>, count: number) =>
+            Queue.takeN(runs, count).pipe(Effect.map((all) => all.map((run) => run.createdBy)));
+          if (testCase.dedupe.coalesceKey === undefined) {
+            assert.deepEqual(yield* launchedBy(launches, 2), ["agent", "agent"]);
+            return;
+          }
+          // The window outlives the server that accepted it.
+          const restarted = new Map<string, Effect.Effect<void>>();
+          yield* withService(
+            (server) =>
+              Effect.gen(function* () {
+                yield* TestClock.adjust("120 seconds");
+                yield* drainPendingDispatch(restarted);
+                assert.deepEqual(yield* launchedBy(server.launches, 1), ["agent"]);
+                yield* server.service.triggerWebhook(requestFor(task));
+                yield* TestClock.adjust("120 seconds");
+                yield* drainPendingDispatch(restarted);
+                assert.deepEqual(yield* launchedBy(server.launches, 1), ["user"]);
+              }),
+            { sql, workers: restarted },
+          );
+        }),
+      { workers, gate },
+    );
+  }),
+);
 
 it.effect("a coalesced window fails its delivery when the task row cannot be read", () => {
   const workers = new Map<string, Effect.Effect<void>>();

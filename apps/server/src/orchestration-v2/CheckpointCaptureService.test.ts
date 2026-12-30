@@ -1780,6 +1780,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         // lists where it differs from HEAD, cat-file checks its blobs survived gc, and the
         // second diff-tree checks no .gitattributes changed under it.
         const snapshot = [
+          // Lecturn: each operation first reads the configured hooks, to turn them off.
+          "config",
           "rev-parse",
           "log",
           "config",
@@ -1799,7 +1801,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
 
         assert.deepEqual(yield* capture(2, thread.write(`${root}/README.md`, "# two\n")), {
           files: ["README.md"],
-          commands: [...snapshot, "diff"],
+          commands: [...snapshot, "config", "diff", "config"],
         });
         // Nothing changed, so there is nothing to diff.
         assert.deepEqual(yield* capture(3, Effect.void), { files: [], commands: snapshot });
@@ -1816,6 +1818,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           committed.commands.toSorted(),
           [
             ...snapshot,
+            "config",
+            "config",
             "diff",
             "version",
             "rev-list",

@@ -80,6 +80,16 @@ model.
   hook, which can carry part of the push (Git LFS). A script left out is reported in the thread, in
   the setup stage and to the agent
   ([`ProjectScriptNotice`](../../apps/server/src/orchestration-v2/ProjectScriptNotice.ts)).
+- **Whose request it is can change.** A person's scheduled task counts as the agent's once an agent
+  changes what it does. A person's save takes it back only if the request states every setting: a
+  webhook secret or filters left out keep the stored ones, which can be an agent's change the form
+  did not show. A subagent thread that settles with its parent counts as settled by whoever settled
+  the parent.
+- **Git work that nobody asked for starts no hooks in any mode**: checkpoints, temporary indexes,
+  review guides, the status fetch, storage cleanup. `RepositoryHooks` has no effect on Git calls that
+  go straight through `VcsProcess`; those take their arguments and environment from `readHooksOff`.
+  A new Git call names its kind in
+  [`repositoryHookCalls.test.ts`](../../apps/server/src/vcs/repositoryHookCalls.test.ts).
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `lecturn auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather

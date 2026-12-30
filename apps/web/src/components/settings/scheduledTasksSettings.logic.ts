@@ -21,8 +21,8 @@ import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/model
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
+  sendsWebhookFilters,
   webhookFilterDrafts,
-  webhookFilterDraftsChanged,
   type WebhookFilterDraft,
 } from "@lecturn/client-runtime/scheduled-task-webhook";
 import { scheduleTimeZoneLabel } from "@lecturn/client-runtime/scheduled-task-time-zone";
@@ -241,7 +241,10 @@ export function webhookDeliveryLabel(
   return label ? resolve(label) : delivery.outcome.replaceAll("_", " ");
 }
 
-export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedule | null {
+export function scheduleFromDraft(
+  draft: DraftState,
+  liveTask?: Pick<ScheduledTask, "schedule" | "createdBy"> | null,
+): ScheduledTaskUpsertSchedule | null {
   if (scheduleDraftErrors(draft).length > 0) return null;
   if (draft.scheduleMode === "once") {
     const saved = draft.savedRunAt ? new Date(draft.savedRunAt) : null;
@@ -292,8 +295,8 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
             },
           }
         : { dedupe: {} }),
-      // Only edited filters are sent; the server keeps the stored ones otherwise.
-      ...(webhookFilterDraftsChanged(draft.savedFilters, draft.filters)
+      // The server keeps the stored filters when they are left out.
+      ...(sendsWebhookFilters(draft.savedFilters, draft.filters, liveTask)
         ? { filters: parsedFilters.filters }
         : {}),
     };

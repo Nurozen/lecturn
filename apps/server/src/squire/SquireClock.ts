@@ -13,9 +13,11 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 import type { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { readHooksOff } from "../vcs/RepositoryHooks.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as SquireActions from "./SquireActions.ts";
 import * as SquireDelivery from "./SquireDelivery.ts";
@@ -86,6 +88,7 @@ const make = Effect.gen(function* () {
   const delivery = yield* SquireDelivery.SquireDelivery;
   const workspace = yield* SquireWorkspace.SquireWorkspace;
   const vcs = yield* VcsProcess.VcsProcess;
+  const hostPlatform = yield* HostProcess.Platform;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const scheduler = yield* Scheduler.Scheduler;
@@ -193,13 +196,14 @@ const make = Effect.gen(function* () {
     for (const squire of yield* repository.listSquires) {
       const dir = yield* workspace.pathFor(squire.id);
       if (!(yield* fileSystem.exists(path.join(dir, ".git")))) continue;
-      const git = (args: ReadonlyArray<string>, stdin?: string) =>
+      const git = (args: ReadonlyArray<string>, stdin?: string, env?: NodeJS.ProcessEnv) =>
         vcs.run({
           operation: "SquireClock.pruneScratchRefs",
           command: "git",
           cwd: dir,
           args,
           ...(stdin === undefined ? {} : { stdin }),
+          ...(env === undefined ? {} : { env }),
           timeoutMs: 30_000,
         });
       const listed = yield* git([
@@ -213,7 +217,13 @@ const make = Effect.gen(function* () {
         .filter((ref) => ref.length > 0)
         .slice(SQUIRE_SCRATCH_REFS_KEPT);
       if (stale.length === 0) continue;
-      yield* git(["update-ref", "--stdin"], stale.map((ref) => `delete ${ref}\n`).join(""));
+      // Lecturn's own refs: a hook in the Squire's workspace has no part in their cleanup.
+      const hooksOff = yield* readHooksOff(vcs, dir, hostPlatform);
+      yield* git(
+        [...hooksOff.args, "update-ref", "--stdin"],
+        stale.map((ref) => `delete ${ref}\n`).join(""),
+        hooksOff.env,
+      );
     }
   }).pipe(
     // Only disk space is at stake, so a failure waits for the next day.

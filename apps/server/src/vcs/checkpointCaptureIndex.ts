@@ -341,15 +341,7 @@ export const make = (
         yield* execute({
           operation,
           cwd: input.topLevel,
-          // This index is Lecturn's own, so no repository hook hears of it.
-          args: [
-            "-c",
-            "core.hooksPath=/dev/null",
-            ...input.indexConfig,
-            "update-index",
-            "-z",
-            "--index-info",
-          ],
+          args: [...input.indexConfig, "update-index", "-z", "--index-info"],
           stdin: `${updates.join("\0")}\0`,
           env: input.env,
         });

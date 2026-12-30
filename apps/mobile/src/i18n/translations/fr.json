@@ -4705,8 +4705,10 @@
   "0e2233fb297f7c07": "Les intervalles doivent être d’au moins 1 minute. Modifiez cet intervalle avant d’enregistrer.",
   "5910fee0e62286fd": "Cette tâche s’exécutait auparavant plus d’une fois par minute. L’enregistrement nécessite un intervalle d’au moins 1 minute.",
   "831c6136a8c83755": "L’heure suit le fuseau horaire de l’environnement, qui peut différer de celui de votre téléphone.",
+  "73c6dd3f5d1d12fc": "Un agent a créé ou modifié cette tâche. L’enregistrer ici ne la rend pas vôtre. Pour cela, enregistrez-la dans l’app web ou desktop et saisissez son secret de signature.",
   "377aa4ea24aa0c3b": "Enregistrez la tâche pour obtenir son URL de webhook.",
   "b10990191d5d5b76": "Vérification de signature configurée sur bureau/web.",
+  "0372a653d6d743d9": "Aucune vérification de signature. Configurez-en une sur bureau/web.",
   "adae883fd7189da7": "Chargement des tâches…",
   "6ad38baa7c6fc96e": [
     "La dernière exécution a échoué : ",

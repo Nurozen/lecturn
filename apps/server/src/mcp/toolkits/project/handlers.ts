@@ -38,6 +38,7 @@ import {
 } from "@lecturn/shared/projectSettings";
 import { resolveProjectScripts } from "@lecturn/shared/projectScripts";
 import { parseLecturnProjectFile } from "@lecturn/shared/lecturnProjectFile";
+import { projectCommandsForAgent } from "../../../workspace/ProjectCommands.ts";
 import {
   providerOptionDescriptors,
   refuseAgentModePick,
@@ -427,9 +428,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           strategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
         ) {
           if (replaying || strategy?.type !== "worktree") return strategy;
+          const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
           return yield* ThreadLaunch.ThreadLaunchService.pipe(
             Effect.flatMap((launches) =>
-              launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+              launches.checkWorktreeBase({
+                projectId,
+                workspaceStrategy: strategy,
+                projectCommands: projectCommandsForAgent(
+                  linkOrigin,
+                  // Without a calling thread the new thread's own mode counts, not yet settled here.
+                  caller ?? { runtimeMode: "approval-required", interactionMode },
+                  managedPolicy?.limits?.maxRuntimeMode,
+                ),
+              }),
             ),
             Effect.as(strategy),
             // Nobody asked for the worktree, and a Stave space runs its threads in its root.

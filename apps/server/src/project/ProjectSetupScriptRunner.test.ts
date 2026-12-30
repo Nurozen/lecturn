@@ -251,6 +251,19 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
+  it.effect("skips the setup command if permission changes while the shell starts", () =>
+    Effect.gen(function* () {
+      let permitted = true;
+      const { completion, writes, emit } = yield* setup({
+        canWriteCommand: Effect.sync(() => permitted),
+      });
+      permitted = false;
+      yield* emit({ ...event, type: "output", data: "% \x1b[?2004h" });
+      expect(yield* completion).toMatchObject({ exitCode: null, skipped: true });
+      expect(yield* Queue.size(writes)).toBe(0);
+    }),
+  );
+
   it.effect("types into a quiet shell that has no line editor", () =>
     Effect.gen(function* () {
       const { writes } = yield* setup({ command: "printf '%s\\n' 'setup-ready'\n".repeat(120) });

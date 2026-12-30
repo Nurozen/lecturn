@@ -64,6 +64,9 @@ const clientLaunchHarness = (input: {
   readonly workspaceRoot?: string;
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
+  /** Launch as an agent in a thread with this mode, not as a client outside Lecturn. */
+  readonly callerRuntimeMode?: RuntimeMode;
+  readonly maxRuntimeMode?: RuntimeMode;
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
   readonly refusedByCeiling?: true;
 }) => {
@@ -81,47 +84,75 @@ const clientLaunchHarness = (input: {
       getProviders: Effect.succeed(input.providers ?? []),
       refreshWorkspaceSnapshot: () => Effect.succeed(input.providers ?? []),
     }),
-    ServerSettings.layerTest({
-      fallbackModelSelection: input.fallbackModel ?? null,
-      ...(input.defaultRuntimeMode === undefined
-        ? {}
-        : { defaultRuntimeMode: input.defaultRuntimeMode }),
-      ...(input.newWorktreesStartFromOrigin === undefined
-        ? {}
-        : { newWorktreesStartFromOrigin: input.newWorktreesStartFromOrigin }),
-      ...(input.defaultThreadEnvMode === undefined
-        ? {}
-        : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
-      ...(input.overrideModel === undefined
-        ? {}
-        : {
-            projectSettingsFolded: true,
-            projectSettingsOverrides: {
-              [projectId]: {
-                defaultModelSelection: input.overrideModel,
-                ...(input.overrideScripts === undefined
-                  ? {}
-                  : { defaultProjectScripts: input.overrideScripts }),
+    ServerSettings.layerTest(
+      {
+        fallbackModelSelection: input.fallbackModel ?? null,
+        ...(input.defaultRuntimeMode === undefined
+          ? {}
+          : { defaultRuntimeMode: input.defaultRuntimeMode }),
+        ...(input.newWorktreesStartFromOrigin === undefined
+          ? {}
+          : { newWorktreesStartFromOrigin: input.newWorktreesStartFromOrigin }),
+        ...(input.defaultThreadEnvMode === undefined
+          ? {}
+          : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
+        ...(input.overrideModel === undefined
+          ? {}
+          : {
+              projectSettingsFolded: true,
+              projectSettingsOverrides: {
+                [projectId]: {
+                  defaultModelSelection: input.overrideModel,
+                  ...(input.overrideScripts === undefined
+                    ? {}
+                    : { defaultProjectScripts: input.overrideScripts }),
+                },
               },
-            },
-          }),
-    }),
+            }),
+      },
+      {
+        organization: undefined,
+        limits: input.maxRuntimeMode === undefined ? {} : { maxRuntimeMode: input.maxRuntimeMode },
+      } as never,
+    ),
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId: EnvironmentId.make("environment"),
       requestNamespace: "client:session-1",
-      thread: undefined,
-      client: {
-        sessionId: "session-1",
-        label: "Claude Code",
-        access: input.runtimeModeCeiling,
-        hostedAppUrl: input.hostedAppUrl,
-      },
+      thread:
+        input.callerRuntimeMode === undefined
+          ? undefined
+          : {
+              threadId: ThreadId.make("thread:caller"),
+              providerSessionId: "session",
+              providerInstanceId: modelSelection.instanceId,
+            },
+      client:
+        input.callerRuntimeMode !== undefined
+          ? undefined
+          : {
+              sessionId: "session-1",
+              label: "Claude Code",
+              access: input.runtimeModeCeiling,
+              hostedAppUrl: input.hostedAppUrl,
+            },
       issuedAt: 0,
       capabilities: new Set(["orchestration" as const]),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
+        if (threadId === "thread:caller")
+          return Effect.succeed({
+            id: threadId,
+            projectId,
+            modelSelection,
+            providerInstanceId: modelSelection.instanceId,
+            runtimeMode: input.callerRuntimeMode,
+            interactionMode: "default",
+            status: "running",
+            deletedAt: null,
+            archivedAt: null,
+          } as unknown as OrchestrationV2ThreadShell);
         const launch = input.launched.find((candidate) => candidate.threadId === threadId);
         return Effect.succeed(
           launch === undefined
@@ -870,6 +901,44 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
     expect((yield* launchFrom("main")).at(-1)?.result).toMatchObject({ projectId });
     expect(launched).toHaveLength(1);
   }),
+);
+
+it.effect.each([
+  { caller: "approval-required", limit: undefined, answer: "agent-below-full-access" },
+  { caller: "auto-accept-edits", limit: undefined, answer: "agent-below-full-access" },
+  { caller: "auto", limit: undefined, answer: "agent-below-full-access" },
+  { caller: "full-access", limit: undefined, answer: "permitted" },
+  { caller: "full-access", limit: "auto", answer: "agent-below-full-access" },
+  { caller: undefined, limit: undefined, answer: "agent-below-full-access" },
+] as const)(
+  "the base check of a launch by an agent in $caller (limit $limit) is told $answer",
+  ({ caller, limit, answer }) =>
+    Effect.gen(function* () {
+      const answers: Array<string | undefined> = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        ...(caller === undefined ? {} : { callerRuntimeMode: caller }),
+        ...(limit === undefined ? {} : { maxRuntimeMode: limit }),
+        checkWorktreeBase: ({ projectCommands }) =>
+          Effect.sync(() => void answers.push(projectCommands)),
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      yield* toolkit
+        .handle("lecturn_thread_launch", {
+          title: "Fix",
+          projectId,
+          workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(answers).toEqual([answer]);
+    }),
 );
 
 it.effect("a launch into a new worktree shows why a Stave space refuses it", () =>

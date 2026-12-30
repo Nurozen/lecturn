@@ -430,7 +430,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           })
           .pipe(Effect.mapError(dispatchFailure));
       }
-      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+      const common = {
+        // Subagent threads settle after their parent is archived, and that counts as the caller's too.
+        commandId:
+          input.action === "archive"
+            ? agentSettleCommandId(caller?.id, yield* (yield* SecureRandom.SecureRandom).uuidV4())
+            : yield* newCommandId(),
+        threadId: projection.thread.id,
+      };
       let command: OrchestrationV2Command;
       switch (input.action) {
         case "snooze":

@@ -26,14 +26,28 @@ agent asks for it, by starting a thread, handing off to a worktree, sending a me
 whose worktree has to be created again, or settling a thread, they run only if that agent's thread
 is in **Full access** and not in Plan mode. Otherwise the worktree is created without them, and the
 thread names the script that did not run. Run it by hand from the project actions, or switch the
-agent's thread to **Full access** so that it runs the next time. Work that comes from a linked
-environment paired without Full access never runs the scripts.
+agent's thread to **Full access** so that it runs the next time. If an administrator does not allow
+Full access, or an agent client outside Lecturn asked, the project actions are the only way. Work
+that comes from a linked environment paired without Full access never runs them.
 
-Commits, pushes and pull requests you start in the app run the repository's hooks in every mode.
-When an agent below **Full access** opens a pull request with Lecturn's own tool, the hooks do not
-run. If the repository has a push hook, Lecturn does not push and says so: push the
-branch with `git push` yourself, then ask the agent again. An agent that runs `git push` in its own
-shell goes through the approvals above, and the hooks run.
+Two cases also count as the agent's request: a scheduled task of yours after an agent changed what
+it does, such as its prompt, time, project or webhook settings, and a subagent thread that settles
+because an agent settled its parent.
+
+To make such a task yours again, open it, check what it does and save it. A webhook task with a
+signature needs its signing secret entered again for this. The mobile app cannot enter a secret, so
+save such a task in the web or desktop app; the mobile app tells you when this is the case.
+Webhook requests that arrived before you saved still run as the agent's. Switching a task on or off
+does not change whose it is.
+
+Commits, pushes, pulls, branch switches and pull requests you start in the app still run the
+repository's hooks in every mode, and so does the automatic pull of a project. When an agent below
+**Full access** opens a pull request with Lecturn's own tool, the hooks do not run. If the
+repository has a push hook, Lecturn does not push and says so: push the branch with `git push`
+yourself, then ask the agent again. An agent that uses `git` in its own shell goes through the
+approvals above, and the hooks run. What Lecturn does with Git for itself starts no hooks for
+anyone: checkpoints, diffs, review guides, commit message drafts, the background check of the remote
+and storage cleanup.
 
 Approve or reject requests in the conversation to let the agent continue. Permission modes do
 not prevent the agent from asking questions about the task. Subagent approval requests appear in

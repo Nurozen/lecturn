@@ -1702,30 +1702,32 @@ const make = Effect.gen(function* () {
               const checkoutBytes = new Map<string, number | null>();
               const adminDirs = new Map<string, string>();
               // Each checkout passes the checks a single worktree does, or it stays.
-              const result = yield* taskFolders.remove({
-                root: taskFolder.root,
-                force: false,
-                forget: deleted,
-                projectCommands: projectCommandsForLink(thread.linkOrigin),
-                inspect: (checkout) =>
-                  worktreeAdminDir(checkout.worktreePath).pipe(
-                    Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
-                    Effect.ignore,
-                    Effect.andThen(
-                      inspectCheckout(
-                        checkout.worktreePath,
-                        thread.branch,
-                        settings,
-                        settingsChangedSinceCheck,
+              const result = yield* taskFolders
+                .remove({
+                  root: taskFolder.root,
+                  force: false,
+                  forget: deleted,
+                  projectCommands: projectCommandsForLink(thread.linkOrigin),
+                  inspect: (checkout) =>
+                    worktreeAdminDir(checkout.worktreePath).pipe(
+                      Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
+                      Effect.ignore,
+                      Effect.andThen(
+                        inspectCheckout(
+                          checkout.worktreePath,
+                          thread.branch,
+                          settings,
+                          settingsChangedSinceCheck,
+                        ),
                       ),
+                      Effect.tap(({ bytes }) =>
+                        Effect.sync(() => checkoutBytes.set(checkout.worktreePath, bytes)),
+                      ),
+                      Effect.provideService(FileSystem.FileSystem, fs),
+                      Effect.provideService(Path.Path, path),
                     ),
-                    Effect.tap(({ bytes }) =>
-                      Effect.sync(() => checkoutBytes.set(checkout.worktreePath, bytes)),
-                    ),
-                    Effect.provideService(FileSystem.FileSystem, fs),
-                    Effect.provideService(Path.Path, path),
-                  ),
-              });
+                })
+                .pipe(Effect.provideService(RepositoryHooks, "off"));
               for (const removedPath of result.removed)
                 entries.push({
                   ...entry,
@@ -1826,13 +1828,14 @@ const make = Effect.gen(function* () {
               new Map<string, Exit.Exit<void, GitCommandError>>();
             let refresh = refreshed.get(defaultRef);
             if (refresh === undefined) {
-              refresh = yield* Effect.exit(
-                git.fetchRemoteTrackingBranch({
+              // The server's own check, like the removals here, starts none of the repository's hooks.
+              refresh = yield* git
+                .fetchRemoteTrackingBranch({
                   cwd: repositoryCwd,
                   remoteName: remote,
                   remoteBranch: branch,
-                }),
-              );
+                })
+                .pipe(Effect.provideService(RepositoryHooks, "off"), Effect.exit);
               refreshed.set(defaultRef, refresh);
               refreshedDefaultRefs.set(repositoryCwd, refreshed);
             }
@@ -1960,7 +1963,10 @@ const make = Effect.gen(function* () {
               force: submodules.force,
               execute: git.execute,
               run: (args, cwd) => cleanupGit(cwd, [...args], "git worktree remove"),
-            }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));
+            }).pipe(
+              Effect.provideService(RepositoryHooks, "off"),
+              Effect.tapError(() => noteLeftover(adminDir, entry)),
+            );
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.

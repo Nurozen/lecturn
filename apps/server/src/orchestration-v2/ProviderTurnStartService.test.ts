@@ -25,15 +25,15 @@ import {
   ScheduledTaskId,
   SquireId,
   ThreadId,
-  type OrchestrationV2LinkOrigin,
-  type OrchestrationV2ThreadShell,
-  type ProjectScript,
-  type RuntimeMode,
   TurnItemId,
   ProjectId,
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  type OrchestrationV2LinkOrigin,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type ProjectScript,
+  type RuntimeMode,
   OrchestrationV2DomainEvent,
 } from "@lecturn/contracts";
 import * as Cause from "effect/Cause";
@@ -2873,6 +2873,96 @@ effectIt.effect.each([
         [status, undefined],
         [status, undefined],
       ]);
+    }),
+);
+
+effectIt.effect.each([
+  { text: "Fix the build", worktree: "same", earlierTurn: "none", told: true },
+  { text: "Fix the build", worktree: "same", earlierTurn: "before the notice", told: true },
+  { text: "Fix the build", worktree: "same", earlierTurn: "after the notice", told: false },
+  { text: "Fix the build", worktree: "another", earlierTurn: "none", told: false },
+  { text: "/goal Fix the build", worktree: "same", earlierTurn: "none", told: false },
+] as const)(
+  "tells the agent once that its worktree was not set up: %j",
+  ({ text, worktree, earlierTurn, told }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text,
+        sideChat: { contextRun: "delivered" },
+        promptCommandHandled: false,
+      });
+      const before = harness.projection();
+      const updatedAt = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+      const worktreePath = "/worktrees/project/feature";
+      const message = 'The setup script "Install" did not run';
+      const earlierAttempt = RunAttemptId.make("earlier-attempt");
+      const earlierRun = RunId.make("earlier-run");
+      harness.setProjection({
+        ...before,
+        thread: { ...before.thread, worktreePath },
+        runs: [
+          ...before.runs,
+          {
+            ...before.runs.at(-1)!,
+            id: earlierRun,
+            userMessageId: MessageId.make("earlier"),
+            status: "completed",
+          },
+        ],
+        attempts: [
+          ...before.attempts,
+          { ...before.attempts.at(-1)!, id: earlierAttempt, runId: earlierRun },
+        ],
+        providerTurns:
+          earlierTurn === "none"
+            ? []
+            : [
+                {
+                  id: ProviderTurnId.make("earlier-turn"),
+                  providerThreadId: before.providerThreads.at(-1)!.id,
+                  nodeId: NodeId.make("earlier-node"),
+                  runAttemptId: earlierAttempt,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: "completed",
+                  startedAt: DateTime.add(updatedAt, {
+                    minutes: earlierTurn === "before the notice" ? -1 : 1,
+                  }),
+                  completedAt: null,
+                },
+              ],
+        turnItems: [
+          {
+            id: TurnItemId.make(
+              `turn-item:project-script-not-run:setup:${before.thread.id}:${encodeURIComponent(
+                worktree === "same" ? worktreePath : "/worktrees/project/other",
+              )}`,
+            ),
+            threadId: before.thread.id,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "system_notice",
+            status: "completed",
+            title: "Setup script not run",
+            message,
+            startedAt: updatedAt,
+            completedAt: updatedAt,
+            updatedAt,
+          },
+        ],
+      });
+
+      yield* harness.start;
+
+      const prompts = harness.startTurn.mock.calls.map(([turn]) => turn.message.text);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(text);
+      expect(prompts[0]!.includes(message)).toBe(told);
     }),
 );
 

@@ -4531,6 +4531,30 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
 
+    it.effect("says that an agent made the change when it edits a person's task", () =>
+      Effect.gen(function* () {
+        const inputs = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(
+            service(
+              masterRepository,
+              yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
+              { ...existing, createdBy: "user" },
+              inputs,
+            ),
+          ),
+        );
+        yield* mcp.updateScheduledTask(client, {
+          scheduledTaskId: existing.id,
+          prompt: "Something else",
+        });
+        assert.deepEqual(
+          (yield* Ref.get(inputs)).map((input) => input.createdBy),
+          ["agent"],
+        );
+      }),
+    );
+
     it.effect("uses the environment's default model when the project inherits it", () =>
       Effect.gen(function* () {
         const environmentDefault = {

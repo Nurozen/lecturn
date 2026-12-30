@@ -1,9 +1,9 @@
 import {
-  ThreadId,
   type OrchestrationV2LinkOrigin,
   type Project,
   type ProjectId,
   type TerminalCwdNotFoundError,
+  ThreadId,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -210,7 +210,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     (effect, input) => effect.pipe(withRepositoryHooksFor(input.projectCommands)),
   );
 
-  /** `projectCommands` answers for who made the restore needed, as it does for a new worktree. */
+  /** `projectCommands` answers for who asked; below "permitted" the repository's hooks stay off. */
   return Effect.fn("restoreMissingWorktree")(function* (
     thread: WorktreeThread,
     projectCommands: Effect.Effect<ProjectCommands>,
@@ -366,7 +366,7 @@ export const makePrepareTerminalLaunch = Effect.fn(
       return { input, recover: TerminalCwdRecovery.defaultValue() };
     }
     const recover = (error: TerminalCwdNotFoundError) =>
-      // Only a person opens a terminal here, so it is not an agent's request.
+      // A person opens a terminal, so only the thread's link can keep the hooks off.
       restoreMissingWorktree(
         thread,
         Effect.succeed(projectCommandsForLink(thread.linkOrigin)),

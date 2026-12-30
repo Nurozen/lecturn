@@ -4705,8 +4705,10 @@
   "0e2233fb297f7c07": "Os intervalos devem ser de pelo menos 1 minuto. Atualize este intervalo antes de salvar.",
   "5910fee0e62286fd": "Esta tarefa já foi executada mais de uma vez por minuto. Para salvar, é necessário um intervalo de pelo menos 1 minuto.",
   "831c6136a8c83755": "O horário usa o fuso horário do ambiente, que pode ser diferente do seu celular.",
+  "73c6dd3f5d1d12fc": "Um agente criou ou alterou esta tarefa. Salvar aqui não a torna sua. Para isso, salve-a no app web ou para desktop e informe o segredo de assinatura dela.",
   "377aa4ea24aa0c3b": "Salve a tarefa para obter a URL do webhook.",
   "b10990191d5d5b76": "Verificação de assinatura configurada no desktop/web.",
+  "0372a653d6d743d9": "Sem verificação de assinatura. Configure uma no desktop/web.",
   "adae883fd7189da7": "Carregando tarefas…",
   "6ad38baa7c6fc96e": [
     "A última execução falhou: ",

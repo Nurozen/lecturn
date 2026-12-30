@@ -4653,6 +4653,36 @@ it.effect("replays an accepted send after the project disables the instance", ()
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
 
+it.effect.each([
+  { projectCommands: undefined, hooks: "run" },
+  { projectCommands: "permitted", hooks: "run" },
+  { projectCommands: "agent-below-full-access", hooks: "off" },
+  { projectCommands: "request-not-permitted", hooks: "off" },
+] as const)(
+  "the check of a base only a remote has fetches with hooks $hooks for $projectCommands",
+  ({ projectCommands, hooks }) => {
+    const seen: Array<string> = [];
+    const harness = makeHarness({
+      fetchWorktreeBaseCommit: () =>
+        Effect.map(RepositoryHooks, (value) => {
+          seen.push(value);
+          return { commitSha: "remote-main-sha", remoteRefName: "origin/main" };
+        }),
+    });
+    return ThreadLaunch.ThreadLaunchService.pipe(
+      Effect.flatMap((launches) =>
+        launches.checkWorktreeBase({
+          projectId,
+          workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+          ...(projectCommands === undefined ? {} : { projectCommands }),
+        }),
+      ),
+      Effect.andThen(Effect.sync(() => assert.deepEqual(seen, [hooks]))),
+      Effect.provide(harness.layer),
+    );
+  },
+);
+
 // "delegated task" is what OrchestratorMcpService does: a deferred message, then prepareRun.
 it.effect.each(
   (

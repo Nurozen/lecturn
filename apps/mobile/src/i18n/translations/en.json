@@ -4712,8 +4712,10 @@
   "0e2233fb297f7c07": "Intervals must be at least 1 minute. Update this interval before saving.",
   "5910fee0e62286fd": "This task previously ran more than once per minute. Saving requires an interval of at least 1 minute.",
   "831c6136a8c83755": "Time uses the environment's time zone, which may differ from your phone's.",
+  "73c6dd3f5d1d12fc": "An agent created or changed this task. Saving here does not make it yours. To do that, save it in the web or desktop app and enter its signing secret.",
   "377aa4ea24aa0c3b": "Save the task to get its webhook URL.",
   "b10990191d5d5b76": "Signature check configured on desktop/web.",
+  "0372a653d6d743d9": "No signature check. Set one up on desktop/web.",
   "adae883fd7189da7": "Loading tasks…",
   "6ad38baa7c6fc96e": [
     "Last run failed: ",

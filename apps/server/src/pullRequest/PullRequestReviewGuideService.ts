@@ -34,6 +34,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { PATCH_RENDER_PREFIX_ARGS } from "../vcs/GitVcsDriverCore.ts";
+import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 import { reviewGuideInputFromPullRequest } from "./pullRequestReviewGuideInput.ts";
@@ -305,17 +306,7 @@ const make = Effect.gen(function* () {
     yield* git.execute({
       operation: "PullRequestReviewGuideService.addWorktree",
       cwd: workspaceRoot,
-      // Scratch checkout for reading the change: repository hooks (installs, LFS) only slow or fail it.
-      args: [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "worktree",
-        "add",
-        "--detach",
-        "--quiet",
-        path,
-        resolvedHead.commitSha,
-      ],
+      args: ["worktree", "add", "--detach", "--quiet", path, resolvedHead.commitSha],
       timeoutMs: 5 * 60_000,
     });
     yield* Effect.addFinalizer(() =>
@@ -414,6 +405,9 @@ const make = Effect.gen(function* () {
         ),
       ),
       Effect.scoped,
+      // Lecturn's own refs and scratch checkout, for reading the change: the repository's hooks
+      // (installs, LFS) have no part in them, not even in their cleanup.
+      Effect.provideService(RepositoryHooks, "off"),
     );
     const guide: PullRequestReviewGuide = {
       headSha,

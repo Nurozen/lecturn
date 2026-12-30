@@ -147,7 +147,7 @@ type PreparationInput = Pick<
   "commandId" | "projectId" | "workspaceStrategy" | "initialMessage" | "linkOrigin"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
-  /** Set when an agent asked for this run, with the thread it asked from if it has one. */
+  /** An agent asked for this; without a sending thread, the launched one's own modes count. */
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
 };
 
@@ -270,6 +270,8 @@ export class ThreadLaunchService extends Context.Service<
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy"> & {
         /** Skips the check when this launch was already accepted, so its retry replays. */
         readonly commandId?: CommandId;
+        /** The check can fetch the base, so an agent's call brings the answer for that agent. */
+        readonly projectCommands?: ProjectCommands;
       },
     ) => Effect.Effect<
       void,
@@ -314,6 +316,7 @@ const make = Effect.gen(function* () {
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -348,8 +351,6 @@ const make = Effect.gen(function* () {
         cause,
       });
 
-  // The administrator's limit, fixed for the server's life as it is where turns start.
-  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   /**
    * Whether the project's own code may run for this preparation. An agent has it run only from a
    * thread in Full access: the thread it asked from, or the one being prepared when it named
@@ -426,7 +427,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     project: { readonly id: ProjectId; readonly scripts: ReadonlyArray<ProjectScript> },
     worktreePath: string,
-    reason: Exclude<ProjectCommands, "permitted">,
+    reason: ProjectCommands,
   ) {
     const message = yield* reportProjectScriptNotRun({
       threadId,
@@ -553,7 +554,10 @@ const make = Effect.gen(function* () {
         // git worktree add accepts remote-tracking branches; let Git decide when any matching ref exists.
         if (yield* git.hasRefNamed({ cwd, refName: baseRef })) return true;
         return !(yield* git.hasCommit({ cwd, refName: "HEAD" }));
-      }).pipe(Effect.orElseSucceed(() => true)));
+      }).pipe(
+        withRepositoryHooksFor(Effect.succeed(input.projectCommands ?? "permitted")),
+        Effect.orElseSucceed(() => true),
+      ));
     if (!baseResolves)
       return yield* new ThreadLaunchBaseRefError({
         projectId: project.id,

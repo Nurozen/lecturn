@@ -12,6 +12,7 @@ import {
   isImportedHistoryMessage,
   isOrchestrationV2WorkActive,
   type ThreadId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
   isDelegatedAppThread,
@@ -57,6 +58,8 @@ import * as EventSink from "./EventSink.ts";
 import { reportProjectScriptNotRun } from "./ProjectScriptNotice.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
+
+const AUTO_SETTLE_PREFIX = "server:auto-settle:";
 
 export interface SettlementPullRequest {
   readonly state: "open" | "closed" | "merged";
@@ -453,7 +456,7 @@ export const make = Effect.gen(function* () {
           const uuid = yield* random.uuidV4();
           yield* orchestrator.dispatch({
             type: "thread.auto-settle",
-            commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+            commandId: CommandId.make(`${AUTO_SETTLE_PREFIX}${thread.id}:${uuid}`),
             threadId: thread.id,
             snapshotAt: thread.updatedAt,
           });
@@ -484,7 +487,7 @@ export const make = Effect.gen(function* () {
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
-          commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+          commandId: CommandId.make(`${AUTO_SETTLE_PREFIX}${thread.id}:${uuid}`),
           threadId: thread.id,
           snapshotAt: thread.updatedAt,
           settledAt,
@@ -893,15 +896,59 @@ export const make = Effect.gen(function* () {
       return sweepThread(threadId).pipe(FiberSet.run(threadSweeps), Effect.asVoid);
     });
 
-  // The event itself does not say who settled; the command stored with it does.
-  const settleRequestOf = (threadId: ThreadId, eventId: EventId) =>
-    orchestrator.streamStoredEventsFrom({ threadId, eventType: "thread.settled" }).pipe(
-      Stream.filter((stored) => stored.event.id === eventId),
+  const storedEvent = (
+    threadId: ThreadId,
+    eventType: "thread.settled" | "thread.archived",
+    matches: (thread: OrchestrationV2AppThread, eventId: EventId) => boolean,
+  ) =>
+    orchestrator.streamStoredEventsFrom({ threadId, eventType }).pipe(
+      Stream.filter(({ event }) => event.type === eventType && matches(event.payload, event.id)),
       Stream.runHead,
       Effect.timeoutOption("10 seconds"),
       Effect.map(Option.flatten),
-      Effect.map(Option.match({ onNone: () => UNKNOWN_AGENT, onSome: settleRequest })),
     );
+
+  // The event itself does not say who settled; the command stored with it does. A subagent's thread
+  // that the server settled follows its parent, so whoever settled or archived the parent asked.
+  const settleRequestOf = Effect.fn("ThreadSettlementServiceV2.settleRequestOf")(function* (
+    settled: OrchestrationV2AppThread,
+    eventId: EventId,
+  ) {
+    let thread = settled;
+    let stored = yield* storedEvent(settled.id, "thread.settled", (_, id) => id === eventId);
+    while (true) {
+      if (Option.isNone(stored)) return UNKNOWN_AGENT;
+      const { parentThreadId, relationshipToParent } = thread.lineage;
+      if (
+        relationshipToParent !== "subagent" ||
+        parentThreadId === null ||
+        !stored.value.commandId?.startsWith(AUTO_SETTLE_PREFIX)
+      ) {
+        const request = settleRequest(stored.value);
+        // Without a sender the agent settled its own thread, a parent's when this is a subagent's.
+        return request && { senderThreadId: thread.id, ...request };
+      }
+      const parent = yield* projections.getThread(parentThreadId).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+        }),
+      );
+      const [eventType, field] =
+        parent?.settledOverride === "settled"
+          ? (["thread.settled", "settledAt"] as const)
+          : (["thread.archived", "archivedAt"] as const);
+      const endedAtMs = toMillis(parent?.[field] ?? null);
+      // Only a person deletes a thread. Who ended a parent that is open again cannot be read.
+      if (parent === null) return undefined;
+      if (endedAtMs === null) return parent.deletedAt === null ? UNKNOWN_AGENT : undefined;
+      stored = yield* storedEvent(
+        parent.id,
+        eventType,
+        (payload) => toMillis(payload[field]) === endedAtMs,
+      );
+      thread = parent;
+    }
+  });
 
   // Skip settle scripts in shared checkouts where other threads may still work.
   const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
@@ -940,7 +987,7 @@ export const make = Effect.gen(function* () {
         );
         if (parent?.worktreePath === worktreePath) return;
       }
-      const settledBy = yield* settleRequestOf(threadId, eventId);
+      const settledBy = yield* settleRequestOf(thread, eventId);
       const commandsPermittedNow = projectCommandsForMessage({
         linkOrigin: thread.linkOrigin,
         threadId,
@@ -957,6 +1004,12 @@ export const make = Effect.gen(function* () {
               threadId,
               trigger: "settle",
               reason,
+              // An outside client's settle carries the same id, but is read from its command.
+              ...(settledBy === UNKNOWN_AGENT
+                ? { asker: "unknown" as const }
+                : settledBy?.senderThreadId === UNKNOWN_AGENT.senderThreadId
+                  ? { asker: "outside-agent" as const }
+                  : {}),
               worktreePath,
               project,
             });

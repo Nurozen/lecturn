@@ -504,7 +504,7 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       }),
   );
 
-  it.effect("keeps excerpts despite the checkout's diff driver and a failing hook", () =>
+  it.effect("keeps excerpts despite the checkout's diff driver, and starts no hook", () =>
     Effect.gen(function* () {
       const repositories = yield* makeRepositories;
       const fs = yield* FileSystem.FileSystem;
@@ -513,9 +513,12 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
         "feature.txt diff=blank\n",
       );
       yield* git(repositories.workspace, ["config", "diff.blank.textconv", "true"]);
-      const hook = `${repositories.workspace}/.git/hooks/post-checkout`;
-      yield* fs.writeFileString(hook, "#!/bin/sh\nexit 1\n");
-      yield* fs.chmod(hook, 0o755);
+      const ran = `${repositories.root}/hooks-ran`;
+      for (const event of ["post-checkout", "post-index-change", "reference-transaction"]) {
+        const hook = `${repositories.workspace}/.git/hooks/${event}`;
+        yield* fs.writeFileString(hook, `#!/bin/sh\necho ${event} >> '${ran}'\nexit 1\n`);
+        yield* fs.chmod(hook, 0o755);
+      }
       const stored = yield* Deferred.make<void>();
       const context = yield* Layer.build(
         makeLayer({
@@ -548,6 +551,7 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       assert.deepStrictEqual(result.guide?.stops[0]?.excerpts, [
         { path: "feature.txt", side: "new", start: 1, end: 3, caption: "" },
       ]);
+      assert.isFalse(yield* fs.exists(ran), "the review guide started a hook");
     }),
   );
 
