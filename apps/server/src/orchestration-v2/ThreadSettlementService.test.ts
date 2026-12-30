@@ -51,6 +51,8 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -679,11 +681,14 @@ interface HarnessOptions {
   readonly onScriptRun?: (
     input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput,
   ) => Effect.Effect<void>;
-  readonly onCloseIdle?: () => Effect.Effect<void>;
+  readonly onCloseIdle?: (input: { readonly threadId: string }) => Effect.Effect<void>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
+  readonly orchestrator?: Orchestrator.OrchestratorV2Shape;
   /** The command that settled every thread of the test. */
   readonly settleCommandId?: CommandId;
+  /** The command that settled or archived one thread, by its id. */
+  readonly endCommandIds?: Readonly<Record<string, CommandId>>;
   readonly projectScripts?: ReadonlyArray<ProjectScript>;
 }
 
@@ -824,6 +829,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
           : Effect.die(new Error(`Unexpected thread read: ${threadId}`));
       },
       getThreadShell: (threadId) =>
+        options.projections?.getThreadShell(threadId) ??
         Effect.succeed(
           (options.currentThreads?.find((candidate) => candidate.id === threadId) ??
             null) as unknown as OrchestrationV2ThreadShell | null,
@@ -836,19 +842,26 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       ),
       streamStoredEventsFrom: (input) => {
         const thread = options.currentThreads?.find(({ id }) => id === input?.threadId);
-        return thread === undefined
-          ? Stream.empty
-          : Stream.make({
-              sequence: 1,
-              commandId: options.settleCommandId ?? null,
-              event: settledEvent(thread),
-            });
+        if (thread === undefined) return Stream.empty;
+        const settled = settledEvent(thread);
+        const event: OrchestrationV2DomainEvent =
+          input?.eventType === "thread.archived"
+            ? { ...settled, type: "thread.archived", payload: thread }
+            : settled;
+        return Stream.make({
+          sequence: 1,
+          commandId: options.endCommandIds?.[thread.id] ?? options.settleCommandId ?? null,
+          event,
+        });
       },
       dispatch,
+      ...options.orchestrator,
     }),
     Layer.mock(TerminalManager.TerminalManager)({
       closeOnSettle: (input) =>
-        Queue.offer(closedIdle, input).pipe(Effect.andThen(options.onCloseIdle?.() ?? Effect.void)),
+        Queue.offer(closedIdle, input).pipe(
+          Effect.andThen(options.onCloseIdle?.(input) ?? Effect.void),
+        ),
     }),
     Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
       runForThread: (input) =>
@@ -933,6 +946,14 @@ const startHarness = Effect.fn("startThreadSettlementHarness")(function* (
 
 const projectionStoreSql = ProjectionStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
+);
+const orchestratorSql = Layer.merge(
+  projectionStoreSql,
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "thread-settlement" },
+    ProviderAdapterRegistry.layerFromAdapters([]),
+    { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+  ),
 );
 
 const appThread = (
@@ -2319,6 +2340,155 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         assert.strictEqual(yield* Queue.size(fixture.scriptRuns), 0);
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+
+  // A subagent's thread settles by itself once its parent is done, so it follows who ended that.
+  it.effect.each([
+    { parentEnd: "settled", by: "person", runtimeMode: "approval-required", runs: true },
+    { parentEnd: "settled", by: "server", runtimeMode: "approval-required", runs: true },
+    { parentEnd: "settled", by: "agent", runtimeMode: "auto-accept-edits", runs: false },
+    { parentEnd: "settled", by: "agent", runtimeMode: "full-access", runs: true },
+    { parentEnd: "settled", by: "parent's own agent", runtimeMode: "auto", runs: false },
+    { parentEnd: "settled", by: "parent's own agent", runtimeMode: "full-access", runs: true },
+    { parentEnd: "archived", by: "person", runtimeMode: "approval-required", runs: true },
+    { parentEnd: "archived", by: "agent", runtimeMode: "approval-required", runs: false },
+    { parentEnd: "archived", by: "agent", runtimeMode: "full-access", runs: true },
+    { parentEnd: "deleted", by: "person", runtimeMode: "approval-required", runs: true },
+  ] as const)(
+    "a subagent settled after its parent was $parentEnd by a $by in $runtimeMode follows it ($runs)",
+    ({ parentEnd, by, runtimeMode, runs }) =>
+      Effect.gen(function* () {
+        const caller = { ...appThread("ending-thread", null), runtimeMode };
+        const parent = {
+          ...appThread("ended-parent", parentEnd === "settled" ? "settled" : null),
+          ...(parentEnd === "archived" ? { archivedAt: DateTime.makeUnsafe(NOW) } : {}),
+          ...(parentEnd === "deleted" ? { deletedAt: DateTime.makeUnsafe(NOW) } : {}),
+          runtimeMode,
+        };
+        const child = (id: string, parentId: ThreadId) => ({
+          ...appThread(id, "settled", `/worktrees/${id}`),
+          // Its own mode does not decide.
+          runtimeMode: "full-access" as const,
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: "subagent" as const,
+            rootThreadId: parent.id,
+          },
+        });
+        const nested = child("nested-child", parent.id);
+        const grandchild = child("nested-grandchild", nested.id);
+        const byServer = (id: ThreadId) => CommandId.make(`server:auto-settle:${id}:uuid`);
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [caller, parent, nested, grandchild],
+          existingWorktreePaths: ["/worktrees/nested-grandchild"],
+          endCommandIds: {
+            [parent.id]: {
+              person: CommandId.make("web:end"),
+              server: byServer(parent.id),
+              agent: agentSettleCommandId(caller.id, "uuid"),
+              "parent's own agent": settleAfterRunCommandId(RunId.make("run:parent"), 3),
+            }[by],
+            [nested.id]: byServer(nested.id),
+            [grandchild.id]: byServer(grandchild.id),
+          },
+          projectScripts: [
+            {
+              id: "settle",
+              name: "Settle",
+              command: "./down.sh",
+              icon: "configure",
+              runOnWorktreeCreate: false,
+              runOnSettle: true,
+            },
+          ],
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* fixture.publishEvent(settledEvent(grandchild));
+          const outcome = yield* Effect.raceFirst(
+            Queue.take(fixture.scriptRuns).pipe(Effect.as("ran")),
+            Queue.take(fixture.notices),
+          );
+          assert.strictEqual(outcome, runs ? "ran" : "Settle script not run");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect.each([{ reopens: true }, { reopens: false }])(
+    "a subagent whose parent an agent settles, and reopens before the cleanup: $reopens",
+    ({ reopens }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        // Full access: the agent's settle permits the script while it can be read.
+        const caller = appThread("reopening-agent", null);
+        const parent = appThread("reopened-parent", null);
+        const child: OrchestrationV2AppThread = {
+          ...appThread("reopened-child", null, "/worktrees/reopened-child"),
+          lineage: {
+            parentThreadId: parent.id,
+            relationshipToParent: "subagent",
+            rootThreadId: parent.id,
+          },
+        };
+        for (const thread of [caller, parent, child]) {
+          yield* store.apply({
+            type: "thread.created",
+            id: EventId.make(`created:${thread.id}`),
+            threadId: thread.id,
+            occurredAt: thread.createdAt,
+            payload: thread,
+          });
+        }
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          projections: store,
+          orchestrator,
+          existingWorktreePaths: ["/worktrees/reopened-child"],
+          projectScripts: [
+            {
+              id: "settle",
+              name: "Settle",
+              command: "./down.sh",
+              icon: "configure",
+              runOnWorktreeCreate: false,
+              runOnSettle: true,
+            },
+          ],
+          // The child's cleanup closes its shells before it reads who settled the parent.
+          onCloseIdle: ({ threadId }) =>
+            reopens && threadId === child.id
+              ? orchestrator
+                  .dispatch({
+                    type: "thread.unsettle",
+                    commandId: CommandId.make("reopen-parent"),
+                    threadId: parent.id,
+                    reason: "user",
+                  })
+                  .pipe(Effect.orDie, Effect.asVoid)
+              : Effect.void,
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: agentSettleCommandId(caller.id, "uuid"),
+            threadId: parent.id,
+          });
+          const outcome = yield* Effect.raceFirst(
+            Queue.take(fixture.scriptRuns).pipe(Effect.as("ran")),
+            Queue.take(fixture.notices),
+          );
+          assert.strictEqual(outcome, reopens ? "Settle script not run" : "ran");
+          const ended = yield* store.getThread(parent.id);
+          assert.strictEqual(ended.settledOverride, reopens ? "active" : "settled");
+          assert.strictEqual((yield* store.getThread(child.id)).settledOverride, "settled");
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(orchestratorSql)),
   );
 
   it.effect("skips the settle script for a thread re-engaged while its shells close", () =>

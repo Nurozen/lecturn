@@ -116,13 +116,15 @@ export function parseWebhookFilterDrafts(
 /**
  * Whether a form's filter rows differ from the ones it opened with. A save
  * leaves `filters` out unless they did, so editing only the title can't
- * overwrite filters another device changed in the meantime.
+ * overwrite filters another device changed in the meantime. A form on an
+ * agent's task has null for `saved`: it states them all to take the task back.
  */
 export function webhookFilterDraftsChanged(
-  saved: ReadonlyArray<WebhookFilterDraft>,
+  saved: ReadonlyArray<WebhookFilterDraft> | null,
   current: ReadonlyArray<WebhookFilterDraft>,
 ): boolean {
   return (
+    saved === null ||
     saved.length !== current.length ||
     saved.some(
       (filter, index) =>

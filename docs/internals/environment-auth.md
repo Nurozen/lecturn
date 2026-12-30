@@ -77,6 +77,16 @@ that has a push hook is refused, not sent without its hook, which can carry part
 LFS). A script left out is reported in the thread, in the setup stage and to the agent
 ([`ProjectScriptNotice`](../../apps/server/src/orchestration-v2/ProjectScriptNotice.ts)).
 
+A scheduled task that a person made counts as the agent's once an agent changes what it does. A
+person's save makes it theirs again only if the request states every setting: a webhook secret or
+filters left out keep the stored ones, which can be an agent's change the form did not show. A
+subagent thread that settles with its parent counts as settled by whoever settled the parent. Git
+work that nobody asked for (checkpoints, temporary indexes, review guides, the status fetch, storage
+cleanup) starts no hooks in any mode. `RepositoryHooks` has no effect on Git calls that go straight
+through `VcsProcess`, such as checkpoints; those take the arguments and environment from
+`readHooksOff`. A new Git call names its kind in
+[`repositoryHookCalls.test.ts`](../../apps/server/src/vcs/repositoryHookCalls.test.ts).
+
 Issuer and resource URLs come from the request's Host and
 `X-Forwarded-Proto`, so one server answers over loopback, Tailscale Serve and a
 Lecturn Connect tunnel. A proxy that rewrites Host or drops the protocol header

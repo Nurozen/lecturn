@@ -92,6 +92,7 @@ const gitMetricOperations = new Set([
   "GitVcsDriver.listRemotes",
   "GitVcsDriver.listWorkspaceFiles",
   "GitVcsDriver.resolveGitCommonDir",
+  "RepositoryHooks.readHooksOff",
 ]);
 
 /**

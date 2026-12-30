@@ -129,8 +129,8 @@ export interface DraftState {
   readonly coalesceKey: string;
   readonly coalesceWindowSeconds: string;
   readonly filters: ReadonlyArray<WebhookFilterDraft>;
-  /** The filter rows the form opened with. */
-  readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
+  /** The filter rows the form opened with; null for an agent's task, whose save states them all. */
+  readonly savedFilters: ReadonlyArray<WebhookFilterDraft> | null;
 }
 
 export const WEBHOOK_SIGNATURE_DEFAULTS = {
@@ -254,7 +254,7 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
             },
           }
         : { dedupe: {} }),
-      // Only edited filters are sent; the server keeps the stored ones otherwise.
+      // On a person's task only edited filters are sent; the server keeps the stored ones otherwise.
       ...(webhookFilterDraftsChanged(draft.savedFilters, draft.filters)
         ? { filters: parsedFilters.filters }
         : {}),
@@ -329,7 +329,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
         ? String(schedule.maxDeliveryAgeMinutes)
         : "",
     filters,
-    savedFilters: filters,
+    savedFilters: task.createdBy === "agent" ? null : filters,
   };
 }
 

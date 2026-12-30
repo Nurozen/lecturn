@@ -70,8 +70,8 @@ export type ScheduleDraft = {
   readonly coalesceKey: string;
   readonly coalesceWindowSeconds: string;
   readonly filters: ReadonlyArray<WebhookFilterDraft>;
-  /** The filter rows the form opened with. */
-  readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
+  /** The filter rows the form opened with; null for an agent's task, whose save states them all. */
+  readonly savedFilters: ReadonlyArray<WebhookFilterDraft> | null;
 };
 
 export const DEFAULT_SCHEDULE: ScheduleDraft = {
@@ -89,27 +89,31 @@ export const DEFAULT_SCHEDULE: ScheduleDraft = {
   savedFilters: [],
 };
 
-export function scheduleDraftForTask(task: Pick<ScheduledTask, "schedule">): ScheduleDraft {
+export function scheduleDraftForTask(
+  task: Pick<ScheduledTask, "schedule"> & Partial<Pick<ScheduledTask, "createdBy">>,
+): ScheduleDraft {
+  const byAgent = task.createdBy === "agent";
+  const defaults = byAgent ? { ...DEFAULT_SCHEDULE, savedFilters: null } : DEFAULT_SCHEDULE;
   switch (task.schedule.type) {
     case "fixed_time":
       return {
-        ...DEFAULT_SCHEDULE,
+        ...defaults,
         timeOfDay: task.schedule.timeOfDay,
         weekdays: task.schedule.weekdays?.length
           ? [...new Set(task.schedule.weekdays)].sort((a, b) => a - b)
           : [0, 1, 2, 3, 4, 5, 6],
       };
     case "once":
-      return { ...DEFAULT_SCHEDULE, mode: "once", runAt: task.schedule.runAt };
+      return { ...defaults, mode: "once", runAt: task.schedule.runAt };
     case "interval":
       return {
-        ...DEFAULT_SCHEDULE,
+        ...defaults,
         mode: "interval",
         intervalMinutes: String(Math.max(1, task.schedule.everyMs / 60_000)),
       };
     case "webhook":
       return {
-        ...DEFAULT_SCHEDULE,
+        ...defaults,
         mode: "webhook",
         signature: task.schedule.signature,
         replayKey: task.schedule.dedupe?.replayKey ?? "",
@@ -123,9 +127,24 @@ export function scheduleDraftForTask(task: Pick<ScheduledTask, "schedule">): Sch
             ? ""
             : String(task.schedule.maxDeliveryAgeMinutes),
         filters: webhookFilterDrafts(task.schedule.filters),
-        savedFilters: webhookFilterDrafts(task.schedule.filters),
+        savedFilters: byAgent ? null : webhookFilterDrafts(task.schedule.filters),
       };
   }
+}
+
+/**
+ * The form cannot edit a signature, so a save sends the current one and keeps what another client
+ * changed. After an agent's change it sends what the form opened with, which the person saw.
+ */
+export function withCurrentSignature(
+  draft: ScheduleDraft,
+  liveTask: Pick<ScheduledTask, "schedule" | "createdBy"> | undefined,
+): ScheduleDraft {
+  return draft.mode === "webhook" &&
+    liveTask?.schedule.type === "webhook" &&
+    liveTask.createdBy !== "agent"
+    ? { ...draft, signature: liveTask.schedule.signature }
+    : draft;
 }
 
 export function parseIntervalMinutes(value: string): number {
@@ -172,7 +191,7 @@ export function scheduleFromDraft(draft: ScheduleDraft): ScheduledTaskUpsertSche
             },
           }
         : { dedupe: {} }),
-      // Only edited filters are sent; the server keeps the stored ones otherwise.
+      // On a person's task only edited filters are sent; the server keeps the stored ones otherwise.
       ...(webhookFilterDraftsChanged(draft.savedFilters, draft.filters)
         ? { filters: parsedFilters.filters }
         : {}),

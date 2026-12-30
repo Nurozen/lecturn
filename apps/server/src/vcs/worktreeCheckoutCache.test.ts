@@ -234,6 +234,23 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("builds without configured hooks and checks out with Git where one would run", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup;
+      const base = yield* fixture.create("base", "main", false);
+      const marker = NodePath.join(fixture.root, "configured-hook-runs");
+      sh(fixture.repo, ["config", "hook.watch.event", "post-index-change"]);
+      sh(fixture.repo, ["config", "hook.watch.command", `echo ran >> "${marker}"; true`]);
+      yield* fixture.build(base);
+      assert.isFalse(NodeFS.existsSync(marker));
+
+      NodeFS.writeFileSync(NodePath.join(fixture.repo, "README.md"), "# newer\n");
+      sh(fixture.repo, ["commit", "-qam", "newer"]);
+      yield* fixture.create("fallback");
+      assert.isTrue(fixture.checkedOutWithGit("fallback"));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("clones the branch Git checks out when a tag has the same name", () =>
     Effect.gen(function* () {
       const fixture = yield* setup;

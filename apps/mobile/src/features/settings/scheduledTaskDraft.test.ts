@@ -12,6 +12,7 @@ import {
   DEFAULT_SCHEDULE,
   scheduleDraftForTask,
   scheduleFromDraft,
+  withCurrentSignature,
 } from "./scheduledTaskDraft";
 
 describe("scheduleDraftForTask", () => {
@@ -65,6 +66,16 @@ describe("scheduleDraftForTask", () => {
     expect(saved?.type === "webhook" && saved.signature && "secret" in saved.signature).toBe(false);
   });
 
+  it("saves another client's signature, but not one an agent removed while the form was open", () => {
+    const signature = { header: "x-signature", encoding: "hex", prefix: "" } as const;
+    const draft = scheduleDraftForTask({ schedule: { type: "webhook", signature } });
+    const schedule = { type: "webhook", signature: null } as const;
+    expect(withCurrentSignature(draft, { schedule, createdBy: "user" }).signature).toBeNull();
+    expect(withCurrentSignature(draft, { schedule, createdBy: "agent" }).signature).toEqual(
+      signature,
+    );
+  });
+
   it("round-trips webhook filters and refuses an invalid one", () => {
     const filters = [
       { path: "headers.x-github-event", op: "equals", value: "pull_request" },
@@ -73,6 +84,12 @@ describe("scheduleDraftForTask", () => {
     const draft = scheduleDraftForTask({ schedule: { type: "webhook", signature: null, filters } });
     // Untouched rows are left out, so the server keeps whatever is stored now.
     expect(scheduleFromDraft(draft)).not.toHaveProperty("filters");
+    // On an agent's task the form states them, so that the save takes the task back.
+    const agentDraft = scheduleDraftForTask({
+      createdBy: "agent",
+      schedule: { type: "webhook", signature: null, filters },
+    });
+    expect(scheduleFromDraft(agentDraft)).toMatchObject({ filters });
     expect(scheduleFromDraft({ ...draft, filters: [] })).toMatchObject({ filters: [] });
     expect(scheduleFromDraft({ ...draft, filters: draft.filters.slice(1) })).toMatchObject({
       filters: filters.slice(1),

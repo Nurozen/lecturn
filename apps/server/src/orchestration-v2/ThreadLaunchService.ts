@@ -240,6 +240,8 @@ export class ThreadLaunchService extends Context.Service<
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy"> & {
         /** Skips the check when this launch was already accepted, so its retry replays. */
         readonly commandId?: CommandId;
+        /** The check can fetch the base, so an agent's call brings the answer for that agent. */
+        readonly projectCommands?: ProjectCommands;
       },
     ) => Effect.Effect<
       void,
@@ -506,7 +508,10 @@ const make = Effect.gen(function* () {
         // git worktree add accepts remote-tracking branches; let Git decide when any matching ref exists.
         if (yield* git.hasRefNamed({ cwd, refName: baseRef })) return true;
         return !(yield* git.hasCommit({ cwd, refName: "HEAD" }));
-      }).pipe(Effect.orElseSucceed(() => true)));
+      }).pipe(
+        withRepositoryHooksFor(Effect.succeed(input.projectCommands ?? "permitted")),
+        Effect.orElseSucceed(() => true),
+      ));
     if (!baseResolves)
       return yield* new ThreadLaunchBaseRefError({
         projectId: project.id,

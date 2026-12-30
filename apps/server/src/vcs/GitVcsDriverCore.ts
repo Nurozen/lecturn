@@ -1,5 +1,6 @@
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -108,6 +109,11 @@ const REVIEW_DIFF_ARGS = [
   "--submodule=short",
   ...PATCH_RENDER_PREFIX_ARGS,
 ];
+/** The configured hooks, where one read already serves several commands with hooks off. */
+const KnownConfiguredHooks = Context.Reference<ReadonlyArray<string> | null>(
+  "lecturn/vcs/GitVcsDriverCore/KnownConfiguredHooks",
+  { defaultValue: () => null },
+);
 const STATUS_UPSTREAM_REFRESH_INTERVAL = Duration.seconds(15);
 const STATUS_UPSTREAM_REFRESH_TIMEOUT = Duration.seconds(5);
 const STATUS_UPSTREAM_FETCH_TIMEOUT = Duration.minutes(5);
@@ -1037,14 +1043,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const statusFetches = new Map<string, Fiber.Fiber<void, GitCommandError>>();
   const statusFetchProcesses = yield* Semaphore.make(4);
 
-  /** The hooks Git's configuration names, which newer Git starts beside the hook files. */
-  const configuredHooks = (cwd: string): Effect.Effect<ReadonlyArray<string>, GitCommandError> => {
+  const configuredHooks = (
+    cwd: string,
+    repositoryArgs: ReadonlyArray<string> = [],
+  ): Effect.Effect<ReadonlyArray<string>, GitCommandError> => {
     const command = {
       operation: "GitVcsDriver.configuredHooks",
       cwd,
-      args: ["config", "--null", "--name-only", "--get-regexp", "^hook\\..+\\.(command|event)$"],
-      // Alone, `git config` reads only the file GIT_CONFIG names; other commands read them all.
-      env: { GIT_CONFIG: undefined },
+      ...RepositoryHooks.CONFIGURED_HOOKS_COMMAND,
+      args: [...repositoryArgs, ...RepositoryHooks.CONFIGURED_HOOKS_COMMAND.args],
       allowNonZeroExit: true,
     };
     return executeRaw(command).pipe(
@@ -1052,14 +1059,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.flatMap(({ exitCode, stdout, stdoutTruncated }) =>
         // Git exits 1 when no key matches.
         (exitCode === 0 || (exitCode === 1 && stdout === "")) && !stdoutTruncated
-          ? Effect.succeed([
-              ...new Set(
-                stdout
-                  .split("\0")
-                  .filter((key) => key !== "")
-                  .map((key) => key.slice("hook.".length, key.lastIndexOf("."))),
-              ),
-            ])
+          ? Effect.succeed(RepositoryHooks.parseConfiguredHooks(stdout))
           : Effect.fail(
               new GitCommandError({
                 ...gitCommandContext(command),
@@ -1070,6 +1070,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     );
   };
+
+  /**
+   * For Lecturn's own work, which nobody asked Git for. One read of the configured hooks serves the
+   * whole operation; where that read fails, the operation's own commands fail too and report it.
+   * Commands with `--git-dir` pass it here as well: from a bare folder alone Git finds no hooks.
+   */
+  const startsNoHooks = <A, E, R>(
+    cwd: string,
+    operation: Effect.Effect<A, E, R>,
+    repositoryArgs?: ReadonlyArray<string>,
+  ) =>
+    configuredHooks(cwd, repositoryArgs).pipe(
+      Effect.catchIf(
+        (error) => isMissingGitCwdError(error) || (error.exitCode ?? 0) !== 0,
+        () => Effect.succeed([]),
+      ),
+      Effect.flatMap((configured) =>
+        operation.pipe(
+          Effect.provideService(RepositoryHooks.RepositoryHooks, "off"),
+          Effect.provideService(KnownConfiguredHooks, configured),
+        ),
+      ),
+    );
 
   /** With hooks off a push without its hook could be incomplete, so it does not start. */
   const refusePushHook = Effect.fnUntraced(function* (
@@ -1130,21 +1153,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...ceilingEnv,
           ...trace2Monitor.env,
         };
-        const env: NodeJS.ProcessEnv = {
+        let env: NodeJS.ProcessEnv = {
           ...baseEnv,
           ...explicitBareRepositoryEnv(baseEnv, hostPlatform),
         };
         const hooksOff = (yield* RepositoryHooks.RepositoryHooks) === "off";
         if (hooksOff) {
-          const configured = yield* configuredHooks(commandInput.cwd);
+          const configured =
+            (yield* KnownConfiguredHooks) ?? (yield* configuredHooks(commandInput.cwd));
           if (commandInput.args[0] === "push") yield* refusePushHook(commandInput, configured);
-          for (const name of configured) {
-            Object.assign(env, gitConfigEnv(env, `hook.${name}.enabled`, "false", hostPlatform));
-          }
+          env = RepositoryHooks.withConfiguredHooksOff(env, configured, hostPlatform);
         }
-        // On the command line it wins over every configuration file.
         const spawnArgs = hooksOff
-          ? ["-c", "core.hooksPath=/dev/null", ...commandInput.args]
+          ? [...RepositoryHooks.HOOK_FILES_OFF_ARGS, ...commandInput.args]
           : commandInput.args;
         const spawnEnv = { ...env, ...windowsLongPathConfigEnv(hostPlatform, env) };
         const resolved = yield* resolveSpawnCommand("git", [], { env: spawnEnv });
@@ -1519,9 +1540,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // this poll from starting `git gc --auto`. When that gc fails, for example on a repository
     // with missing objects, Git retries it on every fetch and leaves a full-size `tmp_pack_*`
     // behind each time, so a background poll could fill the disk.
+    const gitDirArgs = ["--git-dir", gitCommonDir];
     const args = [
-      "--git-dir",
-      gitCommonDir,
+      ...gitDirArgs,
       "fetch",
       "--quiet",
       "--no-tags",
@@ -1546,6 +1567,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           fallbackErrorDetail: "Background Git fetch exited with a non-zero status.",
           timeoutMs: Duration.toMillis(STATUS_UPSTREAM_FETCH_TIMEOUT),
         }).pipe(
+          // A background poll that nobody asked for.
+          (fetch) => startsNoHooks(fetchCwd, fetch, gitDirArgs),
           Effect.asVoid,
           Effect.tap(() =>
             Effect.sync(() => {
@@ -2798,140 +2821,143 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   const prepareCommitContext: GitVcsDriver.GitVcsDriver["Service"]["prepareCommitContext"] =
-    Effect.fn("prepareCommitContext")(function* (cwd, filePaths, options) {
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const [indexValue = "", objectsValue = ""] = (yield* runGitStdout(
-            "GitVcsDriver.prepareCommitContext.gitPaths",
-            cwd,
-            ["rev-parse", "--git-path", "index", "--git-path", "objects"],
-          )).split("\n");
-          // Git's relative paths use the physical cwd, even when the project uses a symlink.
-          const physicalCwd = yield* fileSystem.realPath(cwd);
-          const indexPath = path.resolve(physicalCwd, indexValue.trim());
-          const directory = yield* fileSystem.makeTempDirectoryScoped({
-            prefix: "lecturn-commit-index-",
-          });
-          const tempIndexPath = path.join(directory, "index");
-          // Staging writes blobs; put them in the temp directory so a draft leaves nothing behind.
-          // List every object directory Git resolved (nested and environment alternates) flat,
-          // since nesting the repository's objects one level deeper can pass Git's depth limit.
-          const objectDirectories = yield* runGitStdout(
-            "GitVcsDriver.prepareCommitContext.alternates",
-            cwd,
-            ["count-objects", "-v"],
-          );
-          // Git prints an entry C-quoted when it needs quoting; quote the rest the same way, so a
-          // path holding the list separator stays one entry (Git 2.11.1+).
-          const quoted = (entry: string) =>
-            entry.startsWith('"') ? entry : `"${entry.replace(/[\\"]/g, "\\$&")}"`;
-          const alternates = [
-            path.resolve(physicalCwd, objectsValue.trim()),
-            ...objectDirectories
-              .split("\n")
-              .flatMap((line) =>
-                line.startsWith("alternate: ") ? [line.slice("alternate: ".length)] : [],
-              ),
-          ];
-          const tempObjectsPath = path.join(directory, "objects");
-          yield* fileSystem.makeDirectory(tempObjectsPath);
-          const env = {
-            GIT_INDEX_FILE: tempIndexPath,
-            GIT_OBJECT_DIRECTORY: tempObjectsPath,
-            GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates
-              .map(quoted)
-              .join(hostPlatform === "win32" ? ";" : ":"),
-          } satisfies NodeJS.ProcessEnv;
-          const config = [
-            "-c",
-            "core.splitIndex=false",
-            "-c",
-            "splitIndex.sharedIndexExpire=never",
-          ];
-          if (yield* fileSystem.exists(indexPath)) {
-            const { mtime } = yield* fileSystem.stat(indexPath);
-            yield* fileSystem.copyFile(indexPath, tempIndexPath);
-            const indexTime = Option.isSome(mtime)
-              ? Math.max(0, Math.floor(mtime.value.getTime() / 1000))
-              : 0;
-            yield* fileSystem.utimes(tempIndexPath, indexTime, indexTime);
-            yield* runGit(
-              "GitVcsDriver.prepareCommitContext.expandSplitIndex",
+    Effect.fn("prepareCommitContext")(
+      function* (cwd, filePaths, options) {
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const [indexValue = "", objectsValue = ""] = (yield* runGitStdout(
+              "GitVcsDriver.prepareCommitContext.gitPaths",
               cwd,
-              [...config, "update-index", "--no-split-index"],
-              { env },
-            );
-          } else {
-            yield* runGit(
-              "GitVcsDriver.prepareCommitContext.emptyIndex",
+              ["rev-parse", "--git-path", "index", "--git-path", "objects"],
+            )).split("\n");
+            // Git's relative paths use the physical cwd, even when the project uses a symlink.
+            const physicalCwd = yield* fileSystem.realPath(cwd);
+            const indexPath = path.resolve(physicalCwd, indexValue.trim());
+            const directory = yield* fileSystem.makeTempDirectoryScoped({
+              prefix: "lecturn-commit-index-",
+            });
+            const tempIndexPath = path.join(directory, "index");
+            // Staging writes blobs; put them in the temp directory so a draft leaves nothing behind.
+            // List every object directory Git resolved (nested and environment alternates) flat,
+            // since nesting the repository's objects one level deeper can pass Git's depth limit.
+            const objectDirectories = yield* runGitStdout(
+              "GitVcsDriver.prepareCommitContext.alternates",
               cwd,
-              [...config, "read-tree", "--empty"],
-              { env },
+              ["count-objects", "-v"],
             );
-          }
-          yield* stageCommitChanges(cwd, filePaths, env);
-
-          const stagedSummary = yield* runGitStdoutWithOptions(
-            "GitVcsDriver.prepareCommitContext.stagedSummary",
-            cwd,
-            // cwd can be a subdirectory; diff.relative would hide changes outside it.
-            ["-c", "diff.relative=false", "diff", "--cached", "--name-status"],
-            { env, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
-          ).pipe(Effect.map((stdout) => stdout.trim()));
-          if (stagedSummary.length === 0) {
-            // Like git commit, a merge resolved to HEAD's tree still records its merge commit.
-            const mergeHeadPath = yield* runGitStdout(
-              "GitVcsDriver.prepareCommitContext.mergeHead",
-              cwd,
-              ["rev-parse", "--git-path", "MERGE_HEAD"],
-            );
-            if (!(yield* fileSystem.exists(path.resolve(physicalCwd, mergeHeadPath.trim())))) {
-              return null;
-            }
-          }
-
-          // A user-supplied message needs change detection, but no patch for generation.
-          if (options?.includePatch === false) return { stagedSummary, stagedPatch: "" };
-
-          const stagedPatch = yield* runGitStdoutWithOptions(
-            "GitVcsDriver.prepareCommitContext.stagedPatch",
-            cwd,
-            [
+            // Git prints an entry C-quoted when it needs quoting; quote the rest the same way, so a
+            // path holding the list separator stays one entry (Git 2.11.1+).
+            const quoted = (entry: string) =>
+              entry.startsWith('"') ? entry : `"${entry.replace(/[\\"]/g, "\\$&")}"`;
+            const alternates = [
+              path.resolve(physicalCwd, objectsValue.trim()),
+              ...objectDirectories
+                .split("\n")
+                .flatMap((line) =>
+                  line.startsWith("alternate: ") ? [line.slice("alternate: ".length)] : [],
+                ),
+            ];
+            const tempObjectsPath = path.join(directory, "objects");
+            yield* fileSystem.makeDirectory(tempObjectsPath);
+            const env = {
+              GIT_INDEX_FILE: tempIndexPath,
+              GIT_OBJECT_DIRECTORY: tempObjectsPath,
+              GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates
+                .map(quoted)
+                .join(hostPlatform === "win32" ? ";" : ":"),
+            } satisfies NodeJS.ProcessEnv;
+            const config = [
               "-c",
-              "diff.relative=false",
-              "diff",
-              "--no-color",
-              "--no-ext-diff",
-              "--no-textconv",
-              "--cached",
-              "--patch",
-              "--minimal",
-            ],
-            {
-              env,
-              maxOutputBytes: PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES,
-              appendTruncationMarker: true,
-            },
-          );
+              "core.splitIndex=false",
+              "-c",
+              "splitIndex.sharedIndexExpire=never",
+            ];
+            if (yield* fileSystem.exists(indexPath)) {
+              const { mtime } = yield* fileSystem.stat(indexPath);
+              yield* fileSystem.copyFile(indexPath, tempIndexPath);
+              const indexTime = Option.isSome(mtime)
+                ? Math.max(0, Math.floor(mtime.value.getTime() / 1000))
+                : 0;
+              yield* fileSystem.utimes(tempIndexPath, indexTime, indexTime);
+              yield* runGit(
+                "GitVcsDriver.prepareCommitContext.expandSplitIndex",
+                cwd,
+                [...config, "update-index", "--no-split-index"],
+                { env },
+              );
+            } else {
+              yield* runGit(
+                "GitVcsDriver.prepareCommitContext.emptyIndex",
+                cwd,
+                [...config, "read-tree", "--empty"],
+                { env },
+              );
+            }
+            yield* stageCommitChanges(cwd, filePaths, env);
 
-          return {
-            stagedSummary,
-            stagedPatch,
-          };
-        }),
-      ).pipe(
-        Effect.catchTags({
-          PlatformError: (cause) =>
-            new GitCommandError({
-              operation: "GitVcsDriver.prepareCommitContext",
-              command: "git",
+            const stagedSummary = yield* runGitStdoutWithOptions(
+              "GitVcsDriver.prepareCommitContext.stagedSummary",
               cwd,
-              detail: "Failed to prepare the temporary commit index.",
-              cause,
-            }),
-        }),
-      );
-    });
+              // cwd can be a subdirectory; diff.relative would hide changes outside it.
+              ["-c", "diff.relative=false", "diff", "--cached", "--name-status"],
+              { env, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
+            ).pipe(Effect.map((stdout) => stdout.trim()));
+            if (stagedSummary.length === 0) {
+              // Like git commit, a merge resolved to HEAD's tree still records its merge commit.
+              const mergeHeadPath = yield* runGitStdout(
+                "GitVcsDriver.prepareCommitContext.mergeHead",
+                cwd,
+                ["rev-parse", "--git-path", "MERGE_HEAD"],
+              );
+              if (!(yield* fileSystem.exists(path.resolve(physicalCwd, mergeHeadPath.trim())))) {
+                return null;
+              }
+            }
+
+            // A user-supplied message needs change detection, but no patch for generation.
+            if (options?.includePatch === false) return { stagedSummary, stagedPatch: "" };
+
+            const stagedPatch = yield* runGitStdoutWithOptions(
+              "GitVcsDriver.prepareCommitContext.stagedPatch",
+              cwd,
+              [
+                "-c",
+                "diff.relative=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--cached",
+                "--patch",
+                "--minimal",
+              ],
+              {
+                env,
+                maxOutputBytes: PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES,
+                appendTruncationMarker: true,
+              },
+            );
+
+            return {
+              stagedSummary,
+              stagedPatch,
+            };
+          }),
+        ).pipe(
+          Effect.catchTags({
+            PlatformError: (cause) =>
+              new GitCommandError({
+                operation: "GitVcsDriver.prepareCommitContext",
+                command: "git",
+                cwd,
+                detail: "Failed to prepare the temporary commit index.",
+                cause,
+              }),
+          }),
+        );
+      },
+      (effect, cwd) => startsNoHooks(cwd, effect),
+    );
 
   const commit: GitVcsDriver.GitVcsDriver["Service"]["commit"] = Effect.fn("commit")(function* (
     cwd,
@@ -3625,104 +3651,116 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return { baseRef, mergeBase };
   });
 
-  const readBranchChangeTotals = Effect.fn("readBranchChangeTotals")(function* (
-    cwd: string,
-    branch: string | null,
-    options?: {
-      readonly knownOriginDefaultBranch: string | null;
-      readonly untrackedRoots: ReadonlyArray<string>;
-    },
-  ) {
-    const resolved = yield* resolveReviewMergeBase(
-      cwd,
-      branch,
-      undefined,
-      options?.knownOriginDefaultBranch ?? null,
-    );
-    // A rename after `git status` read HEAD moves the base config away, so the base was guessed.
-    const { baseRef, mergeBase } =
-      branch === null || (yield* branchExists(cwd, branch))
-        ? resolved
-        : { baseRef: null, mergeBase: "HEAD" };
-    const roots = options?.untrackedRoots ?? [];
-    // Bound pathspec matching work and stay below Windows' command-line limit.
-    const pathspecs =
-      roots.length <= 128 && roots.reduce((length, root) => length + root.length + 16, 0) < 8_000
-        ? roots.map((root) => `:(top,literal)${root}`)
-        : [];
-    // Changed untracked roots skip the backoff and scan again.
-    const rootsKey = roots.join("\0");
-    const remembered = untrackedTotalsFailures.get(cwd);
-    if (
-      remembered !== undefined &&
-      remembered.roots === rootsKey &&
-      (yield* Clock.currentTimeMillis) < remembered.retryAt
+  const readBranchChangeTotals = Effect.fn("readBranchChangeTotals")(
+    function* (
+      cwd: string,
+      branch: string | null,
+      options?: {
+        readonly knownOriginDefaultBranch: string | null;
+        readonly untrackedRoots: ReadonlyArray<string>;
+      },
     ) {
-      return yield* new GitCommandError({
-        operation: "GitVcsDriver.readBranchChangeTotals",
-        command: "git ls-files",
+      const resolved = yield* resolveReviewMergeBase(
         cwd,
-        detail: remembered.detail,
-      });
-    }
-    // Empty status can mean untracked files are hidden; retain the full scan.
-    const untracked = yield* prepareUntrackedReviewIndexOrReason(cwd, pathspecs, undefined, false);
-    if ("unavailable" in untracked) {
-      const count = remembered?.roots === rootsKey ? remembered.count + 1 : 1;
-      untrackedTotalsFailures.delete(cwd);
-      untrackedTotalsFailures.set(cwd, {
-        roots: rootsKey,
-        count,
-        retryAt:
-          (yield* Clock.currentTimeMillis) +
-          Math.min(UNTRACKED_TOTALS_RETRY_MIN_MS * 2 ** (count - 1), UNTRACKED_TOTALS_RETRY_MAX_MS),
-        detail: untracked.unavailable,
-      });
-      if (untrackedTotalsFailures.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
-        const oldestKey = untrackedTotalsFailures.keys().next().value;
-        if (oldestKey !== undefined) untrackedTotalsFailures.delete(oldestKey);
-      }
-      return yield* new GitCommandError({
-        operation: "GitVcsDriver.readBranchChangeTotals",
-        command: "git ls-files",
-        cwd,
-        detail: untracked.unavailable,
-      });
-    }
-    untrackedTotalsFailures.delete(cwd);
-    const readNumstat = (ref: string) =>
-      executeGit(
-        "GitVcsDriver.readBranchChangeTotals",
-        cwd,
-        // Plumbing: porcelain diff refreshes and rewrites the real index, taking index.lock.
-        ["diff-index", "-M", "--numstat", "-z", ref, "--"],
-        {
-          allowNonZeroExit: true,
-          maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
-          env: untracked.env,
-        },
+        branch,
+        undefined,
+        options?.knownOriginDefaultBranch ?? null,
       );
-    let result = yield* readNumstat(mergeBase);
-    if (result.exitCode !== 0 && mergeBase === "HEAD" && isUnbornHeadStderr(result.stderr)) {
-      result = yield* readNumstat(yield* readEmptyTreeHash(cwd));
-    }
-    if (result.exitCode !== 0) {
-      return yield* new GitCommandError({
-        operation: "GitVcsDriver.readBranchChangeTotals",
-        command: "git diff --numstat",
+      // A rename after `git status` read HEAD moves the base config away, so the base was guessed.
+      const { baseRef, mergeBase } =
+        branch === null || (yield* branchExists(cwd, branch))
+          ? resolved
+          : { baseRef: null, mergeBase: "HEAD" };
+      const roots = options?.untrackedRoots ?? [];
+      // Bound pathspec matching work and stay below Windows' command-line limit.
+      const pathspecs =
+        roots.length <= 128 && roots.reduce((length, root) => length + root.length + 16, 0) < 8_000
+          ? roots.map((root) => `:(top,literal)${root}`)
+          : [];
+      // Changed untracked roots skip the backoff and scan again.
+      const rootsKey = roots.join("\0");
+      const remembered = untrackedTotalsFailures.get(cwd);
+      if (
+        remembered !== undefined &&
+        remembered.roots === rootsKey &&
+        (yield* Clock.currentTimeMillis) < remembered.retryAt
+      ) {
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.readBranchChangeTotals",
+          command: "git ls-files",
+          cwd,
+          detail: remembered.detail,
+        });
+      }
+      // Empty status can mean untracked files are hidden; retain the full scan.
+      const untracked = yield* prepareUntrackedReviewIndexOrReason(
         cwd,
-        detail: "Could not read Changes totals.",
-        exitCode: result.exitCode,
-      });
-    }
-    let insertions = 0;
-    let deletions = 0;
-    for (const file of parseReviewNumstat(result.stdout)) {
-      insertions += file.additions;
-      deletions += file.deletions;
-    }
-    return { baseRef, insertions, deletions };
-  }, Effect.scoped);
+        pathspecs,
+        undefined,
+        false,
+      );
+      if ("unavailable" in untracked) {
+        const count = remembered?.roots === rootsKey ? remembered.count + 1 : 1;
+        untrackedTotalsFailures.delete(cwd);
+        untrackedTotalsFailures.set(cwd, {
+          roots: rootsKey,
+          count,
+          retryAt:
+            (yield* Clock.currentTimeMillis) +
+            Math.min(
+              UNTRACKED_TOTALS_RETRY_MIN_MS * 2 ** (count - 1),
+              UNTRACKED_TOTALS_RETRY_MAX_MS,
+            ),
+          detail: untracked.unavailable,
+        });
+        if (untrackedTotalsFailures.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
+          const oldestKey = untrackedTotalsFailures.keys().next().value;
+          if (oldestKey !== undefined) untrackedTotalsFailures.delete(oldestKey);
+        }
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.readBranchChangeTotals",
+          command: "git ls-files",
+          cwd,
+          detail: untracked.unavailable,
+        });
+      }
+      untrackedTotalsFailures.delete(cwd);
+      const readNumstat = (ref: string) =>
+        executeGit(
+          "GitVcsDriver.readBranchChangeTotals",
+          cwd,
+          // Plumbing: porcelain diff refreshes and rewrites the real index, taking index.lock.
+          ["diff-index", "-M", "--numstat", "-z", ref, "--"],
+          {
+            allowNonZeroExit: true,
+            maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
+            env: untracked.env,
+          },
+        );
+      let result = yield* readNumstat(mergeBase);
+      if (result.exitCode !== 0 && mergeBase === "HEAD" && isUnbornHeadStderr(result.stderr)) {
+        result = yield* readNumstat(yield* readEmptyTreeHash(cwd));
+      }
+      if (result.exitCode !== 0) {
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.readBranchChangeTotals",
+          command: "git diff --numstat",
+          cwd,
+          detail: "Could not read Changes totals.",
+          exitCode: result.exitCode,
+        });
+      }
+      let insertions = 0;
+      let deletions = 0;
+      for (const file of parseReviewNumstat(result.stdout)) {
+        insertions += file.additions;
+        deletions += file.deletions;
+      }
+      return { baseRef, insertions, deletions };
+    },
+    Effect.scoped,
+    (effect, cwd) => startsNoHooks(cwd, effect),
+  );
 
   const reviewCommitError = (cwd: string, detail: string) =>
     new GitCommandError({
@@ -3859,235 +3897,236 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
-  const getReviewDiffPreview = Effect.fn("getReviewDiffPreview")(function* (
-    input: ReviewDiffPreviewInput,
-  ) {
-    const pathArgs = input.file
-      ? [input.file.path, ...(input.file.previousPath ? [input.file.previousPath] : [])].map(
-          (path) => `:(top,literal)${path}`,
-        )
-      : [];
-    const patchLimit = input.file
-      ? REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES
-      : REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES;
-    const sourceKind = input.file?.sourceKind ?? input.sourceKind;
-    const needsCurrentBranch =
-      input.commitSha === undefined &&
-      input.file?.sourceKind !== "commit" &&
-      sourceKind !== "working-tree";
-    const repository = yield* (
-      needsCurrentBranch
-        ? resolveRepositoryPathsUncached(input.cwd)
-        : resolveReviewWorktreeRoot(input.cwd)
-    ).pipe(
-      Effect.catchTags({
-        GitCommandError: (error) =>
-          isMissingGitCwdError(error) ? Effect.succeed(null) : Effect.fail(error),
-      }),
-    );
-    if (!repository?.worktreeRoot) {
-      return {
-        cwd: input.cwd,
-        generatedAt: yield* DateTime.now,
-        sources: [],
-      };
-    }
-
-    const cwd = repository.worktreeRoot;
-    const hashDiff = (diff: string, files: ReadonlyArray<ReviewDiffFileStat>) =>
-      digest.digest(Digest.sha256, new TextEncoder().encode(JSON.stringify([diff, files]))).pipe(
-        Effect.map(Hex.encode),
-        Effect.mapError(
-          (cause) =>
-            new GitCommandError({
-              operation: "GitVcsDriver.getReviewDiffPreview.hash",
-              command: "crypto.digest SHA-256",
-              cwd,
-              detail: "Failed to hash review diff.",
-              cause,
-            }),
-        ),
+  const getReviewDiffPreview = Effect.fn("getReviewDiffPreview")(
+    function* (input: ReviewDiffPreviewInput) {
+      const pathArgs = input.file
+        ? [input.file.path, ...(input.file.previousPath ? [input.file.previousPath] : [])].map(
+            (path) => `:(top,literal)${path}`,
+          )
+        : [];
+      const patchLimit = input.file
+        ? REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES
+        : REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES;
+      const sourceKind = input.file?.sourceKind ?? input.sourceKind;
+      const needsCurrentBranch =
+        input.commitSha === undefined &&
+        input.file?.sourceKind !== "commit" &&
+        sourceKind !== "working-tree";
+      const repository = yield* (
+        needsCurrentBranch
+          ? resolveRepositoryPathsUncached(input.cwd)
+          : resolveReviewWorktreeRoot(input.cwd)
+      ).pipe(
+        Effect.catchTags({
+          GitCommandError: (error) =>
+            isMissingGitCwdError(error) ? Effect.succeed(null) : Effect.fail(error),
+        }),
       );
-    if (input.commitSha !== undefined || input.file?.sourceKind === "commit") {
-      if (!input.commitSha || (input.file && input.file.sourceKind !== "commit")) {
-        return yield* reviewCommitError(cwd, "Selected commit request is invalid.");
+      if (!repository?.worktreeRoot) {
+        return {
+          cwd: input.cwd,
+          generatedAt: yield* DateTime.now,
+          sources: [],
+        };
       }
-      const commit = yield* resolveReviewCommit(cwd, input.commitSha);
-      const { subject } = yield* readReviewCommitMessage(cwd, commit.sha);
+
+      const cwd = repository.worktreeRoot;
+      const hashDiff = (diff: string, files: ReadonlyArray<ReviewDiffFileStat>) =>
+        digest.digest(Digest.sha256, new TextEncoder().encode(JSON.stringify([diff, files]))).pipe(
+          Effect.map(Hex.encode),
+          Effect.mapError(
+            (cause) =>
+              new GitCommandError({
+                operation: "GitVcsDriver.getReviewDiffPreview.hash",
+                command: "crypto.digest SHA-256",
+                cwd,
+                detail: "Failed to hash review diff.",
+                cause,
+              }),
+          ),
+        );
+      if (input.commitSha !== undefined || input.file?.sourceKind === "commit") {
+        if (!input.commitSha || (input.file && input.file.sourceKind !== "commit")) {
+          return yield* reviewCommitError(cwd, "Selected commit request is invalid.");
+        }
+        const commit = yield* resolveReviewCommit(cwd, input.commitSha);
+        const { subject } = yield* readReviewCommitMessage(cwd, commit.sha);
+        const diffArgs = [
+          ...REVIEW_DIFF_ARGS,
+          ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
+        ];
+        const stat = yield* executeGit(
+          "GitVcsDriver.getReviewDiffPreview.commitStat",
+          cwd,
+          [...diffArgs, "--numstat", "-z", commit.parent, commit.sha, "--", ...pathArgs],
+          { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
+        );
+        const files = parseReviewNumstat(stat.stdout);
+        const patch =
+          input.metadataOnly && !input.file
+            ? { stdout: "", stdoutTruncated: false }
+            : yield* executeGit(
+                "GitVcsDriver.getReviewDiffPreview.commitPatch",
+                cwd,
+                [...diffArgs, "--patch", commit.parent, commit.sha, "--", ...pathArgs],
+                { maxOutputBytes: patchLimit, appendTruncationMarker: true },
+              );
+        const diffHash = yield* hashDiff(patch.stdout, files);
+        return {
+          cwd: input.cwd,
+          generatedAt: yield* DateTime.now,
+          sources: [
+            {
+              id: commit.sha,
+              kind: "commit" as const,
+              title: `Commit ${commit.sha.slice(0, 7)}`,
+              ...(subject.trim() ? { commitSubject: subject.trim() } : {}),
+              baseRef: commit.parent,
+              headRef: commit.sha,
+              diff: patch.stdout,
+              files,
+              diffHash,
+              truncated: patch.stdoutTruncated,
+              ...(input.metadataOnly && !input.file ? { patchesDeferred: true } : {}),
+            },
+          ],
+        };
+      }
+
+      const dirtyRef = sourceKind === "branch-range" ? null : "HEAD";
+      const review =
+        sourceKind === "working-tree"
+          ? { baseRef: input.baseRef ?? null, mergeBase: null }
+          : yield* resolveReviewMergeBase(cwd, repository.currentBranch, input.baseRef);
+
       const diffArgs = [
         ...REVIEW_DIFF_ARGS,
+        "--minimal",
         ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
       ];
-      const stat = yield* executeGit(
-        "GitVcsDriver.getReviewDiffPreview.commitStat",
-        cwd,
-        [...diffArgs, "--numstat", "-z", commit.parent, commit.sha, "--", ...pathArgs],
-        { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
-      );
-      const files = parseReviewNumstat(stat.stdout);
-      const patch =
-        input.metadataOnly && !input.file
-          ? { stdout: "", stdoutTruncated: false }
-          : yield* executeGit(
-              "GitVcsDriver.getReviewDiffPreview.commitPatch",
-              cwd,
-              [...diffArgs, "--patch", commit.parent, commit.sha, "--", ...pathArgs],
-              { maxOutputBytes: patchLimit, appendTruncationMarker: true },
-            );
-      const diffHash = yield* hashDiff(patch.stdout, files);
+      const readStats = Effect.fn("GitVcsDriver.getReviewDiffPreview.stat")(function* (
+        ref: string,
+        env?: NodeJS.ProcessEnv,
+      ) {
+        const args = [...diffArgs, "--numstat", "-z"];
+        const result = yield* executeGit(
+          "GitVcsDriver.getReviewDiffPreview.stat",
+          cwd,
+          [...args, ref, "--", ...pathArgs],
+          { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
+        );
+        if (result.exitCode === 0) return { ref, files: parseReviewNumstat(result.stdout) };
+        if (ref === "HEAD" && isUnbornHeadStderr(result.stderr)) {
+          const emptyTree = yield* readEmptyTreeHash(cwd);
+          const stdout = yield* runGitStdoutWithOptions(
+            "GitVcsDriver.getReviewDiffPreview.unbornStat",
+            cwd,
+            [...args, emptyTree, "--", ...pathArgs],
+            { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
+          );
+          return { ref: emptyTree, files: parseReviewNumstat(stdout) };
+        }
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.getReviewDiffPreview.stat",
+          cwd,
+          command: "git diff --numstat",
+          detail: "Could not read complete diff statistics.",
+          exitCode: result.exitCode,
+        });
+      });
+      const readTrackedDiff = Effect.fn("GitVcsDriver.getReviewDiffPreview.tracked")(function* (
+        ref: string | null,
+        env?: NodeJS.ProcessEnv,
+        metadataOnly = false,
+      ) {
+        if (ref === null) return { stdout: "", stdoutTruncated: false, files: [] };
+        const stat = yield* readStats(ref, env);
+        if (metadataOnly || stat.files.length === 0) {
+          return { stdout: "", stdoutTruncated: false, files: stat.files };
+        }
+        const patch = yield* executeGit(
+          "GitVcsDriver.getReviewDiffPreview.patch",
+          cwd,
+          [...diffArgs, "--patch", stat.ref, "--", ...pathArgs],
+          { maxOutputBytes: patchLimit, appendTruncationMarker: true, env },
+        );
+        return { ...patch, files: stat.files };
+      });
+      const [dirtyTrackedResult, baseResult] = yield* Effect.gen(function* () {
+        const untracked = input.trackedOnly
+          ? { env: undefined, omitted: false }
+          : yield* prepareUntrackedReviewIndex(cwd, pathArgs, input.file?.path);
+        // Untracked files left out make the file list partial, so the bounded patch is sent instead.
+        const complete = untracked !== null && !untracked.omitted;
+        const metadataOnly = input.metadataOnly === true && !input.file && complete;
+        const [dirty, base] =
+          review.mergeBase === dirtyRef
+            ? yield* readTrackedDiff(dirtyRef, untracked?.env, metadataOnly).pipe(
+                Effect.map((result) => [result, result] as const),
+              )
+            : yield* Effect.all(
+                [
+                  readTrackedDiff(dirtyRef, untracked?.env, metadataOnly),
+                  readTrackedDiff(review.mergeBase, untracked?.env, metadataOnly),
+                ],
+                { concurrency: 2 },
+              );
+        if (complete) return [dirty, base] as const;
+        const incomplete = (ref: string | null, result: typeof dirty) =>
+          ref === null ? result : { ...result, files: undefined, stdoutTruncated: true };
+        return [incomplete(dirtyRef, dirty), incomplete(review.mergeBase, base)] as const;
+      }).pipe(Effect.scoped);
+      const dirtyFiles = dirtyTrackedResult.files;
+      const baseFiles = baseResult.files;
+      const dirtyDiff = dirtyTrackedResult.stdout;
+      const baseDiff = baseResult.stdout;
+      const [dirtyDiffHash, baseDiffHash] = yield* Effect.all([
+        hashDiff(dirtyDiff, dirtyFiles ?? []),
+        hashDiff(baseDiff, baseFiles ?? []),
+      ]);
+
+      const sources: ReviewDiffPreviewSource[] = [
+        {
+          id: "working-tree",
+          kind: "working-tree",
+          title: "Uncommitted",
+          baseRef: "HEAD",
+          headRef: null,
+          diff: dirtyDiff,
+          ...(dirtyFiles === undefined ? {} : { files: dirtyFiles }),
+          diffHash: dirtyDiffHash,
+          truncated: dirtyTrackedResult.stdoutTruncated,
+          ...(input.metadataOnly && !input.file && dirtyFiles !== undefined
+            ? { patchesDeferred: true }
+            : {}),
+        },
+        {
+          id: "branch-range",
+          kind: "branch-range",
+          title: review.baseRef ? `Changes vs ${review.baseRef}` : "Changes",
+          baseRef: review.baseRef,
+          headRef: repository.currentBranch ?? "HEAD",
+          diff: baseDiff,
+          ...(baseFiles === undefined ? {} : { files: baseFiles }),
+          diffHash: baseDiffHash,
+          truncated: baseResult.stdoutTruncated,
+          ...(input.metadataOnly && !input.file && baseFiles !== undefined
+            ? { patchesDeferred: true }
+            : {}),
+        },
+      ];
+
       return {
         cwd: input.cwd,
         generatedAt: yield* DateTime.now,
-        sources: [
-          {
-            id: commit.sha,
-            kind: "commit" as const,
-            title: `Commit ${commit.sha.slice(0, 7)}`,
-            ...(subject.trim() ? { commitSubject: subject.trim() } : {}),
-            baseRef: commit.parent,
-            headRef: commit.sha,
-            diff: patch.stdout,
-            files,
-            diffHash,
-            truncated: patch.stdoutTruncated,
-            ...(input.metadataOnly && !input.file ? { patchesDeferred: true } : {}),
-          },
-        ],
+        sources: input.sourceKind
+          ? sources.filter((source) => source.kind === input.sourceKind)
+          : sources,
+        ...(input.trackedOnly ? { incomplete: true } : {}),
       };
-    }
-
-    const dirtyRef = sourceKind === "branch-range" ? null : "HEAD";
-    const review =
-      sourceKind === "working-tree"
-        ? { baseRef: input.baseRef ?? null, mergeBase: null }
-        : yield* resolveReviewMergeBase(cwd, repository.currentBranch, input.baseRef);
-
-    const diffArgs = [
-      ...REVIEW_DIFF_ARGS,
-      "--minimal",
-      ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
-    ];
-    const readStats = Effect.fn("GitVcsDriver.getReviewDiffPreview.stat")(function* (
-      ref: string,
-      env?: NodeJS.ProcessEnv,
-    ) {
-      const args = [...diffArgs, "--numstat", "-z"];
-      const result = yield* executeGit(
-        "GitVcsDriver.getReviewDiffPreview.stat",
-        cwd,
-        [...args, ref, "--", ...pathArgs],
-        { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
-      );
-      if (result.exitCode === 0) return { ref, files: parseReviewNumstat(result.stdout) };
-      if (ref === "HEAD" && isUnbornHeadStderr(result.stderr)) {
-        const emptyTree = yield* readEmptyTreeHash(cwd);
-        const stdout = yield* runGitStdoutWithOptions(
-          "GitVcsDriver.getReviewDiffPreview.unbornStat",
-          cwd,
-          [...args, emptyTree, "--", ...pathArgs],
-          { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
-        );
-        return { ref: emptyTree, files: parseReviewNumstat(stdout) };
-      }
-      return yield* new GitCommandError({
-        operation: "GitVcsDriver.getReviewDiffPreview.stat",
-        cwd,
-        command: "git diff --numstat",
-        detail: "Could not read complete diff statistics.",
-        exitCode: result.exitCode,
-      });
-    });
-    const readTrackedDiff = Effect.fn("GitVcsDriver.getReviewDiffPreview.tracked")(function* (
-      ref: string | null,
-      env?: NodeJS.ProcessEnv,
-      metadataOnly = false,
-    ) {
-      if (ref === null) return { stdout: "", stdoutTruncated: false, files: [] };
-      const stat = yield* readStats(ref, env);
-      if (metadataOnly || stat.files.length === 0) {
-        return { stdout: "", stdoutTruncated: false, files: stat.files };
-      }
-      const patch = yield* executeGit(
-        "GitVcsDriver.getReviewDiffPreview.patch",
-        cwd,
-        [...diffArgs, "--patch", stat.ref, "--", ...pathArgs],
-        { maxOutputBytes: patchLimit, appendTruncationMarker: true, env },
-      );
-      return { ...patch, files: stat.files };
-    });
-    const [dirtyTrackedResult, baseResult] = yield* Effect.gen(function* () {
-      const untracked = input.trackedOnly
-        ? { env: undefined, omitted: false }
-        : yield* prepareUntrackedReviewIndex(cwd, pathArgs, input.file?.path);
-      // Untracked files left out make the file list partial, so the bounded patch is sent instead.
-      const complete = untracked !== null && !untracked.omitted;
-      const metadataOnly = input.metadataOnly === true && !input.file && complete;
-      const [dirty, base] =
-        review.mergeBase === dirtyRef
-          ? yield* readTrackedDiff(dirtyRef, untracked?.env, metadataOnly).pipe(
-              Effect.map((result) => [result, result] as const),
-            )
-          : yield* Effect.all(
-              [
-                readTrackedDiff(dirtyRef, untracked?.env, metadataOnly),
-                readTrackedDiff(review.mergeBase, untracked?.env, metadataOnly),
-              ],
-              { concurrency: 2 },
-            );
-      if (complete) return [dirty, base] as const;
-      const incomplete = (ref: string | null, result: typeof dirty) =>
-        ref === null ? result : { ...result, files: undefined, stdoutTruncated: true };
-      return [incomplete(dirtyRef, dirty), incomplete(review.mergeBase, base)] as const;
-    }).pipe(Effect.scoped);
-    const dirtyFiles = dirtyTrackedResult.files;
-    const baseFiles = baseResult.files;
-    const dirtyDiff = dirtyTrackedResult.stdout;
-    const baseDiff = baseResult.stdout;
-    const [dirtyDiffHash, baseDiffHash] = yield* Effect.all([
-      hashDiff(dirtyDiff, dirtyFiles ?? []),
-      hashDiff(baseDiff, baseFiles ?? []),
-    ]);
-
-    const sources: ReviewDiffPreviewSource[] = [
-      {
-        id: "working-tree",
-        kind: "working-tree",
-        title: "Uncommitted",
-        baseRef: "HEAD",
-        headRef: null,
-        diff: dirtyDiff,
-        ...(dirtyFiles === undefined ? {} : { files: dirtyFiles }),
-        diffHash: dirtyDiffHash,
-        truncated: dirtyTrackedResult.stdoutTruncated,
-        ...(input.metadataOnly && !input.file && dirtyFiles !== undefined
-          ? { patchesDeferred: true }
-          : {}),
-      },
-      {
-        id: "branch-range",
-        kind: "branch-range",
-        title: review.baseRef ? `Changes vs ${review.baseRef}` : "Changes",
-        baseRef: review.baseRef,
-        headRef: repository.currentBranch ?? "HEAD",
-        diff: baseDiff,
-        ...(baseFiles === undefined ? {} : { files: baseFiles }),
-        diffHash: baseDiffHash,
-        truncated: baseResult.stdoutTruncated,
-        ...(input.metadataOnly && !input.file && baseFiles !== undefined
-          ? { patchesDeferred: true }
-          : {}),
-      },
-    ];
-
-    return {
-      cwd: input.cwd,
-      generatedAt: yield* DateTime.now,
-      sources: input.sourceKind
-        ? sources.filter((source) => source.kind === input.sourceKind)
-        : sources,
-      ...(input.trackedOnly ? { incomplete: true } : {}),
-    };
-  });
+    },
+    (effect, input) => startsNoHooks(input.cwd, effect),
+  );
 
   const reviewDiffFileError = (
     input: ReviewDiffFileContentsInput,
@@ -5077,11 +5116,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
       if (!isAncestor) {
         // Retain the reset-away commit; rewritten remote heads no longer provide a path back.
-        yield* executeGit(
-          "GitVcsDriver.refreshCheckedOutBranch.keepPrevious",
+        yield* startsNoHooks(
           input.cwd,
-          ["update-ref", "refs/lecturn/pre-refresh", headCommit],
-          { fallbackErrorDetail: "git failed to record the previous checkout commit" },
+          executeGit(
+            "GitVcsDriver.refreshCheckedOutBranch.keepPrevious",
+            input.cwd,
+            ["update-ref", "refs/lecturn/pre-refresh", headCommit],
+            { fallbackErrorDetail: "git failed to record the previous checkout commit" },
+          ),
         );
       }
 

@@ -4,6 +4,7 @@ import { SquireCardId, SquireId, ThreadId } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -408,6 +409,10 @@ describe("SquireClock", () => {
       for (let index = 0; index < total; index++) {
         git(dir, ["update-ref", `refs/lecturn/checkpoint-${index}`, head]);
       }
+      const fs = yield* FileSystem.FileSystem;
+      const hook = `${dir}/.git/hooks/reference-transaction`;
+      yield* fs.writeFileString(hook, `#!/bin/sh\necho >> '${root}/hook-ran'\n`);
+      yield* fs.chmod(hook, 0o755);
       yield* Effect.gen(function* () {
         const repository = yield* SquireRepository.SquireRepository;
         yield* repository.createSquire(squireRow(release));
@@ -415,6 +420,7 @@ describe("SquireClock", () => {
       }).pipe(Effect.provide(layerClock(newProbe(), dir)));
       const left = git(dir, ["for-each-ref", "--format=%(refname)", "refs/lecturn/"]).split("\n");
       assert.lengthOf(left, SquireClock.SQUIRE_SCRATCH_REFS_KEPT);
-    }).pipe(Effect.scoped),
+      assert.isFalse(yield* fs.exists(`${root}/hook-ran`));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

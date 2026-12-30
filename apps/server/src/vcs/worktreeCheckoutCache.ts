@@ -16,6 +16,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { indexEntryStat, parseIndex, restatIndex, type IndexEntryStat } from "./gitIndexStat.ts";
+import { RepositoryHooks } from "./RepositoryHooks.ts";
 
 const KEEP_PER_REPOSITORY = 3;
 // Moving a cached checkout costs about 0.1 ms per changed file when a worktree is created, while
@@ -50,6 +51,9 @@ const CACHE_INDEX_CONFIG = [
   "core.hooksPath=/dev/null",
   "checkout.workers=0",
 ].flatMap((setting) => ["-c", setting]);
+
+// Also turns off the hooks that Git's configuration names, which `core.hooksPath` leaves on.
+const startsNoHooks = Effect.provideService(RepositoryHooks, "off");
 
 // How a case- and normalization-insensitive volume such as default APFS compares names.
 const foldCase = (file: string) => file.normalize("NFC").toLowerCase();
@@ -457,6 +461,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     }).pipe(
       Effect.orElseSucceed(() => true),
       Effect.ensuring(fileSystem.remove(index).pipe(Effect.ignore)),
+      startsNoHooks,
     );
   });
 
@@ -546,6 +551,14 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
         }
       }
       if (base === undefined) return null;
+      // The move below runs with hooks off, but a hook that Git's configuration names would see it.
+      const indexHooks = ["^hook\\..+\\.event$", "^post-index-change$"];
+      if (
+        base.tree !== target.tree &&
+        (yield* git("indexHooks", worktreePath, ["config", "--get-regexp", ...indexHooks])) !== null
+      ) {
+        return null;
+      }
       // A cached file changed after Git wrote it; never hand it out again.
       const reject = (entry: CacheEntry) =>
         Effect.logWarning("worktree checkout cache entry changed; discarding it", {
@@ -609,7 +622,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
         "-u",
         base.tree,
         target.tree,
-      ]);
+      ]).pipe(startsNoHooks);
       if (moved === null || (yield* fileSystem.exists(target.indexHook))) return null;
       return target;
     });
@@ -736,7 +749,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     const withIndex = (args: ReadonlyArray<string>) =>
       git("build", worktreePath, [...CACHE_INDEX_CONFIG, `--work-tree=${stagingFiles}`, ...args], {
         GIT_INDEX_FILE: stagingIndex,
-      });
+      }).pipe(startsNoHooks);
 
     yield* Effect.gen(function* () {
       let built = false;

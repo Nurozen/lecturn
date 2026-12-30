@@ -1736,6 +1736,128 @@ it.effect("retries a fetch that lost a ref update to another Git process", () =>
   ),
 );
 
+it.effect("what Lecturn reads and keeps for itself starts none of the repository's hooks", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* makeGitVcsDriverCore();
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      yield* writeTextFile(cwd, "kept.txt", "kept\n");
+      yield* git(cwd, ["add", "."]);
+      yield* git(cwd, ["commit", "-m", "kept"]);
+      const head = yield* git(cwd, ["rev-parse", "HEAD"]);
+      yield* git(cwd, ["commit", "--amend", "-m", "rewritten"]);
+      const rewritten = yield* git(cwd, ["rev-parse", "HEAD"]);
+      yield* git(cwd, ["reset", "--hard", head]);
+      const ran = path.join(yield* makeTmpDir("git-hook-ran-"), "ran");
+      for (const event of ["reference-transaction", "post-index-change"]) {
+        yield* writeTextFile(
+          cwd,
+          `.git/hooks/${event}`,
+          `#!/bin/sh\necho ${event} >> '${ran}'\ncat >> '${ran}'\n`,
+        );
+        yield* fs.chmod(path.join(cwd, ".git", "hooks", event), 0o755);
+      }
+      const ranHooks = fs.readFileString(ran).pipe(Effect.orElseSucceed(() => ""));
+
+      // A new time on an unchanged file is what a diff would write back to the index.
+      yield* writeTextFile(cwd, "kept.txt", "kept\n");
+      yield* fs.utimes(path.join(cwd, "kept.txt"), 1, 1);
+      yield* writeTextFile(cwd, "new.txt", "new\n");
+      yield* driver.statusDetails(cwd);
+      const preview = yield* driver.getReviewDiffPreview({ cwd });
+      assert.include(preview.sources.map((source) => source.diff).join(""), "+new");
+      assert.include((yield* driver.prepareCommitContext(cwd))?.stagedPatch ?? "", "+new");
+      assert.equal(yield* ranHooks, "");
+
+      // Moving the checkout is the asker's action and starts hooks; keeping the old commit is not.
+      yield* fs.remove(path.join(cwd, "new.txt"));
+      yield* driver.refreshCheckedOutBranch({
+        cwd,
+        targetCommit: rewritten,
+        resetWhenHeadCommit: head,
+      });
+      assert.equal(yield* git(cwd, ["rev-parse", "refs/lecturn/pre-refresh"]), head);
+      assert.include(yield* ranHooks, "reference-transaction");
+      assert.notInclude(yield* ranHooks, "refs/lecturn/pre-refresh");
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("the background status fetch starts none of the repository's hook files", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* makeGitVcsDriverCore();
+      const cwd = yield* makeTmpDir();
+      const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+      yield* git(remote, ["init", "--bare"]);
+      yield* git(cwd, ["remote", "add", "origin", remote]);
+      yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+      // The tracking branch falls behind, so the fetch has a reference to move.
+      yield* git(cwd, ["commit", "--allow-empty", "-m", "pushed from elsewhere"]);
+      yield* git(cwd, ["push", remote, `HEAD:${initialBranch}`]);
+      yield* git(cwd, ["reset", "--hard", "HEAD~1"]);
+      const ran = path.join(yield* makeTmpDir("git-hook-ran-"), "ran");
+      const hook = path.join(cwd, ".git", "hooks", "reference-transaction");
+      yield* writeTextFile(
+        cwd,
+        ".git/hooks/reference-transaction",
+        `#!/bin/sh\necho >> '${ran}'\n`,
+      );
+      yield* fs.chmod(hook, 0o755);
+
+      const status = yield* driver.statusDetailsRemote(cwd);
+      assert.equal(status.behindCount, 1);
+      assert.isFalse(yield* fs.exists(ran));
+
+      yield* git(cwd, ["branch", "mine"]);
+      assert.isTrue(yield* fs.exists(ran));
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("the status fetch of a bare repository's worktree starts no configured hook", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* makeGitVcsDriverCore();
+      const source = yield* makeTmpDir();
+      const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+      const bare = yield* makeTmpDir("git-vcs-driver-bare-");
+      const cwd = path.join(yield* makeTmpDir("git-vcs-driver-worktree-"), "topic");
+      const { initialBranch } = yield* initRepoWithCommit(source);
+      const inBare = (args: ReadonlyArray<string>) => git(source, ["--git-dir", bare, ...args]);
+      yield* git(remote, ["init", "--bare"]);
+      yield* git(source, ["push", remote, initialBranch]);
+      yield* git(source, ["clone", "--bare", remote, bare]);
+      yield* inBare(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+      yield* inBare(["fetch", "origin"]);
+      yield* inBare(["worktree", "add", "-b", "topic", cwd, `origin/${initialBranch}`]);
+      // The tracking branch falls behind, so the fetch has a reference to move.
+      yield* git(source, ["commit", "--allow-empty", "-m", "pushed from elsewhere"]);
+      yield* git(source, ["push", remote, initialBranch]);
+      const ran = path.join(yield* makeTmpDir("git-hook-ran-"), "ran");
+      yield* inBare(["config", "hook.watch.event", "reference-transaction"]);
+      yield* inBare(["config", "hook.watch.command", `echo ran >> '${ran}'; true`]);
+
+      const status = yield* driver.statusDetailsRemote(cwd);
+      assert.equal(status.behindCount, 1);
+      assert.isFalse(yield* fs.exists(ran));
+
+      // Only Git 2.54 and later starts configured hooks, so before that the check above is empty.
+      const [major, minor] = (yield* git(cwd, ["version"])).match(/\d+/g)!.map(Number);
+      yield* git(cwd, ["branch", "mine"]);
+      assert.equal(yield* fs.exists(ran), major! > 2 || (major === 2 && minor! >= 54));
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("does not fetch for status when the branch tracks a local branch", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -3100,7 +3222,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             if (!ChildProcess.isStandardCommand(command)) {
               return Effect.die("expected a standard Git command");
             }
-            if (command.args[0] !== "ls-files" || command.args[1] !== "--others") {
+            const lsFiles = command.args.indexOf("ls-files");
+            if (lsFiles === -1 || command.args[lsFiles + 1] !== "--others") {
               return delegate.spawn(command);
             }
             return Effect.succeed(

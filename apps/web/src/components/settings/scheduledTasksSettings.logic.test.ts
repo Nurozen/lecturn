@@ -332,6 +332,13 @@ describe("webhook scheduled tasks", () => {
     expect(scheduleFromDraft({ ...draft, filters: draft.filters.slice(0, 1) })).toMatchObject({
       filters: filters.slice(0, 1),
     });
+    // On an agent's task the form states them, so that the save takes the task back.
+    const agentDraft = taskToDraft({
+      ...webhookTask,
+      createdBy: "agent",
+      schedule: { type: "webhook", signature, filters },
+    });
+    expect(scheduleFromDraft(agentDraft)).toMatchObject({ filters });
     // Removing every row is a change, so it clears the stored filters.
     expect(scheduleFromDraft({ ...draft, filters: [] })).toMatchObject({ filters: [] });
     expect(
