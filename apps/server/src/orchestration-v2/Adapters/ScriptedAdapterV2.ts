@@ -1025,10 +1025,9 @@ export const makeScriptedAdapterV2 = Effect.fn("makeScriptedAdapterV2")(function
         readThreadSnapshot: (args) =>
           Effect.succeed({
             providerThread: args.providerThread,
-            providerTurns: [],
             messages: [],
             runtimeRequests: [],
-          }),
+          } satisfies ProviderAdapter.ProviderAdapterV2ThreadSnapshot),
         rollbackThread: (args) =>
           Effect.fail(
             new ProviderAdapter.ProviderAdapterRollbackThreadError({

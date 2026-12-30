@@ -60,9 +60,10 @@ the part you cannot see.
 
 ## What to know
 
-- **Same provider.** An imported thread continues on the provider it came from, so the provider
-  picker is locked to it. Until you send your first message you can still choose a different
-  model from that provider.
+- **Same provider first.** An imported thread continues on the provider it came from. The provider
+  picker is locked to it until you send your first message, though you can choose a different
+  model from that provider. After that you can switch providers, and the new one gets the imported
+  conversation as a [portable handoff](./portable-handoffs.md).
 - **The first message costs more.** Your first message has the agent re-read the whole session.
   Large sessions use more of your plan on that message than a normal reply does.
 - **Revert starts at your first new message.** The imported conversation has no checkpoints, so

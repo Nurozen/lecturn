@@ -15,6 +15,7 @@ import {
   type SquireRoutingRequest,
   type ThreadId,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -479,18 +480,18 @@ const make = Effect.gen(function* () {
       const itemTitles = (yield* repository.listCards({ squireId: squire.id }))
         .filter((card) => Date.parse(card.created_at) > dayAgo)
         .toSorted((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-        .map((card) => card.title.slice(0, ACTIVITY_TITLE_MAX_CHARS));
+        .map((card) => cutText(card.title, ACTIVITY_TITLE_MAX_CHARS));
       members.push({
         squireId: squire.id,
         name: squire.name,
-        brief: squire.brief.slice(0, SQUIRE_ROUTING_BRIEF_MAX_CHARS),
+        brief: cutText(squire.brief, SQUIRE_ROUTING_BRIEF_MAX_CHARS),
         scope: {
           containers: (yield* containerNames(yield* repository.listGrants(squire.id)))
             .slice(0, CONTAINERS_MAX)
-            .map((name) => name.slice(0, CONTAINER_MAX_CHARS)),
+            .map((name) => cutText(name, CONTAINER_MAX_CHARS)),
           threadTitles: threads
             .slice(0, SQUIRE_ROUTING_THREAD_TITLES_MAX)
-            .map((thread) => thread.title.slice(0, THREAD_TITLE_MAX_CHARS)),
+            .map((thread) => cutText(thread.title, THREAD_TITLE_MAX_CHARS)),
           pullRequests: pullRequests.slice(0, PULL_REQUESTS_MAX),
         },
         // A count of its posts, never their bodies.

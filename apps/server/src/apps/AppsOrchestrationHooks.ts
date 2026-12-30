@@ -19,6 +19,7 @@ import {
   type LecturnTurnStartInput,
   type LecturnWorkflowUseInput,
 } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
+import { isSlashCommandMessage } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -199,6 +200,8 @@ const make = Effect.gen(function* () {
     input: LecturnTurnStartInput,
   ) {
     if (input.compaction || input.nativeResume === true) return;
+    // Sent verbatim (no prefix); the context stays set for the next turn.
+    if (isSlashCommandMessage(input.message)) return;
     const text = hostContextForTurn(
       yield* Ref.get(hostContext),
       input.thread.id,

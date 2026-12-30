@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { squireCardRowFields } from "./SquireItems.ts";
+import { squireCardRowFields, squireQuestionTitle } from "./SquireItems.ts";
 import type * as SquireRepository from "./SquireRepository.ts";
 
 const overlapRow = (payload: unknown) =>
@@ -110,4 +110,8 @@ describe("squireCardRowFields", () => {
     // Cards raised before the time was recorded fall back to the card's own age.
     assert.notProperty(squireCardRowFields(row({ ...base, requestId: "req-2" })), "requestedAt");
   });
+});
+
+it("a cut question title never ends on half an emoji", () => {
+  assert.equal(squireQuestionTitle(`${"a".repeat(118)}👍 now?`), `${"a".repeat(118)}…`);
 });

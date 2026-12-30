@@ -43,6 +43,18 @@ import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import { resolveTarget } from "./pullRequestTarget.ts";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@lecturn/contracts";
+import { NodeHttpServer } from "@effect/platform-node";
+import { HttpBody, HttpClient, HttpRouter } from "effect/http";
+import * as GitManager from "../git/GitManager.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import * as AppToolInterceptor from "../mcp/toolkits/app/AppToolInterceptor.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { v2PullRequestThread } from "../orchestration-v2/testkit/pullRequestFixtures.ts";
+import * as PullRequestReviewGuideService from "./PullRequestReviewGuideService.ts";
 
 function project(input: {
   readonly id: string;
@@ -6484,4 +6496,201 @@ it.effect.each(["expiry", "commit expiry", "cache hit", "commit cache hit", "ref
       assert.strictEqual(error.reason, "not-found");
       assert.strictEqual(diffReads, 2);
     }),
+);
+
+// No input of theirs names a checkout, so in a space they cannot reach the right one.
+const CHECKOUT_TOOLS = [
+  "ci_logs",
+  "ci_rerun",
+  "pull_request_create",
+  "pull_request_merge",
+  "pull_request_read",
+  "pull_request_respond",
+  "pull_request_review",
+  "pull_request_update",
+];
+
+it.effect("a Stave space's threads get only the pull request tools that work there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const reached: string[] = [];
+      const space = multiRepoSpace([
+        { path: "web", repository: "acme/web" },
+        { path: "api", repository: "acme/api" },
+      ]);
+      const single = project({
+        id: "single",
+        title: "Single",
+        workspaceRoot: "/single",
+        repository: "acme/single",
+      });
+      const service = yield* makeService({
+        projects: [space, single],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequests: ({ cwd }) =>
+              Effect.sync(() => {
+                reached.push(`list:${cwd}`);
+                return {
+                  items: [changeRequest(1, "2026-07-02T00:00:00Z")],
+                  truncated: false,
+                  continues: false,
+                };
+              }),
+            getChangeRequest: () => Effect.succeed(hostedChangeRequest("Body")),
+            getChangeRequestChecks: () =>
+              Effect.succeed({
+                state: "open",
+                checks: [{ name: "Test", status: "failure", description: null, url: null }],
+              }),
+            getCheckLogs: ({ cwd }) =>
+              Effect.sync(() => {
+                reached.push(`logs:${cwd}`);
+                return [];
+              }),
+          }),
+        ],
+      });
+      const shellOf = (threadId: ThreadId) =>
+        v2PullRequestThread({
+          id: threadId,
+          projectId: threadId as string as ProjectId,
+          title: "Thread",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          pullRequests: [],
+          createdAt: "2026-08-01T00:00:00.000Z",
+          updatedAt: "2026-08-20T00:00:00.000Z",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          latestUserMessageAt: "2026-08-20T00:00:00.000Z",
+        });
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.layerPullRequestsToolkit,
+      ).pipe(
+        Layer.provide(AppToolInterceptor.layerNoAppTools),
+        Layer.provide(ServerSettingsService.layerTest()),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (token) =>
+              Effect.succeed({
+                environmentId: EnvironmentId.make("environment-1"),
+                requestNamespace: token,
+                thread: {
+                  threadId: ThreadId.make(token),
+                  providerSessionId: token,
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                },
+                client: undefined,
+                capabilities: new Set(["pull-requests"]),
+                issuedAt: 1,
+              }),
+          }),
+        ),
+        Layer.provide(
+          Layer.mergeAll(
+            McpToolAccessTestkit.liveThreadsLayer,
+            Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
+            Layer.succeed(PullRequestService.PullRequestService, service),
+            Layer.mock(GitManager.GitManager)({
+              createPullRequest: ({ cwd }) =>
+                Effect.sync(() => {
+                  reached.push(`create:${cwd}`);
+                  return { status: "created", url: undefined } as never;
+                }),
+            }),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              getThreadShell: (threadId) => Effect.succeed(shellOf(threadId)),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (threadId) => Effect.succeed(shellOf(threadId)),
+            }),
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const connect = Effect.fn(function* (token: string) {
+        const headers = {
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+        };
+        const initialize = yield* httpClient.post("/mcp", {
+          headers,
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+            "application/json",
+          ),
+        });
+        const send = (method: string, params: unknown) =>
+          httpClient
+            .post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            })
+            .pipe(Effect.flatMap((response) => response.text));
+        return {
+          listed: send("tools/list", {}).pipe(
+            Effect.map((body) =>
+              (
+                JSON.parse(body) as { result: { tools: ReadonlyArray<{ name: string }> } }
+              ).result.tools
+                .map(({ name }) => name)
+                .filter((name) => /^(pull_request|ci)_/.test(name))
+                .toSorted(),
+            ),
+          ),
+          call: (name: string, args: unknown) => send("tools/call", { name, arguments: args }),
+        };
+      });
+
+      const inProject = yield* connect("single");
+      assert.deepStrictEqual(
+        yield* inProject.listed,
+        [...CHECKOUT_TOOLS, "pull_request_list"].toSorted(),
+      );
+      yield* inProject.call("pull_request_create", { title: "Title", body: "Body" });
+      yield* inProject.call("ci_logs", { number: 1 });
+      yield* inProject.call("pull_request_list", {});
+      assert.deepStrictEqual(reached.splice(0), ["create:/single", "logs:/single", "list:/single"]);
+
+      const inSpace = yield* connect("space");
+      assert.deepStrictEqual(yield* inSpace.listed, ["pull_request_list"]);
+      const pullRequests = yield* inSpace.call("pull_request_list", {});
+      assert.include(pullRequests, '"number":1');
+      assert.deepStrictEqual(reached.splice(0).toSorted(), [
+        "list:/spaces/task/api",
+        "list:/spaces/task/web",
+      ]);
+      const target = { number: 1, repository: "acme/api" };
+      const calls: Record<string, unknown> = {
+        pull_request_create: { title: "Title", body: "Body" },
+        pull_request_merge: { ...target, expectedHeadSha: "head" },
+        pull_request_respond: { ...target, body: "Reply" },
+        pull_request_review: { ...target, verdict: "comment", body: "Review" },
+        pull_request_update: { ...target, title: "Title" },
+      };
+      for (const name of CHECKOUT_TOOLS) {
+        const refused = yield* inSpace.call(name, calls[name] ?? target);
+        assert.include(refused, `Tool '${name}' not found`);
+      }
+      assert.deepStrictEqual(reached, []);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

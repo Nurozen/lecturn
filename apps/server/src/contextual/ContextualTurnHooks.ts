@@ -12,10 +12,10 @@ import {
   type RunId,
   type ThreadId,
   TurnId,
-  parseGoalCommand,
 } from "@lecturn/contracts";
 import { Cause, Context, DateTime, Effect, Layer, Option, Schema, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import { isSlashCommandMessage } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import {
   LecturnHookRejectedError,
   type LecturnOrchestrationHooksContribution,
@@ -155,8 +155,8 @@ export const make = Effect.gen(function* () {
 
   const beforeTurnStart = Effect.fn("ContextualTurnHooks.beforeTurnStart")(
     function* (input: LecturnTurnStartInput) {
-      // Codex and Claude send a /goal prompt verbatim (no prefix), so the packet waits a turn.
-      if (input.compaction || parseGoalCommand(input.message) !== null) return;
+      // Slash commands reach the provider verbatim (no prefix), so the packet waits a turn.
+      if (input.compaction || isSlashCommandMessage(input.message)) return;
       const { thread, run, message } = input;
       // Retries of one run reuse the dispatch bound by the first attempt.
       const cached = inFlight.get(run.id);

@@ -15,6 +15,7 @@ import {
   TrimmedNonEmptyString,
   DEFAULT_PROVIDER_INTERACTION_MODE,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -104,7 +105,7 @@ export interface SquireLaunchIntentInput {
   readonly fixtureOwned: ModelSelection | null;
 }
 
-const firstLine = (value: string) => value.split("\n")[0]!.trim().slice(0, 120).trim();
+const firstLine = (value: string) => cutText(value.split("\n")[0]!.trim(), 120).trim();
 
 /** Pure: the same card, attempt, and text always give the same ids. */
 export const launchIntentFor = (

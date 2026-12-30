@@ -1,4 +1,5 @@
 import type { SquireSteerKind, ThreadPullRequestLink } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 
 const TITLE_MAX_CHARS = 120;
 
@@ -22,7 +23,7 @@ function pullRequestIssue(snapshot: NonNullable<ThreadPullRequestLink["snapshot"
 }
 
 const cut = (value: string) =>
-  value.length <= TITLE_MAX_CHARS ? value : `${value.slice(0, TITLE_MAX_CHARS - 1).trimEnd()}…`;
+  value.length <= TITLE_MAX_CHARS ? value : `${cutText(value, TITLE_MAX_CHARS - 1).trimEnd()}…`;
 
 /**
  * A steer card's title is a short summary (`billing-service #321: required checks failing`),

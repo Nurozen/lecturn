@@ -13,6 +13,7 @@ import {
   ThreadId,
   type ThreadPullRequestLink,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import { visibleThreadPullRequests } from "@lecturn/shared/threadPullRequests";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -313,7 +314,7 @@ const quoteOf = (text: string) => {
       .split("\n")
       .map((part) => part.trim())
       .find((part) => part.length > 0) ?? "";
-  return line.length > QUOTE_MAX_CHARS ? line.slice(0, QUOTE_MAX_CHARS) : line;
+  return cutText(line, QUOTE_MAX_CHARS);
 };
 
 /** Each visible link's head and state now, which may have moved without a stored row. */

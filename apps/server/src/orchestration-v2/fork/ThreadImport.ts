@@ -19,6 +19,7 @@ import {
   type ThreadImportOrigin,
   TurnItemId,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -75,13 +76,13 @@ export class ExternalSessionImporterV2 extends Context.Service<
 >()("lecturn/orchestration-v2/fork/ThreadImport/ExternalSessionImporterV2") {}
 
 function capText(value: string, maxLength: number, suffix: string): string {
-  return value.length > maxLength ? `${value.slice(0, maxLength - suffix.length)}${suffix}` : value;
+  return value.length > maxLength ? `${cutText(value, maxLength - suffix.length)}${suffix}` : value;
 }
 
 function capListingText(value: string): string {
   const trimmed = value.trim();
   return trimmed.length > EXTERNAL_SESSION_TEXT_MAX_LENGTH
-    ? `${trimmed.slice(0, EXTERNAL_SESSION_TEXT_MAX_LENGTH - 1).trimEnd()}…`
+    ? `${cutText(trimmed, EXTERNAL_SESSION_TEXT_MAX_LENGTH - 1).trimEnd()}…`
     : trimmed;
 }
 

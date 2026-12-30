@@ -15,6 +15,7 @@ import {
   SourceControlProviderKind,
   type ThreadPullRequestLink,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import type { ProviderCiFailure } from "@lecturn/source-control-core/server/PullRequestProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -77,7 +78,7 @@ export function redactSecrets(text: string, secrets: ReadonlyArray<string> = [])
 }
 
 const bound = (line: string) =>
-  line.length > LINE_MAX_CHARS ? `${line.slice(0, LINE_MAX_CHARS - 1)}…` : line;
+  line.length > LINE_MAX_CHARS ? `${cutText(line, LINE_MAX_CHARS - 1)}…` : line;
 
 const cleanLines = (text: string, secrets: ReadonlyArray<string>) =>
   stripAnsi(text)

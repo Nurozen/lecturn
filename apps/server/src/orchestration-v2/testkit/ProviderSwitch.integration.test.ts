@@ -110,6 +110,8 @@ function makeTestAdapter(input: {
   readonly nativeThreadGeneration?: Ref.Ref<number>;
   readonly failResume?: boolean;
   readonly failResumeOnce?: Ref.Ref<boolean>;
+  /** The `importedNativeSession` of each resume. */
+  readonly resumedAsImport?: Ref.Ref<ReadonlyArray<boolean | undefined>>;
   readonly initialContextUsage?: OrchestrationV2ProviderThread["contextUsage"];
   readonly getModelContextWindow?: (selection: ModelSelection) => number | undefined;
   readonly canReuseContextUsage?: ProviderAdapter.ProviderAdapterV2SessionRuntime["canReuseContextUsage"];
@@ -245,8 +247,14 @@ function makeTestAdapter(input: {
                 updatedAt: createdAt,
               } satisfies OrchestrationV2ProviderThread;
             }),
-          resumeThread: ({ providerThread }) =>
+          resumeThread: ({ providerThread, importedNativeSession }) =>
             Effect.gen(function* () {
+              if (input.resumedAsImport !== undefined) {
+                yield* Ref.update(input.resumedAsImport, (seen) => [
+                  ...seen,
+                  importedNativeSession,
+                ]);
+              }
               if (
                 (input.brokenRunOrdinals !== undefined && providerThread.status === "error") ||
                 input.failResume ||
@@ -1444,11 +1452,14 @@ describe("orchestration v2 provider switching", () => {
   );
 
   const importedNativeSessionScenario = (
-    scenario: "first-send" | "after-failed-switch" | "resume-fails",
+    scenario: "first-send" | "after-failed-switch" | "resume-fails" | "switch-after-reply",
+    /** The project's history sync, or Lecturn's import of one session. */
+    source: "history-sync" | "session-import" = "history-sync",
   ) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(`imported-native-session-${scenario}`);
+      const cwd = yield* checkpointWorkspace(`imported-native-session-${scenario}-${source}`);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const resumedAsImport = yield* Ref.make<ReadonlyArray<boolean | undefined>>([]);
       const claudeOrdinal = scenario === "after-failed-switch" ? 2 : 1;
       const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
         makeTestAdapter({
@@ -1459,13 +1470,14 @@ describe("orchestration v2 provider switching", () => {
           responseByRunOrdinal: { [claudeOrdinal]: "PELICAN" },
           capturedTurns,
           failResume: scenario === "resume-fails",
+          resumedAsImport,
         }),
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
           driver: CODEX_DRIVER,
           capabilities: CodexProviderCapabilitiesV2,
           modelSelection: CODEX_MODEL_SELECTION,
-          responseByRunOrdinal: {},
+          responseByRunOrdinal: { 2: "PELICAN" },
           capturedTurns,
           failedRunOrdinals: new Set([1]),
         }),
@@ -1536,7 +1548,19 @@ describe("orchestration v2 provider switching", () => {
               occurredAt: at,
               payload: {
                 ...created.thread,
-                historyOrigin: "v1_import",
+                ...(source === "history-sync"
+                  ? { historyOrigin: "v1_import" as const }
+                  : {
+                      importedFrom: {
+                        providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
+                        driverKind: CLAUDE_DRIVER,
+                        sessionId: "terminal-session",
+                        cwd,
+                        title: "Imported Claude Code session",
+                        importedAt: DateTime.formatIso(at),
+                        historyTruncated: false,
+                      },
+                    }),
                 activeProviderThreadId: providerThread.id,
               },
             },
@@ -1612,6 +1636,18 @@ describe("orchestration v2 provider switching", () => {
         if (scenario === "after-failed-switch") yield* send(1, CODEX_MODEL_SELECTION);
         yield* send(claudeOrdinal, CLAUDE_MODEL_SELECTION);
 
+        // Only the first resume of the imported session opens it as an import.
+        assert.deepEqual(yield* Ref.get(resumedAsImport), [true]);
+        if (scenario === "switch-after-reply") {
+          yield* send(2, CODEX_MODEL_SELECTION);
+          const codexTurn = (yield* Ref.get(capturedTurns)).at(-1);
+          assert.equal(codexTurn?.driver, CODEX_DRIVER);
+          // The new provider gets the imported history once, ahead of the reply that followed it.
+          assert.lengthOf(codexTurn?.text.split("Remember the code word PELICAN.") ?? [], 2);
+          assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).contextHandoffs, 1);
+          return;
+        }
+
         const projection = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(projection.runs.at(-1)?.status, "completed");
         const claudeTurn = (yield* Ref.get(capturedTurns)).findLast(
@@ -1651,14 +1687,21 @@ describe("orchestration v2 provider switching", () => {
         ),
       );
     });
-  it.live("resumes an imported native session without resending its history", () =>
-    importedNativeSessionScenario("first-send"),
+  it.live.each(["history-sync", "session-import"] as const)(
+    "resumes an imported native session without resending its history: %s",
+    (source) => importedNativeSessionScenario("first-send", source),
   );
-  it.live("returns to an imported native session without resending its history", () =>
-    importedNativeSessionScenario("after-failed-switch"),
+  it.live.each(["history-sync", "session-import"] as const)(
+    "returns to an imported native session without resending its history: %s",
+    (source) => importedNativeSessionScenario("after-failed-switch", source),
   );
-  it.live("recovers an imported native session's history when its resume fails", () =>
-    importedNativeSessionScenario("resume-fails"),
+  it.live.each(["history-sync", "session-import"] as const)(
+    "recovers an imported native session's history when its resume fails: %s",
+    (source) => importedNativeSessionScenario("resume-fails", source),
+  );
+  it.live.each(["history-sync", "session-import"] as const)(
+    "hands imported history to the provider a thread switches to after its first reply: %s",
+    (source) => importedNativeSessionScenario("switch-after-reply", source),
   );
 
   it.live.each([

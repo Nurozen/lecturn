@@ -141,13 +141,18 @@ const register = (
     });
   });
 
-const turnPrefix = (threadId: ThreadId, projectId: ProjectId, compaction = false) =>
+const turnPrefix = (
+  threadId: ThreadId,
+  projectId: ProjectId,
+  compaction = false,
+  text = "Make it lighter",
+) =>
   Effect.gen(function* () {
     const hooks = yield* LecturnOrchestrationHooks.LecturnOrchestrationHooks;
     const decision = yield* hooks.beforeTurnStart({
       thread: { id: threadId, projectId } as OrchestrationV2AppThread,
       run: {} as OrchestrationV2Run,
-      message: {} as OrchestrationV2ConversationMessage,
+      message: { role: "user", text } as OrchestrationV2ConversationMessage,
       compaction,
     });
     return decision.contextPrefix;
@@ -190,6 +195,9 @@ it.layer(layerTest)("AppsOrchestrationHooks", (it) => {
         '<app-context app="dev.rocketwright">\nOpen view: assembly\n</app-context>',
       );
       assert.equal(yield* turnPrefix(appThread, appProject, true), undefined);
+      // The provider only runs a command that opens the prompt; the context stays for the next turn.
+      assert.equal(yield* turnPrefix(appThread, appProject, false, "/review"), undefined);
+      assert.isDefined(yield* turnPrefix(appThread, appProject, false, "/work/rocket is heavy"));
 
       // Empty text clears, so the last way out leaves no prefix at all.
       yield* store.set({ threadId: appThread }, "");

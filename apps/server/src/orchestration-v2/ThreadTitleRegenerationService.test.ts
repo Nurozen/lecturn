@@ -706,6 +706,74 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect("titles a fork of an imported session from the imported messages too", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const { sourceThreadId, forkThreadId } = yield* forkSeededSource("thread:title:session");
+        const source = yield* threads.getThreadRecords(sourceThreadId, []);
+        const now = yield* DateTime.now;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("source:session-import"),
+              type: "thread.metadata-updated",
+              threadId: sourceThreadId,
+              occurredAt: now,
+              payload: {
+                ...source.thread,
+                importedFrom: {
+                  providerInstanceId: modelSelection.instanceId,
+                  driverKind: adapter.driver,
+                  sessionId: "terminal-session",
+                  cwd: "/synthetic",
+                  title: "Terminal session",
+                  importedAt: DateTime.formatIso(now),
+                  historyTruncated: false,
+                },
+              },
+            },
+            {
+              id: EventId.make("source:session-message"),
+              type: "message.updated",
+              threadId: sourceThreadId,
+              occurredAt: now,
+              payload: {
+                id: MessageId.make("source:session-message"),
+                threadId: sourceThreadId,
+                runId: null,
+                nodeId: null,
+                role: "user",
+                text: "Pick a session store in the terminal",
+                attachments: [],
+                streaming: false,
+                createdBy: "user",
+                creationSource: "server",
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        const requestId = yield* armRegeneration({
+          command: "session:request",
+          threadId: forkThreadId,
+        });
+        yield* titleRegeneration.execute({
+          threadId: forkThreadId,
+          requestId,
+          kind: { type: "regenerate" },
+        });
+
+        const history = harness.generateThreadTitle.mock.calls[0]?.[0]?.forkSource?.history ?? "";
+        assert.include(history, "Pick a session store in the terminal");
+        assert.include(history, "Move session storage from Redis to Postgres");
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect.each(["plain", "deleted source"] as const)(
     "refuses to title an empty thread with %s history",
     (history) =>

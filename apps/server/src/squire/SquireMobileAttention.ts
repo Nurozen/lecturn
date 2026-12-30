@@ -1,4 +1,5 @@
 import type { EnvironmentId, SquireCardId, SquireId, ThreadId } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import type { RelayAgentActivityState } from "@lecturn/contracts/relay";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -94,7 +95,7 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 const truncate = (text: string) =>
-  text.length <= TITLE_MAX_LENGTH ? text : `${text.slice(0, TITLE_MAX_LENGTH - 3).trimEnd()}...`;
+  text.length <= TITLE_MAX_LENGTH ? text : `${cutText(text, TITLE_MAX_LENGTH - 3).trimEnd()}...`;
 
 /** A decision item counts on one row, the Lead's when the Lead raised it. */
 const openDecisionCount = (

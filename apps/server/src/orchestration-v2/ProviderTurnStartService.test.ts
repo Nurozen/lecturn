@@ -3776,6 +3776,30 @@ effectIt.effect.each([
     }),
 );
 
+effectIt.effect.each([
+  { text: "/review the last commit", sent: "/review the last commit" },
+  { text: "/etc/hosts looks wrong", sent: "HOOK\n\n/etc/hosts looks wrong" },
+])("puts no fork hook context in front of a slash command: $text (Lecturn)", ({ text, sent }) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text,
+      promptCommandHandled: false,
+      manualContinuation: true,
+      steeringRestart: true,
+      nativeResumeUnsupported: true,
+      sideChat: { contextRun: "delivered" },
+      hooks: {
+        ...LecturnOrchestrationHooks.noop,
+        beforeTurnStart: () => Effect.succeed({ contextPrefix: "HOOK" }),
+      },
+    });
+
+    yield* harness.start;
+
+    expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([sent]);
+  }),
+);
+
 effectIt.effect(
   "ends the attempt without starting or settling the run when a fork hook defers (Lecturn)",
   () =>

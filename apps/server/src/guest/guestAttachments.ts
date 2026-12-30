@@ -3,6 +3,7 @@ import {
   GUEST_MESSAGE_MAX_ATTACHMENTS,
   isProviderSendTurnSupportedImageMimeType,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import { markdownDestinationHostPath } from "@lecturn/shared/markdownLinks";
 import { chatMarkdownImageSources } from "@lecturn/shared/markdownPipeline";
 import { isAbsolutePath, isNetworkPath } from "@lecturn/shared/path";
@@ -92,10 +93,10 @@ export function repliesShowImage<Reply extends { readonly text: string }>(
  * overrides would let `invoice\u202Efdp.exe` show as a PDF.
  */
 const safeName = (name: string, fallback: string) =>
-  name
-    .replace(/[\p{Cc}\\/\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu, "_")
-    .trim()
-    .slice(0, 255) || fallback;
+  cutText(
+    name.replace(/[\p{Cc}\\/\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu, "_").trim(),
+    255,
+  ) || fallback;
 
 /**
  * The attachments a guest's files become, as the owner's composer takes them: supported images as

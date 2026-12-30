@@ -1165,14 +1165,14 @@ export const layer: Layer.Layer<
         }),
       );
       const slashCommand = isSlashCommandMessage(providerMessage);
-      // Native goal commands go verbatim; handoff history waits a turn.
+      // Slash commands go verbatim; Lecturn's context and handoff history wait a turn.
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       const promptText =
-        forkContextPrefix === undefined || goalCommand
+        forkContextPrefix === undefined || slashCommand
           ? messageText
           : `${forkContextPrefix}\n\n${messageText}`;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
@@ -1810,7 +1810,7 @@ export const layer: Layer.Layer<
           nativeSessionMissesKeptTurns(projection, providerThread, run);
         // Dispatch prepares no import handoff for a session import: its history is in the native session.
         const importedNativeSession =
-          projection.thread.historyOrigin === "v1_import" &&
+          ProjectionStore.hasRunlessHistory(projection.thread) &&
           !projection.providerTurns.some(
             (turn) => turn.providerThreadId === providerThread.id && isDeliveredProviderTurn(turn),
           ) &&
