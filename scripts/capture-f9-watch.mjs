@@ -38,10 +38,23 @@ async function appPid() {
   const row = rows.find((line) => line.endsWith("/Lecturn.app/Lecturn"));
   return row ? Number.parseInt(row, 10) : null;
 }
+let pagesBefore = null;
 const machine = async () => {
-  const [load, busy] = await Promise.all([run("sysctl", ["-n", "vm.loadavg"]), run("ps", ["-Aro", "pid=,pcpu=,time=,comm="])]);
-  const top = busy.split("\n").slice(0, 12).map((line) => line.trim().replace(/\/\S*\//, ""));
-  return `load ${load.trim()} | ${top.join(" ; ")}`;
+  const [load, swap, pages, busy, large] = await Promise.all([
+    run("sysctl", ["-n", "vm.loadavg"]), run("sysctl", ["-n", "vm.swapusage"]), run("vm_stat", []),
+    run("ps", ["-Aro", "pid=,pcpu=,time=,comm="]), run("ps", ["-Amo", "pid=,rss=,comm="]),
+  ]);
+  const short = (line) => line.trim().replace(/\/\S*\//, "").slice(0, 60);
+  const top = busy.split("\n").slice(0, 10).map(short);
+  const big = large.split("\n").slice(0, 8).map((line) => short(line).replace(/^(\d+)\s+(\d+)/, (_, pid, kb) => `${pid} ${Math.round(kb / 1024)}MB`));
+  // vm_stat counts 16 KB pages; the counters are shown as MB per second since the reading before.
+  const at = Date.now();
+  const read = (name) => Number(new RegExp(`${name}:\\s+(\\d+)`).exec(pages)?.[1] ?? 0) / 64;
+  const counters = Object.fromEntries(["Pageins", "Pageouts", "Swapins", "Swapouts", "Decompressions", "Compressions"].map((name) => [name, read(name)]));
+  const rates = pagesBefore && at > pagesBefore.at
+    ? Object.entries(counters).map(([name, value]) => `${name} ${(((value - pagesBefore.counters[name]) * 1000) / (at - pagesBefore.at)).toFixed(0)}`).join(" ") : "";
+  pagesBefore = { at, counters };
+  return `load ${load.trim()} | swap ${swap.trim().replace(/\s+/g, " ")} | MB free ${read("Pages free").toFixed(0)} compressor ${read("Pages occupied by compressor").toFixed(0)} | MB/s ${rates} | cpu ${top.join(" ; ")} | rss ${big.join(" ; ")}`;
 };
 
 // Installed in the app once: a timer that writes down each pause of more than a second as JavaScript saw it.
@@ -137,7 +150,7 @@ async function stopProfile(name) {
 // Native stacks of the app. Never tried on a developer's Mac: there it waits for a permission.
 async function sample(pid, file) {
   if (TEST) return "[left out in the test]";
-  const said = await run("sudo", ["-n", "/usr/bin/sample", String(pid), "2", "-file", file], 40_000);
+  const said = await run("sudo", ["-n", "/usr/bin/sample", String(pid), "2", "10", "-file", file], 40_000);
   return existsSync(file) ? "saved" : said.trim().slice(0, 300);
 }
 
@@ -176,7 +189,7 @@ async function stall(pid) {
   }
 }
 
-log(`start, profile ${profile}, out ${out}`);
+log(`start, profile ${profile}, out ${out}, processors and memory ${(await run("sysctl", ["-n", "hw.ncpu", "hw.memsize"])).trim().replace("\n", " ")}`);
 let lastMachine = 0;
 let asked = false;
 let busy = null;
@@ -221,5 +234,8 @@ for (;;) {
   }
   // Keeps the running profile short, so a stall's profile holds little else.
   if (!busy && profiling && now - profiling > 45_000) { busy = stopProfile(null).then(startProfile).catch(() => undefined).finally(() => { busy = null; }); }
+  // This process needs almost nothing. When it wakes up late itself, the whole Mac was held up, not the app.
+  const slept = Date.now();
   await sleep(500);
+  if (Date.now() - slept > 1_500) log(`watcher itself late by ${((Date.now() - slept - 500) / 1000).toFixed(1)} s`);
 }
