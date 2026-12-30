@@ -21,3 +21,10 @@ export function resolveVisibleWorktreeSetup(input: {
 export function worktreeSetupAgentStarted(snapshot: WorktreeSetupSnapshot): boolean {
   return snapshot.stages.some((stage) => stage.id === "agent" && stage.status === "done");
 }
+
+/** Left out by the thread's permission; a project without a setup script skips it with no detail. */
+export function worktreeSetupScriptNotRun(snapshot: WorktreeSetupSnapshot): boolean {
+  return snapshot.stages.some(
+    (stage) => stage.id === "setup-script" && stage.status === "skipped" && stage.detail !== null,
+  );
+}

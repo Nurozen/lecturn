@@ -173,6 +173,27 @@ export type WebhookTriggerResult =
     }
   | { readonly _tag: "expired" };
 
+/** `isSameSchedule` calls all webhooks the same, since it decides only about the next run. */
+const isSameWebhook = (a: ScheduledTask["schedule"], b: ScheduledTask["schedule"]) => {
+  const [before, after] = [a, b].map((schedule) =>
+    schedule.type === "webhook"
+      ? JSON.stringify([
+          schedule.signature && [
+            schedule.signature.header,
+            schedule.signature.encoding,
+            schedule.signature.prefix,
+          ],
+          schedule.maxDeliveryAgeMinutes ?? null,
+          schedule.dedupe?.replayKey,
+          schedule.dedupe?.coalesceKey,
+          schedule.dedupe?.coalesceWindowSeconds,
+          schedule.filters ?? [],
+        ])
+      : null,
+  );
+  return before === after;
+};
+
 const webhookFilters = (filters: ReadonlyArray<ScheduledTaskWebhookFilter> | undefined) =>
   filters?.length ? { filters } : {};
 
@@ -630,6 +651,7 @@ export const layer = Layer.effect(
         readonly secret: string | null;
         readonly secretChanged: boolean;
       },
+      stated: { readonly settings: boolean; readonly thread: boolean },
     ) =>
       sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
@@ -702,6 +724,17 @@ export const layer = Layer.effect(
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
+          -- Read from the row, which an agent may have changed or bound to a thread since this
+          -- save read it. Only a save that states every setting makes the task the person's.
+          created_by = CASE
+            WHEN excluded.created_by = 'agent' THEN 'agent'
+            WHEN ${stated.settings ? 1 : 0} = 1 AND (
+              ${stated.thread ? 1 : 0} = 1
+              OR scheduled_tasks.thread_id IS NULL
+              OR excluded.project_id != scheduled_tasks.project_id
+            ) THEN excluded.created_by
+            ELSE scheduled_tasks.created_by
+          END,
           creation_source = excluded.creation_source,
           updated_at = excluded.updated_at,
           -- Keep a next_run_at that a finishing run moved during this save, unless
@@ -1018,6 +1051,9 @@ export const layer = Layer.effect(
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         const prompt = webhook?.prompt ?? active.prompt;
+        // A delivery accepted by the agent's rules stays the agent's, whoever saved the task since.
+        const createdBy =
+          webhook !== undefined && task.createdBy === "agent" ? "agent" : active.createdBy;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -1038,7 +1074,7 @@ export const layer = Layer.effect(
               attachments: [],
               mode: "queue",
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-              createdBy: active.createdBy,
+              createdBy,
               creationSource: active.creationSource,
             })
             .pipe(
@@ -1076,7 +1112,7 @@ export const layer = Layer.effect(
                       text: prompt,
                       attachments: [],
                     },
-                    createdBy: active.createdBy,
+                    createdBy,
                     creationSource: active.creationSource,
                   })
                   .pipe(
@@ -1503,14 +1539,22 @@ export const layer = Layer.effect(
               const secret = signature == null ? null : (provided ?? existing?.secret ?? null);
               const secretChanged =
                 signature == null || provided !== undefined || existing === null;
+              const keepsSecret = signature != null && provided === undefined;
+              const replacesSecret = existing !== null && secret !== existing.secret;
               if (signature != null && secret === null) {
                 return yield* taskError("A webhook signature check needs a signing secret.", {
                   taskId: id,
                 });
               }
-              return { token, secret, secretChanged };
+              return { token, secret, secretChanged, keepsSecret, replacesSecret };
             })
-          : { token: null, secret: null, secretChanged: true };
+          : {
+              token: null,
+              secret: null,
+              secretChanged: true,
+              keepsSecret: false,
+              replacesSecret: false,
+            };
       const workspaceStrategy: ScheduledTask["workspaceStrategy"] =
         input.workspaceStrategy.type === "worktree" &&
         (yield* managedFolders.isScratchProject(input.projectId))
@@ -1522,6 +1566,33 @@ export const layer = Layer.effect(
         isSameSchedule(existingTask.schedule, schedule);
       if (!scheduleUnchanged)
         yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
+      // Runs count as an agent's once an agent changed what they do or when. A new title, or
+      // switching the task off, leaves them the creator's.
+      const changesRuns = (existing: ScheduledTask) =>
+        input.prompt !== existing.prompt ||
+        !isSameSchedule(existing.schedule, schedule) ||
+        !isSameWebhook(existing.schedule, schedule) ||
+        webhook.replacesSecret ||
+        (input.enabled && !existing.enabled) ||
+        input.projectId !== existing.projectId ||
+        threadId !== existing.threadId ||
+        threadMode !== scheduledTaskThreadMode(existing) ||
+        JSON.stringify(workspaceStrategy) !== JSON.stringify(existing.workspaceStrategy) ||
+        input.runtimeMode !== existing.runtimeMode ||
+        input.interactionMode !== existing.interactionMode;
+      const byAgent = input.createdBy === "agent";
+      // A person's save takes the task back from an agent. What it leaves as stored may be the
+      // agent's, and the form cannot show that: a secret, or what changed while it was open.
+      const stated = {
+        settings:
+          !byAgent &&
+          input.threadMode !== undefined &&
+          (input.schedule.type !== "webhook" ||
+            (input.schedule.filters !== undefined &&
+              input.schedule.dedupe !== undefined &&
+              !webhook.keepsSecret)),
+        thread: threadMode === "new_thread" || input.threadId != null,
+      };
       const task: ScheduledTask = {
         id,
         title: input.title,
@@ -1535,7 +1606,10 @@ export const layer = Layer.effect(
         modelSelection: input.modelSelection,
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
-        createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
+        createdBy:
+          existingTask === null || stated.settings || (byAgent && changesRuns(existingTask))
+            ? (input.createdBy ?? "user")
+            : existingTask.createdBy,
         creationSource: input.creationSource ?? "web",
         createdAt: existingTask?.createdAt ?? iso(now),
         updatedAt: iso(now),
@@ -1552,6 +1626,7 @@ export const layer = Layer.effect(
         input.requireExisting === true,
         scheduleUnchanged ? existingTask.schedule : null,
         webhook,
+        stated,
       );
       yield* notifyChanged;
       return { task: (yield* findTask(id)) ?? task };
@@ -2543,9 +2618,12 @@ export const layer = Layer.effect(
                 const current = entry.state === "dispatching" ? yield* findTask(taskId) : null;
                 const snapshot = yield* decodePendingTask(entry.task_json);
                 // The snapshot keeps the identity runTask checks; the prompt is the one saved now.
+                // Stored with whose it is, so that a retry does not change either.
+                const createdBy = current?.createdBy === "agent" ? "agent" : snapshot.createdBy;
                 const task =
-                  current?.createdAt === snapshot.createdAt && current.prompt !== snapshot.prompt
-                    ? { ...snapshot, prompt: current.prompt }
+                  current?.createdAt === snapshot.createdAt &&
+                  (current.prompt !== snapshot.prompt || createdBy !== snapshot.createdBy)
+                    ? { ...snapshot, prompt: current.prompt, createdBy }
                     : snapshot;
                 const request = yield* decodePendingRequest(entry.request_json);
                 const frameId = Buffer.from(yield* random.randomBytes(6)).toString("hex");

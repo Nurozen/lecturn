@@ -32,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
@@ -270,6 +271,8 @@ it.effect.each([
                     path: worktreePath,
                   });
                   calls.push("create");
+                  // A person asked for the rollback.
+                  assert.equal(yield* RepositoryHooks, "run");
                   if (createFails) return yield* Effect.die("the branch is gone");
                   yield* fileSystem
                     .makeDirectory(path.join(worktreePath, ".git"), { recursive: true })

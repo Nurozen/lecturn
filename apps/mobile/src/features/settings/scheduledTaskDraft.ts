@@ -20,8 +20,8 @@ import { DEFAULT_SERVER_SETTINGS } from "@lecturn/contracts";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
+  sendsWebhookFilters,
   webhookFilterDrafts,
-  webhookFilterDraftsChanged,
   type WebhookFilterDraft,
 } from "@lecturn/client-runtime/scheduled-task-webhook";
 import {
@@ -128,11 +128,37 @@ export function scheduleDraftForTask(task: Pick<ScheduledTask, "schedule">): Sch
   }
 }
 
+/**
+ * The form cannot edit a signature, so a save sends the current one and keeps what another client
+ * changed. After an agent's change it sends what the form opened with, which the person saw.
+ */
+export function withCurrentSignature(
+  draft: ScheduleDraft,
+  liveTask: Pick<ScheduledTask, "schedule" | "createdBy"> | undefined,
+): ScheduleDraft {
+  return draft.mode === "webhook" &&
+    liveTask?.schedule.type === "webhook" &&
+    liveTask.createdBy !== "agent"
+    ? { ...draft, signature: liveTask.schedule.signature }
+    : draft;
+}
+
+/** The server keeps a task the agent's when a save leaves out the secret, which this form cannot enter. */
+export function staysAgentsOnSave(
+  draft: ScheduleDraft,
+  task: Partial<Pick<ScheduledTask, "createdBy">> | null,
+): boolean {
+  return task?.createdBy === "agent" && draft.mode === "webhook" && draft.signature !== null;
+}
+
 export function parseIntervalMinutes(value: string): number {
   return Number(value.trim().replace(",", "."));
 }
 
-export function scheduleFromDraft(draft: ScheduleDraft): ScheduledTaskUpsertSchedule | null {
+export function scheduleFromDraft(
+  draft: ScheduleDraft,
+  liveTask?: Pick<ScheduledTask, "schedule" | "createdBy">,
+): ScheduledTaskUpsertSchedule | null {
   if (draft.mode === "webhook") {
     const maxDeliveryAgeMinutes = parseMaxDeliveryAge(draft.maxDeliveryAgeMinutes);
     if (maxDeliveryAgeMinutes === undefined) return null;
@@ -172,8 +198,8 @@ export function scheduleFromDraft(draft: ScheduleDraft): ScheduledTaskUpsertSche
             },
           }
         : { dedupe: {} }),
-      // Only edited filters are sent; the server keeps the stored ones otherwise.
-      ...(webhookFilterDraftsChanged(draft.savedFilters, draft.filters)
+      // The server keeps the stored filters when they are left out.
+      ...(sendsWebhookFilters(draft.savedFilters, draft.filters, liveTask)
         ? { filters: parsedFilters.filters }
         : {}),
     };

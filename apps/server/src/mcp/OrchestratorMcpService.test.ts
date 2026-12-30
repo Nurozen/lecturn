@@ -3303,6 +3303,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       saved: Ref.Ref<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>,
       task: ScheduledTask = existing,
       modes?: Ref.Ref<ReadonlyArray<ScheduledTaskUpsertInput["threadMode"]>>,
+      onUpsert: (input: ScheduledTaskUpsertInput) => void = () => {},
     ) =>
       OrchestratorMcpService.layer.pipe(
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -3332,7 +3333,10 @@ describe("OrchestratorMcpService provider resolution", () => {
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({
               list: () => Effect.succeed({ tasks: [task] }),
               upsert: (input) =>
-                Ref.update(saved, (strategies) => [...strategies, input.workspaceStrategy]).pipe(
+                Ref.update(saved, (strategies) => {
+                  onUpsert(input);
+                  return [...strategies, input.workspaceStrategy];
+                }).pipe(
                   Effect.andThen(
                     modes === undefined
                       ? Effect.void
@@ -3362,6 +3366,28 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.deepEqual(yield* Ref.get(saved), [
           { type: "worktree", baseRef: "origin/master", startFromOrigin: true },
         ]);
+      }),
+    );
+
+    it.effect("says that an agent made the change when it edits a person's task", () =>
+      Effect.gen(function* () {
+        const edits: Array<ScheduledTaskUpsertInput["createdBy"]> = [];
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(
+            service(
+              masterRepository,
+              yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
+              { ...existing, createdBy: "user" },
+              undefined,
+              (input) => void edits.push(input.createdBy),
+            ),
+          ),
+        );
+        yield* mcp.updateScheduledTask(client, {
+          scheduledTaskId: existing.id,
+          prompt: "Something else",
+        });
+        assert.deepEqual(edits, ["agent"]);
       }),
     );
 

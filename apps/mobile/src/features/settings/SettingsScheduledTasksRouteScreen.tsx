@@ -79,7 +79,9 @@ import {
   parseIntervalMinutes,
   scheduledTaskDefaultModel,
   scheduleFromDraft,
+  staysAgentsOnSave,
   unbindDraftFromThread,
+  withCurrentSignature,
   type ScheduledTaskDraft as Draft,
 } from "./scheduledTaskDraft";
 import { settingsTargetsForProject } from "./settings-environment-filter.logic";
@@ -683,6 +685,9 @@ function TaskForm({
     draft.task !== null &&
     tasks.data !== null &&
     !tasks.data.tasks.some((task) => task.id === draft.task?.id);
+  const shownTask = tasks.data
+    ? (tasks.data.tasks.find((task) => task.id === draft.task?.id) ?? null)
+    : draft.task;
   const runAtZone = scheduleTimeZoneLabel(tasks.data?.timeZone);
   const environmentUnavailable = !availableTargets.some(
     (target) => target.environmentId === environmentId,
@@ -708,13 +713,8 @@ function TaskForm({
       environmentUnavailable
     )
       return;
-    // Preserve signatures edited on other clients by sending the task's current value.
     const liveTask = tasks.data?.tasks.find((task) => task.id === draft.task?.id);
-    const schedule = scheduleFromDraft(
-      draft.schedule.mode === "webhook" && liveTask?.schedule.type === "webhook"
-        ? { ...draft.schedule, signature: liveTask.schedule.signature }
-        : draft.schedule,
-    );
+    const schedule = scheduleFromDraft(withCurrentSignature(draft.schedule, liveTask), liveTask);
     if (
       draft.schedule.mode === "webhook" &&
       parseMaxDeliveryAge(draft.schedule.maxDeliveryAgeMinutes) === undefined
@@ -1190,11 +1190,7 @@ function TaskForm({
               <WebhookScheduleDetails
                 environmentId={environmentId}
                 // Use the live row for rotated URLs; hide the URL once a loaded list no longer contains the task.
-                task={
-                  tasks.data
-                    ? (tasks.data.tasks.find((task) => task.id === draft.task?.id) ?? null)
-                    : draft.task
-                }
+                task={shownTask}
                 signatureConfigured={draft.schedule.signature !== null}
                 disabled={!canOperate || saving || environmentUnavailable}
               />
@@ -1296,6 +1292,12 @@ function TaskForm({
             Time uses the environment's time zone, which may differ from your phone's.
           </Text>
         ) : null}
+        {staysAgentsOnSave(draft.schedule, shownTask) ? (
+          <Text className="px-2 text-sm text-foreground-muted">
+            An agent created or changed this task. Saving here does not make it yours. To do that,
+            save it in the web or desktop app and enter its signing secret.
+          </Text>
+        ) : null}
       </View>
       <Button
         tone="primary"
@@ -1395,11 +1397,11 @@ function WebhookScheduleDetails({
           />
         </>
       )}
-      {signatureConfigured ? (
-        <Text className="text-sm text-foreground-muted">
-          Signature check configured on desktop/web.
-        </Text>
-      ) : null}
+      <Text className="text-sm text-foreground-muted">
+        {signatureConfigured
+          ? "Signature check configured on desktop/web."
+          : "No signature check. Set one up on desktop/web."}
+      </Text>
     </View>
   );
 }

@@ -53,6 +53,7 @@ import * as TerminalManager from "./terminal/Manager.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
+import { RepositoryHooks } from "./vcs/RepositoryHooks.ts";
 import { removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
@@ -1474,11 +1475,14 @@ const make = Effect.gen(function* () {
             defaultRef = `refs/remotes/${remote}/${branch}`;
             const refreshed = refreshedDefaultRefs.get(repositoryCwd) ?? new Set<string>();
             if (!refreshed.has(defaultRef)) {
-              yield* git.fetchRemoteTrackingBranch({
-                cwd: repositoryCwd,
-                remoteName: remote,
-                remoteBranch: branch,
-              });
+              // The server's own check, like the removal below, starts none of the repository's hooks.
+              yield* git
+                .fetchRemoteTrackingBranch({
+                  cwd: repositoryCwd,
+                  remoteName: remote,
+                  remoteBranch: branch,
+                })
+                .pipe(Effect.provideService(RepositoryHooks, "off"));
               refreshed.add(defaultRef);
               refreshedDefaultRefs.set(repositoryCwd, refreshed);
             }
@@ -1557,7 +1561,7 @@ const make = Effect.gen(function* () {
               force: submodules.force,
               execute: git.execute,
               run: (args) => cleanupGit(project.workspaceRoot, [...args], "git worktree remove"),
-            });
+            }).pipe(Effect.provideService(RepositoryHooks, "off"));
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.

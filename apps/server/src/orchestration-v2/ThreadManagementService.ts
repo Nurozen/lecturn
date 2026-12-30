@@ -70,6 +70,10 @@ import { projectTurnItemForDetail } from "./WireProjection.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isSquireThread } from "../squire/squireThread.ts";
+import {
+  projectCommandsForMessage,
+  settleAfterRunCommandId,
+} from "../workspace/ProjectCommands.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
@@ -914,7 +918,16 @@ const make = Effect.gen(function* () {
     // A live steer starts no turn, so it needs no workspace.
     if (dispatchMode.type !== "steer_active") {
       yield* worktreeRestore
-        .restore(target.thread)
+        .restore(
+          target.thread,
+          projectCommandsForMessage({
+            linkOrigin: target.thread.linkOrigin,
+            threadId: input.threadId,
+            message: input,
+            readThread: orchestrator.getThreadShell,
+            maxRuntimeMode: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
+          }),
+        )
         .pipe(
           Effect.catch((cause) =>
             hasReceipt(input.commandId).pipe(
@@ -1189,7 +1202,7 @@ const make = Effect.gen(function* () {
       if (latest === undefined) return true;
       return yield* dispatch({
         type: "thread.settle",
-        commandId: CommandId.make(`server:settle-after-run:${input.runId}:${sequence}`),
+        commandId: settleAfterRunCommandId(input.runId, sequence),
         threadId: input.threadId,
         expectedLatestRunId: latest.id,
       }).pipe(

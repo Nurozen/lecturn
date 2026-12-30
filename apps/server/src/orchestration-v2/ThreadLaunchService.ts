@@ -17,6 +17,7 @@ import {
   type ProviderDriverKind,
   type ProviderInteractionMode,
   ProjectId,
+  type ProjectScript,
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
@@ -45,6 +46,12 @@ import {
 } from "@lecturn/shared/git";
 
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
+import {
+  type ProjectCommands,
+  projectCommandsForAgent,
+  projectCommandsForLink,
+} from "../workspace/ProjectCommands.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -59,6 +66,7 @@ import type * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@lecturn/provider-core/server/failure";
 import * as LecturnOrchestrationHooks from "./fork/LecturnOrchestrationHooks.ts";
 import { guardWorktreeRemoval } from "./fork/WorktreeRemovalGuard.ts";
+import { reportProjectScriptNotRun } from "./ProjectScriptNotice.ts";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 import type * as ProjectStore from "./ProjectStore.ts";
 import { randomUuidV4 } from "@lecturn/provider-core/server/randomUuid";
@@ -120,9 +128,11 @@ export interface ThreadLaunchInput {
 
 type PreparationInput = Pick<
   ThreadLaunchInput,
-  "commandId" | "projectId" | "workspaceStrategy" | "initialMessage"
+  "commandId" | "projectId" | "workspaceStrategy" | "initialMessage" | "linkOrigin"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
+  /** An agent asked for this; without a sending thread, the launched one's own modes count. */
+  readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
 };
 
 export interface ThreadLaunchPreparationInput {
@@ -230,6 +240,8 @@ export class ThreadLaunchService extends Context.Service<
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy"> & {
         /** Skips the check when this launch was already accepted, so its retry replays. */
         readonly commandId?: CommandId;
+        /** The check can fetch the base, so an agent's call brings the answer for that agent. */
+        readonly projectCommands?: ProjectCommands;
       },
     ) => Effect.Effect<
       void,
@@ -269,6 +281,7 @@ const make = Effect.gen(function* () {
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -301,6 +314,32 @@ const make = Effect.gen(function* () {
         ...(threadId === undefined ? {} : { threadId }),
         cause,
       });
+
+  const projectCommandsFor = Effect.fn("ThreadLaunchService.projectCommandsFor")(function* (
+    input: PreparationInput,
+    threadId: ThreadId,
+  ): Effect.fn.Return<ProjectCommands> {
+    if (input.askedByAgent === undefined) return projectCommandsForLink(input.linkOrigin);
+    const asker = yield* threads.getThreadShell(input.askedByAgent.threadId ?? threadId).pipe(
+      Effect.map((shell) => (shell === null || shell.deletedAt !== null ? null : shell)),
+      Effect.orElseSucceed(() => null),
+    );
+    // A thread that cannot be read might be below Full access, the one that asked included.
+    return projectCommandsForAgent(
+      input.linkOrigin,
+      asker ?? { runtimeMode: "approval-required", interactionMode: "default" },
+      maxRuntimeMode,
+    );
+  });
+
+  // Who sent a run's message asked for the run; preparing it again asks for the same run.
+  const askedByAgent = (
+    thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy">,
+    message: OrchestrationV2ThreadProjection["messages"][number] | undefined,
+  ): Pick<PreparationInput, "askedByAgent"> =>
+    (message?.createdBy ?? thread.createdBy) === "agent"
+      ? { askedByAgent: { threadId: message?.senderThreadId } }
+      : {};
 
   const recordBranchRenameFailure = Effect.fn("ThreadLaunchService.recordBranchRenameFailure")(
     function* (threadId: ThreadId, runId: RunId, branch: string, cause: Cause.Cause<unknown>) {
@@ -341,6 +380,32 @@ const make = Effect.gen(function* () {
       Effect.logWarning("Could not record the branch rename failure", { cause }),
     ),
   );
+
+  // The setup stage and the thread both say so: a script left out must not look like a finished one.
+  const reportSetupNotRun = Effect.fn("ThreadLaunchService.reportSetupNotRun")(function* (
+    threadId: ThreadId,
+    project: { readonly id: ProjectId; readonly scripts: ReadonlyArray<ProjectScript> },
+    worktreePath: string,
+    reason: ProjectCommands,
+  ) {
+    const message = yield* reportProjectScriptNotRun({
+      threadId,
+      trigger: "setup",
+      reason,
+      worktreePath,
+      project,
+    }).pipe(
+      Effect.provideService(EventSink.EventSinkV2, eventSink),
+      Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+      Effect.provide(worktreeUseContext),
+    );
+    yield* setupTracker.stageStatus(
+      threadId,
+      "setup-script",
+      "skipped",
+      message === null ? null : "not run, needs Full access",
+    );
+  });
 
   const readReceipt = (input: ThreadLaunchInput, commandId: CommandId) =>
     receipts
@@ -443,7 +508,10 @@ const make = Effect.gen(function* () {
         // git worktree add accepts remote-tracking branches; let Git decide when any matching ref exists.
         if (yield* git.hasRefNamed({ cwd, refName: baseRef })) return true;
         return !(yield* git.hasCommit({ cwd, refName: "HEAD" }));
-      }).pipe(Effect.orElseSucceed(() => true)));
+      }).pipe(
+        withRepositoryHooksFor(Effect.succeed(input.projectCommands ?? "permitted")),
+        Effect.orElseSucceed(() => true),
+      ));
     if (!baseResolves)
       return yield* new ThreadLaunchBaseRefError({
         projectId: project.id,
@@ -507,6 +575,8 @@ const make = Effect.gen(function* () {
         fiber: yield* Effect.fiber,
       });
     }
+    const projectCommandsNow = projectCommandsFor(input, threadId);
+    const withHooksNow = withRepositoryHooksFor(projectCommandsNow);
     yield* Effect.gen(function* () {
       const initialMessage = input.initialMessage;
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
@@ -603,7 +673,7 @@ const make = Effect.gen(function* () {
               refName: input.workspaceStrategy.baseRef,
               remote,
             })
-            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+            .pipe(withHooksNow, Effect.mapError(mapError(input, "provision-worktree", threadId)));
           if (remoteBase !== null) {
             startRef = remoteBase.commitSha;
             baseRefName = `refs/remotes/${remoteBase.remoteRefName}`;
@@ -687,7 +757,7 @@ const make = Effect.gen(function* () {
               },
             },
           )
-          .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+          .pipe(withHooksNow, Effect.mapError(mapError(input, "provision-worktree", threadId)));
         worktreePath = worktree.worktree.path;
         branch = worktree.worktree.refName;
         createdWorktreePath = worktreePath;
@@ -738,6 +808,7 @@ const make = Effect.gen(function* () {
                 ...(exactName ? { exactName: true } : {}),
               })
               .pipe(
+                withHooksNow,
                 // A cancel must see the renamed branch, or its cleanup deletes the old name.
                 Effect.tap((renamed) =>
                   Effect.sync(() => {
@@ -828,8 +899,22 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
+      // The saved setup script is the project's code too.
+      const setupWorktreePath = worktreePath;
+      const setupPermittedNow =
+        setupWorktreePath === null
+          ? Effect.succeed(false)
+          : projectCommandsNow.pipe(
+              Effect.tap((policy) =>
+                policy === "permitted"
+                  ? Effect.void
+                  : reportSetupNotRun(threadId, project, setupWorktreePath, policy),
+              ),
+              Effect.map((policy) => policy === "permitted"),
+            );
+      const setupPermitted = yield* setupPermittedNow;
       const setup =
-        worktreePath === null
+        worktreePath === null || !setupPermitted
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -837,6 +922,7 @@ const make = Effect.gen(function* () {
                 projectId: input.projectId,
                 projectCwd: project.workspaceRoot,
                 worktreePath,
+                canWriteCommand: setupPermittedNow,
                 ...(tracked
                   ? {
                       observeCompletion: {
@@ -867,6 +953,7 @@ const make = Effect.gen(function* () {
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
+            if (completion.skipped) return;
             yield* setupTracker.stage(threadId, "setup-script", {
               status: completion.exitCode === 0 ? "done" : "failed",
               detail: `exited with ${completion.exitCode ?? "no exit code"}`,
@@ -976,6 +1063,7 @@ const make = Effect.gen(function* () {
               ),
               { excludeThreadId: threadId },
             ).pipe(
+              withHooksNow,
               Effect.provide(worktreeUseContext),
               Effect.catchCause((removeCause) =>
                 Effect.logWarning("Failed to remove an abandoned thread worktree", {
@@ -1325,8 +1413,44 @@ const make = Effect.gen(function* () {
                     branch: workspaceStrategy.branch,
                   }
                 : workspaceStrategy;
+            // The thread's link decides, as it does when preparation is retried: a request
+            // that reuses a thread names none.
+            const { linkOrigin: _requestLinkOrigin, ...preparation } = input;
+            const committedThread = yield* threads
+              .getThreadShell(threadId)
+              .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
+            if (committedThread === null) {
+              return yield* mapError(input, "update-thread", threadId)("Thread not found.");
+            }
+            // The accepted run's message says who asked, as it does when preparation is
+            // retried: a request that repeats the launch may name someone else.
+            const acceptedRun = current?.runs.find((run) => run.id === runId);
+            const acceptedMessages =
+              acceptedRun === undefined
+                ? null
+                : (yield* threads
+                    .getThreadRecords(threadId, ["messages"], {
+                      messageIds: [acceptedRun.userMessageId],
+                    })
+                    .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))).messages;
+            const askedBy =
+              current === null || acceptedRun === undefined || acceptedMessages === null
+                ? input.createdBy === "agent"
+                  ? { askedByAgent: { threadId: input.initialMessage?.senderThreadId } }
+                  : {}
+                : askedByAgent(
+                    current.thread,
+                    acceptedMessages.find((message) => message.id === acceptedRun.userMessageId),
+                  );
             yield* schedulePreparation(
-              { ...input, workspaceStrategy: preparationStrategy },
+              {
+                ...preparation,
+                ...askedBy,
+                workspaceStrategy: preparationStrategy,
+                ...(committedThread.linkOrigin === undefined
+                  ? {}
+                  : { linkOrigin: committedThread.linkOrigin }),
+              },
               threadId,
               runId,
             );
@@ -1412,6 +1536,8 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         projectId: thread.projectId,
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
+        ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
+        ...askedByAgent(thread, message),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
         ...(message === undefined
           ? {}

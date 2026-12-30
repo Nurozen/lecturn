@@ -341,6 +341,27 @@ describe("webhook scheduled tasks", () => {
       }),
     ).toBeNull();
   });
+
+  it("states an agent's unchanged filters, unless another client changed them meanwhile", () => {
+    const filters = [{ path: "body.action", op: "equals", value: "opened" }] as const;
+    const opened: ScheduledTask = {
+      ...webhookTask,
+      createdBy: "agent",
+      schedule: { type: "webhook", signature, filters },
+    };
+    const added: ScheduledTask = {
+      ...opened,
+      schedule: {
+        type: "webhook",
+        signature,
+        filters: [...filters, { path: "body.draft", op: "exists" }],
+      },
+    };
+    const draft = { ...taskToDraft(opened), title: "Renamed" };
+    expect(scheduleFromDraft(draft, opened)).toMatchObject({ filters });
+    expect(scheduleFromDraft(draft, added)).not.toHaveProperty("filters");
+    expect(scheduleFromDraft(draft, { ...added, createdBy: "user" })).not.toHaveProperty("filters");
+  });
 });
 
 describe("scheduled task model defaults", () => {

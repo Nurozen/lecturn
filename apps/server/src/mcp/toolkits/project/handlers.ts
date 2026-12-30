@@ -26,6 +26,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
 import { resolveNewThreadModelSelection } from "@lecturn/shared/usageLimits";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
+import { projectCommandsForAgent } from "../../../workspace/ProjectCommands.ts";
 import { resolveRuntimeMode } from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -198,10 +199,20 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         }
         // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
         const strategy = input.workspaceStrategy;
+        const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
         if (!replaying && strategy?.type === "worktree")
           yield* ThreadLaunch.ThreadLaunchService.pipe(
             Effect.flatMap((launches) =>
-              launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+              launches.checkWorktreeBase({
+                projectId,
+                workspaceStrategy: strategy,
+                projectCommands: projectCommandsForAgent(
+                  linkOrigin,
+                  // Without a calling thread the new thread's own mode counts, not yet settled here.
+                  caller ?? { runtimeMode: "approval-required", interactionMode },
+                  managedPolicy?.limits?.maxRuntimeMode,
+                ),
+              }),
             ),
             Effect.mapError(
               (error) =>

@@ -1125,6 +1125,7 @@ it.effect.each(["committed", "unborn"] as const)(
       const commands = yield* captureRecordingGitCommands(cwd, checkpointRef);
 
       assert.deepStrictEqual(commands, [
+        "config",
         "rev-parse",
         ...(head === "committed" ? ["log"] : []),
         "config",
@@ -1151,6 +1152,62 @@ it.effect.each(["committed", "unborn"] as const)(
         parents,
         head === "committed" ? [(yield* git(["rev-parse", "HEAD"])).stdout.trim()] : [],
       );
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "checkpoints start none of the repository's hooks",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-checkpoint-hooks-" });
+      const hooks = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-checkpoint-hooks-dir-" });
+      const ran = path.join(hooks, "ran");
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      for (const event of ["reference-transaction", "post-index-change", "post-checkout"]) {
+        const hook = path.join(hooks, event);
+        yield* fs.writeFileString(hook, `#!/bin/sh\necho file ${event} >> '${ran}'\n`);
+        yield* fs.chmod(hook, 0o755);
+        // Older Git ignores these; newer Git starts them beside the hook files.
+        yield* git(["config", "--add", "hook.agent.event", event]);
+      }
+      yield* git(["config", "hook.agent.command", `echo configured >> '${ran}'`]);
+      yield* git(["config", "core.hooksPath", hooks]);
+
+      const { checkpoints } = driver;
+      const later = CheckpointRef.make("refs/lecturn/checkpoints/later");
+      const alias = CheckpointRef.make("refs/lecturn/checkpoints/alias");
+      yield* checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "changed by the turn\n");
+      yield* fs.writeFileString(path.join(cwd, "added.txt"), "added\n");
+      yield* checkpoints.captureCheckpoint({ cwd, checkpointRef: later });
+      const range = { cwd, fromCheckpointRef: checkpointRef, toCheckpointRef: later };
+      assert.include(
+        yield* checkpoints.diffCheckpoints({ ...range, ignoreWhitespace: false }),
+        "changed by the turn",
+      );
+      yield* checkpoints.listAuthoredPaths(range);
+      assert.deepStrictEqual(
+        (yield* checkpoints.listRestoreDeletions({ cwd, checkpointRef })).paths,
+        ["added.txt"],
+      );
+      assert.isTrue(yield* checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "file.txt")), "unstaged\n");
+      yield* checkpoints.aliasCheckpointRefs({ cwd, refs: [{ from: later, to: alias }] });
+      yield* checkpoints.deleteCheckpointRefs({ cwd, checkpointRefs: [later, alias] });
+      assert.isFalse(yield* checkpoints.hasCheckpointRef({ cwd, checkpointRef: later }));
+      assert.isFalse(yield* fs.exists(ran), "a checkpoint started a hook");
+
+      // The same hooks run for Git commands that are not Lecturn's own checkpoints.
+      yield* git(["add", "."]);
+      yield* git(["branch", "mine"]);
+      const started = yield* fs.readFileString(ran);
+      assert.include(started, "file post-index-change");
+      assert.include(started, "file reference-transaction");
+      const [major, minor] = (yield* git(["version"])).stdout.match(/\d+/g)!.map(Number);
+      if (major! > 2 || minor! >= 54) assert.include(started, "configured");
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
@@ -1188,6 +1245,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const commands = yield* captureRecordingGitCommands(cwd, checkpointRef);
 
       assert.deepStrictEqual(commands, [
+        "config",
         "rev-parse",
         "rev-parse",
         "rev-parse",

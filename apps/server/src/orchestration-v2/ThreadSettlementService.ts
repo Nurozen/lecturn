@@ -7,9 +7,11 @@ import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { visibleThreadPullRequests } from "@lecturn/shared/threadPullRequests";
 import {
   CommandId,
+  type EventId,
   isImportedHistoryMessage,
   isOrchestrationV2WorkActive,
   type ThreadId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
 } from "@lecturn/contracts";
@@ -31,6 +33,11 @@ import * as Stream from "effect/Stream";
 import * as GitManager from "../git/GitManager.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import {
+  projectCommandsForMessage,
+  settleRequest,
+  UNKNOWN_AGENT,
+} from "../workspace/ProjectCommands.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as StaveSettlement from "../stave/StaveSettlement.ts";
@@ -41,8 +48,12 @@ import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as EventSink from "./EventSink.ts";
+import { reportProjectScriptNotRun } from "./ProjectScriptNotice.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
+
+const AUTO_SETTLE_PREFIX = "server:auto-settle:";
 
 export interface SettlementPullRequest {
   readonly state: "open" | "closed" | "merged";
@@ -363,6 +374,7 @@ export const make = Effect.gen(function* () {
     quietPausedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
     quietOpenReadAt.clear();
   });
+  const eventSink = yield* EventSink.EventSinkV2;
   const terminals = yield* TerminalManager.TerminalManager;
   // Lecturn Stave: space-aware settlement; absent = upstream behavior.
   const stave = yield* Effect.serviceOption(StaveSettlement.StaveSettlement);
@@ -423,7 +435,7 @@ export const make = Effect.gen(function* () {
           const uuid = yield* random.uuidV4();
           yield* orchestrator.dispatch({
             type: "thread.auto-settle",
-            commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+            commandId: CommandId.make(`${AUTO_SETTLE_PREFIX}${thread.id}:${uuid}`),
             threadId: thread.id,
             snapshotAt: thread.updatedAt,
           });
@@ -452,7 +464,7 @@ export const make = Effect.gen(function* () {
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
-          commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+          commandId: CommandId.make(`${AUTO_SETTLE_PREFIX}${thread.id}:${uuid}`),
           threadId: thread.id,
           snapshotAt: thread.updatedAt,
           settledAt,
@@ -786,9 +798,63 @@ export const make = Effect.gen(function* () {
       return sweepThread(threadId).pipe(FiberSet.run(threadSweeps), Effect.asVoid);
     });
 
+  const storedEvent = (
+    threadId: ThreadId,
+    eventType: "thread.settled" | "thread.archived",
+    matches: (thread: OrchestrationV2AppThread, eventId: EventId) => boolean,
+  ) =>
+    orchestrator.streamStoredEventsFrom({ threadId, eventType }).pipe(
+      Stream.filter(({ event }) => event.type === eventType && matches(event.payload, event.id)),
+      Stream.runHead,
+      Effect.timeoutOption("10 seconds"),
+      Effect.map(Option.flatten),
+    );
+
+  // The event itself does not say who settled; the command stored with it does. A subagent's thread
+  // that the server settled follows its parent, so whoever settled or archived the parent asked.
+  const settleRequestOf = Effect.fn("ThreadSettlementServiceV2.settleRequestOf")(function* (
+    settled: OrchestrationV2AppThread,
+    eventId: EventId,
+  ) {
+    let thread = settled;
+    let stored = yield* storedEvent(settled.id, "thread.settled", (_, id) => id === eventId);
+    while (true) {
+      if (Option.isNone(stored)) return UNKNOWN_AGENT;
+      const { parentThreadId, relationshipToParent } = thread.lineage;
+      if (
+        relationshipToParent !== "subagent" ||
+        parentThreadId === null ||
+        !stored.value.commandId?.startsWith(AUTO_SETTLE_PREFIX)
+      ) {
+        const request = settleRequest(stored.value);
+        // Without a sender the agent settled its own thread, a parent's when this is a subagent's.
+        return request && { senderThreadId: thread.id, ...request };
+      }
+      const parent = yield* projections.getThread(parentThreadId).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+        }),
+      );
+      const [eventType, field] =
+        parent?.settledOverride === "settled"
+          ? (["thread.settled", "settledAt"] as const)
+          : (["thread.archived", "archivedAt"] as const);
+      const endedAtMs = toMillis(parent?.[field] ?? null);
+      // Only a person deletes a thread. Who ended a parent that is open again cannot be read.
+      if (parent === null) return undefined;
+      if (endedAtMs === null) return parent.deletedAt === null ? UNKNOWN_AGENT : undefined;
+      stored = yield* storedEvent(
+        parent.id,
+        eventType,
+        (payload) => toMillis(payload[field]) === endedAtMs,
+      );
+      thread = parent;
+    }
+  });
+
   // Skip settle scripts in shared checkouts where other threads may still work.
   const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
-    function* (threadId: ThreadId) {
+    function* (threadId: ThreadId, eventId: EventId) {
       const settled = yield* projections.getThread(threadId);
       if (settled.settledOverride !== "settled") return;
       yield* terminals.closeOnSettle({ threadId });
@@ -812,11 +878,56 @@ export const make = Effect.gen(function* () {
         );
         if (parent?.worktreePath === worktreePath) return;
       }
+      const settledBy = yield* settleRequestOf(thread, eventId);
+      const commandsPermittedNow = projectCommandsForMessage({
+        linkOrigin: thread.linkOrigin,
+        threadId,
+        message: settledBy,
+        readThread: projections.getThreadShell,
+        maxRuntimeMode: settingsService.managedPolicy?.limits?.maxRuntimeMode,
+      }).pipe(
+        Effect.tap(
+          Effect.fnUntraced(function* (reason) {
+            if (reason === "permitted") return;
+            const project = Option.getOrUndefined(yield* projectStore.getShell(thread.projectId));
+            if (project === undefined) return;
+            yield* reportProjectScriptNotRun({
+              threadId,
+              trigger: "settle",
+              reason,
+              // An outside client's settle carries the same id, but is read from its command.
+              ...(settledBy === UNKNOWN_AGENT
+                ? { asker: "unknown" as const }
+                : settledBy?.senderThreadId === UNKNOWN_AGENT.senderThreadId
+                  ? { asker: "outside-agent" as const }
+                  : {}),
+              worktreePath,
+              project,
+            });
+          }),
+        ),
+        Effect.map((policy) => policy === "permitted"),
+        // Not permitted, whether or not the thread could be told.
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not say that a settle script did not run", {
+            threadId,
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+        Effect.provideService(EventSink.EventSinkV2, eventSink),
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, projections),
+        Effect.provideService(ServerSettings.ServerSettingsService, settingsService),
+      );
+      if (!(yield* commandsPermittedNow)) {
+        settleActionRunAt.set(threadId, settledAtMs);
+        return;
+      }
       const run = yield* projectScripts.runForThread({
         threadId,
         projectId: thread.projectId,
         worktreePath,
         trigger: "settle",
+        canWriteCommand: commandsPermittedNow,
         observeCompletion: {},
       });
       settleActionRunAt.set(threadId, settledAtMs);
@@ -824,7 +935,7 @@ export const make = Effect.gen(function* () {
         yield* run.completion.pipe(Effect.forkDetach);
       }
     },
-    (effect, threadId) =>
+    (effect, threadId, _eventId) =>
       effect.pipe(
         Effect.catchCauseIf(
           (cause) => !Cause.hasInterruptsOnly(cause),
@@ -840,7 +951,9 @@ export const make = Effect.gen(function* () {
   const processEvent = (event: OrchestrationV2DomainEvent) => {
     switch (event.type) {
       case "thread.settled":
-        return cleanUpSettledThread(event.threadId).pipe(Effect.andThen(enqueueFullSweep()));
+        return cleanUpSettledThread(event.threadId, event.id).pipe(
+          Effect.andThen(enqueueFullSweep()),
+        );
       case "thread.archived":
       case "thread.deleted":
         return enqueueFullSweep();

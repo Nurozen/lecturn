@@ -34,6 +34,8 @@ import { CheckpointRestoreError, CheckpointServiceV2 } from "./CheckpointService
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
+import { withRepositoryHooksFor } from "../vcs/RepositoryHooks.ts";
+import { projectCommandsForLink } from "../workspace/ProjectCommands.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
@@ -333,6 +335,10 @@ export const layer: Layer.Layer<
                   refName: branch,
                   path: worktreePath,
                 }),
+              ),
+              // A person asks for a rollback, so only the thread's link can keep the hooks off.
+              withRepositoryHooksFor(
+                Effect.succeed(projectCommandsForLink(context.thread.linkOrigin)),
               ),
             );
             if (leftover) {

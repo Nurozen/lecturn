@@ -3,6 +3,7 @@ import {
   type WorktreeSetupSnapshot,
   type WorktreeSetupStage,
 } from "@lecturn/contracts";
+import { worktreeSetupScriptNotRun } from "@lecturn/client-runtime/worktree-setup";
 import { formatDuration } from "@lecturn/shared/orchestrationTiming";
 import {
   CheckIcon,
@@ -116,7 +117,9 @@ function headerLabel(snapshot: WorktreeSetupSnapshot): string {
     case "done":
       return snapshot.stages.some((stage) => stage.status === "failed")
         ? "Worktree ready, setup script failed"
-        : "Worktree ready";
+        : worktreeSetupScriptNotRun(snapshot)
+          ? "Worktree ready, setup script not run"
+          : "Worktree ready";
     case "failed":
       return "Worktree setup failed";
     case "cancelled":

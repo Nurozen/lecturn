@@ -34,6 +34,7 @@ import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../mcp/PreviewAutomationBroker.ts";
 import * as AppToolInterceptor from "../../mcp/toolkits/app/AppToolInterceptor.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -70,6 +71,7 @@ export const boundMcpProviderInstanceId = ProviderInstanceId.make("codex");
 const layerStubServices = Layer.mergeAll(
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+  Layer.mock(EventSink.EventSinkV2)({}),
   Layer.mock(DeviceService.DeviceService)({}),
   McpToolAccessTestkit.liveThreadsLayer,
   Layer.mock(ProviderRegistry.ProviderRegistry)({}),

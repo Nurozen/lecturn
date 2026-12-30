@@ -78,7 +78,10 @@ export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhook
     bodyText: request.bodyText,
   });
   if (pending.length > 0) {
+    // The window runs this request, so it is the agent's if the task is the agent's now.
     yield* sql`UPDATE scheduled_task_webhook_pending SET request_json = ${requestJson},
+      task_json = CASE WHEN ${task.createdBy} = 'agent'
+        THEN json_set(task_json, '$.createdBy', 'agent') ELSE task_json END,
       delivery_ids_json = json_insert(delivery_ids_json, '$[#]', ${deliveryId}) WHERE delivery_id = ${pending[0]!.delivery_id}`;
     yield* replaceDeliveryRequest(pending[0]!.delivery_id);
     return logCoalesced ? ("coalesced" as const) : ("coalesced_unlogged" as const);
