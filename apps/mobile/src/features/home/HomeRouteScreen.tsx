@@ -19,7 +19,7 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
-import { HomeScreen } from "./HomeScreen";
+import { ProbedHomeScreen as HomeScreen } from "./ProbedHomeScreen";
 import { useHomeListOptions } from "./home-list-options";
 import { useAtomValueWhileVisible, useHomeRouteVisible } from "./home-route-visibility";
 import {

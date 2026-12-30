@@ -37,6 +37,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useMemo, useState } from "react";
 
+import { probeSearch } from "../lib/captureProbe";
 import { appAtomRegistry } from "./atom-registry";
 import { orchestrationEnvironment } from "./orchestration";
 import { olderSettledThreads, threadFamilies } from "./threads";
@@ -253,6 +254,10 @@ export function useThreadSearch(
     (!result.isLoading || result.matches.length > 0 || result.rows.length > 0)
       ? { query: settledQuery, matches: result.matches }
       : null;
+  probeSearch(
+    normalizedQuery,
+    `query=${normalizedQuery} debounced=${debouncedQuery} asked=${searchKey !== null} loading=${result.isLoading} matches=${result.matches.length} rows=${result.rows.length}`,
+  );
   // Kept from earlier renders: React's pattern for information from previous renders.
   const [previous, setPrevious] = useState<SettledThreadSearch | null>(null);
   if (ready !== null && previous?.matches !== ready.matches) setPrevious(ready);
