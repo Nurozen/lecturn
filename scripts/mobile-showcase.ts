@@ -2879,6 +2879,9 @@ async function captureAndroid(
       await delay(4_000);
     }
     let coldStart: Buffer | null = null;
+    const androidFrame = () => new Promise<Buffer>((resolve, reject) => {
+      NodeChildProcess.execFile(androidSdkTool("platform-tools/adb"), ["-s", serial, "exec-out", "screencap", "-p"], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    });
     let freshProcess = (scene as string) === "dpop-relaunch" || (scene as string) === "cold-start";
     if ((scene as string).endsWith("-large") !== androidLarge) {
       androidLarge = !androidLarge;
@@ -2906,14 +2909,11 @@ async function captureAndroid(
         "--es", "showcasePairingUrl", encodeAndroidPairingUrls(fresh), "--es", "showcaseScene", scene,
         "--es", "showcaseTheme", capture.theme, ANDROID_PACKAGE]);
       if ((scene as string) === "cold-start") {
-        coldStart = await captureColdStart(`${capture.device.id} ${capture.appearance}`, () =>
-          new Promise<Buffer>((resolve, reject) => {
-            NodeChildProcess.execFile(androidSdkTool("platform-tools/adb"), ["-s", serial, "exec-out", "screencap", "-p"], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
-              error ? reject(error) : resolve(stdout));
-          }));
+        coldStart = await captureColdStart(`${capture.device.id} ${capture.appearance}`, androidFrame);
       }
     }
     await waitForAndroidShowcaseScene(serial, scene);
+    if ((scene as string) === "feed-time") coldStart = await captureColdStart(`feed-time ${capture.device.id}`, androidFrame, 24_000);
     if (scene === "agent-activity") {
       await snoozeAndroidSystemNotifications(serial);
       await runAdb(serial, ["shell", "cmd", "statusbar", "expand-notifications"]);
@@ -3324,7 +3324,8 @@ async function captureAndroid(
         }
       }
       NodeProcess.stdout.write(`STEP ${shot} ${capture.device.id} ${JSON.stringify({ ...step, pattern: pattern ? String(pattern) : undefined })} at=${JSON.stringify(at ?? null)}\n`);
-      if (step.wait) await delay(step.wait);
+      if (step.wait && (scene as string) === "home-search-late") coldStart = await captureColdStart(`home-search-late ${capture.device.id}`, androidFrame, 24_000);
+      else if (step.wait) await delay(step.wait);
       if (step.hostEdit) await editCaptureWorkspace();
       else if (step.link) await runAdb(serial, ["shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", `'${APP_SCHEME}://${step.link}'`, ANDROID_PACKAGE]);
       else if (step.back) await runAdb(serial, ["shell", "input", "keyevent", "4"]);
@@ -3468,11 +3469,11 @@ async function restoreCaptureWorkspace(): Promise<void> {
   captureHostEdit = null;
 }
 // Capture-only (batch-b2da7f): the distinct frames of a cold start as one 4 by 4 grid with the device's aspect ratio.
-async function captureColdStart(what: string, take: () => Promise<Buffer>): Promise<Buffer | null> {
+async function captureColdStart(what: string, take: () => Promise<Buffer>, forMs = 75_000): Promise<Buffer | null> {
   const kept: Array<{ readonly at: number; readonly png: PNG }> = [];
   const start = Date.now();
   let last: Buffer | null = null;
-  while (Date.now() - start < 75_000) {
+  while (Date.now() - start < forMs) {
     const at = Date.now() - start;
     const bytes = await take().catch(() => null);
     if (bytes !== null && (last === null || !screenshotsMatch(last, bytes))) {
