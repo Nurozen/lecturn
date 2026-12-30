@@ -102,6 +102,7 @@ function setCaptureEnvironments(environmentIds: ReadonlyArray<string>, enabled: 
 }
 const SHOWCASE_SEARCH_TABS: Partial<Record<string, string>> = {
   "home-search": "threads",
+  "home-search-late": "threads",
   "settings-search": "settings",
   "search-empty": "threads",
 };
@@ -421,6 +422,7 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
     { name: "ThreadTerminal", params: { ...threadRoute(c).params, terminalId: "term-1" } },
   ]),
   "home-search": homeAnd(() => []),
+  "home-search-late": homeAnd(() => []),
   "dpop-upgrade": homeAnd(() => []),
   "dpop-relaunch": homeAnd(() => []),
   "thread-snooze": homeAnd(() => []),

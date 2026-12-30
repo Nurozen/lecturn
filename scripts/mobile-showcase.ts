@@ -3525,6 +3525,7 @@ const CAPTURE_STEPS: Partial<
   "terminal-menu": { steps: [{ pressAt: [0.6, 0.3] }], close: "dismiss" },
   "terminal-select": { steps: [{ pressAt: [0.6, 0.3] }, { tap: /^Select Text$/ }], close: /^Done$/ },
   "home-search": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "hand" }] },
+  "home-search-late": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "hand" }, { wait: 15_000 }] },
   "thread-menu": { steps: [], close: "dismiss" },
   "thread-snooze": { steps: [{ press: CAPTURE_THREAD_ROW }, { tap: /^Snooze$/, last: true }], close: "dismiss" },
   "thread-autosettle": {
