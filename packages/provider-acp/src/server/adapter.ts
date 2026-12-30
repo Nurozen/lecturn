@@ -1434,6 +1434,30 @@ function stoppedToolStatus(
   return turn.interrupted && tool.status === "failed" ? "interrupted" : undefined;
 }
 
+function toolCallEnded(tool: AcpToolCallState | undefined): boolean {
+  return tool?.status === "completed" || tool?.status === "failed";
+}
+
+/** Starts over when an agent reuses the ID of an ended call; `tools` keeps merging both for display. */
+function recordReportedCall(
+  turn: Pick<ActiveAcpTurn, "tools" | "reportedCalls">,
+  incoming: AcpToolCallState,
+): void {
+  const id = incoming.toolCallId;
+  const previous = toolCallEnded(turn.tools.get(id)) ? undefined : turn.reportedCalls.get(id);
+  turn.reportedCalls.set(id, mergeToolCallState(previous, incoming));
+}
+
+/** The call a permission request may take its missing fields from: one that has not ended. */
+function runningToolCall(
+  turn: Pick<ActiveAcpTurn, "tools" | "reportedCalls"> | null,
+  toolCallId: string,
+): AcpToolCallState | undefined {
+  return turn === null || toolCallEnded(turn.tools.get(toolCallId))
+    ? undefined
+    : turn.reportedCalls.get(toolCallId);
+}
+
 function nodeStatus(status: ProjectedToolStatus): OrchestrationV2ExecutionNode["status"] {
   return status === "pending" ? "running" : status;
 }
@@ -1526,6 +1550,8 @@ interface ActiveAcpTurn {
   contextUsage: ThreadTokenUsageSnapshot | null;
   nativeMetadata: OrchestrationV2ProviderThreadNativeMetadata | null;
   readonly tools: Map<string, AcpToolCallState & { readonly backgroundCommandTaskId?: string }>;
+  /** What the agent reported under each call ID since that ID last started; see `runningToolCall`. */
+  readonly reportedCalls: Map<string, AcpToolCallState>;
   readonly toolUpdatesSkipped: Map<string, number>;
   readonly toolStartedAt: Map<string, DateTime.Utc>;
   readonly subagents: Map<string, ActiveAcpSubagent>;
@@ -5848,6 +5874,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const parsed = parseSessionUpdateEvent(notification);
               for (const event of parsed.events) {
                 if (event._tag === "ToolCallUpdated") {
+                  recordReportedCall(context, event.toolCall);
                   yield* emitTool(context, event.toolCall);
                 } else if (event._tag === "PlanUpdated") {
                   yield* emitPlan(context, event.payload);
@@ -6810,7 +6837,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 trackedTurn !== null && nativeParams.sessionId === (yield* Ref.get(activeSessionId))
                   ? withTrackedPermissionToolCall(
                       nativeParams,
-                      trackedTurn.tools.get(nativeParams.toolCall.toolCallId),
+                      runningToolCall(trackedTurn, nativeParams.toolCall.toolCallId),
                     )
                   : nativeParams;
               const transportRequestId = requestContext.requestId;
@@ -6859,7 +6886,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // off the permission request for that call; take it from the
                   // tool already seen under the same id so policy can tell a
                   // read from a write.
-                  const knownTool = context?.tools.get(params.toolCall.toolCallId);
+                  const knownTool = runningToolCall(context, params.toolCall.toolCallId);
                   const knownKind = knownTool?.kind;
                   const policyRequest =
                     params.toolCall.kind == null && knownKind !== undefined
@@ -8636,6 +8663,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
               nativeMetadata: initialNativeMetadata,
               tools: new Map(),
+              reportedCalls: new Map(),
               toolUpdatesSkipped: new Map(),
               toolStartedAt: new Map(),
               subagents: new Map(),

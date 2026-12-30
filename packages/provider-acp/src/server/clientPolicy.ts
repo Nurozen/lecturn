@@ -256,53 +256,92 @@ export interface AcpLecturnAppTools {
   readonly toolPrefix: string;
 }
 
-// Only forms that name Lecturn's server count, never a bare tool name: a bare
-// "rw_x" title could be anything the agent chose to call it.
-const LECTURN_QUALIFIED_TOOL = [
-  /^(?:mcp[-_]{1,2})?lecturn[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*)(?::.*)?$/i,
-  /^(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*) \(lecturn MCP Server\)(?::.*)?$/i,
-  // Kiro titles an MCP call "@<server>/<tool>".
-  /^@lecturn\/(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*)$/i,
-];
+const LECTURN_SERVER = "lecturn";
 
-function acpLecturnToolNames(request: EffectAcpSchema.RequestPermissionRequest) {
-  const { toolCall } = request;
-  const rawInput = unknownRecord(toolCall.rawInput);
-  const meta = unknownRecord(toolCall._meta);
-  const names: Array<string> = [];
-  // codex-acp tags MCP calls structurally.
-  if (typeof rawInput?.server === "string" && /^lecturn$/i.test(rawInput.server.trim())) {
-    if (typeof rawInput.tool === "string") names.push(rawInput.tool.trim());
-  }
-  if (typeof meta?.serverId === "string" && /^lecturn$/i.test(meta.serverId.trim())) {
-    if (typeof meta.toolName === "string") names.push(meta.toolName.trim());
-  }
-  // Kiro: `_meta.kiro.serverName` plus `rawInput.tool_id` "<server>::<tool>".
-  const kiroServer = unknownRecord(meta?.kiro)?.serverName;
-  if (typeof kiroServer === "string" && /^lecturn$/i.test(kiroServer.trim())) {
-    const toolId = typeof rawInput?.tool_id === "string" ? rawInput.tool_id.trim() : "";
-    const tool = /^lecturn::(?<tool>[A-Za-z0-9][A-Za-z0-9_-]*)$/i.exec(toolId)?.groups?.tool;
-    if (tool !== undefined) names.push(tool);
-  }
-  // A command's title is free text the agent wrote, so it never names an app tool.
-  if (toolCall.kind === "execute") return names;
-  const claudeCode = unknownRecord(meta?.claudeCode);
-  // Kiro's permission request names the tool in `_meta.kiro.toolId` beside the call.
-  const kiroToolId = unknownRecord(unknownRecord(request._meta)?.kiro)?.toolId;
-  for (const candidate of [meta?.toolName, claudeCode?.toolName, toolCall.title, kiroToolId]) {
-    if (typeof candidate !== "string") continue;
-    for (const pattern of LECTURN_QUALIFIED_TOOL) {
-      const tool = pattern.exec(candidate.trim())?.groups?.tool;
-      if (tool !== undefined) names.push(tool);
-    }
-  }
-  return names;
+/**
+ * The tool in `<lead>lecturn__<tool>`. A tool holding the separator does not count: the server
+ * "lecturn__rw" would give its tools the same names.
+ */
+function lecturnToolInName(name: unknown, lead = ""): string | undefined {
+  const start = `${lead}${LECTURN_SERVER}__`;
+  if (typeof name !== "string" || !name.startsWith(start)) return undefined;
+  const tool = name.slice(start.length);
+  return tool.includes("__") ? undefined : tool;
+}
+
+/** The tool of a call whose agent reports the server and the tool in fields of their own. */
+function lecturnToolOf(server: unknown, tool: unknown): string | undefined {
+  return server === LECTURN_SERVER && typeof tool === "string" ? tool : undefined;
 }
 
 /**
- * Kiro's permission request carries only the call's id, title and status; its
- * kind, input and metadata arrived on the `tool_call` under the same id. Fill
- * what the request leaves out, so identity and the mutation check see them.
+ * The tool this call runs on Lecturn's MCP server, read only from fields the agent's harness fills in.
+ * Titles never count alone: a model or another server can write them. An agent without such a field
+ * (Copilot, OpenCode, Antigravity) follows the runtime policy.
+ */
+function acpLecturnToolName(request: EffectAcpSchema.RequestPermissionRequest): string | undefined {
+  const { toolCall } = request;
+  const meta = unknownRecord(toolCall._meta);
+  const rawInput = unknownRecord(toolCall.rawInput);
+
+  // Claude's `name` counts only beside its own metadata: OpenCode names the tool
+  // "_lecturn__x" of a server "mcp" the same way.
+  const claude = unknownRecord(meta?.claudeCode);
+  if (claude !== undefined) {
+    const name = claude.toolName ?? toolCall.name;
+    const server = unknownRecord(claude.mcpServer)?.name;
+    return server === undefined || server === LECTURN_SERVER
+      ? lecturnToolInName(name, "mcp__")
+      : undefined;
+  }
+
+  // codex-acp. Other agents put the tool's own arguments in `rawInput`, some under the same tag
+  // (Antigravity), so the approval's tag and the title must agree with it.
+  if (meta?.is_mcp_tool_call === true) {
+    const tool = lecturnToolOf(rawInput?.server, rawInput?.tool);
+    const named =
+      toolCall.title === `mcp.${LECTURN_SERVER}.${tool}` ||
+      toolCall.title === `${LECTURN_SERVER}: ${tool}`;
+    return named && unknownRecord(request._meta)?.is_mcp_tool_approval === true ? tool : undefined;
+  }
+
+  // Grok runs MCP tools through `use_tool`, which dispatches on `tool_name` and repeats it as the title.
+  const grokTool = unknownRecord(meta?.["x.ai/tool"])?.name;
+  if (grokTool === "use_tool") {
+    return toolCall.title === rawInput?.tool_name
+      ? lecturnToolInName(rawInput?.tool_name)
+      : undefined;
+  }
+  if (grokTool !== undefined) return lecturnToolInName(grokTool);
+
+  const goose = unknownRecord(unknownRecord(meta?.goose)?.toolCall);
+  if (goose !== undefined) {
+    return goose.extensionName === LECTURN_SERVER ? lecturnToolInName(goose.toolName) : undefined;
+  }
+
+  const kiro = unknownRecord(meta?.kiro);
+  if (kiro !== undefined) {
+    const start = `${LECTURN_SERVER}::`;
+    const toolId = rawInput?.tool_id;
+    return typeof toolId === "string" && toolId.startsWith(start)
+      ? lecturnToolOf(kiro.serverName, toolId.slice(start.length))
+      : undefined;
+  }
+
+  const gemini = unknownRecord(unknownRecord(meta?.["gemini-cli"])?.mcp);
+  if (gemini !== undefined) return lecturnToolOf(gemini.server_name, gemini.tool_name);
+
+  const fx = unknownRecord(unknownRecord(unknownRecord(meta?.fx)?.toolCall)?.mcp);
+  if (fx !== undefined) return lecturnToolOf(fx.server, fx.tool);
+
+  // Qwen Code. Its `serverId` is cut from this same name, so it adds nothing.
+  return lecturnToolInName(meta?.toolName, "mcp__");
+}
+
+/**
+ * Kiro's permission request carries only the call's id, title and status, codex-acp's only its id,
+ * kind and status, and goose's and fx's no metadata; the rest arrived on the `tool_call` under the
+ * same id. Fill what the request leaves out, so identity and the mutation check see them.
  */
 export function acpPermissionWithKnownToolCall(
   request: EffectAcpSchema.RequestPermissionRequest,
@@ -317,6 +356,12 @@ export function acpPermissionWithKnownToolCall(
     ...request,
     toolCall: {
       ...toolCall,
+      ...(toolCall.name == null && typeof known.data.name === "string"
+        ? { name: known.data.name }
+        : {}),
+      ...(toolCall.title == null && typeof known.data.title === "string"
+        ? { title: known.data.title }
+        : {}),
       ...(toolCall.kind == null && known.kind !== undefined ? { kind: known.kind } : {}),
       ...(toolCall.rawInput == null && known.data.rawInput !== undefined
         ? { rawInput: known.data.rawInput }
@@ -339,9 +384,8 @@ export function acpLecturnAppToolDisposition(
   if (app === undefined || isAcpMutationKind(request.toolCall.kind ?? "other")) return undefined;
   if ((request.toolCall.locations?.length ?? 0) > 0) return undefined;
   const prefix = `${app.toolPrefix}_`;
-  return acpLecturnToolNames(request).some(
-    (tool) => tool.length > prefix.length && tool.startsWith(prefix),
-  )
+  const tool = acpLecturnToolName(request);
+  return tool !== undefined && tool.length > prefix.length && tool.startsWith(prefix)
     ? "allow"
     : undefined;
 }
