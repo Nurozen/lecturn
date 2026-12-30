@@ -279,6 +279,12 @@ the fork is deleted too. [Thread notes](./thread-notes.md) and [Decisions](./dec
 erased thread stay, and so does what [Contextual](./contextual.md) and your [Squires](./squires.md) keep
 about it, which can quote the conversation.
 
+Files attached to a thread are removed when you delete it, whatever the settings. Files that another
+existing thread shows always stay. If the thread has forks, its other files can stay too, and deleting
+the forks later can leave them all behind. With the setting for that thread on, only the files its forks
+show stay, and deleting the last fork that shows them removes them. The settings do not remove files left
+behind by forks you deleted earlier.
+
 A scheduled task that posts into one thread keeps running after you archive that thread, and
 each run fails. Settle the thread instead, or move or pause the task in **Settings → Scheduled
 tasks**.

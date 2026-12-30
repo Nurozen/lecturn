@@ -2297,8 +2297,9 @@ pull requests, launcher protocol 4.
   dropped in `orchestration-v2/outsideView.ts` for guests, apps and embeds. Add new ones there.
 - **Leftover worktree folder (D125, #35194).** Before a restore it is renamed to
   `<path>.leftover-<stamp>` and a notice in the thread names it; upstream deletes it.
-- **Attachments (#34879).** `getThreadAttachmentIds` lists every file a thread shows. Only a
-  deletion plan passes `omitShownByLiveForks`; the sweep and `appAuthorization.ts` need all.
+- **Attachments (#34879).** `getThreadAttachmentIds` lists what a deletion may remove. The cleanup
+  worker and `appAuthorization.ts` pass `includeShownByLiveFork`, because they need every file a
+  thread shows; a deletion plan must not.
 - **Provider sessions (#31186).** The installation gate wraps
   `lecturnHooks.aroundProviderSessionOpen`, and `messageIntake` sits inside `aroundThreadLock`.
   Every direct `adapter.openSession` call goes through that hook, the session importer too.
@@ -2465,7 +2466,11 @@ ids above them.
   nothing. `ERASE_NEW_BY_DEFAULT` turns the default round. The `thread-content.purge` effect is
   always planned and then finds nothing. A new upstream cleanup of deleted threads goes behind the
   same gate; upstream tests of it switch the setting on. `ErasedForkContent` separately holds back
-  Contextual, Squire and other fork content, also with both settings on.
+  Contextual, Squire and other fork content, also with both settings on. Attached files go with the
+  deletion itself, with one more difference (upstream d2a894a247): while a live fork exists all files
+  of the deleted source stay, and deleting the fork does not come back for them. Only a source whose
+  setting is on keeps just what a live fork shows, and is freed with its last fork
+  (`getThreadAttachmentIds`, `fork/AttachmentReferences.ts`).
 
 **Test fixtures.** Incoming fixtures may hardcode upstream product names and
 domains. The fork's copies expect Lecturn strings. Take upstream's assertion _logic_, keep

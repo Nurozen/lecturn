@@ -30,6 +30,12 @@ export interface ErasableDeletions {
   readonly before: string | null;
 }
 
+/** Whether a thread deleted at `deletedAt` is among them. */
+export const isErasableDeletion = (erasable: ErasableDeletions | null, deletedAt: string) =>
+  erasable !== null &&
+  deletedAt >= erasable.since &&
+  (erasable.before === null || deletedAt < erasable.before);
+
 /**
  * The deletions whose threads may lose their text and checkpoints. Null: none, also when only one
  * setting is on and the update left no record of its time to tell old from new.
