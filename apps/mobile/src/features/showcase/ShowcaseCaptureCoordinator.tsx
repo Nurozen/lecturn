@@ -449,6 +449,8 @@ const CAPTURE_FLOWS: Partial<Record<string, (c: CaptureFlowContext) => Navigatio
   "stave-space": homeAnd((c) => [{ name: "AddProject" }, { name: "AddProjectStaveSpace", params: { environmentId: cabin(c) } }]),
   "stave-saga": homeAnd((c) => [{ name: "AddProject" }, { name: "AddProjectStaveSaga", params: { environmentId: cabin(c) } }]),
   // Capture-only (batch-e41a7c).
+  "lang-de": languagePage,
+  "lang-ja": languagePage,
   "lang-page": languagePage,
   "lang-es-page": languagePage,
   "lang-es-settings": settingsPage(),
@@ -743,6 +745,7 @@ export function installShowcaseCapture(
   let environmentsOff: ReadonlyArray<string> = [];
   let fixtureSeen = false;
   let spanish = false;
+  let chosenLanguage: string | undefined;
   let terminalFont = false;
   const isCancelled = (run?: Run) => () => disposed || run?.cancelled === true;
 
@@ -943,6 +946,12 @@ export function installShowcaseCapture(
       terminalFont = requestedScene === "terminal-font";
       const size = terminalFont ? 16 : null;
       setTimeout(() => appAtomRegistry.set(updateMobilePreferencesAtom, { terminalFontSize: size } as never), terminalFont ? 4_000 : 0);
+    }
+    // Capture-only (batch-d4000a): these two scenes set the language for the rest of the run, without taps.
+    const language = /^lang-(de|ja)$/.exec(requestedScene ?? "")?.[1];
+    if (language && storedPreferences && chosenLanguage !== language) {
+      chosenLanguage = language;
+      appAtomRegistry.set(updateMobilePreferencesAtom, { language } as never);
     }
     // The taps choose the language; leaving the language scenes always ends in English.
     if (requestedScene?.startsWith("lang-es")) spanish = true;
