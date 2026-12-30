@@ -55,6 +55,7 @@ const foldersAbove = (file: string) => {
   return folders;
 };
 
+/** `.GITIGNORE` counts too, which Git reads where the volume ignores case. */
 export const isIgnoreFile = (file: string) => /(?:^|\/)\.gitignore$/i.test(file);
 const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 const folderOf = (file: string) => file.slice(0, file.lastIndexOf("/") + 1);
@@ -77,6 +78,13 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
     fileSystem.readFileString(file).pipe(
       Effect.map(rulesIn),
       Effect.orElseSucceed(() => ""),
+    );
+
+  /** Git does not read a .gitignore that is a symlink. */
+  const readWorkspaceRules = (file: string) =>
+    fileSystem.readLink(file).pipe(
+      Effect.as(""),
+      Effect.catch(() => readRules(file)),
     );
 
   const readSharedRules = Effect.fn("CheckpointIgnoreRules.readSharedRules")(function* (
@@ -152,22 +160,23 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
   const readParents = Effect.fn("CheckpointIgnoreRules.readParents")(function* (
     cwd: string,
     prefix: string,
+    read: typeof readRules = readRules,
   ) {
     if (prefix === "") return [];
     let folder = yield* fileSystem.realPath(cwd);
     const parents: Array<readonly [string, string]> = [];
     for (const parent of foldersAbove(prefix).slice(0, -1).toReversed()) {
       folder = path.dirname(folder);
-      parents.push([parent, yield* readRules(path.join(folder, ".gitignore"))]);
+      parents.push([parent, yield* read(path.join(folder, ".gitignore"))]);
     }
     return parents;
   });
 
-  const readFiles = (cwd: string, prefix: string, files: ReadonlyArray<string>) =>
+  const readFiles = (cwd: string, prefix: string, files: ReadonlyArray<string>, read = readRules) =>
     Effect.forEach(
       files,
       (file) =>
-        readRules(path.join(cwd, file)).pipe(
+        read(path.join(cwd, file)).pipe(
           Effect.map((rules) => [prefix + folderOf(file), rules] as const),
         ),
       { concurrency: 16 },
@@ -312,8 +321,8 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
         ? undefined
         : yield* Effect.all([
             readSharedRules(operation, cwd, gitCommonDir),
-            readParents(cwd, prefix),
-            readFiles(cwd, prefix, input.remaining),
+            readParents(cwd, prefix, readWorkspaceRules),
+            readFiles(cwd, prefix, input.remaining, readWorkspaceRules),
           ]).pipe(
             Effect.map(([present, parents, files]) => ({
               ...present,
@@ -339,6 +348,8 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
       const folder = folderOf(file);
       if (savedFiles[folder] === undefined) blobs.set(folder, oid);
     }
+    const folderKey = (folder: string) => (input.ignoreCase ? folder.toLowerCase() : folder);
+    const ruleFolders = new Set([...blobs.keys(), ...Object.keys(savedFiles)].map(folderKey));
 
     // check-ignore reads these copies, with a repository of its own so that the user's present
     // info/exclude does not count.
@@ -437,7 +448,10 @@ export const make = Effect.fn("CheckpointIgnoreRules.make")(function* (execute: 
       return kept;
     });
 
-    return { directory, ignored };
+    /** Whether a folder has an ignore file of its own, which can match the folder's own path. */
+    const hasRulesIn = (folder: string) => ruleFolders.has(folderKey(folder));
+
+    return { directory, ignored, hasRulesIn };
   });
 
   return { checkIgnore, readTrailer, removeLeftovers, open };

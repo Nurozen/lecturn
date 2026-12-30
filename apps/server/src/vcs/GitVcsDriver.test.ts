@@ -1559,13 +1559,46 @@ it.effect.each([
     files: { ".gitignore": "*.log\n", "run.log": "" },
     lost: [],
   },
+  {
+    turn: "adds an ignore file that shows a file its own exclude rule hides",
+    exclude: "*.log\n",
+    files: { ".gitignore": "sub/\n", "sub/.gitignore": "!run.log\n", "sub/run.log": "" },
+    lost: [".gitignore", "sub/.gitignore", "sub/run.log"],
+  },
+  {
+    turn: "adds an ignore file that is a symlink",
+    files: { ".gitignore": "sub/\n", "all.txt": "*\n", "sub/run.log": "" },
+    link: { from: "sub/.gitignore", to: "../all.txt" },
+    lost: [".gitignore", "all.txt", "sub/.gitignore", "sub/run.log"],
+  },
+  {
+    turn: "changes one that the index says is unchanged",
+    rules: ".env\n",
+    before: ["update-index", "--assume-unchanged", "pkg/.gitignore"],
+    files: { ".gitignore": ".env\n*.log\n", "run.log": "" },
+    lost: ["run.log"],
+  },
+  {
+    turn: "stages a file that only its own rules ignore",
+    files: { ".gitignore": "*.log\n", "run.log": "", "other.log": "" },
+    after: ["add", "-f", "pkg/run.log"],
+    lost: [".gitignore", "other.log"],
+    lostFromIndex: ["run.log"],
+  },
 ] as ReadonlyArray<{
   readonly turn: string;
   readonly rules?: string;
+  readonly exclude?: string;
+  readonly before?: ReadonlyArray<string>;
   readonly files: Readonly<Record<string, string>>;
+  readonly link?: { readonly from: string; readonly to: string };
+  readonly after?: ReadonlyArray<string>;
   readonly lost: ReadonlyArray<string>;
-}>)("names every file a restore deletes when the turn $turn", ({ rules, files, lost }) =>
+  readonly lostFromIndex?: ReadonlyArray<string>;
+}>)("names every untracked file a restore deletes when the turn $turn", (scenario) =>
   Effect.gen(function* () {
+    const { rules, files, link, lost, lostFromIndex = [] } = scenario;
+    if (link !== undefined && !symlinksSupported) return;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const root = yield* fs.makeTempDirectoryScoped();
@@ -1582,26 +1615,72 @@ it.effect.each([
     yield* fs.writeFileString(path.join(root, "outside.log"), "outside\n");
     yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
 
+    if (scenario.before !== undefined) yield* git(scenario.before);
+    if (scenario.exclude !== undefined) {
+      yield* fs.writeFileString(path.join(root, ".git", "info", "exclude"), scenario.exclude);
+    }
     for (const [name, content] of Object.entries(files)) {
       const file = path.join(cwd, name);
       yield* fs.makeDirectory(path.dirname(file), { recursive: true });
       yield* fs.writeFileString(file, content);
     }
+    if (link !== undefined) yield* fs.symlink(link.to, path.join(cwd, link.from));
+    if (scenario.after !== undefined) yield* git(scenario.after);
     const listed = Effect.map(fs.readDirectory(root, { recursive: true }), (entries) =>
       entries.filter((entry) => !entry.startsWith(".git/")),
     );
-    const names = new Set(Object.keys(files).map((name) => `pkg/${name}`));
+    const names = new Set(
+      [...Object.keys(files), ...(link === undefined ? [] : [link.from])].map(
+        (name) => `pkg/${name}`,
+      ),
+    );
     const before = yield* listed;
     const preview = yield* driver.checkpoints.listRestoreDeletions({ cwd, checkpointRef });
     assert.deepEqual([...preview.paths].sort(), [...lost].sort());
     assert.isFalse(preview.truncated);
-    yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef });
+    const reported: Array<string> = [];
+    yield* driver.checkpoints.restoreCheckpoint({
+      cwd,
+      checkpointRef,
+      onKept: (paths) => reported.push(...paths),
+    });
     const after = new Set(yield* listed);
     const deleted = before.filter((entry) => !after.has(entry) && names.has(entry));
-    assert.deepEqual(deleted.sort(), lost.map((entry) => `pkg/${entry}`).sort());
+    const gone = [...lost, ...lostFromIndex].map((entry) => `pkg/${entry}`);
+    assert.deepEqual(deleted.sort(), gone.sort());
+    for (const entry of [...(preview.keptPaths ?? []), ...reported]) {
+      assert.isTrue(after.has(`pkg/${entry}`), `${entry} is named as kept`);
+    }
     if (rules !== undefined) {
       assert.equal(yield* fs.readFileString(path.join(cwd, ".env")), "TOKEN\n");
     }
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("names a deleted file beside a large ignored folder that stays", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    yield* fs.writeFileString(path.join(cwd, ".gitignore"), "deps/\n");
+    yield* git(["add", "-A"]);
+    yield* git(["commit", "-qm", "rules"]);
+    // The paths in it add up to more than two megabytes.
+    const folder = path.join(cwd, "deps", "p".repeat(80), "q".repeat(80));
+    yield* fs.makeDirectory(folder, { recursive: true });
+    yield* Effect.forEach(
+      Array.from({ length: 12_000 }, (_, index) => path.join(folder, `${index}.js`)),
+      (file) => fs.writeFileString(file, ""),
+      { concurrency: 64, discard: true },
+    );
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+    yield* fs.writeFileString(path.join(cwd, ".gitignore"), "deps/\n*.log\n");
+    yield* fs.writeFileString(path.join(cwd, "run.log"), "turn\n");
+    const preview = yield* driver.checkpoints.listRestoreDeletions({ cwd, checkpointRef });
+    assert.deepEqual(preview, { paths: ["run.log"], truncated: false, keptPaths: [] });
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 

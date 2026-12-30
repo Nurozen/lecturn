@@ -43,8 +43,9 @@ describe("the host's folders in a text the server wrote", () => {
         type: "error",
         failure: { ...failure, message: shown },
       });
-      expect(view({ type: "system_notice", message: text } as never)).toEqual({
+      expect(view({ type: "system_notice", title: text, message: text } as never)).toEqual({
         type: "system_notice",
+        title: shown,
         message: shown,
       });
       // What the agent itself wrote stays as it wrote it.
