@@ -217,6 +217,17 @@ public final class LecturnNativeControlsModule: Module {
     return arguments[flagIndex + 1]
   }
 
+  // Capture-only (F9): see CaptureF9Beat.
+  @JS
+  func captureF9Tick() {
+    CaptureF9Beat.shared.jsTick()
+  }
+
+  @JS
+  func captureF9Note(text: String) {
+    CaptureF9Beat.shared.note(text)
+  }
+
   @JS
   func getShowcasePairingUrl() -> String? {
     launchArgument("--showcasePairingUrl")
