@@ -1,81 +1,83 @@
-# On-demand Windows test lane. Manual only: nothing in the suite passes on
-# Windows yet, so this exists to give contributors (and agents) a cloud Windows
-# box to iterate against. Once the suite is green here, fold it into ci.yml.
-#
-#   gh workflow run windows-tests.yml --ref <branch> -f package=packages/shared
-#   gh workflow run windows-tests.yml --ref <branch> -f package=apps/server \
-#     -f files="src/process/externalLauncher.test.ts src/cli/theme.test.ts"
-#   gh run watch && gh run view --log-failed
+# Throwaway capture branch: pictures of the web app before and after the sync, and a live run of a guest link and an
+# embed, all on made-up data with a mock agent.
+# Publishes nothing: no secrets, no environment, read-only token. Uploads pictures and logs.
 name: Windows Tests
+run-name: "web pictures, before and after"
 
 on:
   workflow_dispatch:
     inputs:
-      package:
-        description: "Workspace directory to test, e.g. apps/server or packages/shared. Empty runs every package except apps/server."
+      groups:
+        description: "Groups to run, as a JSON list"
         type: string
-        default: ""
-      files:
-        description: "Space-separated test files relative to the package directory. Empty runs the package's whole suite. Requires package."
-        type: string
-        default: ""
+        default: '["en-wide","en-phone","de","ja","live"]'
 
 permissions:
   contents: read
 
+env:
+  HEAD_SHA: 74a3a6d7cacc4217d6547fa2170f2b5c5a1b7c01
+  MAIN_SHA: 65b6cca34de6b4354a8c35c1d96a8c5e80d9b8cd
+
 jobs:
-  test:
-    name: Test (${{ inputs.package || 'all non-server' }})
-    runs-on: windows-2025
-    timeout-minutes: 45
+  pictures:
+    name: Pictures ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(inputs.groups) }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          path: tool
+          sparse-checkout: webshots
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          path: head
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
-
-      # setup-vp's own cache restores a Linux-shaped store on Windows, which is
-      # slower than no cache (see #7975). Cache pnpm's Windows store directly.
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          node-version-file: package.json
+          ref: ${{ env.MAIN_SHA }}
+          path: main
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: head/package.json
           cache: false
           run-install: false
-
-      - name: Resolve package cache path
-        id: package_cache_path
-        shell: pwsh
-        run: '"path=$(vp pm cache dir)" >> $env:GITHUB_OUTPUT'
-
-      - name: Cache packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.package_cache_path.outputs.path }}
-          key: windows-tests-packages-v1-${{ hashFiles('pnpm-lock.yaml') }}
-
-      - name: Install
-        run: vp install
-
-      - name: Ensure Electron runtime is installed
-        if: inputs.package == '' || inputs.package == 'apps/desktop'
-        run: vp run --filter "@lecturn/desktop" ensure:electron
-
-      # `vp run ... test -- <files>` does not forward positional args to vitest,
-      # so file-scoped runs call `vp test run` inside the package instead.
-      - name: Test
-        shell: pwsh
+      - name: Fonts for Japanese
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+      - name: Install each version's own packages
         run: |
-          $package = '${{ inputs.package }}'
-          $files = '${{ inputs.files }}'
-          if ($package -eq '') {
-            vp run --parallel --concurrency-limit 4 --filter '!lecturn' --filter '!@lecturn/monorepo' test
-          } elseif ($files -eq '') {
-            vp run --filter "./$package" test
-          } else {
-            Set-Location $package
-            vp test run $files.Split(' ')
-          }
+          for tree in main head; do (cd "$tree" && vp install); done
+      - name: Build both web apps
+        env:
+          LECTURN_RELAY_URL: ""
+          VITE_LECTURN_RELAY_URL: ""
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          for tree in main head; do (cd "$tree/apps/web" && vp build > "$RUNNER_TEMP/build-$tree.log" 2>&1 || { tail -40 "$RUNNER_TEMP/build-$tree.log"; exit 1; }); done
+          ls -d main/apps/web/dist head/apps/web/dist
+      - name: Before and after
+        run: |
+          node_dir=$(dirname "$(cd head && node -p process.execPath)")
+          export PATH="$node_dir:$PATH"
+          export SHOTS_WORK=/tmp/fixture SHOTS_OUT="$RUNNER_TEMP/out" SHOTS_CHROME=/usr/bin/google-chrome
+          node --version; google-chrome --version; df -h /tmp | tail -1
+          bash tool/webshots/rounds.sh "${{ matrix.group }}" "$GITHUB_WORKSPACE/main" "$GITHUB_WORKSPACE/head"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: web-${{ matrix.group }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 3
