@@ -1,81 +1,164 @@
-# On-demand Windows test lane. Manual only: nothing in the suite passes on
-# Windows yet, so this exists to give contributors (and agents) a cloud Windows
-# box to iterate against. Once the suite is green here, fold it into ci.yml.
-#
-#   gh workflow run windows-tests.yml --ref <branch> -f package=packages/shared
-#   gh workflow run windows-tests.yml --ref <branch> -f package=apps/server \
-#     -f files="src/process/externalLauncher.test.ts src/cli/theme.test.ts"
-#   gh run watch && gh run view --log-failed
+# Throwaway capture branch: a published, signed nightly updates itself on hosted Macs. It has this file's name because
+# only a workflow that main knows can be started by hand.
+# Publishes nothing and builds nothing: no secrets, no signing key, no environment, a read-only token, no caches.
+# Made-up data only. Relay, sign-in and telemetry addresses are blocked before the app starts.
 name: Windows Tests
+run-name: "self-update ${{ inputs.old }} to ${{ inputs.new }}, ${{ inputs.arch }}"
 
 on:
   workflow_dispatch:
     inputs:
-      package:
-        description: "Workspace directory to test, e.g. apps/server or packages/shared. Empty runs every package except apps/server."
+      old:
+        description: "Installed versions, with commas between them"
         type: string
-        default: ""
-      files:
-        description: "Space-separated test files relative to the package directory. Empty runs the package's whole suite. Requires package."
+        default: "0.0.53-nightly.20261229.190"
+      new:
+        description: "The version the app must find: a nightly, or newest"
         type: string
-        default: ""
+        default: "newest"
+      arch:
+        description: "Which Macs"
+        type: choice
+        default: arm64
+        options: [arm64, x64, both]
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    name: Test (${{ inputs.package || 'all non-server' }})
-    runs-on: windows-2025
-    timeout-minutes: 45
+  plan:
+    name: What must be true first
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      new: ${{ steps.plan.outputs.new }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
+            scripts/gatepack
+            .github
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD: ${{ inputs.old }}
+          NEW: ${{ inputs.new }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          for file in scripts/gatepack/*.mjs; do node --check "$file"; done
+          node scripts/gatepack/selfupdate-plan.mjs
 
-      # setup-vp's own cache restores a Linux-shaped store on Windows, which is
-      # slower than no cache (see #7975). Cache pnpm's Windows store directly.
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+  mac:
+    name: ${{ matrix.old }} on ${{ matrix.arch }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      OLD: ${{ matrix.old }}
+      NEW: ${{ needs.plan.outputs.new }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /package.json
+            /scripts/gatepack/
+          sparse-checkout-cone-mode: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
           node-version-file: package.json
           cache: false
           run-install: false
-
-      - name: Resolve package cache path
-        id: package_cache_path
-        shell: pwsh
-        run: '"path=$(vp pm cache dir)" >> $env:GITHUB_OUTPUT'
-
-      - name: Cache packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.package_cache_path.outputs.path }}
-          key: windows-tests-packages-v1-${{ hashFiles('pnpm-lock.yaml') }}
-
-      - name: Install
-        run: vp install
-
-      - name: Ensure Electron runtime is installed
-        if: inputs.package == '' || inputs.package == 'apps/desktop'
-        run: vp run --filter "@lecturn/desktop" ensure:electron
-
-      # `vp run ... test -- <files>` does not forward positional args to vitest,
-      # so file-scoped runs call `vp test run` inside the package instead.
-      - name: Test
-        shell: pwsh
+      - name: Block the live addresses, GitHub stays open
         run: |
-          $package = '${{ inputs.package }}'
-          $files = '${{ inputs.files }}'
-          if ($package -eq '') {
-            vp run --parallel --concurrency-limit 4 --filter '!lecturn' --filter '!@lecturn/monorepo' test
-          } elseif ($files -eq '') {
-            vp run --filter "./$package" test
-          } else {
-            Set-Location $package
-            vp test run $files.Split(' ')
+          echo "GATE_WORK=$RUNNER_TEMP/gate" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/gate/out" "$RUNNER_TEMP/gate/old"
+          for name in relay.cloudgatherer.net relay.lecturn.cloudgatherer.net lecturn.cloudgatherer.net nightly.lecturn.cloudgatherer.net clerk.lecturn.cloudgatherer.net us.i.posthog.com eu.i.posthog.com us-assets.i.posthog.com; do
+            printf '\n0.0.0.0 %s' "$name"
+          done | sudo tee -a /etc/hosts > /dev/null
+          echo | sudo tee -a /etc/hosts > /dev/null
+          tail -9 /etc/hosts
+          sw_vers; uname -m; whoami; launchctl managername; spctl --status || true
+      - name: Install the published old version from its disk image
+        id: install
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "v$OLD" -R "$GITHUB_REPOSITORY" -p "Lecturn-$OLD-$ARCH.dmg" -D "$GATE_WORK/old"
+          cat > "$GATE_WORK/mac.sh" <<'EOF'
+          put_old() {
+            local at; at="$(mktemp -d)"
+            hdiutil attach -nobrowse -readonly -mountpoint "$at" "$GATE_WORK"/old/*.dmg > /dev/null
+            local found; found="$(cd "$at" && ls -d *.app)"
+            rm -rf "/Applications/$found"
+            ditto "$at/$found" "/Applications/$found"
+            hdiutil detach "$at" > /dev/null
+            echo "/Applications/$found"
           }
+          # Everything here must hold for the old and for the new version. $1 is the app, $2 a name for the notes.
+          prove() {
+            codesign --verify --deep --strict --verbose=1 "$1"
+            codesign --verify --strict -R="notarized" --check-notarization "$1"
+            echo "notarized: yes"
+            xcrun stapler validate "$1"
+            spctl -a -vv -t exec "$1" 2>&1
+            codesign -dv "$1" 2>&1 | grep -E "^(Identifier|TeamIdentifier|Authority|Timestamp|Runtime Version)" || true
+            codesign -dv "$1" 2>&1 | grep -E "^(Identifier|TeamIdentifier)=" > "$GATE_WORK/out/$2-signer.txt"
+            codesign -d -r- "$1" 2>/dev/null | grep "designated" >> "$GATE_WORK/out/$2-signer.txt"
+            echo "version $(plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist"), programs for $(lipo -archs "$1/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$1/Contents/Info.plist")")"
+          }
+          EOF
+          source "$GATE_WORK/mac.sh"
+          app="$(put_old)"
+          echo "APP=$app" >> "$GITHUB_ENV"
+          prove "$app" old
+          [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "$OLD" ]]
+          echo "--- where this app looks for updates"; cat "$app/Contents/Resources/app-update.yml"
+          grep -q "provider: github" "$app/Contents/Resources/app-update.yml"
+      - name: Use the old version, make data, keep a copy
+        id: use
+        run: node scripts/gatepack/selfupdate.mjs use
+      - name: No click, no update
+        if: ${{ !cancelled() && steps.use.outcome != 'skipped' }}
+        run: node scripts/gatepack/selfupdate.mjs noclick
+      - name: The app updates itself through its own button
+        id: update
+        if: ${{ !cancelled() && steps.use.outcome != 'skipped' }}
+        run: node scripts/gatepack/selfupdate.mjs update
+      - name: Signature of the new version
+        if: ${{ !cancelled() && steps.update.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          source "$GATE_WORK/mac.sh"
+          prove "$APP" new
+          diff "$GATE_WORK/out/old-signer.txt" "$GATE_WORK/out/new-signer.txt"
+          echo "same app id, team and requirement as the old version"
+          helper="$APP/Contents/Resources/apple-speech/lecturn-apple-speech"
+          if [[ -f "$helper" ]]; then codesign --verify --strict "$helper"; codesign -dv "$helper" 2>&1 | grep TeamIdentifier; else echo "NOTE no Apple speech helper inside (nightlies before this pass have none)"; fi
+      - name: The data after the update, second start, a new message
+        id: after
+        if: ${{ !cancelled() && steps.update.outcome == 'success' }}
+        run: node scripts/gatepack/selfupdate.mjs after
+      - name: One more start
+        if: ${{ !cancelled() && steps.after.outcome != 'skipped' }}
+        run: node scripts/gatepack/selfupdate.mjs again
+      - name: The old version on the copy made before
+        if: ${{ !cancelled() && steps.use.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          source "$GATE_WORK/mac.sh"
+          put_old
+          node scripts/gatepack/selfupdate.mjs older
+      # Logs, counts and small pictures of made-up data. No installers.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: selfupdate-${{ matrix.old }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/gate/out/
+          retention-days: 3
