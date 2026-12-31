@@ -156,6 +156,19 @@ async function settled(s, at, limit) {
 const busy = [];
 const load = (on) => { if (on) for (let i = 0; i < 8; i += 1) busy.push(spawn("yes", [], { stdio: ["ignore", openSync("/dev/null", "w"), "ignore"] })); else for (const child of busy.splice(0)) child.kill("SIGKILL"); };
 
+/** The server's own list of the pairing requests of one start: time after the launch, step, answer. It holds no codes. */
+function pairingAnswers(s, port, from, to) {
+  const file = join(s.dir, `server-pairing-${port}.txt`);
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").flatMap((line) => {
+    const time = /^\d\d:\d\d:\d\d\.\d{3}/.exec(line)?.[0];
+    if (!time) return [];
+    let t = Date.parse(`${new Date(from).toISOString().slice(0, 10)}T${time}Z`);
+    if (t < from - 43_200_000) t += 86_400_000;
+    return t >= from && t <= to ? [`${((t - from) / 1000).toFixed(1)} s ${line.slice(time.length).trim()}`] : [];
+  });
+}
+
 async function oneStart(s, kind, loaded) {
   const urls = kind === "stored" ? null : await pairingUrls(s);
   const n = s.starts.length + 1;
@@ -175,14 +188,18 @@ async function oneStart(s, kind, loaded) {
   s.starts.push(record); appendFileSync(join(out, "starts.jsonl"), `${JSON.stringify(record)}\n`);
   say(`${s.side} start ${n} ${kind}${loaded ? " loaded" : ""}: ${ready ? "all connected" : "NOT ALL CONNECTED"}, last socket at ${connected.join(" ")} s, sockets ${list.length}, replaced ${lost.length}, ${mb} MB, load ${host.toFixed(0)}`);
   for (const x of lost) say(`  REPLACED ${s.side} port ${x.port} opened ${clock(x.at)} (${((x.at - at) / 1000).toFixed(1)} s after the launch) closed ${clock(x.closed)} age ${x.age} s, in ${x.in} out ${x.out} bytes, ${x.clientEnd ? `the client's end was seen ${((x.closed - x.clientEnd) / 1000).toFixed(2)} s before` : "no end from the client seen"}, close code and closing side not known; next opened ${list.filter((y) => y.port === x.port && y.at >= x.closed - 50 && y !== x).map((y) => `${((y.at - x.closed) / 1000).toFixed(2)} s later`)[0] ?? "never"}`);
+  if (!ready) for (const server of s.servers) if (!list.some((x) => x.port === server.port && x.out > 1_000)) {
+    const answers = pairingAnswers(s, server.port, at, stop);
+    say(`  PAIRING ${s.side} port ${server.port}: ${answers.length > 0 ? answers.join("; ") : "the app asked this server nothing"}`);
+  }
   if (ready && kind !== "stored") s.paired = true;
   return ready;
 }
 
 function summary() {
-  for (const s of sides) for (const [name, test] of [["paired starts", (r) => r.kind === "stored"], ["first pairings", (r) => r.kind === "first"]]) {
+  for (const s of sides) for (const [name, test] of [["paired starts", (r) => r.kind === "stored"], ["first pairings", (r) => r.kind === "first"], ["first pairings, idle", (r) => r.kind === "first" && !r.loaded], ["first pairings, loaded", (r) => r.kind === "first" && r.loaded], ["second and third tries", (r) => r.kind === "again"]]) {
     const all = (s.starts ?? []).filter(test); const lost = all.flatMap((r) => r.sockets.filter((x) => x.closed));
-    if (all.length > 0) say(`SUMMARY (app copies with one changed byte, no wipe of the login) ${s.side} ${name}: ${all.length}, all connected ${all.filter((r) => r.ready).length}, with a replaced socket ${all.filter((r) => r.sockets.some((x) => x.closed)).length}, sockets replaced ${lost.length} (under 1000 bytes sent ${lost.filter((x) => x.out < 1_000).length})`);
+    if (all.length > 0) say(`SUMMARY (app copies with one changed byte, no wipe of the login) ${s.side} ${name}: ${all.length}, all connected ${all.filter((r) => r.ready).length}, INCOMPLETE ${all.filter((r) => !r.ready).length}, with a replaced socket ${all.filter((r) => r.sockets.some((x) => x.closed)).length}, sockets replaced ${lost.length} (under 1000 bytes sent ${lost.filter((x) => x.out < 1_000).length})`);
   }
 }
 
@@ -198,11 +215,15 @@ try {
   for (let round = 1; Date.now() + longest < endAt; round += 1) {
     const began = Date.now();
     for (const s of round % 2 ? sides : [...sides].reverse()) {
-      await install(s);
-      for (let i = 0; i < 18 && loadavg()[0] > 8; i += 1) await wait(10_000);
-      for (let i = 0; !s.paired && i < 3; i += 1) await oneStart(s, "first", false);
+      // Three first pairings, each with a new install and an empty keychain, the first of them with a loaded Mac; the last one stays.
+      for (let turn = 0; turn < 3; turn += 1) {
+        await install(s);
+        for (let i = 0; i < 18 && loadavg()[0] > 8; i += 1) await wait(10_000);
+        await oneStart(s, "first", turn === 0);
+      }
+      for (let i = 0; !s.paired && i < 2; i += 1) await oneStart(s, "again", false);
       if (!s.paired) { say(`${s.side}: could not be paired in this block`); continue; }
-      for (let n = 1; n <= 8; n += 1) {
+      for (let n = 1; n <= 6; n += 1) {
         const kept = await oneStart(s, "stored", n > 1 && n % 3 === 0);
         if (n > 1 || s.checked) continue;
         // The changed copy must keep its login over a restart, on both sides, or the count of paired starts means nothing.
