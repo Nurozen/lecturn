@@ -318,6 +318,16 @@ export const hiddenWithoutCheckout = (): boolean => {
   return scope?.forge !== false && scope?.forge !== "list";
 };
 
+/**
+ * Lecturn: marks a tool that changes something outside Lecturn, such as a forge or an issue
+ * tracker. Its handler must be a `McpToolAccess.writesOutside`; the list offers it only to callers
+ * which that admits.
+ */
+export const OutsideWrite = Context.Reference<boolean>(
+  "lecturn/mcp/McpInvocationContext/OutsideWrite",
+  { defaultValue: () => false },
+);
+
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError
   : McpCapabilityUnavailableError;

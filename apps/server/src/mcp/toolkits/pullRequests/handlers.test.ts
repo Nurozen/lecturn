@@ -22,6 +22,7 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -36,6 +37,7 @@ import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
@@ -236,7 +238,15 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     }),
     Layer.mock(GitManager.GitManager)(options.git ?? {}),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
-    McpToolAccessTestkit.liveThreadsLayer,
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (id) =>
+        Effect.succeed(
+          McpToolAccessTestkit.liveThreadShell(
+            id,
+            id === thread?.id ? { runtimeMode: thread.runtimeMode } : {},
+          ),
+        ),
+    }),
   );
   const toolkit = yield* PullRequestsToolkit.pipe(
     Effect.provide(
@@ -1383,15 +1393,12 @@ describe("source control tools", () => {
       [undefined, ...RuntimeMode.literals].map((limit) => ({
         runtimeMode,
         limit,
-        hooks:
-          runtimeMode === "full-access" && (limit === undefined || limit === "full-access")
-            ? "run"
-            : "off",
+        opens: runtimeMode === "full-access" && (limit === undefined || limit === "full-access"),
       })),
     ),
   )(
-    "opens a PR from a thread in $runtimeMode under the managed limit $limit with hooks $hooks",
-    ({ runtimeMode, limit, hooks }) =>
+    "opens a PR from a thread in $runtimeMode under the managed limit $limit: $opens",
+    ({ runtimeMode, limit, opens }) =>
       Effect.gen(function* () {
         const seen: Array<string> = [];
         const harness = yield* makeHarness({
@@ -1412,8 +1419,12 @@ describe("source control tools", () => {
               }),
           },
         });
-        yield* harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." });
-        expect(seen).toEqual([hooks]);
+        const exit = yield* Effect.exit(
+          harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." }),
+        );
+        expect(Exit.isSuccess(exit)).toBe(opens);
+        // The repository's hooks run, since only Full access gets this far.
+        expect(seen).toEqual(opens ? ["run"] : []);
       }),
   );
 

@@ -1553,8 +1553,47 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations: Layer.merge(registrations, layerAppThreadTools),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+const isOutsideWrite = (annotations: Context.Context<never>) =>
+  Context.get(annotations, McpInvocationContext.OutsideWrite);
+
+const listsOutsideWritesHere = Effect.map(
+  ThreadManagementService.ThreadManagementService,
+  (threads) =>
+    Effect.provideService(
+      McpToolAccess.listsOutsideWrites,
+      ThreadManagementService.ThreadManagementService,
+      threads,
+    ),
+);
+
+/**
+ * Lecturn: lists an `OutsideWrite` only where a call would run. The list alone is filtered, so a
+ * call reaches the handler, which checks the mode of that moment and says why it refuses.
+ */
+const layerOutsideWriteListing = McpServer.visibility(
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const listsOutsideWrites = yield* listsOutsideWritesHere;
+    // Untraced: it runs once per tool on every list request.
+    return Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
+      if (method !== "tools/list") return true;
+      const registered = server.tools.find(({ tool }) => tool.name === target);
+      if (registered === undefined || !isOutsideWrite(registered.annotations)) return true;
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      if (Option.isNone(scope)) return true;
+      return yield* Effect.provideService(
+        listsOutsideWrites,
+        McpInvocationContext.McpInvocationContext,
+        scope.value,
+      );
+    });
+  }),
+  { global: true },
+);
+
 /** Every tool the Lecturn MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
+  layerOutsideWriteListing,
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
@@ -1578,17 +1617,20 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const listsOutsideWrites = yield* listsOutsideWritesHere;
     return McpToolExposure.make(
-      () =>
+      Effect.map(listsOutsideWrites, (outsideWrites) =>
         server.tools
           // Search finds only what this caller could list; these predicates read the request's scope.
           .filter(({ annotations }) => {
             const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
             return (
-              enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
+              (outsideWrites || !isOutsideWrite(annotations)) &&
+              (enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} }))
             );
           })
           .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" })),
+      ),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
   }),

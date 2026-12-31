@@ -2145,9 +2145,9 @@ files, Legend List 3.7.2.
   are one-use, 5 minutes, bound to one level, and refused to app and embed sessions. Copy says "Lecturn" and shows only the
   environment's own Connect URL. Open the dialog through `mcp/useInAnotherAppState.ts`, never from
   the dialog file, so Clerk stays out of the command palette.
-- **Connect turn-on.** `resolveLecturnConnectTurnOn` has a fork-only `localBrowser` input
-  (upstream turns Connect on from the desktop app only). SSH computers use the server's
-  `linkableHere: false`: a link made there would name the forwarded port.
+- **Connect turn-on.** The server decides who may turn it on: `linkableHere` (`cloud/http.ts`) needs
+  `relay:configure` and `relay:write`. It signs its own loopback address (`cloud/CloudLink.ts`),
+  never the caller's, so a browser or an SSH port may ask too. The old `localBrowser` input is gone.
 - **Welcome page (D88, #33209).** `WelcomePage.tsx` replaces the setup wizard and carries the
   fork's phone-local sign-in: keep `PhoneAuthControls`, `PhoneAuthTerminal` and the `phoneLocal`
   branch when upstream edits `AgentInstallTerminal`. `AppShell.tsx` hides the sidebar on
@@ -2384,6 +2384,10 @@ a worker thread, visit events, messages an agent sends to the user.
 - **MCP tools.** When upstream moves tool code into a service, check that `assertProjectReach` and
   `refuseAppCaller` still run. A new `McpToolAccess.reads` tool checks nothing by itself; for data
   of the whole machine start with `readEnvironmentCaller`.
+- **Tools that change something outside Lecturn (D161)**, on a forge or in a tracker, need Full access
+  outside Plan mode here; upstream does not check the mode. Such a tool has the `OutsideWrite` mark
+  and is declared with `McpToolAccess.writesOutside`. `AgentContextBudget.test.ts` fails until a new
+  tool is listed in `TOOL_REACH`.
 - **`next` in thread tool results** is set for calling threads only. Linked environments and the CLI
   call without a thread and get none; released ones cannot decode a new literal, so keep it so.
 - **`send_to_user` (D149, #36384).** Counts as a Squire speaking tool. A new `TimelineEntry` kind
@@ -2410,7 +2414,100 @@ a worker thread, visit events, messages an agent sends to the user.
   not as a package script. After any late mobile edit run `reactCompilerCoverage.test.ts`: the
   React Compiler skips a file that uses `??=`.
 
-**Workflows are merged but cannot be switched on.** `WORKFLOWS_AVAILABLE` in
+**Upstream changes taken in a Lecturn shape (sync to upstream 91d6c05a).** 2,546 first-parent
+commits after 7bf7527a: issues, app translations, projects with several repositories, workflows,
+preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream's own way.
+
+- **Issues (D152).** Only in the owner's own app: guests, embeds, connected apps and Squires get no
+  page, field or tool. An app's or Squire's session lacks the `issues` capability
+  (`McpSessionRegistry.ts`), and `mcp/toolkits/issues/handlers.ts` calls `assertProjectReach` for the
+  calling thread, a named project and the project a URL resolves to. A new issue tool does both.
+  Clients list `useListedProjects()`; a server list that reads each repository once drops hidden
+  projects on the server, because it names the first project only.
+- **What outside readers get.** `apps/outsideFields.ts` decides each field for guests, apps and
+  embeds; typecheck and `outsideFields.test.ts` fail until a new one is listed. Keep it inside unless
+  an embed needs it. A new server capability for the owner goes into `OWNER_CAPABILITIES`
+  (`appStreamFilter.ts`).
+- **Launch into a Stave space (D156).** `lecturn_thread_launch` that names no workspace runs in the
+  space's root, also when the root is a Git repository (`followsDefault` in
+  `mcp/toolkits/project/handlers.ts`). An explicit worktree stays refused.
+- **Scheduled tasks in a Stave space.** Upstream saves "new worktree" as "project folder" for every
+  folder that is no Git repository. A Stave space is left out (`ScheduledTaskService.ts`): the task
+  keeps what was chosen, each run is refused, and the task shows the hook's reason. New code that
+  changes a choice because of `isNonGitProject` asks `isInStaveSpace` too.
+- **Web keeps (D157).** Of the same pull request from two environments, the list keeps the preferred
+  one's (`preferredEnvironmentId` in `pullRequestList.logic.ts`). An unreadable connection catalog
+  goes to our quarantine, at most three copies (`connection/storage.ts`,
+  `DesktopConnectionCatalogStore.ts`), not to upstream's `.unreadable` copy. Dictation goes on after
+  a thread change, but each send asks for the account again (`speech/voiceInputSession.ts`).
+  `themeBackground.ts` loads no image where `shownPageAllowsThemeCss()` is false.
+- **Phone keeps (D158, D176).** Tabs are threads, apps, pull requests, issues, usage; the two middle
+  ones share a slot (`navigation-tab-order.ts`). Upstream's provider rows replace
+  `ProjectSourcesSection`, with our readiness rule. Ours stay: glass composer with the model tray,
+  settled card (the feed row leaves the settled state out) and the 420 ms row motion
+  (`hierarchyMotion.ts`).
+- **CI (D159).** `i18n:check` is taken. `VOUCHED.td`, `eas.json` and `mobile-eas-preview.yml` equal
+  main; Blacksmith runners, automatic closing and new `secrets.*` or `vars.*` names stay out.
+- **Contextual at thread creation (D160).** `createWithSettings` in `ContextualTurnHooks.ts` stores
+  the settings before `thread.create` commits and drops them when it is refused, so the first run
+  cannot start without them. Keep that order when upstream moves the start of a run.
+- **Interface languages (D162).** Our catalogs follow upstream's list. Our own texts are translated
+  by our own agents. `i18n:generate` drops keys that are not in the source together with their
+  translations: put the translated catalogs back first, generate, then format. `gt("...")` and `<T>`
+  give one text two keys, so use the form upstream uses.
+- **Agent feedback (D163).** Merged and off: `withoutAgentFeedback` in `serverSettings.ts` reads the
+  mode as off whatever is stored, and the capability is not advertised. Lecturn has no receiver.
+- **Projects with several repositories (D165).** Not found, offered or added in a Stave space or a
+  connected app's project: `tracksNoFolders` (`WorkspaceFolders.ts`) on the server and in the CLI,
+  `state/projectRepositories.ts` on web and phone. New code that finds folders asks one of them.
+- **Linking to a relay (D166).** Making or replacing a link needs `relay:configure`, also for our two
+  RPCs for linking by hand (`RpcAuthorization.ts`); funding and preferences need `relay:write`. Do
+  not add these RPCs to `CLIENT_GUARDED_RPC_SCOPES`: older hosts never report the scope.
+- **Relay (D167).** Account deletion is merged and answers nothing without
+  `CLERK_WEBHOOK_SIGNING_SECRET`, which stays unset. `RELAY_WORKER_OBSERVABILITY`
+  (`deploymentConfig.ts`) keeps all of the relay's own logs and no invocation logs; upstream samples
+  1 in 100. In `EnvironmentLinker.ts` our `displace` stays before `upsert`, which would otherwise hide
+  the link whose tunnel and seat it frees. `infra/relay/src/db.ts` equals main. Make relay snapshots
+  with `drizzle-kit generate` on our chain, never by copying upstream's.
+- **Preview tunnel (D168).** Upstream's default for the owner's own app. The managed gateway answers
+  403 for it (`billing/ManagedGateway.ts`), and `PreviewTunnel.test.ts` pins that no app, embed,
+  guest, agent or Squire opens it.
+- **Sidebar row (D169).** The row shows the environment and the hover card the branch, as upstream.
+  In a Stave space our label stands in the environment's place (`SidebarThreadRow.tsx`); saga, Squire,
+  app and account marks stay on the row.
+- **Changed files (D170).** The card left the timeline, as upstream. An embed has no right panel, so
+  `embed/EmbedChangedFiles.tsx` keeps a small list there.
+- **Apple Speech helper (D171).** `stageAppleSpeech` skips it with a warning when the macOS SDK is
+  older than 26; upstream fails the build. With the SDK there, a failing build still fails.
+- **Docs (D172).** Upstream's shorter set and numbered pages are the home of our paragraphs too.
+  `faq.md`, `TRADEMARK.md`, the forge mirror and `*.t3.codes` stay out; `03_release.md` describes our
+  own release, and the security contact is ours.
+- **Thread events for signed-in clients (D174).** Every new way out for thread events or pages asks
+  `isWithheldFromOutside` (`apps/outsideClientThreads.ts`), as `OrchestrationMilestones.ts` and
+  `peer/linkThreadHttp.ts` do: threads of Squires and connected apps stay inside.
+- **Account id in Android pushes (D175).** The relay leaves it out from
+  `HASHED_RECIPIENT_MIN_APP_VERSION` on (`packages/contracts/src/relay.ts`). That is the first phone
+  version that reads the hash, not the current one: raise the phone's version freely, never below it.
+  `apps/mobile/app.config.test.ts` fails when a merge sets it lower.
+- **App cards (D176).** Lecturn stores them under `lecturnMcpApp`. Readers of old rows must also
+  accept upstream's `t3McpApp` (`ProjectionStore.ts`, migration 095).
+- **Antigravity and Lecturn's tools.** Upstream lets it run all of them without a question in
+  Auto-accept edits and Auto. Main asked for all of them in Auto-accept edits; it had no Auto for
+  Antigravity and ran such a thread as Supervised. Here Lecturn itself says yes only to
+  `LECTURN_MCP_READING_TOOLS` (`AntigravityAcpSupport.ts`) and asks the user about every other request
+  it gets. In Auto, Antigravity's own review comes first. `AgentContextBudget.test.ts` compares the
+  list with the tools marked `Tool.Readonly`: a new reading tool goes into both. The exception is a
+  tool that runs a page's scripts, now `html_preview` and `html_render`: it is marked and asks.
+- **Steers.** `requeueUnreadSteers` alone decides about a steer nobody reported read: back to the
+  queue if the adapter reported `refused` or the turn completed without `unconfirmed`, else a notice
+  and never a second copy. An adapter reports `pending` when the agent has it, `completed` only when
+  it was read, `refused` only when the agent never had it or gave it back, and `unconfirmed` where a
+  completed turn may still run it. For a cut turn it says nothing. Store the last report before the
+  turn's end.
+- **Notices and task results.** One attempt in the running turn, then the next turn
+  (`EffectWorker.ts`). Do not bring back upstream's repeats.
+
+**Workflows are merged but cannot be switched on (D164, D178).** `WORKFLOWS_AVAILABLE` in
 `packages/contracts/src/settings.ts` is false, so `ServerSettingsService` reads `workflowsEnabled` as
 off whatever is stored, sent or locked, also when upstream changes the default. It also hides the
 Labs rows, their search results, the CLI command in help and the MCP tool. Keep it that way in a
@@ -2458,7 +2555,7 @@ ids above them.
   Stave and legal files. Keep `WINDOWS_FILE_EXCLUSIONS` and `scripts/check-windows-payload.ts`.
   When a sync adds native packages or startup chunks, recount from the check's group list and
   exclude unused copies before raising the limit.
-- Deleted threads (#24140, #42119), a Lecturn difference: upstream erases their text and checkpoint
+- Deleted threads (D153, D173, #24140, #42119), a Lecturn difference: upstream erases their text and checkpoint
   refs on every delete, Lecturn ships that off. `erasableDeletions()` in `apps/server/src/persistence/oldDeletedThreads.ts`
   is the one gate, read by the purge (`ProjectionMaintenance.ts`) and `cleanCheckpointRefs`
   (`storageCleanup.ts`): `LECTURN_ERASE_NEW_DELETED_THREADS` covers deletions since migration 111 ran,

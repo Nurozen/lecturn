@@ -41,13 +41,19 @@ Webhook requests that arrived before you saved still run as the agent's. Switchi
 does not change whose it is.
 
 Commits, pushes, pulls, branch switches and pull requests you start in the app still run the
-repository's hooks in every mode, and so does the automatic pull of a project. When an agent below
-**Full access** opens a pull request with Lecturn's own tool, the hooks do not run. If the
-repository has a push hook, Lecturn does not push and says so: push the branch with `git push`
-yourself, then ask the agent again. An agent that uses `git` in its own shell goes through the
-approvals above, and the hooks run. What Lecturn does with Git for itself starts no hooks for
-anyone: checkpoints, diffs, review guides, commit message drafts, the background check of the remote
-and storage cleanup.
+repository's hooks in every mode, and so does the automatic pull of a project. An agent that uses
+`git` in its own shell goes through the approvals above, and the hooks run. What Lecturn does with
+Git for itself starts no hooks for anyone: checkpoints, diffs, review guides, commit message drafts,
+the background check of the remote and storage cleanup.
+
+With Lecturn's own tools, an agent can open, change, review, answer and merge pull requests, run CI
+again, and create, answer and close issues only if its thread is in **Full access** and not in Plan
+mode. Otherwise it uses your host's command line, such as `gh`, and the approvals above apply. The
+agent can read pull requests, CI logs and issues in every mode. Lecturn's other own tools run
+without a question on Claude and OpenCode 2. On Antigravity, the ones that only read run
+without a question in **Auto-accept edits** and **Auto**. The ones that change something, such as
+starting or deleting a thread, and the ones that run a web page ask you first in **Auto-accept
+edits**. In **Auto**, Antigravity's own review decides, and what it does not approve comes to you.
 
 Approve or reject requests in the conversation to let the agent continue. Permission modes do
 not prevent the agent from asking questions about the task. Subagent approval requests appear in
