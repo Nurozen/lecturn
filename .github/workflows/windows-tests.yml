@@ -318,10 +318,6 @@ jobs:
           "STAGE=$stage" >> $env:GITHUB_ENV
           Get-AuthenticodeSignature "release\*.exe", "$stage\Lecturn.exe", "$env:GATE_WORK\old\*.exe" | Format-Table Status, @{n="Signer";e={$_.SignerCertificate.Subject}}, Path -AutoSize -Wrap | Out-String -Width 220
           (Get-ChildItem $stage -Recurse -File | Measure-Object -Property Length -Sum) | Format-List Count, Sum
-      - name: "Windows: the native parts many times, this build"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.leg == 'windows-natives' }}
-        shell: bash
-        run: node scripts/gatepack/repeat.mjs --exe "$STAGE\\Lecturn.exe" --resources "$STAGE\\resources" --label "this build"
       - name: "Windows: install the published nightly"
         id: nightly
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.leg == 'windows-natives' }}
@@ -337,10 +333,26 @@ jobs:
           "NIGHTLY_APP=$app" >> $env:GITHUB_ENV
           "NIGHTLY_RES=$(Join-Path (Split-Path $app) 'resources')" >> $env:GITHUB_ENV
           if (-not (Test-Path $app)) { exit 1 }
-      - name: "Windows: the native parts many times, the published nightly"
+      # Small dumps of these two programs only, in this job's own folder. Read for module names, never uploaded.
+      - name: "Windows: keep a small dump of a crash"
         if: ${{ !cancelled() && steps.nightly.outcome == 'success' }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:GATE_WORK\dumps" | Out-Null
+          foreach ($name in "Lecturn.exe", (Split-Path $env:NIGHTLY_APP -Leaf)) {
+            $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\$name"
+            New-Item -Path $key -Force | Out-Null
+            New-ItemProperty -Path $key -Name DumpFolder -Value "$env:GATE_WORK\dumps" -PropertyType ExpandString -Force | Out-Null
+            New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $key -Name DumpCount -Value 4 -PropertyType DWord -Force | Out-Null
+            "dumps on for $name"
+          }
+      - name: "Windows: terminals, this build and the published nightly in turns"
+        if: ${{ !cancelled() && steps.nightly.outcome == 'success' }}
+        timeout-minutes: 46
         shell: bash
-        run: node scripts/gatepack/repeat.mjs --exe "$NIGHTLY_APP" --resources "$NIGHTLY_RES" --label "nightly 190"
+        run: node scripts/gatepack/compare.mjs --exe "$STAGE\\Lecturn.exe" --resources "$STAGE\\resources" --other-exe "$NIGHTLY_APP" --other-resources "$NIGHTLY_RES" --minutes 36
       - name: "Windows without an installer: the program folder"
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'win' && inputs.leg != 'windows-natives' }}
         shell: bash
