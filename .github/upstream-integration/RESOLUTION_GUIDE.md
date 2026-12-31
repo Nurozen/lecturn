@@ -2548,6 +2548,15 @@ Engine tests turn workflows on with `ServerSettings.layerTest`. Before it become
 - Those fixes are reviewed. Then restore the page in `docs/README.md`, and take the "not available"
   notes out of `docs/user/workflows.md`, `docs/user/outside-agents.md` and `skills/lecturn-workflows`.
 
+**The phone and iPad build a workspace tab when it is first opened.** Upstream builds unopened tabs
+ahead (#37302, #37530), and each is a whole tree that redraws on every navigation. Only
+`WorkspaceNativeTabs.ios.tsx` differs: it passes `prewarm={false}` and has no idle effect; all other
+files stay as upstream has them. The cost: on a tab's first visit after a start, iOS 26 may fade its
+bar buttons in and the tab bar may bounce once. The hidden Pull Requests tab held a second copy of
+the page on the iPad; without early tabs one opening draws once instead of twice (ui count test).
+To take it back, restore upstream's `prewarm` state and idle effect there, and adapt
+`WorkspaceNativeTabs.ios.test.tsx`, which fails when an unopened tab is built.
+
 ## Recurring mechanical conflicts
 
 **Published migration identities are persistent data.** The fork's

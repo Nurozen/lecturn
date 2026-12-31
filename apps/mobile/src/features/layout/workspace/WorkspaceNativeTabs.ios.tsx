@@ -123,12 +123,12 @@ function RetainedWorkspaceTab(props: {
     );
     return () => cancelAnimationFrame(frame);
   }, [headerOnly, optionsByRoute, slot, setPrewarmRequests]);
+  // Built apart from the providers: a header option write re-renders their readers, not the tab.
+  const body = content ? content.children(content.workspace, content.headerOnly) : null;
   return content ? (
     <NativeWorkspaceTabActivityContext value={activity}>
       <WorkspaceSlotOptionsContext value={slotOptions}>
-        <WorkspaceTabsContext value={content.workspace}>
-          {content.children(content.workspace, content.headerOnly)}
-        </WorkspaceTabsContext>
+        <WorkspaceTabsContext value={content.workspace}>{body}</WorkspaceTabsContext>
       </WorkspaceSlotOptionsContext>
     </NativeWorkspaceTabActivityContext>
   ) : null;
@@ -170,9 +170,6 @@ export function WorkspaceNativeTabs(props: {
   // A slot renders its body the first time it's selected. Until it has, UIKit keeps the last
   // tab's snapshot over it, so the switch never shows a half-built tab.
   const [mountedSlots, setMountedSlots] = useState<ReadonlySet<string>>(() => new Set());
-  // Once the first tab is up, the others mount their headers for UIKit to put in the window
-  // once: iOS 26 fades bar items in the first time they enter it, which a first visit would show.
-  const [prewarm, setPrewarm] = useState(false);
   const [columnMetrics, setColumnMetrics] = useState<ReadonlyMap<string, NativeLayoutMetrics>>(
     () => new Map(),
   );
@@ -188,13 +185,6 @@ export function WorkspaceNativeTabs(props: {
   const [prewarmRequests, setPrewarmRequests] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
-  const prewarmReady = mountedSlots.size > 0;
-  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- waits for the JS thread to go idle after the first tab mounts
-  useEffect(() => {
-    if (!prewarmReady || prewarm) return;
-    const handle = requestIdleCallback(() => setPrewarm(true), { timeout: 2_000 });
-    return () => cancelIdleCallback(handle);
-  }, [prewarmReady, prewarm]);
   const request = { selectedScreenKey, baseProvenance: provenance };
   return (
     <View style={{ flex: 1 }}>
@@ -262,7 +252,8 @@ export function WorkspaceNativeTabs(props: {
                 <RetainedWorkspaceTab
                   slot={slot}
                   tab={tab}
-                  prewarm={prewarm}
+                  // A tab built before it is opened costs a whole tree that redraws on every navigation.
+                  prewarm={false}
                   setMountedSlots={setMountedSlots}
                   setPrewarmRequests={setPrewarmRequests}
                   active={settings ? selectedSlot === -1 : selectedSlot === index}
