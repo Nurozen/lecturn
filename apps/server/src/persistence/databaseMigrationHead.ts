@@ -23,7 +23,7 @@ export class NewerDatabaseError extends Schema.TaggedError<NewerDatabaseError>()
   override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_NEWER_DATABASE;
 
   override get message(): string {
-    return `Lecturn ${packageJson.version} cannot use this data, because a newer version of Lecturn updated it. This version left the data as it was. Start the newer version again, or stop Lecturn and put back a copy of ${NodePath.dirname(this.databasePath)} that you made before the update. Changes this version does not know: ${this.migrations.join(", ")}.`;
+    return `Lecturn ${packageJson.version} cannot use this data, because a newer version of Lecturn updated it. This version left the data as it was. Start the newer version again, restart it if it is already running, or stop Lecturn and put back a copy of ${NodePath.dirname(this.databasePath)} that you made before the update. Changes this version does not know: ${this.migrations.join(", ")}.`;
   }
 }
 
