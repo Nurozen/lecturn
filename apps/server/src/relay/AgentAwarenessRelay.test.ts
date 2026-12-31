@@ -885,19 +885,25 @@ describe("AgentAwarenessRelay", () => {
         }).pipe(Effect.scoped),
     );
 
-    it.effect.each([
-      ["23 hours", cleared],
-      ["24 hours", []],
-    ] as const)("after %s sends %j", ([age, expected]) =>
-      Effect.gen(function* () {
-        const secretValues = yield* servedBefore(asking());
-        yield* TestClock.adjust(age);
-        const { phases } = yield* serve(secretValues, [shell(ended)]);
-        assert.deepStrictEqual(phases(), [...expected]);
-      }).pipe(Effect.scoped),
+    it.effect.each(["30 hours", "30 days"] as const)(
+      "after %s clears every noted row with one silent message, and none at the next start",
+      (age) =>
+        Effect.gen(function* () {
+          const ids = [THREAD_ID, SECOND_THREAD_ID, ThreadId.make("relay-third-thread")];
+          const secretValues = yield* servedBefore(...ids.map((id) => asking(id)));
+          yield* TestClock.adjust(age);
+          const later = ids.map((id) => shell({ ...ended, id }));
+          const { phases, publications } = yield* serve(secretValues, later).pipe(Effect.scoped);
+          assert.deepStrictEqual(phases(), [undefined, undefined, undefined]);
+          for (const id of ids)
+            assert.isTrue(publications.some(({ url }) => url.includes(`/threads/${id}/`)));
+          assert.isFalse(secretValues.has(NOTE));
+          const second = yield* serve(secretValues, later);
+          assert.deepStrictEqual(second.phases(), []);
+        }).pipe(Effect.scoped),
     );
 
-    it.effect("writes ids and times only, and only when the set of waiting threads changes", () =>
+    it.effect("writes thread ids only, and only when the set of waiting threads changes", () =>
       Effect.gen(function* () {
         const secretValues = linkedSecretValues();
         const ids = Array.from({ length: 40 }, (_, index) => ThreadId.make(`waiting-${index}`));
@@ -913,11 +919,7 @@ describe("AgentAwarenessRelay", () => {
         const note = JSON.parse(new TextDecoder().decode(secretValues.get(NOTE)));
         assert.sameMembers(Object.keys(note), ["link", "rows"]);
         assert.match(note.link, /^[0-9a-f]{16}$/);
-        assert.sameDeepMembers(
-          note.rows,
-          ids.map((id) => [id, note.rows[0][1]]),
-        );
-        assert.isNumber(note.rows[0][1]);
+        assert.sameMembers(note.rows, ids);
       }).pipe(Effect.scoped),
     );
 
@@ -939,6 +941,44 @@ describe("AgentAwarenessRelay", () => {
             link === "the same account, linked again" ? cleared : [],
           );
         }).pipe(Effect.scoped),
+    );
+
+    // The relay keeps the rows of an unlinked account and shows them once it links again.
+    it.effect.each([
+      ["the same account", "user-1", cleared],
+      ["another account", "user-2", []],
+    ] as const)("keeps the note unchanged while unlinked, until %s links", ([, userId, expected]) =>
+      Effect.gen(function* () {
+        const secretValues = yield* servedBefore(asking());
+        const linked = new Map(secretValues);
+        const link = [RELAY_URL_SECRET, RELAY_ENVIRONMENT_CREDENTIAL_SECRET, CLOUD_LINKED_USER_ID];
+        for (const name of link) secretValues.delete(name);
+        yield* Effect.gen(function* () {
+          const threads = [shell(ended), asking(SECOND_THREAD_ID)];
+          const { relay, phases } = yield* serve(secretValues, threads);
+          yield* relay.publishThread(SECOND_THREAD_ID);
+          assert.deepStrictEqual(phases(), []);
+        }).pipe(Effect.scoped);
+        assert.deepStrictEqual(secretValues.get(NOTE), linked.get(NOTE));
+
+        for (const name of link) secretValues.set(name, linked.get(name)!);
+        secretValues.set(CLOUD_LINKED_USER_ID, text(userId));
+        const { relay, phases } = yield* serve(secretValues, [shell(ended)]);
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepStrictEqual(phases(), [...expected]);
+        assert.isFalse(secretValues.has(NOTE));
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("keeps the note while the link is only half removed", () =>
+      Effect.gen(function* () {
+        const secretValues = yield* servedBefore(asking());
+        secretValues.delete(CLOUD_LINKED_USER_ID);
+        const { relay, phases } = yield* serve(secretValues, [shell(ended)]);
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepStrictEqual(phases(), []);
+        assert.isTrue(secretValues.has(NOTE));
+      }).pipe(Effect.scoped),
     );
 
     it.effect("clears the row once publishing is switched on again", () =>

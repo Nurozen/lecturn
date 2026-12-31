@@ -9931,7 +9931,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ClaudeAdapterV2.ClaudeBackgroundWorkBlocksQueryReplacementError,
         );
         const text = String(Reflect.get(refused.cause as object, "message"));
-        assert.include(text, "answer");
+        assert.include(text, "Answer the open question, or press Stop");
         assert.notInclude(text, "agents or commands");
         yield* respond(request, "decline");
         yield* Fiber.join(answer);
@@ -9942,13 +9942,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 
-    it.effect("asks to wait for background work while an agent runs beside its question", () =>
+    it.effect("asks for the open answer first, also while an agent runs beside its question", () =>
       Effect.gen(function* () {
-        const { startTurn, ask, takeRequest } = yield* settledWithAgent();
-        yield* takeRequest(yield* ask("touch both.txt"));
-        const refused = yield* Effect.flip(startTurn({ policy: policy("full-access") }));
-        const text = String(Reflect.get(refused.cause as object, "message"));
-        assert.include(text, "agents or commands");
+        const { startTurn, ask, takeRequest, respond } = yield* settledWithAgent();
+        const refusal = Effect.flip(startTurn({ policy: policy("full-access") })).pipe(
+          Effect.map(({ cause }) => String(Reflect.get(cause as object, "message"))),
+        );
+        const answer = yield* ask("touch both.txt");
+        const request = yield* takeRequest(answer);
+        const asking = yield* refusal;
+        assert.include(asking, "Answer the open question, or press Stop");
+        assert.notInclude(asking, "agents or commands");
+        yield* respond(request, "decline");
+        yield* Fiber.join(answer);
+        assert.include(yield* refusal, "agents or commands");
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 

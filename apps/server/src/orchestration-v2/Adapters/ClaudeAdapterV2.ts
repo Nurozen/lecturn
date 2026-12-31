@@ -905,11 +905,11 @@ class ClaudeMcpRegistrationTimeoutError extends Schema.TaggedError<ClaudeMcpRegi
 
 export class ClaudeBackgroundWorkBlocksQueryReplacementError extends Schema.TaggedError<ClaudeBackgroundWorkBlocksQueryReplacementError>()(
   "ClaudeBackgroundWorkBlocksQueryReplacementError",
-  { onlyQuestionOpen: Schema.optional(Schema.Boolean) },
+  { questionOpen: Schema.optional(Schema.Boolean) },
 ) {
   override get message(): string {
-    if (this.onlyQuestionOpen === true)
-      return "Claude is waiting for your answer to an open question, and this model or setting change would end it. Answer the question, or press Stop, then send the message again.";
+    if (this.questionOpen === true)
+      return "Claude is waiting for your answer, and this model or setting change would end its work. Answer the open question, or press Stop, then send the message again.";
     return "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
   }
 }
@@ -13540,9 +13540,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }),
           );
 
+        const liveProcessAsks = (live: ClaudeLiveQueryContext) =>
+          Ref.get(pendingRuntimeRequests).pipe(
+            Effect.map((requests) =>
+              [...requests.values()].some((pending) => pending.process === live),
+            ),
+          );
+
         const liveProcessRunsBackgroundWork = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
-          options?: { readonly forGoalCheck?: boolean; readonly besidesQuestions?: boolean },
+          options?: { readonly forGoalCheck?: boolean },
         ) {
           if (
             rosterForNativeThread(
@@ -13552,9 +13559,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ) {
             return true;
           }
-          for (const pending of (yield* Ref.get(pendingRuntimeRequests)).values()) {
-            if (pending.process === live && options?.besidesQuestions !== true) return true;
-          }
+          if (yield* liveProcessAsks(live)) return true;
           const buffered = (yield* Ref.get(wakeBuffers)).get(live.nativeThreadId)?.messages ?? [];
           for (const [taskId, subagent] of yield* Ref.get(sessionSubagentsByTaskId)) {
             if (
@@ -13841,9 +13846,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             (yield* liveProcessRunsBackgroundWork(existing))
           ) {
             return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError({
-              onlyQuestionOpen: !(yield* liveProcessRunsBackgroundWork(existing, {
-                besidesQuestions: true,
-              })),
+              questionOpen: yield* liveProcessAsks(existing),
             });
           }
 

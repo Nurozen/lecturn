@@ -539,14 +539,13 @@ const UNKNOWN_SQUIRE_PUBLISH_IDENTITY = "unknown";
 // A waiting row from before this process. Its question may have ended with that process.
 const EARLIER_WAIT_PUBLISH_IDENTITY = "earlier-wait";
 
-/** Threads whose waiting row the relay may hold, with the time each row was noted. */
+/**
+ * Threads whose waiting row the relay may hold. Kept over an unlink: the relay keeps the rows
+ * too, and shows those under 24 hours old again when the same account links again.
+ */
 const WAITING_ROWS_NOTE = "agent-activity-waiting-rows";
-const WAITING_ROW_MAX_AGE_MS = 24 * 60 * 60_000;
 const WaitingRowsNote = Schema.fromJsonString(
-  Schema.Struct({
-    link: Schema.String,
-    rows: Schema.Array(Schema.Tuple([ThreadIdSchema, Schema.Number])),
-  }),
+  Schema.Struct({ link: Schema.String, rows: Schema.Array(ThreadIdSchema) }),
 );
 const decodeWaitingRowsNote = Schema.decodeUnknownOption(WaitingRowsNote);
 const encodeWaitingRowsNote = Schema.encodeSync(WaitingRowsNote);
@@ -712,21 +711,16 @@ export const make = Effect.gen(function* () {
       Effect.map((bytes) => Option.getOrUndefined(decodeWaitingRowsNote(bytes))),
       Effect.orElseSucceed(() => undefined),
     );
-    const nowMs = (yield* DateTime.now).epochMilliseconds;
-    const rows = note?.link === link ? note.rows : [];
-    return { link, rows: rows.filter(([, at]) => Math.abs(nowMs - at) < WAITING_ROW_MAX_AGE_MS) };
+    // An unlink may remove the account before the credential, so no account is not another one.
+    const replaced = note !== undefined && note.link !== link && userId !== null;
+    return { replaced, note: { link, rows: note?.link === link ? note.rows : [] } };
   });
   /** A failed write leaves memory as it was, so the thread's next publish tries again. */
   const noteWaitingRow = Effect.fnUntraced(
     function* (threadId: ThreadId, waiting: boolean) {
-      if (waitingRows === undefined) return;
-      const others = waitingRows.rows.filter(([id]) => id !== threadId);
-      if (waiting === others.length < waitingRows.rows.length) return;
-      const nowMs = (yield* DateTime.now).epochMilliseconds;
-      const note = {
-        ...waitingRows,
-        rows: waiting ? [...others, [threadId, nowMs] as const] : others,
-      };
+      if (waitingRows === undefined || waitingRows.rows.includes(threadId) === waiting) return;
+      const others = waitingRows.rows.filter((id) => id !== threadId);
+      const note = { ...waitingRows, rows: waiting ? [...others, threadId] : others };
       yield* note.rows.length === 0
         ? secrets.remove(WAITING_ROWS_NOTE)
         : secrets.set(WAITING_ROWS_NOTE, new TextEncoder().encode(encodeWaitingRowsNote(note)));
@@ -934,8 +928,10 @@ export const make = Effect.gen(function* () {
       return;
     }
     if (waitingRows === undefined) {
-      waitingRows = yield* readWaitingRows(relayConfig);
-      const earlier = waitingRows.rows.map(([id]) => [id, EARLIER_WAIT_PUBLISH_IDENTITY] as const);
+      const { note, replaced } = yield* readWaitingRows(relayConfig);
+      if (replaced) yield* secrets.remove(WAITING_ROWS_NOTE).pipe(Effect.ignore);
+      waitingRows = note;
+      const earlier = note.rows.map((id) => [id, EARLIER_WAIT_PUBLISH_IDENTITY] as const);
       yield* Ref.update(publishedStateByThreadRef, (entries) => new Map([...earlier, ...entries]));
     }
     // Read only this thread; full shell reads would make each activity event scale with all threads.
@@ -1078,7 +1074,8 @@ export const make = Effect.gen(function* () {
         : snapshot.state;
     const waits = state?.phase === "waiting_for_approval" || state?.phase === "waiting_for_input";
     // Noted before the relay has the row and forgotten after it took another state: a process
-    // that dies in between leaves a note too many, never a row that nothing clears.
+    // that dies in between leaves a note too many, not a row that shows until the relay's
+    // 24 hours are over.
     if (waits) yield* noteWaitingRow(threadId, true);
     yield* publishState({
       projectId: snapshot.projectId,
@@ -1261,8 +1258,8 @@ export const make = Effect.gen(function* () {
       projects: projectSnapshot.projects,
       threads: [...activitySnapshot.threads, ...liveChildren.filter((thread) => thread !== null)],
     });
-    const { rows: earlierWaits } = yield* readWaitingRows(relayConfig);
-    yield* Effect.forEach(earlierWaits, ([id]) => enqueueThreadPublish(id), { discard: true });
+    const { note } = yield* readWaitingRows(relayConfig);
+    yield* Effect.forEach(note.rows, enqueueThreadPublish, { discard: true });
     yield* enqueueSquireRows;
     if (activeThreadIds.length === 0) {
       yield* Effect.logDebug("agent activity snapshot has no publishable threads");
