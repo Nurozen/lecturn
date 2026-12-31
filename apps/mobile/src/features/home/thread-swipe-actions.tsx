@@ -87,8 +87,10 @@ function swipeActionsWidth(hasSecondaryAction: boolean) {
   return hasSecondaryAction ? THREAD_SWIPE_ACTIONS_WIDTH : ACTION_ITEM_WIDTH;
 }
 
-function fullActionStackHeight(labelLineHeight: number, fontScale: number) {
+/** From this row height on, the actions look the same at any height. */
+function roomyRowHeight(compact: boolean, labelLineHeight: number, fontScale: number) {
   const labelHeight = labelLineHeight * Math.min(fontScale, ACTION_LABEL_MAX_FONT_SCALE);
+  if (compact) return COMPACT_ACTION_CIRCLE_SIZE + labelHeight;
   // The offset shifts the label after centering, so it needs room on both sides.
   return (
     ACTION_CIRCLE_SIZE + ACTION_LABEL_OFFSET * 2 + Math.max(ACTION_LABEL_MIN_HEIGHT, labelHeight)
@@ -467,11 +469,21 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
     if (swipeableRef.current) onSwipeableClose?.(swipeableRef.current);
   }, [onSwipeableClose]);
   const { fontScale } = useWindowDimensions();
-  const fullActionsHeight = fullActionStackHeight(useScaledTextRole("micro").lineHeight, fontScale);
-  const [measuredRowHeight, setMeasuredRowHeight] = useState(0);
-  const compactActions =
-    props.compactActions === true ||
-    (measuredRowHeight > 0 && measuredRowHeight < fullActionsHeight);
+  const roomyHeight = roomyRowHeight(
+    props.compactActions === true,
+    useScaledTextRole("micro").lineHeight,
+    fontScale,
+  );
+  const measuredRowHeight = useRef(0);
+  // 0 while the actions have room, so measuring an ordinary row does not draw it again.
+  const [tightRowHeight, setTightRowHeight] = useState(0);
+  const fitActions = useCallback(() => {
+    const height = measuredRowHeight.current;
+    setTightRowHeight(height < roomyHeight ? height : 0);
+  }, [roomyHeight]);
+  // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- a new text size can change the fit without a new row layout event
+  useLayoutEffect(fitActions, [fitActions]);
+  const compactActions = props.compactActions === true || tightRowHeight > 0;
   const { secondaryAction, threadTitle } = props;
   // Swipeable calls this on every render; returning the previous element while nothing it shows
   // changed keeps a selection change from re-rendering the hidden actions.
@@ -488,7 +500,7 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
       actionStyle,
       backgroundColor,
       compactActions,
-      measuredRowHeight,
+      tightRowHeight,
       fullSwipeAction,
       fullSwipeThreshold,
       handleFullSwipeArmedChange,
@@ -512,7 +524,7 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
         <ThreadSwipeActions
           backgroundColor={backgroundColor}
           compact={compactActions}
-          rowHeight={measuredRowHeight}
+          rowHeight={tightRowHeight}
           fullSwipeAction={fullSwipeAction}
           fullSwipeThreshold={fullSwipeThreshold}
           onFullSwipeArmedChange={handleFullSwipeArmedChange}
@@ -543,8 +555,9 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
         <View
           onLayout={({ nativeEvent: { layout } }) => {
             rowHeight.set(layout.height);
-            setMeasuredRowHeight(layout.height);
             rowWidth.set(layout.width);
+            measuredRowHeight.current = layout.height;
+            fitActions();
           }}
         >
           <ReanimatedSwipeable
