@@ -2873,6 +2873,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect.each([
     { answer: "refuses it", code: -32600, notDelivered: true },
     { answer: "fails while handling it", code: -32603, notDelivered: false },
+    { answer: "gives an error nobody knows", code: -32000, notDelivered: false },
   ])("a steer is known not to be delivered when Codex $answer: $notDelivered", (row) =>
     Effect.gen(function* () {
       const nativeThreadId = `steer-refused-thread-${row.code}`;

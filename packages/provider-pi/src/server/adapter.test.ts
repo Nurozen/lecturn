@@ -5145,11 +5145,12 @@ describe("PiAdapterV2", () => {
           error: accepted ? undefined : "Input refused",
         });
         if (!accepted) {
-          // Unread, so the orchestrator sends it as the next turn.
-          const refused = yield* takeEvent((event) => event.type === "steer.updated");
+          const refused = yield* takeEvent(
+            (event) => event.type === "steer.updated" && event.status !== "pending",
+          );
           assert.deepInclude(refused, {
             messageId: "message:handled-steer-first" as never,
-            status: "pending",
+            status: "refused",
           });
         }
         yield* fake.emit({
@@ -7497,6 +7498,71 @@ describe("PiAdapterV2", () => {
       }
       const settled = yield* takeEvent((event) => event.type === "steer.updated");
       assert.deepInclude(settled, { messageId, status });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each(
+    (["waits for a compaction", "gets no answer", "is in Pi's queue"] as const).flatMap((steer) =>
+      (["Stop", "Pi's exit"] as const).map((end) => ({ steer, end })),
+    ),
+  )("leaves an unread steer to the end of the run: it $steer at $end", ({ steer, end }) =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const running = yield* takeEvent((event) => event.type === "provider_turn.updated");
+      if (running.type !== "provider_turn.updated") return yield* Effect.die("no turn");
+      fake.setStreaming(true);
+      yield* fake.emit({ type: "agent_start" });
+      if (steer === "waits for a compaction") {
+        fake.setCompacting(true);
+        yield* fake.emit({ type: "compaction_start", reason: "threshold" });
+        yield* takeEvent(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "compaction",
+        );
+      }
+      if (steer === "gets no answer") fake.deferNextLifecycle("prompt");
+      const providerTurnId = running.providerTurn.id;
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId,
+        message: {
+          messageId: "message:thread-pi-test:unread-steer" as never,
+          text: "Unread steer",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      if (steer === "is in Pi's queue") {
+        yield* fake.takeRequest("prompt");
+        yield* fake.emit({ type: "extension_ui_request", method: "notify", message: "Queued" });
+        yield* takeEvent(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+        );
+      }
+      if (end === "Stop") {
+        yield* runtime.interruptTurn({ providerThread, providerTurnId });
+        fake.setStreaming(false);
+        fake.setCompacting(false);
+        yield* fake.emit({ type: "agent_settled", aborted: true });
+      } else {
+        yield* fake.closeStdout;
+      }
+      const reports: string[] = [];
+      yield* takeEvent((event) => {
+        if (event.type === "steer.updated") reports.push(event.status);
+        return event.type === "turn.terminal";
+      });
+      assert.deepEqual(reports, steer === "is in Pi's queue" ? [] : ["pending"]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

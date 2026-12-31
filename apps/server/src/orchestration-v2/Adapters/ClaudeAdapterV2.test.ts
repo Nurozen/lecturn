@@ -4492,7 +4492,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly freshQueueOnReopen?: boolean;
     readonly forkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
     readonly allocateSessionId?: Effect.Effect<string>;
-    readonly offer?: (message: SDKUserMessage) => Effect.Effect<void>;
+    readonly offer?: (message: SDKUserMessage, onQueued?: () => void) => Effect.Effect<void>;
     readonly promptSuggestions?: boolean;
     readonly promptSuggestionsAllowed?: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
@@ -4634,12 +4634,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               processQueues.push(sdkMessages);
               return {
                 messages,
-                offer: (message) =>
+                offer: (message, onQueued) =>
                   Effect.sync(() => {
                     offeredMessages.push(message);
                   }).pipe(
                     Effect.andThen(changes.notify),
-                    Effect.andThen(options?.offer?.(message) ?? Effect.void),
+                    Effect.andThen(options?.offer?.(message, onQueued) ?? Effect.void),
                   ),
                 setModel: (model) =>
                   Effect.sync(() => {
@@ -6812,22 +6812,23 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     );
   });
 
-  // regression: #15708 Stop must not silently drop a steer Claude queued behind a foreground task
+  // regression: #15708 Stop must not silently drop a steer Claude queued behind a foreground task.
+  // The end of the run warns about each steer that is still pending.
   it.effect.each([
     {
       readBy: "none",
       echoes: true,
-      title: "warns that a steer Claude never read before Stop was not delivered",
+      title: "leaves a steer Claude never read before Stop pending",
     },
     {
       readBy: "none",
       echoes: false,
-      title: "does not warn about a steer on a CLI that never echoes prompt uuids",
+      title: "leaves a steer pending at Stop on a CLI that never echoes prompt uuids",
     },
     {
       readBy: "assistant",
       echoes: true,
-      title: "does not warn about a steer Claude read before Stop",
+      title: "confirms a steer Claude read before Stop",
     },
   ] as const)("$title", ({ readBy, echoes }) =>
     Effect.gen(function* () {
@@ -6920,33 +6921,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         );
       }
-      const noticesBefore = harness.events.length;
       yield* harness.runtime.interruptTurn({
         providerThread: harness.providerThread,
         providerTurnId,
       });
       assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
-
-      const notices = harness.events
-        .slice(noticesBefore)
-        .flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
-            ? [event.turnItem.message]
-            : [],
-        );
-      const undelivered = notices.find((message) =>
-        /not (have )?(been )?delivered|never (reached|delivered)/i.test(message ?? ""),
+      assert.deepEqual(
+        harness.events.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
+        readBy === "none" ? ["pending"] : ["pending", "completed"],
       );
-      if (readBy !== "none" || !echoes) {
-        assert.isUndefined(undelivered);
-        return;
-      }
-      assert.isDefined(
-        undelivered,
-        `expected an undelivered-steer notice, got ${JSON.stringify(notices)}`,
-      );
-      assert.match(undelivered ?? "", /resend|send it again|re-send/i);
-      assert.include(undelivered, "PELICAN");
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -7205,6 +7188,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ["message-steer-started", "pending"],
           ["message-steer-dropped", "pending"],
           ["message-steer-started", "completed"],
+          ["message-steer-dropped", "refused"],
         ],
       );
     }).pipe(
@@ -7343,6 +7327,85 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepEqual(
         harness.events.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
         ["pending", "completed"],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { offer: "sent", apiErrorStatus: 529, result: "API Error: 529 Overloaded" },
+    { offer: "sent", apiErrorStatus: 429, result: "You've hit your limit" },
+    { offer: "cut after Claude got it", apiErrorStatus: 529, result: "API Error: 529 Overloaded" },
+  ])("does not confirm an unread steer that was $offer when the turn fails: $result", (row) =>
+    Effect.gen(function* () {
+      const { offer, apiErrorStatus, result } = row;
+      const offered = yield* Deferred.make<void>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        offer: (message, onQueued) =>
+          message.priority === "next" && offer !== "sent"
+            ? Effect.sync(() => onQueued?.()).pipe(
+                Effect.andThen(Deferred.succeed(offered, undefined)),
+                Effect.andThen(Effect.never),
+              )
+            : Effect.void,
+      });
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const attemptId = RunAttemptId.make("attempt-steer-left-unread");
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId,
+        text: "Run the slow build.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      const steering = yield* harness.runtime
+        .steerTurn({
+          threadId: harness.threadId,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${attemptId}`,
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("message-steer-left-unread"),
+            text: "Steer",
+            attachments: [],
+          },
+        })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      if (offer === "sent") yield* Fiber.join(steering);
+      else yield* Deferred.await(offered).pipe(Effect.andThen(Fiber.interrupt(steering)));
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000002397",
+            result,
+            isError: true,
+            apiErrorStatus,
+            terminalReason: "api_error",
+          }),
+          user_message_uuid: harness.promptUuid(0),
+        }),
+      );
+      yield* harness.awaitTerminal(1);
+      assert.equal(harness.terminalEvents()[0]?.status, "failed");
+      assert.deepEqual(
+        harness.events.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
+        ["pending"],
       );
     }).pipe(
       Effect.scoped,

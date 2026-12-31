@@ -429,9 +429,9 @@ export const layerExecutor: Layer.Layer<
                       });
                       return;
                     }
-                    // Task results and notices of a turn that did not complete have their own retry.
                     if (error.steerStopped) return;
-                    if (!error.turnCompleted && !error.steerDeclined) return yield* error;
+                    // Tried once in this turn. The next turn gets it, even if it may have arrived.
+                    const nextTurn = error.turnCompleted !== true;
                     // Reuse message ids and receipts so retries cannot duplicate messages or follow-ups.
                     yield* threads
                       .dispatch({
@@ -439,7 +439,7 @@ export const layerExecutor: Layer.Layer<
                         commandId: CommandId.make(`command:steer-follow-up:${effect.id}`),
                         threadId: effect.threadId,
                         messageId: message.id,
-                        ...(error.steerDeclined ? { steerFollowUpOfRunId: run.id } : {}),
+                        ...(nextTurn ? { steerFollowUpOfRunId: run.id } : {}),
                         ...(effect.request.steerFollowUpAfterRunOrdinal !== undefined
                           ? {
                               steerFollowUpAfterRunOrdinal:
@@ -449,7 +449,7 @@ export const layerExecutor: Layer.Layer<
                         text: message.text,
                         ...(message.context ? { context: message.context } : {}),
                         attachments: message.attachments,
-                        ...(error.steerDeclined && effect.request.modelSelection !== undefined
+                        ...(nextTurn && effect.request.modelSelection !== undefined
                           ? { modelSelection: effect.request.modelSelection }
                           : message.delegatedCompletion === undefined
                             ? {}
@@ -474,6 +474,19 @@ export const layerExecutor: Layer.Layer<
                           : { linkedSender: message.linkedSender }),
                       })
                       .pipe(
+                        Effect.tapError((cause) =>
+                          willRetry &&
+                          cause._tag !== "ThreadManagementProviderInstanceDisabledError"
+                            ? Effect.void
+                            : threads.dispatch({
+                                type: "thread.steer.unconfirmed",
+                                commandId: CommandId.make(`${effect.id}:undelivered`),
+                                threadId: effect.threadId,
+                                runId: run.id,
+                                messageId,
+                                mayHaveArrived: true,
+                              }),
+                        ),
                         // A disabled instance cannot retry this completed turn; its result stands.
                         Effect.catchTags({
                           ThreadManagementProviderInstanceDisabledError: (disabledError) =>

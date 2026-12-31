@@ -40,6 +40,7 @@ import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@lecturn/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { unconfirmedSteerEvents } from "./UnconfirmedSteer.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 
@@ -678,14 +679,39 @@ export const layer: Layer.Layer<
                 return [];
               }
               const occurredAt = yield* DateTime.now;
+              if (input.event.status === "unconfirmed") {
+                const { runs, messages } = yield* projections.getThreadRecords(
+                  item.threadId,
+                  ["runs", "messages"],
+                  { runIds: [input.event.runId], messageIds: [item.messageId] },
+                );
+                const run = runs[0];
+                const message = messages[0];
+                if (run === undefined || message === undefined) return [];
+                return yield* Effect.forEach(
+                  unconfirmedSteerEvents({ idAllocator, run, item, message, now: occurredAt }),
+                  ({ type, payload }) =>
+                    makeDomainEvent(input, {
+                      type,
+                      payload,
+                      threadId: item.threadId,
+                      runId: item.runId,
+                      nodeId: item.nodeId,
+                      occurredAt,
+                    }),
+                );
+              }
+              const refused = input.event.status === "refused";
+              const status = input.event.status === "refused" ? "pending" : input.event.status;
               return [
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    status,
+                    ...(refused ? { providerTurnId: null } : {}),
+                    completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,

@@ -94,9 +94,9 @@ timestamp shows when the displayed wait started.
 A steer waits until Claude finishes the tool calls it is running, then Claude reads it
 in the same turn. The message shows as unread until then. If Claude drops it before
 reading it, the message is sent as the next turn, after any messages queued before it.
-If Claude exits or the server restarts first, the message waits in the queue in that
-same place until you resume it. If you press Stop, Lecturn shows a notice with the text
-of any steer Claude had not read.
+If the turn fails, Claude exits, the server restarts or you press Stop first, Lecturn
+shows a notice with the text of any steer Claude had not read, and does not send it
+again. After a failed turn, Claude can still act on it in a new turn of its own.
 
 ## Skills
 
