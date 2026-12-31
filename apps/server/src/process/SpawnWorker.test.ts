@@ -7,12 +7,14 @@ import { vi } from "vite-plus/test";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@lecturn/shared/HostProcess";
+import { windowsSystem32Path } from "@lecturn/shared/windowsSystem";
 
 import * as SpawnWorker from "./SpawnWorker.ts";
 
@@ -193,11 +195,14 @@ describe("SpawnWorker", () => {
       const scoped = yield* Deferred.await(started);
       yield* Fiber.interrupt(running);
       expect(yield* scoped.isRunning).toBe(false);
-      // Direct callers such as the Claude adapter pass an AbortSignal, which cannot cross to a worker.
+      // Direct callers such as the Claude adapter pass an AbortSignal. Without a taskkill, as on
+      // this test's other platforms, the child itself is ended.
       const direct = SpawnWorker.spawnPiped(process.execPath, ["-e", "process.stdin.resume()"], {
         signal: AbortSignal.abort(),
       });
+      const aborted = new Promise((resolve) => direct.once("error", ({ name }) => resolve(name)));
       const exited = new Promise((resolve) => direct.once("exit", () => resolve(direct.killed)));
+      expect(yield* Effect.promise(() => aborted)).toBe("AbortError");
       expect(yield* Effect.promise(() => exited)).toBe(true);
       // Windows has no process groups. Node ends a non-detached grandchild with its parent, but a
       // detached one, like a CLI's background shell, outlives it unless the kill ends the tree.
@@ -230,5 +235,44 @@ describe("SpawnWorker", () => {
         expect(survived).toBe(false);
       }
     }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  // A stand-in for taskkill, whose Windows path is one plain file name here.
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "starts a Windows CLI on the calling thread and ends it with taskkill's tree switch",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const systemRoot = NodePath.join(yield* fs.makeTempDirectoryScoped(), "Windows");
+        const calls = `${systemRoot}-calls`;
+        yield* fs.writeFileString(
+          windowsSystem32Path({ SystemRoot: systemRoot }, "taskkill.exe"),
+          `#!/bin/sh\necho "$@" >> '${calls}'\nkill -9 "$2"\n`,
+          { mode: 0o755 },
+        );
+        vi.stubEnv("SystemRoot", systemRoot);
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+
+        expect(process.getActiveResourcesInfo()).not.toContain("ProcessWrap");
+        const cli = SpawnWorker.spawnPiped(
+          process.execPath,
+          ["-e", "process.stdin.on('data', (data) => process.stdout.write('got ' + data))"],
+          {},
+        );
+        // Only the thread that called spawn owns the native process handle.
+        expect(process.getActiveResourcesInfo()).toContain("ProcessWrap");
+        const reply = new Promise((resolve) =>
+          cli.stdout.once("data", (data) => resolve(`${data}`)),
+        );
+        cli.stdin.write("first message");
+        expect(yield* Effect.promise(() => reply)).toBe("got first message");
+
+        const exited = new Promise((resolve) => cli.once("exit", resolve));
+        expect(cli.kill()).toBe(true);
+        expect(cli.killed).toBe(true);
+        yield* Effect.promise(() => exited);
+        expect(yield* fs.readFileString(calls)).toBe(`/pid ${cli.pid} /T /F\n`);
+        expect(cli.kill()).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

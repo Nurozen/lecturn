@@ -2518,14 +2518,16 @@ provides `NonBlockingSpawner.layer` in its three places; upstream has `ProcessLa
 there (#31488, Linux) over `SpawnWorker.layerServer` (#32260, Windows). Both hand stdin over late, so
 a command that ends without reading it fails as a whole with `ProcessStdinError`: Stave reported no
 features on Linux. `processRunner.ts` also opens no pipe for `stdin: ""`; keep that with any spawner.
-`server.lecturn.test.ts` fails when `server.ts` reads a layer of either module. Only Claude on
-Windows still starts through `SpawnWorker.spawnPiped`, which also ends the shells it started
-(#41857). The helper files, the hidden subcommand and the pack entry stay as upstream has them. The
-cost: git and other short commands fork the server on Linux and start on its main thread on Windows.
+`server.lecturn.test.ts` fails when `server.ts` reads a layer of either module. Claude on Windows
+starts through `SpawnWorker.spawnPiped`, which here starts it on the calling thread too: a start on
+another thread at the same moment can inherit a command's pipe, and that command then runs into its
+time limit. Its `kill` still ends the shells Claude started (#41857), with `taskkill /T`. The worker
+classes, the helper files, the hidden subcommand and the pack entry stay, unused. The cost: git and
+other short commands fork the server on Linux and start on its main thread on Windows.
 When #44095 arrives, it replaces the launcher with Effect's own proxy process. Before taking it, run
 24 commands at once on Linux that end without reading stdin, with no, empty and short text input. If
-all return their own exit code and output, take upstream's wiring and drop this entry and the test;
-otherwise keep ours.
+all return their own exit code and output, take upstream's wiring, `spawnPiped` included, and drop
+this entry and the test; otherwise keep ours. Never take one of the two alone.
 
 **Workflows are merged but cannot be switched on (D164, D178).** `WORKFLOWS_AVAILABLE` in
 `packages/contracts/src/settings.ts` is false, so `ServerSettingsService` reads `workflowsEnabled` as
