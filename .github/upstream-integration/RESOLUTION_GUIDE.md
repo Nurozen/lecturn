@@ -2472,9 +2472,11 @@ preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream'
 - **Preview tunnel (D168).** Upstream's default for the owner's own app. The managed gateway answers
   403 for it (`billing/ManagedGateway.ts`), and `PreviewTunnel.test.ts` pins that no app, embed,
   guest, agent or Squire opens it.
-- **Sidebar row (D169).** The row shows the environment and the hover card the branch, as upstream.
-  In a Stave space our label stands in the environment's place (`SidebarThreadRow.tsx`); saga, Squire,
-  app and account marks stay on the row.
+- **Sidebar row (D169, #40736).** Upstream put the environment in the branch's place, which says
+  nothing with one computer. Keep our row (`SidebarThreadRow.tsx`): the branch always, and with
+  several computers (`severalEnvironments`) the computer as an icon that carries its name; a thread
+  without a branch then shows the name. In a Stave space our label stands in the branch's place;
+  saga, Squire, app and account marks stay. The phone's rows needed no change.
 - **Answered approval row (#41769).** Upstream split the agent's reason from the prompt. The closed
   row shows the reason, else the prompt, only in the person's own view (`showsApprovalReason`, set in
   `ChatView.tsx`); embeds, guest pages and read-only views show the prompt. Same rule as
