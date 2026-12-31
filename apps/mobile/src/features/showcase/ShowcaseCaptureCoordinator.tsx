@@ -35,6 +35,7 @@ import {
   markNativeShowcaseReady,
   type ShowcaseScene,
 } from "./nativeShowcaseScene";
+import { startCaptureBeats } from "./captureBeats";
 import { buildShowcaseAgentActivity } from "./showcaseAgentActivity";
 import {
   isShowcaseThemeApplied,
@@ -740,6 +741,7 @@ export function installShowcaseCapture(
   pathnameFromState: (state: NavigationState) => string,
 ): () => void {
   if (!SHOWCASE_ENABLED) return () => {};
+  startCaptureBeats();
 
   let disposed = false;
   let launchRequestRead = false;
