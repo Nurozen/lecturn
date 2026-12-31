@@ -1,7 +1,7 @@
 // Capture-only (not for merge), the same file on both sides (F9, final run): each timed step (start to the list, open a
-// thread, open the changes page of a pull request, back to the list) is recorded as a video, with the app's CPU once a second.
-// The video is read afterwards with f9video.py; a screenshot takes 2 to 12 s on the loaded Intel Macs and is only the
-// way out when the recorder does not start. F9_DIR names the folder of the part; without it nothing here does anything.
+// thread, open the changes page of a pull request, back to the list) is kept as small pictures, with the app's CPU once a
+// second. f9video.py reads them afterwards; a simctl screenshot takes 2 to 12 s on the loaded Intel Macs and is only the
+// way out when the stream does not start. F9_DIR names the folder of the part; without it nothing here does anything.
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -44,6 +44,56 @@ async function record(udid, file, shot) {
   return { async stop() { child.kill("SIGINT"); return Promise.race([exit, sleep(60_000).then(() => { child.kill("SIGKILL"); return "had to be killed"; })]); } };
 }
 
+/** Small pictures of the screen from AXe, one process, a set rate. Each gets the Mac's time when it has arrived; only a
+ * picture that differs from the one before is kept. Apple's recorder needs about 1.8 cores of an Intel Mac for its video. */
+async function stream(udid, folder, shot, fps) {
+  mkdirSync(folder, { recursive: true });
+  const args = ["stream-video", "--udid", udid, "--format", "raw", "--fps", String(fps), "--quality", "60", "--scale", "0.4"];
+  const child = spawn(process.env.AXE_PATH ?? "axe", args, { stdio: ["ignore", "pipe", "pipe"] });
+  let said = ""; let ended = false; let count = 0; let kept = 0; let before = null; let held = [];
+  child.on("error", (error) => { said += String(error); ended = true; });
+  const exit = new Promise((done) => child.on("exit", (code, signal) => { ended = true; done(`${code ?? signal}`); }));
+  child.stderr.on("data", (data) => { said = `${said}${data}`.slice(-2_000); });
+  let size = 0;
+  child.stdout.on("data", (data) => {
+    held.push(data); size += data.length;
+    for (;;) { // a length of 4 bytes, then a JPEG
+      if (size < 4) return;
+      if (held[0].length < 4) held = [Buffer.concat(held)];
+      const long = held[0].readUInt32BE(0);
+      if (size < 4 + long) return;
+      const all = Buffer.concat(held); const picture = all.subarray(4, 4 + long); const rest = all.subarray(4 + long);
+      held = rest.length > 0 ? [rest] : []; size = rest.length;
+      const at = Date.now(); const same = before !== null && before.equals(picture);
+      count += 1;
+      if (!same) { kept += 1; before = Buffer.from(picture); writeFileSync(join(folder, `${at}.jpg`), before); }
+      appendFileSync(join(folder, "times.txt"), `${at} ${same ? "same" : "new"} ${long}\n`);
+    }
+  });
+  const from = Date.now();
+  while (!ended && count === 0 && Date.now() - from < 90_000) await sleep(50);
+  if (count === 0) {
+    note(`STREAM ${shot} did not start in ${Date.now() - from} ms: ${said.trim().slice(-300)}`);
+    child.kill("SIGKILL");
+    return null;
+  }
+  note(`STREAM ${shot} first picture after ${Date.now() - from} ms`);
+  return { async stop() {
+    const cpu = (await run("ps", ["-o", "time=", "-p", String(child.pid)])).trim();
+    child.kill("SIGTERM");
+    const end = await Promise.race([exit, sleep(15_000).then(() => { child.kill("SIGKILL"); return "had to be killed"; })]);
+    return `${end}, ${count} pictures, ${kept} kept, its own cpu ${cpu}`;
+  } };
+}
+
+/** The start of the simulator loads the Mac for minutes. Waits, on both sides alike, for a quieter machine, at most 5 minutes. */
+export async function quiet() {
+  if (!out()) return;
+  const from = Date.now(); let load = 0;
+  do { load = Number((await run("sysctl", ["-n", "vm.loadavg"])).split(/\s+/)[1]); if (load < 40) break; await sleep(5_000); } while (Date.now() - from < 300_000);
+  note(`QUIET load ${load} after ${Date.now() - from} ms`);
+}
+
 /** A sign that can be seen in the video and whose time is known: another time of day in the status bar. */
 async function mark(udid, shot, time) {
   const from = Date.now();
@@ -51,15 +101,15 @@ async function mark(udid, shot, time) {
   note(`MARK ${shot} ${time} between ${from} and ${Date.now()}`);
 }
 
-/** Gets one timed step ready (video, marks). Then call request() right before the page is asked for. */
-export async function watchOpening(udid, shot) {
+/** Gets one timed step ready. Then call request() right before the page is asked for. A film (not timed) is a real video. */
+export async function watchOpening(udid, shot, film = false) {
   if (!out()) return null;
   mkdirSync(join(out(), "video"), { recursive: true });
   const file = join(out(), "video", `${shot}.mp4`);
-  const video = await record(udid, file, shot);
-  if (video) { await mark(udid, shot, "9:42"); await mark(udid, shot, "9:43"); }
   const folder = join(out(), "frames", shot);
-  if (!video) mkdirSync(folder, { recursive: true });
+  const video = film ? await record(udid, file, shot) : null;
+  if (video) { await mark(udid, shot, "9:42"); await mark(udid, shot, "9:43"); }
+  const pictures = video ? null : await stream(udid, folder, shot, shot === "start" ? 1 : 2);
   let from = 0; let readyAt = 0; let loop = Promise.resolve();
   return {
     request() {
@@ -71,7 +121,7 @@ export async function watchOpening(udid, shot) {
         for (let k = 0; Date.now() - from < (shot === "start" ? 900_000 : LONGEST_MS) &&!(readyAt && Date.now() - readyAt > AFTER_READY_MS); k += 1) {
           const at = Date.now();
           const used = await app();
-          if (!video) await run("xcrun", ["simctl", "io", udid, "screenshot", "--type=jpeg", join(folder, `${String(k).padStart(3, "0")}.jpg`)]);
+          if (!video && !pictures) await run("xcrun", ["simctl", "io", udid, "screenshot", "--type=jpeg", join(folder, `${String(k).padStart(3, "0")}.jpg`)]);
           note(`OPEN ${shot} frame ${k} at ${at - from} took ${Date.now() - at} pid ${used.pid} cpu ${used.cpu.toFixed(2)} rss ${used.rss}`);
           await sleep(Math.max(100, EVERY_MS - (Date.now() - at)));
         }
@@ -84,6 +134,7 @@ export async function watchOpening(udid, shot) {
     },
     async finish() {
       await loop;
+      if (pictures) return note(`STREAM ${shot} ended ${await pictures.stop()}`);
       if (!video) return;
       await mark(udid, shot, "9:44"); await mark(udid, shot, "9:41");
       await sleep(1_000);

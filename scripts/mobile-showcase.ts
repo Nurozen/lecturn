@@ -8,7 +8,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Host-side simulator and emulator automation uses Node subprocess and timing APIs directly.
 
 import { startCaptureGitHub, writeCaptureGh } from "./capture-github.ts";
-import { noteKinds, noteMemory, watchOpening } from "./capture-openings.mjs";
+import { noteKinds, noteMemory, quiet, watchOpening } from "./capture-openings.mjs";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -1987,7 +1987,8 @@ async function captureIos(
       await runCommand("xcrun", ["simctl", "spawn", simulator.udid, "defaults", "write", domain, "AutomaticMinimizationEnabled", "-bool", "NO"]).catch(() => undefined);
     }
   }
-  iosStart = await watchOpening(simulator.udid, "start"); // Capture-only (F9): the video runs before the launch
+  await quiet(); // Capture-only (F9): the simulator's own start is over
+  iosStart = await watchOpening(simulator.udid, "start"); // Capture-only (F9): the pictures run before the launch
   await launchShowcaseApp(inspectorAttempts > 0);
   // Capture-only (batch-7c1d58): "*-large" scenes run at an accessibility text size.
   // The first scene always sets the size: the simulator keeps it from the previous appearance.
@@ -2493,7 +2494,11 @@ async function captureIos(
         const beside = step.detail ? found.filter((n) => (n.frame as IosFrame).x + (n.frame as IosFrame).width / 2 > screen.width * 0.45) : [];
         const hit = iosPick(beside.length > 0 ? beside : found, step.last);
         NodeProcess.stdout.write(`STEP ios ${iosShot} ${JSON.stringify({ ...step, pattern: String(pattern ?? step.field ?? "") })} hit=${JSON.stringify(hit?.frame ?? null)}\n`);
-        if (step.film === "start") { iosFilm = await watchOpening(simulator.udid, iosShot.replace("~", "-film")); iosFilm?.request(); continue; }
+        if (step.film === "start") { iosFilm = await watchOpening(simulator.udid, iosShot.replace("~", "-film"), true); iosFilm?.request(); continue; }
+        if (step.keep) {
+          await runCommand("xcrun", ["simctl", "io", simulator.udid, "screenshot", NodePath.join(NodeProcess.env.F9_DIR ?? outputDirectory, `${iosShot}-${new Date().toISOString().slice(11, 19).replaceAll(":", "")}-${step.keep}.png`)]).catch(() => undefined);
+          continue;
+        }
         if (step.film === "stop") { iosFilm?.ready(); await iosFilm?.finish(); continue; }
         if (step.tab) {
           // The tabs sit at the bottom; the same word can stand in a page too.
@@ -3495,6 +3500,8 @@ type CaptureStep = {
   readonly drag?: RegExp;
   /** iOS: a video of the steps between start and stop. */
   readonly film?: "start" | "stop";
+  /** iOS: keeps a picture under this name in the part's folder. */
+  readonly keep?: string;
   /** iOS: taps a tab at the bottom and keeps a picture of the page 10 s later. */
   readonly tab?: RegExp;
   /** Goes on with the next step when nothing matches. */
@@ -3635,6 +3642,9 @@ Object.assign(CAPTURE_STEPS, {
   "threads~33": { steps: [{ tap: /^Settled\b/, optional: true }, { drag: /^Tune the handoff haptics/ }] },
   "swipe-large~31": { steps: [{ drag: CAPTURE_THREAD_ROW }] },
   "threads~34": { steps: [{ film: "start" }, { tab: /^(?:PRs?|Issues?)$/ }, { tab: /^Apps$/ }, { tab: /^Usage$/ }, { tab: /^Settings$/ }, { tab: /^Chats$/ }, { tab: /^(?:PRs?|Issues?)$/ }, { film: "stop" }] },
+  // Issues shares the tab with pull requests; the app remembers the choice, so after a new start (~502) the first visit builds it.
+  "threads~35": { steps: [{ film: "start" }, { tab: /^(?:PRs?|Issues?)$/ }, { tap: /(?:switch list|Liste wechseln|リストを切り替え)$/, optional: true }, { tap: /^Issues?$/, optional: true }, { wait: 8_000 }, { keep: "issues" }, { field: /^Search/ }, { wait: 3_000 }, { keep: "search" }, { film: "stop" }] },
+  "threads~36": { steps: [{ film: "start" }, { tab: /^(?:PRs?|Issues?)$/ }, { tab: /^Settings$/ }, { tab: /^Chats$/ }, { field: /^Search/ }, { wait: 3_000 }, { keep: "search" }, { film: "stop" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "command-palette-end": { steps: [{ swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }] },
   "command-palette-type": { steps: [{ type: "boot" }] },
