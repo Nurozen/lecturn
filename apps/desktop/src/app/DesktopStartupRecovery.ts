@@ -1,4 +1,5 @@
 import type { DesktopUpdateState } from "@lecturn/contracts";
+import { compareSemverVersions } from "@lecturn/shared/semver";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -49,7 +50,7 @@ type StartupRecoveryAction = (typeof STARTUP_RECOVERY_ACTIONS)[number];
 export function resolveStartupRecoveryOffer(
   update: DesktopUpdateState,
   lastStartedVersion: string | null,
-  managedPolicy = false,
+  failure: Partial<Pick<BackendStartupFailure, "managedPolicy" | "newerData">> = {},
 ): StartupRecoveryOffer {
   if (update.status === "downloading" && update.availableVersion !== null) {
     return {
@@ -65,11 +66,16 @@ export function resolveStartupRecoveryOffer(
     return { _tag: "Update", version: updateVersion };
   }
   // A newer release can know a key this one refuses; an older one or the releases page cannot help.
-  if (managedPolicy) return { _tag: "ManagedPolicy" };
+  if (failure.managedPolicy) return { _tag: "ManagedPolicy" };
   if (update.enabled && (update.status === "idle" || update.status === "checking")) {
     return { _tag: "Checking" };
   }
-  if (lastStartedVersion !== null && lastStartedVersion !== update.currentVersion) {
+  if (
+    lastStartedVersion !== null &&
+    lastStartedVersion !== update.currentVersion &&
+    // An older version cannot open data that a newer one updated either.
+    !(failure.newerData && compareSemverVersions(lastStartedVersion, update.currentVersion) < 0)
+  ) {
     return { _tag: "Reinstall", version: lastStartedVersion };
   }
   return { _tag: "Releases" };
@@ -178,10 +184,19 @@ function buildStartupRecoveryHtml(input: {
 }): string {
   const offer = describeOffer(input.offer);
   const output = input.failure.output.trim();
+  const newerData = input.failure.newerData
+    ? `<p>${escapeHtml(
+        m(
+          msg(
+            "A newer version of Lecturn updated your data, so this version cannot open it. This version did not change your data. Install the newer version again, or put back a copy of your data that you made before the update.",
+          ),
+        ),
+      )}</p>\n`
+    : "";
   return buildStartupWindowHtml(
     m(FAILURE_TITLE),
     `<p>${escapeHtml(input.failure.reason)}</p>
-<p>${escapeHtml(offer.text)}</p>
+${newerData}<p>${escapeHtml(offer.text)}</p>
 <div class="actions">${offer.action}${actionLink("copy", m(msg("Copy details")))}${actionLink("quit", m(msg("Quit", { $context: "button, quits the app" })))}</div>
 <pre>${escapeHtml(output.length > 0 ? output : m(msg("The server wrote no output.")))}</pre>
 <p class="muted">${escapeHtml(m(msg("Version {version}. Lecturn tries again in the background. Logs: {logDir}"), { version: input.appVersion, logDir: input.logDir }))}</p>`,
@@ -233,11 +248,7 @@ export const listen: Effect.Effect<
 
   const offer = Effect.all([Ref.get(updateStateRef), Ref.get(failureRef)]).pipe(
     Effect.map(([state, failure]) =>
-      resolveStartupRecoveryOffer(
-        state,
-        lastStartedVersion,
-        Option.exists(failure, ({ managedPolicy }) => managedPolicy),
-      ),
+      resolveStartupRecoveryOffer(state, lastStartedVersion, Option.getOrUndefined(failure)),
     ),
   );
 

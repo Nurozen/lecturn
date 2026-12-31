@@ -13,6 +13,7 @@ import { SERVER_DATA_UPDATE_FINISHED, SERVER_DATA_UPDATE_STARTED } from "@lectur
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -534,6 +535,103 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
       yield* ownLecturnHome();
 
       yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
+    }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+});
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("newer data", (it) => {
+  const newerId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+  // A database that a newer build updated, and its bytes.
+  const newerDatabase = Effect.gen(function* () {
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    yield* migrateTo();
+    const database = new NodeSqlite.DatabaseSync(dbPath);
+    database
+      .prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, 'FromNewer')")
+      .run(newerId);
+    database.close();
+    return { dbPath, bytes: NodeFS.readFileSync(dbPath) };
+  });
+
+  it.effect.each(["server", "command without a server"] as const)(
+    "refuses a %s and leaves the database as it is",
+    (opener) =>
+      Effect.gen(function* () {
+        const { dbPath, bytes } = yield* newerDatabase;
+
+        const error = yield* Effect.void.pipe(
+          Effect.provide(
+            opener === "server" ? SqlitePersistence.layerConfig : SqlitePersistence.layerCliConfig,
+          ),
+          Effect.flip,
+        );
+
+        assert.equal(error._tag, "NewerDatabaseError");
+        assert.include(error.message, `${newerId}_FromNewer`);
+        assert.isTrue(NodeFS.readFileSync(dbPath).equals(bytes));
+      }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  // 99 is the last id 0.0.52 recorded, 110 the last one of the nightly from 2026-12-30.
+  it.effect.each([
+    { last: 99, names: "its own", otherNames: [] },
+    { last: 110, names: "its own", otherNames: [] },
+    {
+      last: 99,
+      names: "older",
+      otherNames: [
+        [41, "ThreadSummaryTimeline"],
+        [48, "ProjectionThreadBranchPullRequest"],
+        [49, "ProjectionThreadsActiveOrderKey"],
+        [50, "ProjectionThreadPullRequests"],
+        [51, "ProjectionThreadMessageContext"],
+        [52, "ProjectionThreadTitleState"],
+        [53, "PullRequestFilesViewed"],
+        [54, "ProjectionThreadsAutoSettleDisabledAt"],
+      ] as const,
+    },
+  ])(
+    "starts on a published version's database up to $last with $names names",
+    ({ last, otherNames }) =>
+      Effect.gen(function* () {
+        const { dbPath } = yield* ServerConfig.ServerConfig;
+        yield* migrateTo(last);
+        const database = new NodeSqlite.DatabaseSync(dbPath);
+        for (const [id, name] of otherNames) {
+          database
+            .prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?")
+            .run(name, id);
+        }
+        database.close();
+
+        yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerConfig));
+
+        assert.equal(yield* latestRecordedMigrationId, newerId - 1);
+      }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  // An SSH launcher's older `auth pairing create` runs beside the newer server it connects to.
+  it.effect("lets a command run beside the server that owns the home", () =>
+    Effect.gen(function* () {
+      yield* newerDatabase;
+      yield* ownLecturnHome();
+
+      yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
+    }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  it.effect("opens when a contributor allows it", () =>
+    Effect.gen(function* () {
+      yield* newerDatabase;
+
+      yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerConfig),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { LECTURN_DEV_ALLOW_NEWER_DATABASE: "1" } }),
+          ),
+        ),
+      );
     }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
   );
 });

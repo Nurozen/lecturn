@@ -10,6 +10,7 @@ import * as SqlError from "effect/sql/SqlError";
 import { SERVER_DATA_UPDATE_FINISHED, SERVER_DATA_UPDATE_STARTED } from "@lecturn/contracts";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 
+import { refuseNewerDatabase } from "./databaseMigrationHead.ts";
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
@@ -207,20 +208,41 @@ export const layerMemory = Layer.provideMerge(
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
 
-const makeLayerConfig = <E, R>(
+const makeLayerConfig = <E, R, E2, R2>(
   fromPath: (dbPath: string) => Layer.Layer<SqlClient.SqlClient, E, R>,
+  checkVersion: (dbPath: string) => Effect.Effect<void, E2, R2>,
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* checkVersion(dbPath);
       yield* initializeV2Database(dbPath);
       return fromPath(dbPath);
     }),
   );
 
-export const layerConfig = makeLayerConfig(layerFromPath);
+// The newer server that owns the home keeps its data in order, and an SSH launcher's older CLI
+// must still be able to pair with it. With no server, the command would write on its own.
+const refuseNewerDatabaseWithoutServer = Effect.fn("refuseNewerDatabaseWithoutServer")(function* (
+  dbPath: string,
+) {
+  const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
+  yield* refuseNewerDatabase(dbPath).pipe(
+    Effect.catchTags({
+      NewerDatabaseError: (error) =>
+        ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath).pipe(
+          Effect.andThen(Effect.fail(error)),
+          Effect.catchTags({ ServerAlreadyRunningError: () => Effect.void }),
+          Effect.scoped,
+        ),
+    }),
+  );
+});
+
+export const layerConfig = makeLayerConfig(layerFromPath, refuseNewerDatabase);
 
 /** For CLI commands: pending migrations run only while no server owns the Lecturn home. */
 export const layerCliConfig = makeLayerConfig(
   makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
+  refuseNewerDatabaseWithoutServer,
 );

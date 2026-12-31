@@ -81,12 +81,23 @@ describe("resolveStartupRecoveryOffer", () => {
       resolveStartupRecoveryOffer(
         updateState({ status: "available", availableVersion: "0.1.4" }),
         "0.1.2",
-        true,
+        { managedPolicy: true },
       ),
     ).toEqual({ _tag: "Update", version: "0.1.4" });
     expect(
-      resolveStartupRecoveryOffer(updateState({ status: "up-to-date" }), "0.1.2", true),
+      resolveStartupRecoveryOffer(updateState({ status: "up-to-date" }), "0.1.2", {
+        managedPolicy: true,
+      }),
     ).toEqual({ _tag: "ManagedPolicy" });
+  });
+
+  it("offers only a newer version for data that a newer one updated", () => {
+    const offer = (lastStartedVersion: string) =>
+      resolveStartupRecoveryOffer(updateState({ status: "up-to-date" }), lastStartedVersion, {
+        newerData: true,
+      });
+    expect(offer("0.1.4")).toEqual({ _tag: "Reinstall", version: "0.1.4" });
+    expect(offer("0.1.2")).toEqual({ _tag: "Releases" });
   });
 
   it("falls back to the releases page when this version never started", () => {
@@ -194,6 +205,7 @@ it.effect.each([
         _tag: "Failing",
         reason: "Server failed before readiness",
         managedPolicy: false,
+        newerData: false,
         output: "Failure details",
       });
       yield* Deferred.await(checked);
@@ -262,11 +274,14 @@ it.effect("shows a slow data update, and the failure when it does not start afte
 
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
-        reason: "The server could not start (code=1).",
+        reason: "The server could not start (code=76).",
         managedPolicy: false,
+        newerData: true,
         output: "Failure details",
       });
-      expect(yield* Queue.take(loads)).toContain("<h1>Lecturn could not start</h1>");
+      const failed = yield* Queue.take(loads);
+      expect(failed).toContain("<h1>Lecturn could not start</h1>");
+      expect(failed).toContain("A newer version of Lecturn updated your data");
 
       // The next attempt starts the update again; the window keeps the failure and its focus.
       yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Updating" });
@@ -341,6 +356,7 @@ it.effect("installs the build the update action downloaded, not the one it offer
         _tag: "Failing",
         reason: "Server failed before readiness",
         managedPolicy: false,
+        newerData: false,
         output: "Failure details",
       });
       yield* Deferred.await(shown);
