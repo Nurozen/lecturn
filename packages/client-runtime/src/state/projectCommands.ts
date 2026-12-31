@@ -40,9 +40,14 @@ export type {
 } from "../operations/commands.ts";
 
 export type OptimisticProjectFile = {
+  /** For an unsaved draft, `version` is the one its text is based on. */
   readonly data: ProjectReadFileResult;
 } & (
-  | { readonly saved: false }
+  | {
+      readonly saved: false;
+      /** The file changed under the draft, so nothing is written until the user chooses. */
+      readonly conflict?: { readonly currentVersion: string | undefined } | undefined;
+    }
   | {
       readonly saved: true;
       /** Only this query's next successful answer can replace the saved contents. */

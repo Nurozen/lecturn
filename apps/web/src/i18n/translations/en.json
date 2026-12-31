@@ -7374,6 +7374,9 @@
   "078f2b8cc66de67c": "Unable to load file preview.",
   "fa1583b41113bf2e": "Checking file access...",
   "94e68b57b9d38925": "Read-only connection. Unsaved edits are kept until write access returns.",
+  "794f2aebe6c0d00f": "The file changed on disk while you were editing. Your changes are not saved.",
+  "0b1e6f5608826387": "Load the file and drop my changes",
+  "d619ca532c4d11b4": "Overwrite the file",
   "944f4dc367eea775": [
     "Attempted path",
     {
@@ -7494,6 +7497,7 @@
   "fa347e700afd8d04": "The path resolves to a location outside the workspace.",
   "2d6da78ecabfd210": "The workspace folder could not be accessed.",
   "fdf4cf5389fb7848": "The file could not be accessed or read. It may be missing or inaccessible.",
+  "b0dd5a0ed9c48e58": "{path} changed on disk, so your last changes to it are not saved. Open the file to choose what to keep.",
   "40d67da2e98bb2ff": "Loading file",
   "3c737fc7e34ae6cd": "This file is unavailable.",
   "072c416c34dfb2aa": "This file is unavailable or too large to preview.",
@@ -15219,7 +15223,6 @@
   "d94eb9ab3201b641": "Delete",
   "84c900d1ae72adc6": "Save",
   "5912d817be03247a": "The file changed on disk while you were editing. Saving replaces that change.",
-  "0b1e6f5608826387": "Load the file and drop my changes",
   "f47b4c06aeb77c1c": "Loading the workflow files…",
   "4353bfd401d58f87": [
     "Every file in",

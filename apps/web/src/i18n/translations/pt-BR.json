@@ -7372,6 +7372,9 @@
   "078f2b8cc66de67c": "Não foi possível carregar a pré-visualização do arquivo.",
   "fa1583b41113bf2e": "Verificando acesso aos arquivos...",
   "94e68b57b9d38925": "Conexão somente leitura. As edições não salvas são mantidas até o acesso de gravação voltar.",
+  "794f2aebe6c0d00f": "O arquivo mudou no disco enquanto você editava. Suas alterações não foram salvas.",
+  "0b1e6f5608826387": "Carregar o arquivo e descartar minhas alterações",
+  "d619ca532c4d11b4": "Sobrescrever o arquivo",
   "944f4dc367eea775": [
     "Caminho tentado",
     {
@@ -7492,6 +7495,7 @@
   "fa347e700afd8d04": "O caminho leva a um local fora do workspace.",
   "2d6da78ecabfd210": "Não foi possível acessar a pasta do workspace.",
   "fdf4cf5389fb7848": "Não foi possível acessar ou ler o arquivo. Ele pode não existir ou estar inacessível.",
+  "b0dd5a0ed9c48e58": "{path} mudou no disco, por isso suas últimas alterações não foram salvas. Abra o arquivo para escolher o que manter.",
   "40d67da2e98bb2ff": "Carregando o arquivo",
   "3c737fc7e34ae6cd": "Este arquivo não está disponível.",
   "072c416c34dfb2aa": "Este arquivo não está disponível ou é grande demais para pré-visualizar.",
@@ -15208,7 +15212,6 @@
   "d94eb9ab3201b641": "Excluir",
   "84c900d1ae72adc6": "Salvar",
   "5912d817be03247a": "O arquivo mudou no disco enquanto você editava. Salvar substitui essa alteração.",
-  "0b1e6f5608826387": "Carregar o arquivo e descartar minhas alterações",
   "f47b4c06aeb77c1c": "Carregando os arquivos de workflow…",
   "4353bfd401d58f87": [
     "Cada arquivo em",

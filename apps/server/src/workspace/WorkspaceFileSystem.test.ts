@@ -234,6 +234,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           contents: "export const answer = 42;\n",
           byteLength: 26,
           truncated: false,
+          version: expect.any(String),
         });
 
         const bomContents = "\uFEFFexport const answer = 42;\n";
@@ -298,6 +299,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           contents,
           byteLength: Buffer.byteLength(contents),
           truncated: false,
+          version: expect.any(String),
         });
       }),
     );
@@ -334,6 +336,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           contents: "# Report\n",
           byteLength: 9,
           truncated: false,
+          version: expect.any(String),
         });
 
         for (const relativePath of whitespaceFilePaths) {
@@ -365,6 +368,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             contents: "# Notes\n",
             byteLength: 8,
             truncated: false,
+            version: expect.any(String),
           });
         }),
     );
@@ -726,6 +730,134 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         ),
       ),
     );
+
+    describe("based on a version", () => {
+      const setup = Effect.fn("setupVersionedFile")(function* (contents: string) {
+        const files = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const relativePath = "docs/note.md";
+        yield* writeTextFile(cwd, relativePath, contents);
+        const { version } = yield* files.readFile({ cwd, relativePath });
+        const absolutePath = path.join(cwd, relativePath);
+        return {
+          version,
+          read: files.readFile({ cwd, relativePath }),
+          // Decoding would drop a BOM.
+          onDisk: Effect.map(fileSystem.readFile(absolutePath), (bytes) =>
+            Buffer.from(bytes).toString(),
+          ),
+          changeOnDisk: (next: string) => writeTextFile(cwd, relativePath, next),
+          removeFolder: fileSystem.remove(path.dirname(absolutePath), { recursive: true }),
+          folderExists: fileSystem.exists(path.dirname(absolutePath)),
+          link: (name: string) => fileSystem.symlink(relativePath, path.join(cwd, name)),
+          save: (next: string, expectedVersion?: string, name = relativePath) =>
+            files.writeFile({ cwd, relativePath: name, contents: next, expectedVersion }),
+        };
+      });
+
+      it.effect("writes nothing when the file changed since it was read", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("theirs\n");
+
+          const error = yield* file.save("mine\n", file.version).pipe(Effect.flip);
+
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(error).toMatchObject({ currentVersion: (yield* file.read).version });
+          expect(yield* file.onDisk).toBe("theirs\n");
+        }),
+      );
+
+      it.effect("accepts a chain of saves, each based on the result of the last", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          const first = yield* file.save("first\n", file.version);
+          const second = yield* file.save("second\n", first.version);
+          expect(yield* file.onDisk).toBe("second\n");
+          expect(second.version).toBe((yield* file.read).version);
+        }),
+      );
+
+      it.effect("accepts text that is already on disk", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("same\n");
+          const saved = yield* file.save("same\n", file.version);
+          expect(saved.version).toBe((yield* file.read).version);
+        }),
+      );
+
+      it.effect("writes without a check when no version is sent", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("theirs\n");
+          yield* file.save("mine\n");
+          expect(yield* file.onDisk).toBe("mine\n");
+        }),
+      );
+
+      it.effect("treats new line endings as a change", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("a\nb\n");
+          yield* file.changeOnDisk("a\r\nb\r\n");
+          yield* file.save("a\nb\nc\n", file.version).pipe(Effect.flip);
+          expect(yield* file.onDisk).toBe("a\r\nb\r\n");
+        }),
+      );
+
+      it.effect("ignores a BOM that came or went, and keeps what the file has", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("\uFEFFold\n");
+          const first = yield* file.save("first\n", file.version);
+          expect(yield* file.onDisk).toBe("\uFEFFfirst\n");
+          yield* file.save("second\n", first.version);
+          expect(yield* file.onDisk).toBe("\uFEFFsecond\n");
+        }),
+      );
+
+      it.effect("does not bring back a deleted file or its folder", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.removeFolder;
+          const error = yield* file.save("mine\n", file.version).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(error).toMatchObject({ currentVersion: undefined });
+          expect(yield* file.folderExists).toBe(false);
+
+          yield* file.changeOnDisk("recreated\n");
+          yield* file.save("mine\n", file.version).pipe(Effect.flip);
+          expect(yield* file.onDisk).toBe("recreated\n");
+        }),
+      );
+
+      it.effect(
+        "leaves files past the read limit without a version, and never overwrites them",
+        () =>
+          Effect.gen(function* () {
+            const file = yield* setup("old\n");
+            const large = "x".repeat(1024 * 1024 + 1);
+            yield* file.changeOnDisk(large);
+            expect((yield* file.read).version).toBeUndefined();
+            yield* file.save(`${large}y`, file.version).pipe(Effect.flip);
+            expect(yield* file.onDisk).toBe(large);
+          }),
+      );
+
+      it.effect.skipIf(!symlinksSupported)("checks the file that a symlink writes to", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.link("alias.md");
+          yield* file.changeOnDisk("theirs\n");
+          yield* file.save("mine\n", file.version, "alias.md").pipe(Effect.flip);
+          expect(yield* file.onDisk).toBe("theirs\n");
+          yield* file.save("mine\n", (yield* file.read).version, "alias.md");
+          expect(yield* file.onDisk).toBe("mine\n");
+        }),
+      );
+    });
 
     it.effect("rejects writes outside the workspace root", () =>
       Effect.gen(function* () {

@@ -7373,6 +7373,9 @@
   "078f2b8cc66de67c": "Det gick inte att läsa in förhandsvisningen av filen.",
   "fa1583b41113bf2e": "Kontrollerar filåtkomst...",
   "94e68b57b9d38925": "Skrivskyddad anslutning. Osparade ändringar behålls tills skrivåtkomsten är tillbaka.",
+  "794f2aebe6c0d00f": "Filen ändrades på disken medan du redigerade. Dina ändringar är inte sparade.",
+  "0b1e6f5608826387": "Läs in filen och släng mina ändringar",
+  "d619ca532c4d11b4": "Skriv över filen",
   "944f4dc367eea775": [
     "Försökte med sökvägen",
     {
@@ -7493,6 +7496,7 @@
   "fa347e700afd8d04": "Sökvägen leder till en plats utanför arbetsytan.",
   "2d6da78ecabfd210": "Det gick inte att komma åt arbetsytans mapp.",
   "fdf4cf5389fb7848": "Det gick inte att komma åt eller läsa filen. Den kan saknas eller vara otillgänglig.",
+  "b0dd5a0ed9c48e58": "{path} ändrades på disken, så dina senaste ändringar är inte sparade. Öppna filen för att välja vad du vill behålla.",
   "40d67da2e98bb2ff": "Läser in fil",
   "3c737fc7e34ae6cd": "Den här filen är inte tillgänglig.",
   "072c416c34dfb2aa": "Den här filen är inte tillgänglig eller för stor för att förhandsvisas.",
@@ -15216,7 +15220,6 @@
   "d94eb9ab3201b641": "Ta bort",
   "84c900d1ae72adc6": "Spara",
   "5912d817be03247a": "Filen ändrades på disken medan du redigerade. Om du sparar ersätts den ändringen.",
-  "0b1e6f5608826387": "Läs in filen och släng mina ändringar",
   "f47b4c06aeb77c1c": "Läser in arbetsflödesfilerna…",
   "4353bfd401d58f87": [
     "Varje fil i",

@@ -1,15 +1,23 @@
 import { AuthFilesystemWriteScope, type EnvironmentId } from "@lecturn/contracts";
 import { type AtomCommandResult, runAtomCommand } from "@lecturn/client-runtime/state/runtime";
+import { msg } from "gt-react";
 import { useEffect } from "react";
 
+import { toastManager } from "~/components/ui/toast";
+import { m } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { projectEnvironment } from "~/state/projects";
 import { environmentSession, readEnvironmentScope, sessionHasScope } from "~/state/session";
 
 import { FileSaveCoordinator } from "./fileSaveCoordinator";
 import {
+  clearProjectFileQueryData,
   confirmProjectFileQueryData,
+  getProjectFileQueryAtom,
   getUnsavedProjectFileQueryData,
+  hasProjectFileConflict,
+  rebaseConflictedProjectFile,
+  settleProjectFileWrite,
 } from "./projectFilesQueryState";
 
 export interface FileSaveTarget {
@@ -129,6 +137,20 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       const session = sessions.get(fileSaveKey(target));
       if (session && session.leases > 0) session.coordinator.change(contents);
     },
+    /** Whether a surface shows the file for editing. */
+    isOpen: (target: FileSaveTarget) => (sessions.get(fileSaveKey(target))?.leases ?? 0) > 0,
+    /** Saves the held-back draft, or forgets it. Works without a surface that holds the file open. */
+    settle(
+      target: FileSaveTarget,
+      action: "save" | "discard",
+      listener: FilePendingListener,
+    ): void {
+      const release = acquire(target, listener);
+      const coordinator = sessions.get(fileSaveKey(target))?.coordinator;
+      if (coordinator && action === "save") recover(target, coordinator);
+      else coordinator?.discard();
+      release();
+    },
   };
 }
 
@@ -138,7 +160,9 @@ function fileSaveKey({ environmentId, cwd, relativePath }: FileSaveTarget): stri
 
 const fileSaveSessions = createFileSaveSessions({
   debounceMs: 500,
-  canPersist: ({ environmentId }) => readEnvironmentScope(environmentId, AuthFilesystemWriteScope),
+  canPersist: ({ environmentId, cwd, relativePath }) =>
+    readEnvironmentScope(environmentId, AuthFilesystemWriteScope) &&
+    !hasProjectFileConflict(environmentId, cwd, relativePath),
   subscribeWritable: ({ environmentId }, onWritable) => {
     let writable = readEnvironmentScope(environmentId, AuthFilesystemWriteScope);
     return appAtomRegistry.subscribe(
@@ -150,11 +174,38 @@ const fileSaveSessions = createFileSaveSessions({
       },
     );
   },
-  persist: ({ environmentId, cwd, relativePath }, contents) =>
-    runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
+  persist: async ({ environmentId, cwd, relativePath }, contents) => {
+    const expectedVersion = getUnsavedProjectFileQueryData(
       environmentId,
-      input: { cwd, relativePath, contents },
-    }),
+      cwd,
+      relativePath,
+    )?.version;
+    const result = await runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
+      environmentId,
+      input: {
+        cwd,
+        relativePath,
+        contents,
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
+      },
+    });
+    settleProjectFileWrite(environmentId, cwd, relativePath, result);
+    if (
+      hasProjectFileConflict(environmentId, cwd, relativePath) &&
+      !fileSaveSessions.isOpen({ environmentId, cwd, relativePath })
+    ) {
+      toastManager.add({
+        type: "warning",
+        title: m(
+          msg(
+            "{path} changed on disk, so your last changes to it are not saved. Open the file to choose what to keep.",
+            { path: relativePath },
+          ),
+        ),
+      });
+    }
+    return result;
+  },
   confirm: ({ environmentId, cwd, relativePath }, contents) =>
     confirmProjectFileQueryData(environmentId, cwd, relativePath, contents),
   readUnsaved: ({ environmentId, cwd, relativePath }) =>
@@ -175,4 +226,18 @@ export function useFileSaveSession(
 
 export function changeFileSaveSession(target: FileSaveTarget, contents: string): void {
   fileSaveSessions.change(target, contents);
+}
+
+/** Writes the draft over the file that changed on disk. */
+export function overwriteChangedFile(target: FileSaveTarget, listener: FilePendingListener): void {
+  rebaseConflictedProjectFile(target.environmentId, target.cwd, target.relativePath);
+  fileSaveSessions.settle(target, "save", listener);
+}
+
+/** Drops the draft and shows the file that changed on disk. */
+export function loadChangedFile(target: FileSaveTarget, listener: FilePendingListener): void {
+  const { environmentId, cwd, relativePath } = target;
+  clearProjectFileQueryData(environmentId, cwd, relativePath);
+  fileSaveSessions.settle(target, "discard", listener);
+  appAtomRegistry.refresh(getProjectFileQueryAtom(environmentId, cwd, relativePath));
 }

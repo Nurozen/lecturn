@@ -71,7 +71,7 @@ describe("project files queries", () => {
           confirmProjectFileQueryData(environmentId, "/repo", "convex.json", contents),
       });
     const initial = makeCoordinator();
-    setProjectFileQueryData(environmentId, "/repo", "convex.json", "unsaved draft");
+    setProjectFileQueryData(environmentId, "/repo", "convex.json", "unsaved draft", undefined);
     initial.change("unsaved draft");
     canWrite = false;
     initial.dispose();
@@ -120,13 +120,13 @@ describe("project files queries", () => {
       });
 
     const initial = makeCoordinator();
-    setProjectFileQueryData(environmentId, "/repo", "convex.json", "first draft");
+    setProjectFileQueryData(environmentId, "/repo", "convex.json", "first draft", undefined);
     initial.change("first draft");
     await vi.advanceTimersByTimeAsync(500);
     initial.dispose();
 
     const reopened = makeCoordinator();
-    setProjectFileQueryData(environmentId, "/repo", "convex.json", "newer draft");
+    setProjectFileQueryData(environmentId, "/repo", "convex.json", "newer draft", undefined);
     reopened.change("newer draft");
     canWrite = false;
     finishFirstWrite(saved);
@@ -155,8 +155,20 @@ describe("project files queries", () => {
       byteLength: 20,
       truncated: false,
     } satisfies ProjectReadFileResult;
-    setProjectFileQueryData(environmentId, "/repo", "convex.json", '{"nodeVersion":"220"}');
-    setProjectFileQueryData(environmentId, "/repo", "convex.json", '{"nodeVersion":"22"}');
+    setProjectFileQueryData(
+      environmentId,
+      "/repo",
+      "convex.json",
+      '{"nodeVersion":"220"}',
+      undefined,
+    );
+    setProjectFileQueryData(
+      environmentId,
+      "/repo",
+      "convex.json",
+      '{"nodeVersion":"22"}',
+      undefined,
+    );
 
     expect(getOptimisticProjectFileQueryData(environmentId, "/repo", "convex.json")?.contents).toBe(
       '{"nodeVersion":"22"}',

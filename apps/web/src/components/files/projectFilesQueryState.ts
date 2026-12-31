@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
+import type { AtomCommandResult } from "@lecturn/client-runtime/state/runtime";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react";
 import {
@@ -6,6 +7,8 @@ import {
   type ProjectListEntriesResult,
   ProjectReadFileError,
   type ProjectReadFileResult,
+  ProjectWriteFileError,
+  type ProjectWriteFileResult,
   LECTURN_PROJECT_FILE_NAME,
 } from "@lecturn/contracts";
 import * as Cause from "effect/Cause";
@@ -55,6 +58,8 @@ interface ProjectFileQueryState extends ProjectQueryState<ProjectReadFileResult>
   readonly readError: ProjectReadFileError | null;
   readonly isNotFile: boolean;
   readonly isFile: boolean;
+  /** The file changed on disk under an unsaved draft, which waits for the user's choice. */
+  readonly isConflicted: boolean;
 }
 
 function getProjectEntriesQueryAtom(
@@ -72,34 +77,46 @@ export function getProjectFileQueryAtom(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string | null,
+  mountScope?: string,
 ) {
-  return projectEnvironment.readFile({
-    environmentId,
-    input: {
-      cwd,
-      relativePath: relativePath ?? EMPTY_PROJECT_FILE_PATH,
-      ...(relativePath === LECTURN_PROJECT_FILE_NAME ? { allowMissing: true } : {}),
+  return projectEnvironment.readFile(
+    {
+      environmentId,
+      input: {
+        cwd,
+        relativePath: relativePath ?? EMPTY_PROJECT_FILE_PATH,
+        ...(relativePath === LECTURN_PROJECT_FILE_NAME ? { allowMissing: true } : {}),
+      },
     },
-  });
+    mountScope,
+  );
 }
 
+/**
+ * `shownVersion` is the version of the contents the edit was made in. The query may already hold
+ * newer ones that the editor has not shown.
+ */
 export function setProjectFileQueryData(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
   contents: string,
+  shownVersion: string | undefined,
 ): void {
   const atom = optimisticFileAtom(environmentId, cwd, relativePath);
   if (!unsavedFileMounts.has(atom)) {
     unsavedFileMounts.set(atom, appAtomRegistry.mount(atom));
   }
+  const current = appAtomRegistry.get(atom);
   appAtomRegistry.set(atom, {
     saved: false,
+    conflict: current?.saved === false ? current.conflict : undefined,
     data: {
       relativePath,
       contents,
       byteLength: new TextEncoder().encode(contents).byteLength,
       truncated: false,
+      version: current ? current.data.version : shownVersion,
     },
   });
 }
@@ -152,6 +169,51 @@ export function confirmProjectFileQueryData(
   releaseUnsavedFile(atom);
   appAtomRegistry.refresh(queryAtom);
   return true;
+}
+
+const isProjectWriteFileError = Schema.is(ProjectWriteFileError);
+
+/** Bases the draft on what its write left on disk, or marks it when the file had changed. */
+export function settleProjectFileWrite(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+  result: AtomCommandResult<ProjectWriteFileResult, unknown>,
+): void {
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const draft = appAtomRegistry.get(atom);
+  if (draft?.saved !== false) return;
+  if (result._tag === "Success") {
+    // Typing may have moved on during the write; the next save is still based on this one.
+    appAtomRegistry.set(atom, { ...draft, data: { ...draft.data, version: result.value.version } });
+    return;
+  }
+  const error = Cause.squash(result.cause);
+  if (!isProjectWriteFileError(error) || error.failure !== "file_changed") return;
+  appAtomRegistry.set(atom, { ...draft, conflict: { currentVersion: error.currentVersion } });
+  appAtomRegistry.refresh(getProjectFileQueryAtom(environmentId, cwd, relativePath));
+}
+
+export function hasProjectFileConflict(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+): boolean {
+  const file = appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath));
+  return file?.saved === false && file.conflict !== undefined;
+}
+
+/** Lets the draft replace the changed file the user was told about, and only that one. */
+export function rebaseConflictedProjectFile(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+): void {
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const draft = appAtomRegistry.get(atom);
+  if (draft?.saved !== false || !draft.conflict) return;
+  const version = draft.conflict.currentVersion;
+  appAtomRegistry.set(atom, { saved: false, data: { ...draft.data, version } });
 }
 
 export function resolveProjectFileQueryData(
@@ -287,6 +349,7 @@ export function useProjectFileQuery(
     isNotFile,
     // A folder error overrides cached contents retained across failed refreshes.
     isFile: !isNotFile && (data !== null || readError?.failure === "binary_file"),
+    isConflicted: optimisticFile?.saved === false && optimisticFile.conflict !== undefined,
     refresh,
   };
 }

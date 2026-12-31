@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
@@ -102,11 +103,26 @@ export class WorkspaceBinaryFileError extends Schema.TaggedError<WorkspaceBinary
   }
 }
 
+export class WorkspaceFileChangedError extends Schema.TaggedError<WorkspaceFileChangedError>()(
+  "WorkspaceFileChangedError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+    currentVersion: Schema.optional(Schema.String),
+  },
+) {
+  override get message(): string {
+    return `Workspace file '${this.relativePath}' in '${this.workspaceRoot}' changed since it was read.`;
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
   WorkspacePathNotFileError,
   WorkspaceBinaryFileError,
+  WorkspaceFileChangedError,
 ]);
 export type WorkspaceFileSystemError = typeof WorkspaceFileSystemError.Type;
 
@@ -137,14 +153,40 @@ export class WorkspaceFileSystem extends Context.Service<
 
 const UTF8_BOM = "\uFEFF";
 
-async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
-  const handle = await NodeFSP.open(
+const openWriteTargetForRead = (filePath: string) =>
+  NodeFSP.open(
     filePath,
     // O_NONBLOCK keeps a FIFO with no writer from hanging the save.
     NodeFS.constants.O_RDONLY |
       (NodeFS.constants.O_NOFOLLOW ?? 0) |
       (NodeFS.constants.O_NONBLOCK ?? 0),
   ).catch(() => null);
+
+/** Files past the read limit have none. A BOM is left out, since reads drop it and writes keep it. */
+function textVersion(bytes: Buffer): string | undefined {
+  if (bytes.length > PROJECT_READ_FILE_MAX_BYTES) return undefined;
+  const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  return NodeCrypto.createHash("sha256")
+    .update(hasBom ? bytes.subarray(3) : bytes)
+    .digest("hex");
+}
+
+async function currentTextVersion(filePath: string): Promise<string | undefined> {
+  const handle = await openWriteTargetForRead(filePath);
+  if (!handle) return undefined;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > PROJECT_READ_FILE_MAX_BYTES) return undefined;
+    return textVersion(await handle.readFile());
+  } catch {
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
+  const handle = await openWriteTargetForRead(filePath);
   if (!handle) return false;
   try {
     const { bytesRead, buffer } = await handle.read(Buffer.alloc(3), 0, 3, 0);
@@ -482,7 +524,14 @@ export const make = Effect.gen(function* () {
               new TextDecoder("utf-8", { fatal: true }).decode(fileBytes, { stream: truncated }),
             catch: binaryFileError,
           });
-          return { relativePath: target.relativePath, contents, byteLength: stat.size, truncated };
+          const version = truncated ? undefined : textVersion(fileBytes);
+          return {
+            relativePath: target.relativePath,
+            contents,
+            byteLength: stat.size,
+            truncated,
+            ...(version === undefined ? {} : { version }),
+          };
         }),
       (handle) =>
         handle === null
@@ -600,19 +649,38 @@ export const make = Effect.gen(function* () {
       (yield* Effect.promise(() => startsWithUtf8Bom(realTargetPath)));
     const contents = keepsBom ? UTF8_BOM + input.contents : input.contents;
 
-    yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new WorkspaceFileSystemOperationError({
-            workspaceRoot: input.cwd,
-            relativePath: input.relativePath,
-            resolvedPath: realTargetPath,
-            operationPath: path.dirname(realTargetPath),
-            operation: "make-directory",
-            cause,
-          }),
-      ),
-    );
+    // A write based on a version only ever replaces a file.
+    if (input.expectedVersion === undefined) {
+      yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new WorkspaceFileSystemOperationError({
+              workspaceRoot: input.cwd,
+              relativePath: input.relativePath,
+              resolvedPath: realTargetPath,
+              operationPath: path.dirname(realTargetPath),
+              operation: "make-directory",
+              cause,
+            }),
+        ),
+      );
+    }
+    const version = textVersion(Buffer.from(contents));
+    if (input.expectedVersion !== undefined) {
+      // Last before the write: only a change in between the two goes unnoticed.
+      const currentVersion = yield* Effect.promise(() => currentTextVersion(realTargetPath));
+      if (
+        currentVersion === undefined ||
+        (currentVersion !== input.expectedVersion && currentVersion !== version)
+      ) {
+        return yield* new WorkspaceFileChangedError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: realTargetPath,
+          currentVersion,
+        });
+      }
+    }
     yield* Effect.tryPromise({
       // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
       try: () =>
@@ -639,7 +707,10 @@ export const make = Effect.gen(function* () {
     if (!replacesFile) {
       yield* workspaceEntries.refresh(input.cwd);
     }
-    return { relativePath: target.relativePath };
+    return {
+      relativePath: target.relativePath,
+      ...(version === undefined ? {} : { version }),
+    };
   });
 
   return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });

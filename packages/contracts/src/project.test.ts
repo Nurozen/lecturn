@@ -25,6 +25,11 @@ import {
 const decodeProjectCreatePayload = Schema.decodeUnknownSync(ProjectCreatePayload);
 const decodeProjectUpdatePayload = Schema.decodeUnknownSync(ProjectUpdatePayload);
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
+const decodeWriteInput = Schema.decodeUnknownSync(ProjectWriteFileInput);
+const decodeReadResult = Schema.decodeUnknownSync(ProjectReadFileResult);
+const decodeWriteResult = Schema.decodeUnknownSync(ProjectWriteFileResult);
+const decodeWriteError = Schema.decodeUnknownSync(ProjectWriteFileError);
+const encodeWriteError = Schema.encodeSync(ProjectWriteFileError);
 
 describe("project RPC errors", () => {
   it("keeps whitespace in file paths across the wire", () => {
@@ -113,7 +118,6 @@ describe("project RPC errors", () => {
 
   it("decodes legacy message-only errors during rolling upgrades", () => {
     const decodeSearchError = Schema.decodeUnknownSync(ProjectSearchEntriesError);
-    const decodeWriteError = Schema.decodeUnknownSync(ProjectWriteFileError);
 
     const searchError = decodeSearchError({
       _tag: "ProjectSearchEntriesError",
@@ -133,6 +137,29 @@ describe("project RPC errors", () => {
     expect(writeError.message).toBe("Legacy project write failure.");
     expect(writeError.relativePath).toBeUndefined();
     expect(writeError.failure).toBeUndefined();
+  });
+});
+
+describe("file versions between releases", () => {
+  it("accepts reads and writes from a peer that knows no versions", () => {
+    const write = { cwd: "/workspace", relativePath: "a.md", contents: "text" };
+    const read = { relativePath: "a.md", contents: "text", byteLength: 4, truncated: false };
+    expect(decodeWriteInput(write)).toEqual(write);
+    expect(decodeReadResult(read)).toEqual(read);
+    expect(decodeWriteResult({ relativePath: "a.md" })).toEqual({
+      relativePath: "a.md",
+    });
+  });
+
+  it("carries the current version of a changed file", () => {
+    const error = new ProjectWriteFileError({
+      cwd: "/workspace",
+      relativePath: "a.md",
+      failure: "file_changed",
+      currentVersion: "v2",
+    });
+    const decoded = decodeWriteError(encodeWriteError(error));
+    expect(decoded).toMatchObject({ failure: "file_changed", currentVersion: "v2" });
   });
 });
 

@@ -13,6 +13,7 @@ import {
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import {
   AuthPreviewOperateScope,
@@ -146,7 +147,12 @@ import {
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@lecturn/shared/markdownTaskEdits";
-import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
+import {
+  changeFileSaveSession,
+  loadChangedFile,
+  overwriteChangedFile,
+  useFileSaveSession,
+} from "./fileSaveSessions";
 import { revisionedQuery } from "~/state/revisionedQuery";
 import {
   getOptimisticProjectFileQueryData,
@@ -861,6 +867,9 @@ interface EditableFileSurfaceProps {
   relativePath: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   contents: string;
+  /** The version of `contents`, for the save of an edit made in them. */
+  version: string | undefined;
+  isConflicted: boolean;
   resolvedTheme: "light" | "dark";
   revealRequestId: number;
   wordWrap: boolean;
@@ -881,6 +890,8 @@ function EditableFileSurface({
   relativePath,
   composerDraftTarget,
   contents,
+  version,
+  isConflicted,
   resolvedTheme,
   revealRequestId,
   wordWrap,
@@ -913,8 +924,16 @@ function EditableFileSurface({
     editableFileContents(environmentId, cwd, relativePath, contents),
   );
   const [editedContents, setEditedContents] = useState<string | null>(null);
+  const [conflict, setConflict] = useState({ open: isConflicted, count: 0 });
+  if (conflict.open !== isConflicted) {
+    setConflict({ open: isConflicted, count: conflict.count + (isConflicted ? 1 : 0) });
+  }
   if (contents !== (editedContents ?? externalFile.contents)) {
-    setExternalFile(editableFileContents(environmentId, cwd, relativePath, contents));
+    const file = editableFileContents(environmentId, cwd, relativePath, contents);
+    // The editor keeps an edited text under a key it knows, and a dropped draft must go.
+    setExternalFile(
+      conflict.count === 0 ? file : { ...file, cacheKey: `${file.cacheKey}:${conflict.count}` },
+    );
     setEditedContents(null);
   }
   const { ready: editable, onPostRender: onEditablePostRender } =
@@ -937,7 +956,7 @@ function EditableFileSurface({
   }: EditorChangeEvent<"file", FileCommentAnnotationGroup, undefined>) => {
     if (file.contents === getProjectFileContents(environmentId, cwd, relativePath)) return;
     setEditedContents(file.contents);
-    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
+    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents, version);
     changeFileSaveSession(saveTarget, file.contents);
     if (!nextLineAnnotations) return;
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
@@ -1174,12 +1193,14 @@ function RenderedMarkdownSurface({
   cwd,
   relativePath,
   contents,
+  version,
   threadRef,
   workspaceMutationId,
   readOnly,
   onPendingChange,
 }: Omit<
   EditableFileSurfaceProps,
+  | "isConflicted"
   | "resolvedTheme"
   | "composerDraftTarget"
   | "revealLine"
@@ -1201,7 +1222,7 @@ function RenderedMarkdownSurface({
           getOptimisticProjectFileQueryData(environmentId, cwd, relativePath)?.contents ?? contents;
         const nextContents = setMarkdownTaskChecked(currentContents, markerOffset, checked);
         if (nextContents === currentContents) return;
-        setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
+        setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, version);
         changeFileSaveSession(saveTarget, nextContents);
       };
 
@@ -1523,6 +1544,18 @@ export default function FilePreviewPanel({
       : NO_FILE_REVISION_ATOM,
   );
 
+  // Its own scope reads the file again on opening, also when another reader keeps the query mounted.
+  useAtomMount(
+    canReadFiles &&
+      attachment === undefined &&
+      relativePath !== null &&
+      !isMedia &&
+      !isPdf &&
+      !isDocument
+      ? getProjectFileQueryAtom(environmentId, cwd, relativePath, "file-panel")
+      : NO_FILE_REVISION_ATOM,
+  );
+
   // Like the text actions, it appears once the file has loaded and takes its room from the breadcrumb.
   const hasCopyAction = copyableContents !== null;
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- scrolls the breadcrumb DOM so the deepest and current crumbs are in view after commit
@@ -1703,6 +1736,32 @@ export default function FilePreviewPanel({
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
         </div>
       ) : null}
+      {file.isConflicted && relativePath !== null && canWriteFiles ? (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs"
+        >
+          <p className="basis-full text-muted-foreground">
+            <T>The file changed on disk while you were editing. Your changes are not saved.</T>
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => loadChangedFile({ environmentId, cwd, relativePath }, onPendingChange)}
+          >
+            <T>Load the file and drop my changes</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              overwriteChangedFile({ environmentId, cwd, relativePath }, onPendingChange)
+            }
+          >
+            <T>Overwrite the file</T>
+          </Button>
+        </div>
+      ) : null}
       {previewPath &&
       attachment === undefined &&
       !isMedia &&
@@ -1871,6 +1930,7 @@ export default function FilePreviewPanel({
                 relativePath={relativePath}
                 threadRef={threadRef}
                 contents={file.data.contents}
+                version={file.data.version}
                 workspaceMutationId={workspaceMutationId}
                 readOnly={file.data.truncated || isHostFile || !canWriteFiles}
                 onPendingChange={onPendingChange}
@@ -1900,6 +1960,8 @@ export default function FilePreviewPanel({
                   relativePath={relativePath}
                   composerDraftTarget={composerDraftTarget}
                   contents={file.data.contents}
+                  version={file.data.version}
+                  isConflicted={file.isConflicted}
                   resolvedTheme={resolvedTheme}
                   revealRequestId={revealRequestId}
                   wordWrap={wordWrap}
