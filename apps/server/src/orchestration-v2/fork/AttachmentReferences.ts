@@ -1,20 +1,50 @@
 /**
  * Lecturn: deleting a thread removes only attachment files no live thread shows. Run-less fork
- * copies are counted here per id; native forks read the source's rows, so ProjectionStore answers
- * for them. Checked after the deletion commits, so the last sharer removes the file.
+ * copies are counted here per id. A native fork reads the source's rows: while one is live, even
+ * via deleted forks, all the source's files stay, or with the erase setting on only those it shows,
+ * which ProjectionStore answers. Checked after the deletion commits, so the last sharer removes.
  */
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { erasableDeletions, isErasableDeletion } from "../../persistence/oldDeletedThreads.ts";
+
 const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
-/** The ids among `attachmentIds` that a non-deleted thread other than `threadId` holds in a row. */
+/** The ids among `attachmentIds` that deleting `threadId` leaves for another, non-deleted thread. */
 export const listAttachmentIdsReferencedElsewhere = Effect.fn(
   "orchestrationV2.listAttachmentIdsReferencedElsewhere",
 )(function* (input: { readonly threadId: string; readonly attachmentIds: ReadonlyArray<string> }) {
   if (input.attachmentIds.length === 0) return new Set<string>();
   const sql = yield* SqlClient.SqlClient;
+  const liveForkDescendants = yield* sql<{ readonly deleted_at: string }>`
+    WITH RECURSIVE descendant(thread_id, deleted_at) AS (
+      SELECT thread_id, deleted_at
+      FROM orchestration_v2_projection_threads
+      WHERE json_extract(payload_json, '$.forkedFrom.type') = 'run'
+        AND json_extract(payload_json, '$.forkedFrom.threadId') = ${input.threadId}
+      UNION
+      SELECT child.thread_id, child.deleted_at
+      FROM orchestration_v2_projection_threads AS child
+      JOIN descendant
+        ON json_extract(child.payload_json, '$.forkedFrom.threadId') = descendant.thread_id
+      WHERE json_extract(child.payload_json, '$.forkedFrom.type') = 'run'
+    )
+    SELECT source.deleted_at
+    FROM descendant
+    JOIN orchestration_v2_projection_threads AS source ON source.thread_id = ${input.threadId}
+    WHERE descendant.deleted_at IS NULL AND descendant.thread_id <> ${input.threadId}
+      AND source.deleted_at IS NOT NULL
+    LIMIT 1
+  `;
+  const [heldByFork] = liveForkDescendants;
+  if (
+    heldByFork !== undefined &&
+    !isErasableDeletion(yield* erasableDeletions(), heldByFork.deleted_at)
+  ) {
+    return new Set(input.attachmentIds);
+  }
   const wanted = encodeIds(Array.from(new Set(input.attachmentIds)));
   // instr() is a cheap pre-filter so only candidate rows are parsed as JSON.
   // V1-migrated threads whose transcript is not hydrated yet still hold their

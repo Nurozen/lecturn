@@ -286,7 +286,8 @@ interface ActiveTurn {
     | undefined;
   interrupted: boolean;
   unsent: boolean;
-  readonly steers: Set<string>;
+  /** Steers OpenCode has not read yet, by inbox id; `accepted` once it answered that it has one. */
+  readonly steers: Map<string, { readonly messageId: MessageId; accepted: boolean }>;
   readonly settledInbox: Set<string>;
   // Reconnects replay finished tools, so each nested html_render / send_to_user takes its record only once.
   readonly takenPages: Set<string>;
@@ -1105,6 +1106,25 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
 
     const hasBackground = (thread: ThreadState) => sessionsOf(thread).some(owesWork);
 
+    const emitSteerStatus = (
+      turn: ActiveTurn,
+      inboxID: string,
+      status: "pending" | "completed" | "refused" | "unconfirmed",
+    ) => {
+      const messageId = turn.steers.get(inboxID)?.messageId;
+      const { threadId, runId } = turn.input;
+      return messageId === undefined || runId === null
+        ? Effect.void
+        : emit({
+            type: "steer.updated",
+            driver,
+            threadId,
+            runId,
+            messageId,
+            status,
+          });
+    };
+
     const emitProviderThread = Effect.fnUntraced(function* (state: ThreadState) {
       const pendingBackgroundWork = hasBackground(state);
       state.publishedBackgroundWork = pendingBackgroundWork;
@@ -1767,7 +1787,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       retry: undefined,
       interrupted: false,
       unsent: false,
-      steers: new Set(),
+      steers: new Map(),
       settledInbox: new Set(),
       takenPages: new Set(),
       takenSentMessages: new Map(),
@@ -2431,7 +2451,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const turn = state.active;
       if (turn === undefined) return;
       state.active = undefined;
-      for (const inboxID of turn.steers) state.strandedSteers.add(inboxID);
+      for (const inboxID of turn.steers.keys()) state.strandedSteers.add(inboxID);
+      // OpenCode still has these and may run them, so they must not be sent again. The call that
+      // sends a steer decides about one without an answer.
+      for (const [inboxID, { accepted }] of turn.steers) {
+        if (accepted) yield* emitSteerStatus(turn, inboxID, "unconfirmed");
+      }
       for (const entry of pending.values()) {
         const background = callsAbove(entry.sessionId).some((call) => call.background);
         if (
@@ -3610,7 +3635,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const external = state.externalPrompts.get(event.data.inboxID);
         state.externalPrompts.delete(event.data.inboxID);
         const turn = state.active;
-        if (turn !== undefined && turn.steers.delete(event.data.inboxID)) {
+        if (turn !== undefined && turn.steers.has(event.data.inboxID)) {
+          yield* emitSteerStatus(
+            turn,
+            event.data.inboxID,
+            event.type === "session.inbox.delivered" ? "completed" : "refused",
+          );
+          turn.steers.delete(event.data.inboxID);
           turn.settledInbox.add(event.data.inboxID);
           if (event.type === "session.inbox.cancelled") yield* endIfSettled(state, turn);
         } else if (
@@ -3713,7 +3744,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (!found) return undefined;
           const recent = before !== undefined && before !== null ? read.slice(0, -1) : read;
           for (const message of recent) {
-            if (message.type === "user" && turn.steers.delete(message.id)) {
+            if (message.type === "user" && turn.steers.has(message.id)) {
+              yield* emitSteerStatus(turn, message.id, "completed");
+              turn.steers.delete(message.id);
               turn.settledInbox.add(message.id);
             }
           }
@@ -5307,8 +5340,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
           const inboxID = steerPromptId(sessionId, steerInput.message.messageId);
           if (turn.settledInbox.has(inboxID)) return;
-          turn.steers.add(inboxID);
+          turn.steers.set(inboxID, {
+            messageId: steerInput.message.messageId,
+            accepted: false,
+          });
           state.strandedSteers.delete(inboxID);
+          const releaseSteer = (mayHaveArrived: boolean) =>
+            lock.withPermit(
+              Effect.gen(function* () {
+                turn.steers.delete(inboxID);
+                if (mayHaveArrived) state.strandedSteers.add(inboxID);
+                else state.strandedSteers.delete(inboxID);
+                if (state.active === turn) yield* endIfSettled(state, turn);
+              }),
+            );
           const { files, messageText, skills } = yield* Effect.gen(function* () {
             const files = yield* promptFiles(steerInput.message.attachments);
             const messageText = (yield* providerMessageTextWithAttachmentPaths({
@@ -5322,17 +5367,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               steerInput.message.text,
             );
             return { files, messageText, skills };
-          }).pipe(
-            Effect.onInterrupt(() =>
-              lock.withPermit(
-                Effect.gen(function* () {
-                  turn.steers.delete(inboxID);
-                  state.strandedSteers.delete(inboxID);
-                  if (state.active === turn) yield* endIfSettled(state, turn);
-                }),
-              ),
-            ),
-          );
+          }).pipe(Effect.onInterrupt(() => releaseSteer(false)));
           if (state.active !== turn || turn.interrupted) {
             yield* lock.withPermit(
               Effect.gen(function* () {
@@ -5364,16 +5399,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               delivery: "steer",
             })
             .pipe(
-              Effect.tapError((cause) =>
-                lock.withPermit(
-                  Effect.gen(function* () {
-                    turn.steers.delete(inboxID);
-                    if (!CLEAR_PROMPT_REJECTIONS.has(cause._tag)) state.strandedSteers.add(inboxID);
-                    if (state.active === turn) yield* endIfSettled(state, turn);
-                  }),
-                ),
-              ),
+              Effect.tapError((cause) => releaseSteer(!CLEAR_PROMPT_REJECTIONS.has(cause._tag))),
+              Effect.onInterrupt(() => releaseSteer(true)),
             );
+          const steer = turn.steers.get(inboxID);
+          if (steer === undefined) return;
+          if (state.active !== turn) {
+            // OpenCode accepted it, so it may still run it.
+            return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
+              driver: OPENCODE_PROVIDER,
+              providerThreadId: steerInput.providerThread.id,
+              providerTurnId: steerInput.providerTurnId,
+              cause: "The turn ended before OpenCode read the steer",
+            });
+          }
+          steer.accepted = true;
+          yield* emitSteerStatus(turn, inboxID, "pending");
         },
         (effect, steerInput) =>
           effect.pipe(

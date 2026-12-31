@@ -306,6 +306,7 @@ const CreateIssueTool = Tool.make("create_issue", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssues);
 
 const CommentOnIssueTool = Tool.make("comment_on_issue", {
@@ -323,6 +324,7 @@ const CommentOnIssueTool = Tool.make("comment_on_issue", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssues);
 
 const SetIssueStateTool = Tool.make("set_issue_state", {
@@ -342,6 +344,7 @@ const SetIssueStateTool = Tool.make("set_issue_state", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssues);
 
 const LinkIssueTool = Tool.make("link_issue", {

@@ -29,6 +29,7 @@ import {
   TurnItemId,
 } from "@lecturn/contracts";
 import * as Clock from "effect/Clock";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -37,11 +38,13 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
+import { DELETED_THREAD_ERASURE_MIGRATION_ID } from "../../persistence/oldDeletedThreads.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import type {
@@ -168,6 +171,20 @@ const TestLayer = Layer.mergeAll(
     ),
   ),
 );
+
+const attachmentCleanupLayer = (prefix: string) =>
+  ResourceCleanupService.layer.pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
+    Layer.provide(Layer.mock(TerminalManager.TerminalManager)({})),
+    Layer.provide(Layer.mock(PreviewManager.PreviewManager)({})),
+    Layer.provide(Layer.mock(DeviceService.DeviceService)({})),
+    Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+  );
+
+const OFF = {};
+const ERASE_NEW = { LECTURN_ERASE_NEW_DELETED_THREADS: "1" };
+const ERASE_OLD = { LECTURN_ERASE_OLD_DELETED_THREADS: "1" };
+const ERASE_BOTH = { ...ERASE_NEW, ...ERASE_OLD };
 
 const seedProject = (projectId: ProjectId, workspaceRoot: string) =>
   Effect.flatMap(ProjectStore.ProjectStoreV2, (projects) =>
@@ -932,19 +949,7 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
         WHERE thread_id = ${legacyThreadId}`;
       yield* cleanup.cleanupAttachments([legacyId], secondChild);
       assert.isFalse(yield* exists(legacyId));
-    }).pipe(
-      Effect.provide(
-        ResourceCleanupService.layer.pipe(
-          Layer.provideMerge(
-            ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-fork-attachments-" }),
-          ),
-          Layer.provide(Layer.mock(TerminalManager.TerminalManager)({})),
-          Layer.provide(Layer.mock(PreviewManager.PreviewManager)({})),
-          Layer.provide(Layer.mock(DeviceService.DeviceService)({})),
-          Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
-        ),
-      ),
-    ),
+    }).pipe(Effect.provide(attachmentCleanupLayer("lecturn-fork-attachments-"))),
   );
 
   it.effect("keeps attachment files a native fork shows by reference while it is live", () =>
@@ -1063,19 +1068,170 @@ it.layer(TestLayer)("Lecturn fork behavior on the V2 orchestrator", (it) => {
       });
       yield* cleanup.cleanupAttachments([childImage], childThreadId);
       assert.isFalse(yield* exists(childImage));
-    }).pipe(
-      Effect.provide(
-        ResourceCleanupService.layer.pipe(
-          Layer.provideMerge(
-            ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-native-fork-attachments-" }),
-          ),
-          Layer.provide(Layer.mock(TerminalManager.TerminalManager)({})),
-          Layer.provide(Layer.mock(PreviewManager.PreviewManager)({})),
-          Layer.provide(Layer.mock(DeviceService.DeviceService)({})),
-          Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
-        ),
-      ),
-    ),
+    }).pipe(Effect.provide(attachmentCleanupLayer("lecturn-native-fork-attachments-"))),
+  );
+
+  // The source shows A in run 1 and B in run 2; both forks leave at run 1, and `first` adds C.
+  // Each step names the files on disk after it, `retried` being a cleanup an older plan queued.
+  it.effect.each([
+    {
+      name: "a source deleted with the settings off keeps all its files",
+      deleted: "after the update",
+      settings: [OFF, OFF],
+      steps: { source: "ABC", retried: "ABC", firstFork: "AB", lastFork: "AB" },
+    },
+    {
+      name: "the setting for new deletions keeps only what a live fork shows",
+      deleted: "after the update",
+      settings: [ERASE_NEW, ERASE_NEW],
+      steps: { source: "AC", retried: "AC", firstFork: "A", lastFork: "" },
+    },
+    {
+      name: "that setting switched on later also frees a source deleted while it was off",
+      deleted: "after the update",
+      settings: [OFF, ERASE_NEW],
+      steps: { source: "ABC", retried: "AC", firstFork: "A", lastFork: "" },
+    },
+    {
+      name: "the setting for old deletions leaves a new one alone",
+      deleted: "after the update",
+      settings: [ERASE_OLD, ERASE_OLD],
+      steps: { source: "ABC", retried: "ABC", firstFork: "AB", lastFork: "AB" },
+    },
+    {
+      name: "both settings erase a new deletion",
+      deleted: "after the update",
+      settings: [ERASE_BOTH, ERASE_BOTH],
+      steps: { source: "AC", retried: "AC", firstFork: "A", lastFork: "" },
+    },
+    {
+      name: "a source deleted before the update keeps its files with the settings off",
+      deleted: "before the update",
+      settings: [OFF, OFF],
+      steps: { source: "ABC", retried: "ABC", firstFork: "AB", lastFork: "AB" },
+    },
+    {
+      name: "the setting for new deletions leaves an old source alone when its forks go",
+      deleted: "before the update",
+      settings: [OFF, ERASE_NEW],
+      steps: { source: "ABC", retried: "ABC", firstFork: "AB", lastFork: "AB" },
+    },
+    {
+      name: "the setting for old deletions frees an old source when its last fork goes",
+      deleted: "before the update",
+      settings: [OFF, ERASE_OLD],
+      steps: { source: "ABC", retried: "AC", firstFork: "A", lastFork: "" },
+    },
+    {
+      name: "both settings free an old source too",
+      deleted: "before the update",
+      settings: [OFF, ERASE_BOTH],
+      steps: { source: "ABC", retried: "AC", firstFork: "A", lastFork: "" },
+    },
+  ] as const)("attached files around forks: $name", ({ name, deleted, settings, steps }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cleanup = yield* ResourceCleanupService.ResourceCleanupService;
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const key = `fork-files-${name.replaceAll(" ", "-")}`;
+      const projectId = ProjectId.make(`project:${key}`);
+      yield* seedProject(projectId, `/repo/${key}`);
+      yield* fileSystem.makeDirectory(attachmentsDir, { recursive: true });
+      const files = ["A", "B", "C"] as const;
+      const fileOf = (file: string) => `${attachmentsDir}/${file}.png`;
+      for (const file of files) yield* fileSystem.writeFileString(fileOf(file), "png!");
+      const onDisk = Effect.map(
+        Effect.filter(files, (file) => fileSystem.exists(fileOf(file))),
+        (present) => present.join(""),
+      );
+      const startUpdate = Effect.gen(function* () {
+        yield* TestClock.adjust("1 day");
+        yield* sql`UPDATE effect_sql_migrations SET created_at = ${DateTime.formatIso(yield* DateTime.now)}
+          WHERE migration_id = ${DELETED_THREAD_ERASURE_MIGRATION_ID}`;
+        yield* TestClock.adjust("1 day");
+      });
+      const writeImageRun = (threadId: ThreadId, ordinal: number, file: string) =>
+        writeRun({
+          threadId,
+          ordinal,
+          status: "completed",
+          providerThreadId: ProviderThreadId.make(`${threadId}:provider-thread`),
+          attachments: [
+            { type: "image", id: file, name: "shot.png", mimeType: "image/png", sizeBytes: 4 },
+          ],
+        });
+      const sourceThreadId = ThreadId.make(`${key}:source`);
+      yield* createThread(sourceThreadId, projectId);
+      yield* writeProviderThread(sourceThreadId);
+      const forkRun = yield* writeImageRun(sourceThreadId, 1, "A");
+      yield* writeImageRun(sourceThreadId, 2, "B");
+      const forkAtRun1 = Effect.fnUntraced(function* (suffix: string) {
+        const targetThreadId = ThreadId.make(`${key}:${suffix}`);
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${targetThreadId}:fork`),
+          sourceThreadId,
+          targetThreadId,
+          sourcePoint: { type: "run", runId: forkRun.runId },
+        });
+        return targetThreadId;
+      });
+      const first = yield* forkAtRun1("first");
+      const last = yield* forkAtRun1("last");
+      yield* writeProviderThread(first);
+      yield* writeImageRun(first, 1, "C");
+      const shownFiles = (threadId: ThreadId) =>
+        Effect.map(orchestrator.getThreadProjection(threadId), ({ visibleTurnItems }) =>
+          visibleTurnItems
+            .flatMap(({ item }) =>
+              item.type === "user_message" ? item.attachments.map(({ id }) => id) : [],
+            )
+            .join(""),
+        );
+      assert.equal(yield* shownFiles(first), "AC");
+      assert.equal(yield* shownFiles(last), "A");
+
+      const deleteAndClean = Effect.fnUntraced(function* (threadId: ThreadId) {
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`${threadId}:delete`),
+          threadId,
+        });
+        const rows = yield* sql<{ readonly payload_json: string }>`
+          SELECT payload_json FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId} AND effect_type = 'attachment.cleanup'`;
+        for (const row of rows) {
+          const request = yield* decodeEffectRequest(row.payload_json);
+          assert(request.type === "attachment.cleanup");
+          yield* cleanup.cleanupAttachments(request.attachmentIds, threadId);
+        }
+        return yield* onDisk;
+      });
+      const [atSource, atForks] = settings.map((env) => ConfigProvider.fromEnv({ env }));
+
+      if (deleted === "after the update") yield* startUpdate;
+      const source = yield* deleteAndClean(sourceThreadId).pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, atSource!),
+      );
+      if (deleted === "before the update") yield* startUpdate;
+      const later = yield* Effect.gen(function* () {
+        const olderPlan = yield* projections.getThreadAttachmentIds(sourceThreadId, {
+          includeShownByLiveFork: true,
+        });
+        assert.sameMembers([...olderPlan], ["A", "B"]);
+        yield* cleanup.cleanupAttachments(olderPlan, sourceThreadId);
+        const retried = yield* onDisk;
+        const firstFork = yield* deleteAndClean(first);
+        assert.equal(yield* shownFiles(last), "A");
+        return { retried, firstFork, lastFork: yield* deleteAndClean(last) };
+      }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, atForks!));
+      assert.deepEqual({ source, ...later }, steps);
+    }).pipe(Effect.provide(attachmentCleanupLayer("lecturn-fork-files-"))),
   );
 
   it.effect("keeps a fork child's rename through its first send", () =>

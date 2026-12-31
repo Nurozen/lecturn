@@ -75,7 +75,7 @@ function enrichedStyle(
       ...body,
       color: style.strongColor,
       fontFamily: style.headingFontFamily,
-      fontWeight: boldFontWeight,
+      fontWeight: "bold",
       fontSize,
       lineHeight: fontSize * 1.35,
       marginTop: 8,

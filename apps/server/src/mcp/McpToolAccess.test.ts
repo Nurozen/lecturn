@@ -125,6 +125,7 @@ const ProbeToolkit = Toolkit.make(
   ),
   Tool.make("writes", probe),
   Tool.make("writes_with_capability", probe),
+  Tool.make("writes_outside", probe).annotate(McpInvocationContext.OutsideWrite, true),
   Tool.make("writes_threads", {
     ...probe,
     parameters: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
@@ -146,6 +147,7 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   acts_as_caller: McpToolAccess.actsAsCaller(() => ran),
   writes: McpToolAccess.writes(() => ran),
   writes_with_capability: McpToolAccess.writesWithCapability(() => ran),
+  writes_outside: McpToolAccess.writesOutside(() => ran),
   writes_threads: McpToolAccess.writesThreads(
     (input) => [input.threadId],
     () => ran,
@@ -193,6 +195,7 @@ export const refusedAtCompileTime = () => {
       acts_as_caller: unchecked,
       writes: unchecked,
       writes_with_capability: unchecked,
+      writes_outside: unchecked,
       writes_threads: unchecked,
       starts_threads: unchecked,
       writes_environment: unchecked,
@@ -298,6 +301,19 @@ it.effect.each([
   ["writes", fullAccessLinkedClient, {}, "ran"],
   ["writes_with_capability", fullAccessLinkedClient, {}, "ran"],
 
+  ["writes_outside", fullAccess, {}, "ran"],
+  ["writes_outside", supervised, {}, "capability_denied"],
+  ["writes_outside", plan, {}, "capability_denied"],
+  ["writes_outside", ended, {}, "parent_not_active"],
+  // A thread recorded above an administrator's limit runs at the limit.
+  ["writes_outside", { ...fullAccess, runtimeModeCeiling: "auto" }, {}, "capability_denied"],
+  ["writes_outside", { ...fullAccess, runtimeModeCeiling: "full-access" }, {}, "ran"],
+  ["writes_outside", readOnlyClient, {}, "capability_denied"],
+  ["writes_outside", supervisedClient, {}, "capability_denied"],
+  ["writes_outside", atCeilingClient, {}, "capability_denied"],
+  ["writes_outside", linkedClient, {}, "capability_denied"],
+  ["writes_outside", fullAccessLinkedClient, {}, "ran"],
+
   ["writes_threads", supervised, {}, "ran"],
   ["writes_threads", supervised, { threadId: planThreadId }, "ran"],
   [
@@ -374,6 +390,38 @@ it("refuses a declaration or handlers layer that only wears another's fields", (
   expect(() => McpToolAccess.HandlersLayer.layer(copiedLayer)).toThrow(TypeError);
 });
 
+const MarkedToolkit = Toolkit.make(
+  Tool.make("marked", probe).annotate(McpInvocationContext.OutsideWrite, true),
+);
+const UnmarkedToolkit = Toolkit.make(Tool.make("unmarked", probe));
+
+it.effect.each([
+  McpHttpServer.toolkitRegistration(
+    MarkedToolkit,
+    McpToolAccess.toLayer(MarkedToolkit, { marked: McpToolAccess.writes(() => ran) }),
+  ),
+  McpHttpServer.toolkitRegistration(
+    UnmarkedToolkit,
+    McpToolAccess.toLayer(UnmarkedToolkit, { unmarked: McpToolAccess.writesOutside(() => ran) }),
+  ),
+])("an outside write needs both its mark and its check: %#", (registration) =>
+  Effect.gen(function* () {
+    const built = yield* Effect.exit(
+      Effect.scoped(
+        Layer.build(
+          registration.pipe(
+            Layer.provide(McpHttpServer.layerInProcessMcpServer),
+            Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+          ),
+        ),
+      ),
+    );
+    expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(
+      "must be both an OutsideWrite and a writesOutside",
+    );
+  }),
+);
+
 it.effect("refuses a change when the calling thread cannot be read", () =>
   call("writes", supervised).pipe(
     Effect.map((outcome) => expect(outcome).toBe("orchestration_error")),
@@ -403,6 +451,7 @@ const LinkedProbeToolkit = Toolkit.make(
   Tool.make("reads", linkedProbe),
   Tool.make("writes", linkedProbe),
   Tool.make("writes_with_capability", linkedProbe),
+  Tool.make("writes_outside", linkedProbe).annotate(McpInvocationContext.OutsideWrite, true),
   Tool.make("writes_threads", linkedProbe),
   Tool.make("starts_threads", linkedProbe),
   Tool.make("writes_environment", linkedProbe),
@@ -417,6 +466,7 @@ const linkedProbeServer = McpHttpServer.toolkitRegistration(
     reads: McpToolAccess.reads(ranHere),
     writes: McpToolAccess.writes(ranHere),
     writes_with_capability: McpToolAccess.writesWithCapability(ranHere),
+    writes_outside: McpToolAccess.writesOutside(ranHere),
     writes_threads: McpToolAccess.writesThreads((input) => [input.threadId], ranHere),
     starts_threads: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
     writes_environment: McpToolAccess.writesEnvironment(ranHere),
@@ -447,6 +497,8 @@ it.effect.each([
   ["writes", ended, { environmentId: box }, "parent_not_active"],
   ["writes", supervised, { environmentId: box }, "writes in environment-box"],
   ["writes_with_capability", readOnlyClient, { environmentId: box }, "capability_denied"],
+  ["writes_outside", supervised, { environmentId: box }, "capability_denied"],
+  ["writes_outside", fullAccess, { environmentId: box }, "writes_outside in environment-box"],
   [
     "starts_threads",
     plan,

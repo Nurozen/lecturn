@@ -62,6 +62,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { isInsideStaveSpace } from "../stave/staveSpaceAbove.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
@@ -284,6 +285,8 @@ export class ThreadLaunchService extends Context.Service<
     >;
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
+    /** Lecturn: a launch with a worktree is refused there, whether or not the folder is a repository. */
+    readonly isInStaveSpace: (projectId: ProjectId) => Effect.Effect<boolean>;
     readonly retryPreparation: (
       input: ThreadLaunchPreparationInput,
     ) => Effect.Effect<
@@ -597,6 +600,18 @@ const make = Effect.gen(function* () {
     return yield* checkpointStore.isGitRepository(project.value.workspaceRoot).pipe(
       Effect.map((isRepository) => !isRepository),
       Effect.orElseSucceed(() => false),
+    );
+  });
+
+  const isInStaveSpace: ThreadLaunchService["Service"]["isInStaveSpace"] = Effect.fn(
+    "ThreadLaunchService.isInStaveSpace",
+  )(function* (projectId) {
+    const project = yield* projects
+      .getById(projectId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isNone(project)) return false;
+    return yield* isInsideStaveSpace(project.value.workspaceRoot).pipe(
+      Effect.provide(worktreeUseContext),
     );
   });
 
@@ -1934,6 +1949,7 @@ const make = Effect.gen(function* () {
     launch,
     checkWorktreeBase,
     isNonGitProject,
+    isInStaveSpace,
     retryPreparation,
     prepareRun,
   });

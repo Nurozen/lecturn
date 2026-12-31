@@ -208,7 +208,7 @@ import * as ProviderContinuationRequests from "@lecturn/provider-core/server/Pro
 import { makeProviderFailure } from "@lecturn/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
-import { unconfirmedSteerEvents } from "./UnconfirmedSteer.ts";
+import { undeliveredNoticeEvent, unconfirmedSteerEvents } from "./UnconfirmedSteer.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
@@ -455,8 +455,8 @@ export interface OrchestratorV2Shape {
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
-  /** Resolves once the provider's answer to the message's latest steer, or the lack of one, is stored. */
-  readonly awaitSteerSettled: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
+  /** Whether the provider's answer to the message's latest steer, or the lack of one, was stored. */
+  readonly awaitSteerSettled: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<boolean>;
   readonly dispatch: (
     command: OrchestrationV2ServerCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
@@ -868,7 +868,7 @@ const isSettledSteer = (
 type UserMessageItem = Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
 
 /**
- * A pending steer without a provider turn: the provider refused it because its turn had ended.
+ * A pending steer without a provider turn: the provider refused it, or gave it back unread.
  * One an adapter reports as unread keeps the turn that took it.
  */
 const isRefusedSteer = (item: UserMessageItem) =>
@@ -3638,10 +3638,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  // A steer still pending after its run ended was never read: the provider marks one it read
-  // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
-  // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when
-  // the capture commits and repeats the update, after the deliveries ahead of it on the lane.
+  // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when the
+  // capture commits and repeats the update, after the deliveries ahead of it on the lane.
   const awaitsCheckpointCapture = (run: OrchestrationV2Run) =>
     run.status !== "completed" || run.checkpointId !== null
       ? Effect.succeed(false)
@@ -3662,7 +3660,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (effect) => Effect.ignore(effect),
   );
 
-  // Stop drops a steer it reached; say so, as the adapter does for steers it still held.
   const droppedSteerEvents = (
     input: Omit<Parameters<typeof unconfirmedSteerEvents>[0], "idAllocator" | "end"> & {
       readonly archived: boolean;
@@ -3674,6 +3671,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       end: input.archived ? "the thread was archived" : "Stop",
     });
 
+  /**
+   * Decides for every provider about a steer that nobody reported read. It runs next, in its place
+   * among waiting messages, if the provider refused it or completed the turn without it. After any
+   * other end the agent may have it, so its text comes back in a notice and is never sent again.
+   */
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -3717,16 +3719,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       const archived = projection.thread.archivedAt !== null;
-      if (
-        archived ||
-        (item.type === "user_message" &&
-          !refused &&
-          (yield* projectionStore.hasRunInterruptRequest(threadId, run.id)))
-      ) {
+      const stopped = !refused && (yield* projectionStore.hasRunInterruptRequest(threadId, run.id));
+      if (archived || stopped) {
         yield* writeSystemEvents(
           droppedSteerEvents({ run, item, message, archived, now: yield* DateTime.now }),
         );
         continue;
+      }
+      if (!refused) {
+        // The turn decides, not the run: one that moved to another workspace completes its run.
+        const { providerTurns } = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["providerTurns"],
+          { providerTurnIds: item.providerTurnId == null ? [] : [item.providerTurnId] },
+        );
+        if (providerTurns[0]?.status !== "completed") {
+          const now = yield* DateTime.now;
+          yield* writeSystemEvents(
+            unconfirmedSteerEvents({ idAllocator, run, item, message, now }),
+          );
+          continue;
+        }
       }
       // The message's first steer effect recorded which runs were queued before it was sent; a
       // queued message that was promoted also stays behind only the runs queued before its own.
@@ -3752,7 +3765,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (left, right) =>
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
-    for (const { run, message, steer, attempt, afterRunOrdinal } of placed) {
+    for (const { item, run, message, steer, attempt, afterRunOrdinal } of placed) {
       yield* dispatchWithReceiptEffect({
         type: "message.dispatch",
         commandId: CommandId.make(`command:unread-steer:${attempt}:${message.id}`),
@@ -3784,7 +3797,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId,
             messageId: message.id,
             cause,
-          }),
+          }).pipe(
+            Effect.andThen(
+              projectionStore.getThreadRecords(threadId, ["messages"], {
+                messageIds: [message.id],
+              }),
+            ),
+            Effect.flatMap(({ messages }) =>
+              // The failure can follow the requeue, which gave the message its new run.
+              messages[0]?.runId !== run.id
+                ? Effect.void
+                : Effect.flatMap(DateTime.now, (now) =>
+                    writeSystemEvents(
+                      unconfirmedSteerEvents({ idAllocator, run, item, message, now }),
+                    ),
+                  ),
+            ),
+          ),
         ),
       );
     }
@@ -16516,7 +16545,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   /**
    * Settles a steer that its provider did not confirm. One that never arrived turns unread, and goes
    * back to the queue once this commits. One that may have arrived is dropped with a notice, unless
-   * the agent reported it unread: then the end of the run decides, as for any unread steer.
+   * the agent reported it unread: then the end of the run decides, as for any unread steer. For a
+   * notice or task result, which has no message item, the worker gave up: only its text is shown.
    */
   const dispatchSteerUnconfirmed = Effect.fn("Orchestrator.dispatchSteerUnconfirmed")(function* (
     command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.steer.unconfirmed" }>,
@@ -16533,19 +16563,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (candidate): candidate is UserMessageItem =>
         candidate.type === "user_message" && candidate.messageId === command.messageId,
     );
-    if (
-      run === undefined ||
-      message?.runId !== run.id ||
-      item === undefined ||
-      isRefusedSteer(item) ||
-      (command.mayHaveArrived && item.status === "pending") ||
-      isSettledSteer(projection, command.messageId) ||
-      projection.thread.deletedAt !== null
-    ) {
+    if (run === undefined || message?.runId !== run.id || projection.thread.deletedAt !== null) {
       return;
     }
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    if (message.notification !== undefined || message.delegatedCompletion !== undefined) {
+      const ordinal = yield* nextTurnItemOrdinal(projection);
+      yield* emitEvent(undeliveredNoticeEvent({ idAllocator, run, message, ordinal, now }));
+      return;
+    }
+    if (
+      item === undefined ||
+      isRefusedSteer(item) ||
+      (command.mayHaveArrived && item.status === "pending") ||
+      isSettledSteer(projection, command.messageId)
+    ) {
+      return;
+    }
     if (!command.mayHaveArrived) {
       yield* emitEvent({
         type: "turn-item.updated",
@@ -18147,9 +18182,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitSteerSettled: Effect.fn("OrchestratorV2.awaitSteerSettled")(
       function* (threadId, messageId) {
         const steer = (yield* effectOutbox.steersOf(threadId, messageId)).at(-1);
-        if (steer !== undefined) yield* effectOutbox.awaitSettled(steer.id);
+        if (steer === undefined) return true;
+        yield* effectOutbox.awaitSettled(steer.id);
+        return Option.exists(yield* effectOutbox.get(steer.id), (row) => row.status !== "failed");
       },
-      (effect) => Effect.ignore(effect),
+      (effect) => Effect.orElseSucceed(effect, () => false),
     ),
     dispatch: dispatchWithReceipt,
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {

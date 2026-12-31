@@ -700,6 +700,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutCheckout);
 
 const UpdateNames = Schema.Array(TrimmedNonEmptyString).check(
@@ -731,6 +732,7 @@ const UpdatePullRequestTool = Tool.make("pull_request_update", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutCheckout);
 
 const RespondToPullRequestTool = Tool.make("pull_request_respond", {
@@ -751,6 +753,7 @@ const RespondToPullRequestTool = Tool.make("pull_request_respond", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutCheckout);
 
 export const ReviewLineComment = Schema.Struct({
@@ -785,6 +788,7 @@ const ReviewPullRequestTool = Tool.make("pull_request_review", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutCheckout);
 
 const MergePullRequestTool = Tool.make("pull_request_merge", {
@@ -814,6 +818,7 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutCheckout);
 
 export const CheckLogsResult = Schema.Struct({
@@ -879,6 +884,7 @@ const RerunChecksTool = Tool.make("ci_rerun", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
+  .annotate(McpInvocationContext.OutsideWrite, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutCheckout);
 
 export const PullRequestsToolkit = Toolkit.make(

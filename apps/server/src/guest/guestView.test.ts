@@ -14,6 +14,7 @@ import {
 import { usageLimitRunPresentedAsLatest } from "@lecturn/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 
+import { undeliveredNoticeEvent } from "../orchestration-v2/UnconfirmedSteer.ts";
 import { outsideProviderSession, outsideTurnItem } from "../orchestration-v2/outsideView.ts";
 
 import {
@@ -286,6 +287,28 @@ describe("other threads and host folders", () => {
     expect(shared.providerThreads.map((thread) => thread.appThreadId)).toEqual(["shared", null]);
     expect(shared.providerSessions[0]?.status).toBe("ready");
     expect(shared.subagents[0]?.workflow?.agents[0]?.label).toBe("Reviewer");
+  });
+
+  it("stay out of a notice that quotes a message", () => {
+    const quote = (message: object) => {
+      const event = undeliveredNoticeEvent({
+        idAllocator: { derive: { runSignalTurnItem: () => "notice" } },
+        run: { id: "run", threadId: "shared", rootNodeId: "node", providerThreadId: null },
+        message,
+        ordinal: 1,
+        now: DateTime.makeUnsafe(0),
+      } as unknown as Parameters<typeof undeliveredNoticeEvent>[0]);
+      const views = [
+        outsideTurnItem(event.payload, null),
+        guestTurnItem(event.payload, ThreadId.make("shared")),
+      ];
+      return views.map((item) => (item?.type === "system_notice" ? item.message : undefined));
+    };
+    const start = "The agent may not have received this notice:";
+    const summary = `${start} "Delegated task has a question"`;
+    expect(quote(question)).toEqual([summary, summary]);
+    const chips = `${start} "${see(budgetShown, boxShown)}"`;
+    expect(quote(ask)).toEqual([chips, chips]);
   });
 
   it("leaves a reply as the agent wrote it, in the message and its row alike", () => {

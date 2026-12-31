@@ -166,7 +166,9 @@ vi.mock(import("../../assets/longLivedAssetUrls"), async (original) => ({
   ...(await original()),
   useLongLivedAssetUrl: (() => ({
     _tag: "Success",
-    url: `data:text/html,${encodeURIComponent(asset.html)}`,
+    // The frame adds a query to this address, which in a `data:` page is text at its end: the
+    // open comment takes it in, or the app grows by a line when its last bytes are parsed.
+    url: `data:text/html,${encodeURIComponent(`${asset.html}<!--`)}`,
     expiresAt: Date.now() + 60 * 60_000,
   })) as never,
 }));

@@ -42,6 +42,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@lecturn/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -520,6 +521,15 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provideMerge(layerPlatformTest),
 );
 
+// Lecturn: off by default. Both settings, since the test clock deletes long before the update ran.
+const withDeletedThreadErasure = Effect.provideService(
+  ConfigProvider.ConfigProvider,
+  ConfigProvider.fromUnknown({
+    LECTURN_ERASE_NEW_DELETED_THREADS: "1",
+    LECTURN_ERASE_OLD_DELETED_THREADS: "1",
+  }),
+);
+
 it.layer(layerProjectDeletionTest)("project deletion during thread commands", (it) => {
   it.effect.each(["thread", "project"] as const)(
     "deleting a %s removes its thread-bound automations through the effect worker",
@@ -875,7 +885,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           yield* worker.drain();
           assert.isFalse(yield* fileSystem.exists(filePath(shared)));
         }
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(NodeServices.layer), withDeletedThreadErasure),
   );
 
   it.effect("waits for an in-flight thread update before planning deletion", () =>
@@ -1415,7 +1425,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         { afterLastForks: yield* pagesOnDisk, forkOfDeleted },
         { afterLastForks: [false, false, false], forkOfDeleted: `Thread ${first} was deleted.` },
       );
-    }),
+    }).pipe(withDeletedThreadErasure),
   );
 });
 

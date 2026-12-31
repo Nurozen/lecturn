@@ -107,6 +107,7 @@ import { MCP_APP_OUTPUT_KEY } from "@lecturn/shared/mcpApp";
 import { normalizeProjectPathForComparison } from "@lecturn/shared/path";
 import { threadAppMetadataOf } from "../apps/threadAppMetadata.ts";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { erasableDeletions, isErasableDeletion } from "../persistence/oldDeletedThreads.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -564,7 +565,8 @@ export interface ProjectionStoreV2Shape {
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
   /**
-   * Files thread deletion may remove, also ones a deleted source kept only for this fork.
+   * Files thread deletion may remove, also ones a deleted source kept only for this fork if the
+   * owner's settings erase that source.
    * `includeShownByLiveFork` gives every file the thread's own rows show: readers and access
    * checks need it, a deletion plan must not pass it.
    */
@@ -7058,12 +7060,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return candidates.filter((id) => !retained.has(id));
     });
 
-    // Deleting a fork also frees what its deleted sources kept only for it.
+    // Deleting a fork also frees what its deleted sources kept only for it. Lecturn: only sources
+    // the owner's settings erase, and all of their files once no live fork shows them.
     const getThreadAttachmentIds: ProjectionStoreV2Shape["getThreadAttachmentIds"] = Effect.fn(
       "ProjectionStore.getThreadAttachmentIds",
     )(
       function* (threadId, options) {
-        const deletedSources = yield* sql<{ thread_id: ThreadId }>`
+        const deletedSources = yield* sql<{ thread_id: ThreadId; deleted_at: string }>`
           WITH RECURSIVE source(thread_id) AS (
             SELECT json_extract(thread.payload_json, '$.forkedFrom.threadId')
             FROM orchestration_v2_projection_threads AS thread
@@ -7078,21 +7081,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND json_extract(thread.payload_json, '$.forkedFrom.type') = 'run'
               AND json_extract(thread.payload_json, '$.lineage.sideChat') IS NOT 1
           )
-          SELECT thread.thread_id
+          SELECT thread.thread_id, thread.deleted_at
           FROM source
           JOIN orchestration_v2_projection_threads AS thread USING (thread_id)
           WHERE thread.deleted_at IS NOT NULL
         `;
+        const erasable =
+          options?.includeShownByLiveFork || deletedSources.length === 0
+            ? null
+            : yield* erasableDeletions().pipe(Effect.provideService(SqlClient.SqlClient, sql));
         const afterRun = (ordinal: number | null) => (ordinal === null ? -1 : ordinal + 1);
         const own = yield* lastRunsShownByLiveForks(threadId, threadId);
         const released = yield* Effect.forEach(
-          options?.includeShownByLiveFork ? [] : deletedSources,
+          deletedSources.filter((source) => isErasableDeletion(erasable, source.deleted_at)),
           ({ thread_id: source }) =>
             lastRunsShownByLiveForks(source, threadId).pipe(
               Effect.flatMap((shown) =>
                 shown.with_fork === null
                   ? Effect.succeed([])
-                  : unshownRunAttachmentIds(source, afterRun(shown.without_fork), shown.with_fork),
+                  : unshownRunAttachmentIds(
+                      source,
+                      afterRun(shown.without_fork),
+                      Number.MAX_SAFE_INTEGER,
+                    ),
               ),
             ),
         );

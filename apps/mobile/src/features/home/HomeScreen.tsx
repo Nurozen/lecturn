@@ -379,7 +379,9 @@ export function HomeScreen(props: HomeScreenProps) {
       animated: false,
     });
   });
-  const swipeRowActivation = createSwipeRowActivation();
+  // State, not a value made in render: it holds which rows are active, and every row reads
+  // it through a context, so a new one would redraw them all.
+  const [swipeRowActivation] = useState(createSwipeRowActivation);
   const activateVisibleRows = (rows: ReadonlyArray<{ readonly key: string }>) => {
     const state = listRef.current?.getState();
     if (state === undefined || !(state.end >= 0)) return;
@@ -977,7 +979,11 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     ) : v2ScopedProjectGroup !== null ? (
       <EmptyState
-        title={gt("No threads in {name}", { name: v2ScopedProjectGroup.title })}
+        title={gt("No threads in {name}", {
+          // Keep the template. Given the bare member, the React Compiler assumes gt() may
+          // change the group and stops caching what the list rows receive.
+          name: `${v2ScopedProjectGroup.title}`,
+        })}
         detail={gt("Choose another project or create a new task.")}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />

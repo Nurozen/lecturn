@@ -23,6 +23,7 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { projectCommandsForAgent } from "../workspace/ProjectCommands.ts";
 import {
   assertFullAccessNamingLink,
   assertNotLinked,
@@ -219,6 +220,43 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
       ),
     () => writingCaller,
   );
+
+const mayWriteOutside = ({ limits, scope }: Caller) =>
+  projectCommandsForAgent(undefined, limits, scope.runtimeModeCeiling) === "permitted";
+
+/** Only for the tool list: the mode can change after the agent read it, so a call checks again. */
+export const listsOutsideWrites = loadCaller().pipe(
+  Effect.map((caller) => caller.caller !== undefined && mayWriteOutside(caller)),
+  Effect.orElseSucceed(() => false),
+);
+
+const outsideWriteRefused = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "Nothing was changed. This tool acts outside Lecturn without asking the user, so it needs Full access outside Plan mode. Use the host's command line instead, such as `gh`, which follows this thread's approval rules, or ask the user for Full access.",
+});
+
+const outsideWrites = new WeakSet<object>();
+
+/**
+ * Lecturn: `writesWithCapability` for an `OutsideWrite`. Some providers let every Lecturn tool run
+ * without a question, so below Full access and in Plan mode the agent uses a command instead.
+ */
+export const writesOutside = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) => {
+  const assertMayWriteOutside = (caller: Caller) =>
+    mayWriteOutside(caller) ? Effect.void : Effect.fail(outsideWriteRefused);
+  const declaration = declare(
+    (params: P) =>
+      writingCaller.pipe(
+        Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
+        Effect.tap(assertMayWriteOutside),
+        Effect.flatMap(() => handle(params)),
+      ),
+    () => writingCaller.pipe(Effect.tap(assertMayWriteOutside)),
+  );
+  outsideWrites.add(declaration);
+  return declaration;
+};
 
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
@@ -456,6 +494,11 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
     if (tool === undefined) continue;
+    if (
+      Context.get(tool.annotations, McpInvocationContext.OutsideWrite) !==
+      outsideWrites.has(declaration)
+    )
+      return yield* Effect.die(`${name} must be both an OutsideWrite and a writesOutside.`);
     const remote = remoteCheckOf(declaration);
     if (
       remote === undefined &&

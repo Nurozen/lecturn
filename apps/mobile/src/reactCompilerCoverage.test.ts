@@ -190,6 +190,18 @@ describe("React Compiler coverage", () => {
     expect(compilerCachedCalls(file, "repositoryGroupingKeyOf")).toEqual([true, true]);
   });
 
+  // One uncached call here takes the list's handlers and contexts with it, so
+  // every thread row redraws at each search step.
+  it.each([
+    ["src/features/home/HomeScreen.tsx", "gt"],
+    ["src/features/threads/ThreadNavigationSidebar.tsx", "gt"],
+    ["src/features/home/useThreadListActions.ts", "showThreadUndoNotice"],
+  ])("keeps the calls that broke row caching cached in %s", (file, callee) => {
+    const cached = compilerCachedCalls(file, callee);
+    expect(cached).not.toEqual([]);
+    expect(cached).not.toContain(false);
+  });
+
   // An uncached registration would re-register the workspace inspector on every render.
   it("registers the workspace inspector only when its renderer changes", () => {
     expect(

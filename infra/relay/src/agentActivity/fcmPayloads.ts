@@ -1,4 +1,7 @@
-import type { RelayAgentActivityAggregateState } from "@lecturn/contracts/relay";
+import {
+  HASHED_RECIPIENT_MIN_APP_VERSION,
+  type RelayAgentActivityAggregateState,
+} from "@lecturn/contracts/relay";
 import { compareSemverVersions, parseSemver } from "@lecturn/shared/semver";
 import { hashTelemetryId } from "@lecturn/shared/telemetryId";
 import {
@@ -6,12 +9,6 @@ import {
   TERMINAL_AGENT_ACTIVITY_DISPLAY_TTL_MS,
 } from "./agentActivityAggregate.ts";
 import { agentActivityExpiresAt } from "./agentActivityPayloads.ts";
-
-/**
- * First Lecturn mobile version whose Android build matches `user_hash`. Every build up to 1.0.4
- * only matches the raw `user_id`, so no build without the hash reader may carry this version.
- */
-export const HASHED_RECIPIENT_MIN_APP_VERSION = "1.0.5";
 
 /**
  * Lets the device ignore pushes for an account it no longer has without FCM

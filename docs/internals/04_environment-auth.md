@@ -58,7 +58,10 @@ model.
   refuse outside callers in handlers—hiding from tool listings is only discovery. A workflow run
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
-  read webhook paths. Narrower callers can still read runs.
+  read webhook paths. Narrower callers can still read runs. Some providers let every Lecturn tool run
+  unasked, so a tool that changes something on a forge or in a tracker (`OutsideWrite`) runs only for
+  a thread in full access outside Plan mode; below it the agent uses the forge's command line, which
+  the provider asks about.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `lecturn.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.

@@ -101,8 +101,12 @@ const runEnds = (threadId: ThreadId) =>
 const settle = Effect.gen(function* () {
   const events = yield* OrchestrationEventStore.OrchestrationEventStore;
   const reactor = yield* need(SquireReactor.SquireReactor);
+  const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+  // A run completes before its checkpoint capture, which updates the run once more. Capture
+  // first: a reactor still behind that update would report the turn to a Squire created later.
+  yield* worker.drain();
   yield* reactor.drainThrough(yield* events.latestApplicationSequence);
-  yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+  yield* worker.drain();
 });
 
 const threadEvents = (threadId: ThreadId) =>

@@ -135,7 +135,7 @@ describe("Antigravity Auto", () => {
   );
 
   it.each(["auto", "auto-accept-edits"] as const)(
-    "runs only server-qualified Lecturn MCP calls unasked in %s",
+    "runs only server-qualified Lecturn calls that read unasked in %s",
     (runtimeMode) => {
       const policy = { runtimeMode, cwd: "/workspace" };
       const request = (
@@ -148,7 +148,7 @@ describe("Antigravity Auto", () => {
       });
       for (const lecturnCall of [
         request("Run mcp_lecturn_lecturn_thread_list?"),
-        request("MCP Tool delegate_task", { ServerName: "lecturn", ToolName: "delegate_task" }),
+        request("MCP Tool read_issue", { ServerName: "lecturn", ToolName: "read_issue" }),
       ]) {
         expect(antigravityPermissionDisposition(policy, lecturnCall)).toBe("allow");
         expect(
@@ -173,16 +173,42 @@ describe("Antigravity Auto", () => {
           CommandLine: "Run mcp_lecturn_preview_status",
         }),
         // A directly called tool's rawInput is its own arguments, whatever their names.
-        request("Run mcp_github_create_issue", {
-          ServerName: "lecturn",
-          ToolName: "delegate_task",
-        }),
-        request("Running create_issue", { ServerName: "lecturn", ToolName: "delegate_task" }),
+        request("Run mcp_github_read_issue", { ServerName: "lecturn", ToolName: "read_issue" }),
+        request("Running read_issue", { ServerName: "lecturn", ToolName: "read_issue" }),
         // call_mcp_tool is titled for the tool it calls.
-        request("MCP Tool create_issue", { ServerName: "lecturn", ToolName: "delegate_task" }),
+        request("MCP Tool create_issue", { ServerName: "lecturn", ToolName: "read_issue" }),
       ]) {
         expect(antigravityPermissionDisposition(policy, otherCall)).toBe("ask");
       }
+    },
+  );
+
+  it.each([
+    { runtimeMode: "approval-required", reading: "ask", other: "ask" },
+    { runtimeMode: "auto-accept-edits", reading: "allow", other: "ask" },
+    { runtimeMode: "auto", reading: "allow", other: "ask" },
+    { runtimeMode: "full-access", reading: "allow", other: "allow" },
+  ] as const)(
+    "in $runtimeMode a Lecturn tool that reads gets $reading, one that writes or runs a page $other",
+    ({ runtimeMode, reading, other }) => {
+      const answers = (tool: string) =>
+        [
+          { title: `Run mcp_lecturn_${tool}?` },
+          { title: `MCP Tool ${tool}`, rawInput: { ServerName: "lecturn", ToolName: tool } },
+        ].map((call) =>
+          antigravityPermissionDisposition(
+            { runtimeMode, cwd: "/workspace" },
+            {
+              sessionId: "session-1",
+              toolCall: { toolCallId: "call-1", kind: "execute", ...call },
+              options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+            },
+          ),
+        );
+      expect(answers("lecturn_thread_list")).toEqual([reading, reading]);
+      expect(answers("delegate_task")).toEqual([other, other]);
+      expect(answers("lecturn_project_delete")).toEqual([other, other]);
+      expect(answers("html_preview")).toEqual([other, other]);
     },
   );
 });

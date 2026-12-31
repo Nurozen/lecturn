@@ -480,11 +480,14 @@ const CODEX_THREAD_IN_USE_MESSAGE =
 
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 
-/** Codex answered that it did not take the steer; an internal error leaves that open. */
+/** Invalid request, unknown method or invalid parameters: Codex did not take the steer. */
+const CODEX_REFUSAL_CODES = [-32600, -32601, -32602];
+
+/** Any other error leaves open whether Codex took it. */
 const isCodexSteerRefusal = (error: unknown) =>
   isCodexAppServerRequestError(error) &&
   error.operation === "receive-response" &&
-  error.code !== -32603;
+  CODEX_REFUSAL_CODES.includes(error.code);
 
 const CODEX_FOLDER_CHANGE_BUSY_MESSAGE =
   "This thread's folder or its memory server changed while the thread or one of its sub-agents still runs work. Wait for the work to finish, or press Stop, then send the message again.";

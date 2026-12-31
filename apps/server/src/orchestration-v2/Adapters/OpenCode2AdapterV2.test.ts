@@ -37,12 +37,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Exit from "effect/Exit";
 import { TestClock } from "effect/testing";
 
-import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@lecturn/provider-core/server/runtimeInstructions";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@lecturn/shared/toolOutput";
@@ -7356,6 +7357,212 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         attemptId: RunAttemptId.make("attempt:opencode2-adapter:3"),
       });
       yield* Deferred.await(thirdEnded);
+    }),
+  );
+
+  const unreadSteerId = `msg_t3_steer_${SESSION}:message:opencode2-adapter:steer`;
+  const unreadSteer: ReadonlyArray<ProviderReplayEntry> = [
+    out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+    promptAccepted,
+    event("session.execution.started", { sessionID: SESSION }),
+    out("session.prompt", {
+      sessionID: SESSION,
+      id: unreadSteerId,
+      text: "<any>",
+      delivery: "steer",
+    }),
+  ];
+  const steerUnread = (thread: OrchestrationV2ProviderThread) =>
+    Effect.map(providerTurnId, (id) => ({
+      threadId,
+      runId: RunId.make("run:opencode2-adapter"),
+      providerThread: thread,
+      providerTurnId: id,
+      message: {
+        ...turnInput(thread).message,
+        messageId: MessageId.make("message:opencode2-adapter:steer"),
+        text: "Also say STEERED.",
+      },
+    }));
+
+  it.effect.each([
+    { end: "OpenCode reads it", reports: ["pending", "completed"], status: "completed" },
+    { end: "another client takes it back", reports: ["pending", "refused"], status: "completed" },
+    { end: "the turn fails", reports: ["pending", "unconfirmed"], status: "failed" },
+    { end: "Stop ends the turn", reports: ["pending", "unconfirmed"], status: "interrupted" },
+  ] as const)("reports a steer as unread until $end", ({ end, reports, status }) =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["answer"]);
+      const inbox = { sessionID: SESSION, inboxID: unreadSteerId };
+      const { runtime, thread } = yield* resumed(
+        [
+          ...unreadSteer,
+          replyData("session.prompt", {
+            id: unreadSteerId,
+            sessionID: SESSION,
+            time: { created: 1790656601500 },
+            type: "user",
+            payload: { text: "Also say STEERED." },
+            delivery: "steer",
+          }),
+          ...(status === "interrupted"
+            ? [
+                out("session.interrupt", { sessionID: SESSION }),
+                reply("session.interrupt", { interrupted: true }),
+                event("session.execution.interrupted", { sessionID: SESSION }),
+              ]
+            : end === "the turn fails"
+              ? [
+                  event(
+                    "session.execution.failed",
+                    {
+                      sessionID: SESSION,
+                      error: { type: "provider.unknown", message: "Overloaded" },
+                    },
+                    "answer",
+                  ),
+                ]
+              : [
+                  event(
+                    end === "OpenCode reads it"
+                      ? "session.inbox.delivered"
+                      : "session.inbox.cancelled",
+                    inbox,
+                    "answer",
+                  ),
+                  event("session.execution.succeeded", { sessionID: SESSION }),
+                ]),
+        ],
+        { replayGate: gate },
+      );
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      yield* runtime.steerTurn(yield* steerUnread(thread));
+      if (status === "interrupted") {
+        yield* runtime.interruptTurn({
+          providerThread: thread,
+          providerTurnId: yield* providerTurnId,
+        });
+      }
+      gate.release("answer");
+      const seen = [...(yield* Fiber.join(events))];
+      assert.deepEqual(
+        seen.flatMap((event) => (event.type === "steer.updated" ? [event.status] : [])),
+        [...reports],
+      );
+      assert.deepInclude(seen.at(-1), { type: "turn.terminal", status });
+    }),
+  );
+
+  it.effect.each([
+    { first: "the turn ends", reports: [], taken: false },
+    { first: "OpenCode gives it back", reports: ["refused"], taken: true },
+  ] as const)(
+    "reports a steer as $reports when $first before the answer that accepts it",
+    ({ first, reports, taken }) =>
+      Effect.gen(function* () {
+        const gate = makeProviderReplayGate(["execution-end"]);
+        const answered = yield* Deferred.make<void>();
+        const waiting = yield* Deferred.make<void>();
+        const seen = yield* Deferred.make<void>();
+        let prompts = 0;
+        const { runtime, thread } = yield* resumed(
+          [
+            ...unreadSteer,
+            replyData("session.prompt", {
+              id: unreadSteerId,
+              sessionID: SESSION,
+              time: { created: 1790656601500 },
+              type: "user",
+              payload: { text: "Also say STEERED." },
+              delivery: "steer",
+            }),
+            ...(first === "the turn ends"
+              ? [
+                  event("session.execution.failed", {
+                    sessionID: SESSION,
+                    error: { type: "provider.unknown", message: "Overloaded" },
+                  }),
+                ]
+              : [
+                  event("session.inbox.cancelled", { sessionID: SESSION, inboxID: unreadSteerId }),
+                  event("session.execution.succeeded", { sessionID: SESSION }, "execution-end"),
+                ]),
+          ],
+          {
+            replayGate: gate,
+            beforeResponse: (path) =>
+              path.endsWith("/prompt") && ++prompts === 2
+                ? Deferred.succeed(waiting, undefined).pipe(
+                    Effect.andThen(Deferred.await(answered)),
+                  )
+                : Effect.void,
+          },
+        );
+        const statuses: string[] = [];
+        const events = yield* runtime.events.pipe(
+          Stream.tap((event) => {
+            if (event.type === "steer.updated") statuses.push(event.status);
+            return event.type === (first === "the turn ends" ? "turn.terminal" : "steer.updated")
+              ? Deferred.succeed(seen, undefined)
+              : Effect.void;
+          }),
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        const steer = yield* runtime
+          .steerTurn(yield* steerUnread(thread))
+          .pipe(Effect.result, Effect.forkScoped);
+        yield* Deferred.await(waiting);
+        yield* Deferred.await(seen);
+        yield* Deferred.succeed(answered, undefined);
+        const outcome = yield* Fiber.join(steer);
+        gate.release("execution-end");
+        yield* Fiber.join(events);
+        assert.deepEqual(statuses, [...reports]);
+        assert.equal(Result.isSuccess(outcome), taken);
+        if (Result.isFailure(outcome)) {
+          assert.isFalse(ProviderAdapter.isSteerNotDelivered(outcome.failure));
+        }
+      }),
+  );
+
+  it.effect("ends the turn after a steer was cut before OpenCode answered it", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["execution-end"]);
+      const sent = yield* Deferred.make<void>();
+      const { runtime, thread } = yield* resumed(
+        [
+          ...unreadSteer,
+          event("session.execution.succeeded", { sessionID: SESSION }, "execution-end"),
+        ],
+        {
+          replayGate: gate,
+          onPrompt: (input) => {
+            if ((input as { readonly delivery?: string }).delivery === "steer")
+              Deferred.doneUnsafe(sent, Effect.void);
+          },
+        },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      const steer = yield* runtime
+        .steerTurn(yield* steerUnread(thread))
+        .pipe(Effect.exit, Effect.forkScoped);
+      yield* Deferred.await(sent);
+      yield* Fiber.interrupt(steer);
+      gate.release("execution-end");
+      const ended = yield* Fiber.join(terminal).pipe(
+        Effect.timeoutOption("3 seconds"),
+        TestClock.withLive,
+      );
+      assert.equal(Option.getOrUndefined(ended)?.status, "completed");
     }),
   );
 
