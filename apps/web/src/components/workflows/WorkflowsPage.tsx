@@ -15,6 +15,7 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../../state/environments";
+import { AccountSurface } from "../AccountSurface";
 import { useWorkflowEnvironmentIds } from "./useWorkflowEnvironmentIds";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -136,7 +137,7 @@ export function WorkflowsPage() {
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 min-w-0 flex-1">
         {/* Below md there is room for one thing, and an open pane is that thing. */}
-        <div
+        <AccountSurface
           className={cn(
             "min-h-0 min-w-0 flex-1 flex-col lecturn-page-surface",
             paneOpen ? "hidden md:flex" : "flex",
@@ -312,7 +313,7 @@ export function WorkflowsPage() {
               }
             />
           )}
-        </div>
+        </AccountSurface>
         {environmentId === null || !paneOpen ? null : (
           <aside
             aria-label={gt("Beside the run")}

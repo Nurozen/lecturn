@@ -36,6 +36,7 @@ import {
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Fragment, useEffect, useEffectEvent, useState, type ReactNode } from "react";
 
+import { AccountSurface } from "~/components/AccountSurface";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { IssueDetailPanel } from "~/components/issue/IssueDetailPanel";
 import { IssueRow, type IssueRowTarget } from "~/components/issue/IssueRow";
@@ -665,7 +666,7 @@ export function IssuesPage() {
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="relative flex min-h-0 flex-1">
-        <div className="@container/issue-list flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden lecturn-page-surface">
+        <AccountSurface className="@container/issue-list flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden lecturn-page-surface">
           <WorkspacePageHeader
             electron={isElectron}
             reserveNativeControls={!rightPanelState.isOpen}
@@ -784,7 +785,7 @@ export function IssuesPage() {
               {listBody}
             </WorkspacePageContainer>
           </div>
-        </div>
+        </AccountSurface>
 
         {presence.present &&
         renderedSurface &&

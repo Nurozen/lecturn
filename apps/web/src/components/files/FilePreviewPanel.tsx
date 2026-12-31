@@ -1523,6 +1523,8 @@ export default function FilePreviewPanel({
       : NO_FILE_REVISION_ATOM,
   );
 
+  // Like the text actions, it appears once the file has loaded and takes its room from the breadcrumb.
+  const hasCopyAction = copyableContents !== null;
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- scrolls the breadcrumb DOM so the deepest and current crumbs are in view after commit
   useEffect(() => {
     const crumbs = breadcrumbRef.current?.querySelectorAll<HTMLElement>("[data-file-crumb]");
@@ -1531,8 +1533,8 @@ export default function FilePreviewPanel({
     breadcrumbRef.current
       ?.querySelector<HTMLElement>("[data-current-file-crumb='true']")
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A new path or trail re-renders the crumbs, so the current one scrolls back into view.
-  }, [breadcrumbPath, breadcrumbTrail]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A new path, trail or button changes the crumbs or their room, so the current one scrolls back into view.
+  }, [breadcrumbPath, breadcrumbTrail, hasCopyAction, showsRawText, showsLargeText]);
 
   const toggleExplorer = () => {
     setExplorerOpen((current) => {

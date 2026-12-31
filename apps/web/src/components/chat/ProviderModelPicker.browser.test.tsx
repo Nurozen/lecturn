@@ -7,6 +7,7 @@ import {
   type ModelSelection,
 } from "@lecturn/contracts";
 import { compileResolvedKeybindingsConfig } from "@lecturn/shared/keybindings";
+import { createModelCapabilities } from "@lecturn/shared/model";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -17,7 +18,9 @@ import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { ComposerEffortColumn, ComposerPickerFooter } from "./ComposerModelEffort";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import { resolveRuntimeModeOption } from "./runtimeModeConfig";
 
 it("keeps each registry image when adding a model from another ACP agent", async () => {
   const icons = [
@@ -524,4 +527,83 @@ it("keeps the touch keyboard down while choosing a provider", async () => {
   await page.getByRole("button", { name: /^Claude/ }).click();
   await expect.element(page.getByRole("option", { name: /Claude model/ })).toBeVisible();
   await expect.element(search).not.toHaveFocus();
+});
+
+it("keeps the docked picker inside a phone window when its footer has more than fits a line", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(390, 844);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+  const provider = ProviderDriverKind.make("claudeAgent");
+  const models = [
+    {
+      slug: "opus",
+      name: "Opus",
+      isCustom: false,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [
+          { id: "fastMode", label: "Fast Mode", type: "boolean", currentValue: true },
+          { id: "ultracode", label: "Ultracode", type: "boolean", currentValue: false },
+        ],
+      }),
+    },
+  ];
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: provider,
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models,
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const traits = {
+    provider,
+    instanceId,
+    models,
+    model: "opus",
+    modelOptions: [],
+    onModelOptionsChange: () => {},
+  };
+
+  await using screen = await render(
+    <div style={{ position: "fixed", top: 430, left: 16 }}>
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={instanceId}
+        model="opus"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={new Map([[instanceId, models]])}
+        triggerAriaLabel="Choose model"
+        onInstanceModelChange={() => {}}
+        effortColumn={<ComposerEffortColumn traits={traits} />}
+        footer={
+          <ComposerPickerFooter
+            traits={traits}
+            runtimeMode="auto-accept-edits"
+            runtimeModeOptions={[resolveRuntimeModeOption("auto-accept-edits")]}
+            onRuntimeModeChange={() => {}}
+          />
+        }
+      />
+    </div>,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+
+  await expect.element(page.getByRole("button", { name: "Ultracode" })).toBeVisible();
+  const permissions = page.getByRole("button", { name: "Permissions: Auto-accept edits" });
+  await vi.waitFor(() => {
+    const search = page.getByPlaceholder("Search models...").element().getBoundingClientRect();
+    expect(search.top).toBeGreaterThanOrEqual(0);
+    expect(permissions.element().getBoundingClientRect().right).toBeLessThanOrEqual(390);
+  });
 });

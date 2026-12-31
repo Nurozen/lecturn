@@ -1080,8 +1080,9 @@ from upstream's side.
   - PR page: the route only validates search. Project scoping and the watch
     section are in `pullRequest/PullRequestsPage.tsx`, the row watch button in
     `PullRequestListGroups.tsx`, Stave repository match and expected hosts in
-    `usePullRequestListView.ts`, `AccountSurface` in `PullRequestsColumn.tsx`, the
-    lowercase host key in `usePullRequestDetail.ts`.
+    `usePullRequestListView.ts`, `AccountSurface` in `PullRequestsColumn.tsx` (also in
+    `issue/IssuesPage.tsx` and `workflows/WorkflowsPage.tsx`), the lowercase host key
+    in `usePullRequestDetail.ts`.
   - ChatView hooks: load balancing in `useDraftEnvironmentRouting`; the send path
     (settled, Stave, `/fork`, app refs, title seed, contextual) in `useComposerSend`;
     the unsent-import guard in `useComposerSelection`; the settled status line in

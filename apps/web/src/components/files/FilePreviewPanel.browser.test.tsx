@@ -129,7 +129,22 @@ vi.mock(import("~/browser/openFileInPreview"), async (original) => {
 vi.mock(import("./OfficeFilePreview"), () => ({
   OfficeFilePreview: ({ src }: { src: string }) => <div data-testid="office-preview">{src}</div>,
 }));
-vi.mock(import("./FileBreadcrumbs"), () => ({ FileBreadcrumbs: () => <></> }));
+vi.mock(import("./FileBreadcrumbs"), () => ({
+  FileBreadcrumbs: ({ relativePath }: { relativePath: string }) => (
+    <ol className="flex">
+      {relativePath.split("/").map((name, index, names) => (
+        <li
+          key={name}
+          className="shrink-0"
+          data-file-crumb
+          data-current-file-crumb={index === names.length - 1}
+        >
+          {name}
+        </li>
+      ))}
+    </ol>
+  ),
+}));
 vi.mock(import("./FileBrowserPanel"), () => ({
   default: () => (
     <div role="tree">
@@ -825,6 +840,32 @@ describe("rendered Markdown select all", () => {
     await userEvent.click(screen.getByRole("checkbox"));
     await expectFileOnlySelection();
   });
+});
+
+it("keeps the file name in view when the buttons of a loaded file narrow the path line", async () => {
+  using _settings = setup();
+  const panel = () => (
+    <div style={{ width: 260 }}>{filePreview("packages/observatory/census.ts")}</div>
+  );
+  await using screen = await render(panel());
+  const pathLine = screen.container.querySelector("[data-file-breadcrumbs]")!;
+  const roomBefore = pathLine.getBoundingClientRect().width;
+
+  const contents = "export const nest = 1;\n";
+  state.file = {
+    relativePath: "packages/observatory/census.ts",
+    contents,
+    byteLength: contents.length,
+    truncated: false,
+  };
+  await screen.rerender(panel());
+
+  await expect.element(screen.getByRole("button", { name: "Copy contents" })).toBeVisible();
+  const room = pathLine.getBoundingClientRect();
+  expect(room.width).toBeLessThan(roomBefore);
+  const name = pathLine.querySelector("[data-current-file-crumb='true']")!.getBoundingClientRect();
+  expect(name.left).toBeGreaterThanOrEqual(room.left);
+  expect(name.right).toBeLessThanOrEqual(room.right + 1);
 });
 
 describe("rendered Markdown relative images", () => {
