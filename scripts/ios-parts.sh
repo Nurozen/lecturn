@@ -45,8 +45,8 @@ app_pack() {
 capture() { # one group of scenes; groups after the first start from the thread list
   # The fixture has no GitHub login; the job's token would load real pull requests.
   unset GH_TOKEN GITHUB_TOKEN
-  local n=1 s list=() flags=() devices=$SHOWCASE_IOS_DEVICES look=$APPEARANCE
-  for s in $CAPTURE_SCENES; do if [ "$s" = PART ]; then n=$((n+1)); elif [ "$n" = "$1" ]; then case "$s" in *:*) devices="--device ${s%%:*}"; look=${s##*:} ;; *) list+=("$s") ;; esac; fi; done
+  local n=1 s list=() flags=() devices=$SHOWCASE_IOS_DEVICES look=$APPEARANCE profile=0 code=0
+  for s in $CAPTURE_SCENES; do if [ "$s" = PART ]; then n=$((n+1)); elif [ "$n" = "$1" ]; then case "$s" in profile:page) profile=page ;; *:*) devices="--device ${s%%:*}"; look=${s##*:} ;; *) list+=("$s") ;; esac; fi; done
   [ ${#list[@]} -gt 0 ] || { echo "PART $1 is empty"; return 0; }
   [[ "${list[0]}" =~ ^(threads|device-approval)$ ]] || list=("threads~9$1" "${list[@]}")
   for s in "${list[@]}"; do flags+=(--scene "$s"); done
@@ -55,13 +55,20 @@ capture() { # one group of scenes; groups after the first start from the thread 
   echo "PART $1 ($devices, $look): ${list[*]}"; echo "ran=1" >> "$GITHUB_OUTPUT"; date -u
   # A running job has no readable log; the check lines go up with the frames.
   local log=artifacts/app-store/screenshots/apple/log-part$1.txt; mkdir -p "$(dirname "$log")"
-  # F9: a watcher beside the capture records why the app stands still. No CPU profile here: it costs time itself.
-  local f9=artifacts/app-store/screenshots/apple/f9-part$1 profile=0; mkdir -p "$f9"
+  # F9: a watcher beside the capture records why the app stands still. A CPU profile costs time itself, so only a part
+  # with the word profile:page has one, and only for the first 35 s of each timed opening.
+  local f9=artifacts/app-store/screenshots/apple/f9-part$1; mkdir -p "$f9"
   node scripts/capture-f9-watch.mjs "$f9" 8199 "$profile" > "$f9/stdout.txt" 2>&1 &
-  WATCHER=$!; F9_DIR=$f9; trap 'kill "$WATCHER" 2>/dev/null || true; sudo -n chmod -R a+rX "$F9_DIR" || true' EXIT
+  WATCHER=$!
+  # The time once a second from this shell and from each server: a gap in all of them is the Mac, not the app.
+  while :; do date -u +%H:%M:%S; sleep 1; done > "$f9/host-seconds.txt" &
+  CLOCK=$!; trap 'kill "$WATCHER" "$CLOCK" 2>/dev/null || true; sudo -n chmod -R a+rX "$F9_DIR" || true' EXIT
+  export F9_DIR="$PWD/$f9" NODE_OPTIONS="${NODE_OPTIONS:-} --import=$PWD/scripts/capture-tick.mjs"
   # shellcheck disable=SC2086
   LECTURN_SHOWCASE_KEEP_OUTPUT=1 pnpm screenshots:mobile $devices --skip-build "${flags[@]}" --appearance "$look" --theme "$THEME" 2>&1 | tee "$log" |
-    perl -MPOSIX -ne 'BEGIN { $| = 1 } print strftime("%H:%M:%S ", gmtime), $_' | tee "$f9/output.txt"
+    perl -MPOSIX -ne 'BEGIN { $| = 1 } print strftime("%H:%M:%S ", gmtime), $_' | tee "$f9/output.txt" || code=$?
+  node scripts/capture-openings.mjs "$F9_DIR" || true # after the run, so that comparing pictures costs the app nothing
+  return "$code"
 }
 
 case "$1" in

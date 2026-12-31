@@ -8,6 +8,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Host-side simulator and emulator automation uses Node subprocess and timing APIs directly.
 
 import { startCaptureGitHub, writeCaptureGh } from "./capture-github.ts";
+import { noteKinds, noteMemory, watchOpening } from "./capture-openings.mjs";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -50,9 +51,11 @@ const DEV_CLIENT_LAUNCH_FLAGS =
 const IOS_READY_FILENAME = "LecturnShowcaseReadyScene";
 const SERVER_HOST = "0.0.0.0";
 const IOS_SIMULATOR_ARCH = NodeProcess.arch === "arm64" ? "arm64" : "x86_64";
+// Capture-only (F9): the app that users get, with its JavaScript inside and without Metro.
+const IOS_RELEASE = NodeProcess.env.LECTURN_SHOWCASE_RELEASE === "1";
 const IOS_APP_PATH = NodePath.join(
   MOBILE_ROOT,
-  ".showcase/ios-derived-data/Build/Products/Debug-iphonesimulator/Lecturn.app",
+  `.showcase/ios-derived-data/Build/Products/${IOS_RELEASE ? "Release" : "Debug"}-iphonesimulator/Lecturn.app`,
 );
 const ANDROID_APK_PATH = NodePath.join(
   MOBILE_ROOT,
@@ -86,7 +89,8 @@ const MOBILE_BUILD_ENV = {
     (NodeProcess.platform === "darwin"
       ? "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
       : undefined),
-  NODE_ENV: "development",
+  NODE_ENV: IOS_RELEASE ? "production" : "development",
+  ...(IOS_RELEASE ? { EXPO_PUBLIC_SHOWCASE: "1", LECTURN_MOBILE_UPDATES_ENABLED: "0" } : {}),
 };
 
 interface CliOptions {
@@ -1273,6 +1277,7 @@ async function warmMetroBundle(
 // The dev launcher gives up after two 10s manifest requests. A freshly booted
 // simulator can starve Metro for minutes, so launch once Metro answers quickly.
 async function waitForResponsiveMetro(host: string, config: ShowcaseConfig): Promise<void> {
+  if (IOS_RELEASE) return;
   const deadline = Date.now() + 600_000;
   while (
     !(await fetchMetroManifest("ios", host, config, 5_000).then(
@@ -1290,6 +1295,7 @@ async function waitForResponsiveMetro(host: string, config: ShowcaseConfig): Pro
 async function buildIos(): Promise<string> {
   const derivedData = NodePath.join(MOBILE_ROOT, ".showcase/ios-derived-data");
   const started = Date.now();
+  await runCommand("bash", ["scripts/capture-intel.sh"], { cwd: REPO_ROOT });
   await runCommand("pnpm", ["exec", "expo", "prebuild", "--clean", "--platform", "ios"], {
     cwd: MOBILE_ROOT,
     env: MOBILE_BUILD_ENV,
@@ -1307,7 +1313,7 @@ async function buildIos(): Promise<string> {
       "-scheme",
       "Lecturn",
       "-configuration",
-      "Debug",
+      IOS_RELEASE ? "Release" : "Debug",
       "-sdk",
       "iphonesimulator",
       "-derivedDataPath",
@@ -2008,6 +2014,8 @@ async function captureIos(
       NodeProcess.stdout.write(`RELAUNCH ios old pid ${before} is gone\n`);
       await NodeFSP.rm(readyPath, { force: true });
     }
+    // Capture-only (F9): "pr-diff~2NN" is a timed opening; it is left 30 s after the app calls it ready.
+    const opening = /^pr-diff~2\d\d$/.test(iosShot) ? watchOpening(simulator.udid, iosShot) : null;
     await NodeFSP.writeFile(scenePath, scene);
     if (iosFresh) await launchShowcaseApp(true, scene);
     if ((scene as string) === "cold-start") {
@@ -2060,6 +2068,7 @@ async function captureIos(
           () => true,
           () => false,
         );
+        if (ready) opening?.ready();
         const stall = ready ? await iosStallText(simulator.udid, scene) : null;
         if (ready && stall === null) break;
         if (reentries === 2 || scene === "agent-activity") {
@@ -2081,6 +2090,7 @@ async function captureIos(
         await NodeFSP.writeFile(scenePath, scene);
       }
     }
+    await opening?.finish();
     if (scene === "agent-activity") await presentIosLockScreen(simulator.udid);
     if (/~8\d$/.test(iosShot)) {
       // Capture-only (batch-b2da7f v37): 60 s on the home screen, then the same process comes back.
@@ -2439,7 +2449,7 @@ async function captureIos(
       }
     }
     // Capture-only (batch-112b85): run the scene's steps by accessibility label or screen fraction.
-    const iosSteps = CAPTURE_STEPS[scene as string];
+    const iosSteps = opening ? undefined : CAPTURE_STEPS[scene as string];
     type IosFrame = { x: number; y: number; width: number; height: number };
     const iosPick = (nodes: Array<Record<string, unknown>>, last?: boolean) => {
       const items = nodes.filter((n) => /MenuItem/.test(iosKind(n)));
@@ -2621,10 +2631,11 @@ async function captureIos(
       await delay(2_000);
     }
     await finalizeCapture(destination, capture.device);
+    await noteMemory(simulator.udid, iosShot);
    } catch (error) {
     if (sceneIndex === 0) throw error;
     NodeProcess.stdout.write(
-      `SHOWCASE-SCENE-FAILED ${capture.device.id} ${scene}: ${error instanceof Error ? error.message : String(error)}\n`,
+      `SHOWCASE-SCENE-FAILED ${capture.device.id} ${scene}:${error instanceof Error ? error.message : String(error)}\n`,
     );
     await NodeFSP.rm(
       NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), showcaseShotFile(iosShot)),
@@ -2633,6 +2644,7 @@ async function captureIos(
    }
   }
   // Capture-only (batch-a6f2ac): lexer link health (Nitro highlights) and React errors in the app log.
+  await noteKinds();
   const iosLog = await commandOutput(
     "xcrun",
     ["simctl", "spawn", simulator.udid, "log", "show", "--last", "3h", "--style", "compact", "--predicate", 'process == "Lecturn"'],
@@ -3639,7 +3651,7 @@ Object.assign(CAPTURE_STEPS, {
   "issues-leave": { steps: [{ wait: 6_000 }, { tap: /^Usage$/, last: true }, { wait: 10_000 }] },
   "issues-views": { steps: [{ tap: /^Saved issue views$/, only: "ios" }, { tapAt: [0.12, 0.169], only: "android" }], close: "dismiss" },
   "pulls-views": { steps: [{ tap: /^Saved pull request views$/ }], close: "dismiss" },
-  "pr-diff": { steps: [{ wait: 4_000 }] },
+  "pr-diff": { steps: [{ wait: 64_000 }] }, // F9: long enough to read what the resting page costs
   "pr-large": { steps: [{ wait: 4_000 }] },
   "pr-large-open": { steps: [{ wait: 4_000 }, { tap: /too large to display/i, optional: true }, { tapAt: [0.45, 0.17] }, { wait: 2_000 }, { tapAt: [0.45, 0.315], only: "android" }, { tapAt: [0.45, 0.262], only: "ios" }, { wait: 4_000 }] },
   "squire-slash": { steps: [{ field: /.*/, last: true }, { type: "/mo" }] },
@@ -3736,7 +3748,7 @@ async function main(): Promise<void> {
       )),
     );
 
-    if (!options.skipMetro) {
+    if (!options.skipMetro && !IOS_RELEASE) {
       metro = startMetro(showcaseConfig);
       await waitForPort(showcaseConfig.metroPort, "Metro");
       await Promise.all([
