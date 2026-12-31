@@ -2,6 +2,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Host-side simulator and emulator automation uses Node subprocess and timing APIs directly.
 
 import { startCaptureGitHub, writeCaptureGh } from "./capture-github.ts";
+import { noteKinds, noteMemory, watchOpening } from "./capture-openings.mjs";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -2007,6 +2008,8 @@ async function captureIos(
       NodeProcess.stdout.write(`RELAUNCH ios old pid ${before} is gone\n`);
       await NodeFSP.rm(readyPath, { force: true });
     }
+    // Capture-only (F9): "pr-diff~2NN" is a timed opening; it is left 30 s after the app calls it ready.
+    const opening = /^pr-diff~2\d\d$/.test(iosShot) ? watchOpening(simulator.udid, iosShot) : null;
     await NodeFSP.writeFile(scenePath, scene);
     if (iosFresh) await launchShowcaseApp(true, scene);
     if ((scene as string) === "cold-start") {
@@ -2059,6 +2062,7 @@ async function captureIos(
           () => true,
           () => false,
         );
+        if (ready) opening?.ready();
         const stall = ready ? await iosStallText(simulator.udid, scene) : null;
         if (ready && stall === null) break;
         if (reentries === 2 || scene === "agent-activity") {
@@ -2080,6 +2084,7 @@ async function captureIos(
         await NodeFSP.writeFile(scenePath, scene);
       }
     }
+    await opening?.finish();
     if (scene === "agent-activity") await presentIosLockScreen(simulator.udid);
     if (/~8\d$/.test(iosShot)) {
       // Capture-only (batch-b2da7f v37): 60 s on the home screen, then the same process comes back.
@@ -2438,7 +2443,7 @@ async function captureIos(
       }
     }
     // Capture-only (batch-112b85): run the scene's steps by accessibility label or screen fraction.
-    const iosSteps = CAPTURE_STEPS[scene as string];
+    const iosSteps = opening ? undefined : CAPTURE_STEPS[scene as string];
     type IosFrame = { x: number; y: number; width: number; height: number };
     const iosPick = (nodes: Array<Record<string, unknown>>, last?: boolean) => {
       const items = nodes.filter((n) => /MenuItem/.test(iosKind(n)));
@@ -2620,10 +2625,11 @@ async function captureIos(
       await delay(2_000);
     }
     await finalizeCapture(destination, capture.device);
+    await noteMemory(simulator.udid, iosShot);
    } catch (error) {
     if (sceneIndex === 0) throw error;
     NodeProcess.stdout.write(
-      `SHOWCASE-SCENE-FAILED ${capture.device.id} ${scene}: ${error instanceof Error ? error.message : String(error)}\n`,
+      `SHOWCASE-SCENE-FAILED ${capture.device.id} ${scene}:${error instanceof Error ? error.message : String(error)}\n`,
     );
     await NodeFSP.rm(
       NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), showcaseShotFile(iosShot)),
@@ -2632,6 +2638,7 @@ async function captureIos(
    }
   }
   // Capture-only (batch-a6f2ac): lexer link health (Nitro highlights) and React errors in the app log.
+  await noteKinds();
   const iosLog = await commandOutput(
     "xcrun",
     ["simctl", "spawn", simulator.udid, "log", "show", "--last", "3h", "--style", "compact", "--predicate", 'process == "Lecturn"'],
