@@ -1802,6 +1802,13 @@ async function captureIos(
     );
     await runCommand("xcrun", ["simctl", "install", simulator.udid, appPath]);
   }
+  if (NodeProcess.env.CAPTURE_TEXT) {
+    // Capture-only (final round): the app's own text size, read by the coordinator at the first scene.
+    const caches = NodePath.join(await iosAppContainer(simulator.udid), "Library/Caches");
+    await NodeFSP.mkdir(caches, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(caches, "CaptureTextSize"), NodeProcess.env.CAPTURE_TEXT);
+    NodeProcess.stdout.write(`TEXT SIZE ${NodeProcess.env.CAPTURE_TEXT}\n`);
+  }
 
   const metroUrl = `http://${metroHost}:${config.metroPort}?${DEV_CLIENT_LAUNCH_FLAGS}`;
   const scenePath = NodePath.join(
@@ -2506,7 +2513,8 @@ async function captureIos(
           const pane = (scene as string) === "files-scroll" && screen.width > 700;
           const [x1, x2] = pane ? [0.85, 0.85] : [px1, px2];
           await runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(screen.width * x1)), "--start-y", String(Math.round(screen.height * y1)), "--end-x", String(Math.round(screen.width * x2)), "--end-y", String(Math.round(screen.height * y2)), "--duration", "0.5"]).catch(() => undefined);
-        } else if (step.tapAt) await runAxe(simulator.udid, ["tap", "-x", String(Math.round(screen.width * step.tapAt[0])), "-y", String(Math.round(screen.height * step.tapAt[1]))]).catch(() => undefined);
+        } else if (step.back) await iosSwipeBack();
+        else if (step.tapAt) await runAxe(simulator.udid, ["tap", "-x", String(Math.round(screen.width * step.tapAt[0])), "-y", String(Math.round(screen.height * step.tapAt[1]))]).catch(() => undefined);
         else if (step.pressAt) await iosTouch(screen.width * step.pressAt[0], screen.height * step.pressAt[1]);
         else if (step.field) {
           let field = await iosField(step.field);
@@ -3605,6 +3613,10 @@ Object.assign(CAPTURE_STEPS, {
   "search-empty": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
   "threads~31": { steps: [{ drag: CAPTURE_THREAD_ROW }] },
   "threads~32": { steps: [{ drag: /^Put the command center/ }] },
+  // A low settled row; after scrolling the list; after a thread was opened and left again.
+  "threads~33": { steps: [{ tap: /^Settled\b|^\d+ settled threads?$/, optional: true }, { drag: /^Tune the handoff haptics/ }] },
+  "threads~34": { steps: [{ swipe: [0.5, 0.7, 0.5, 0.3] }, { swipe: [0.5, 0.3, 0.5, 0.75] }, { drag: CAPTURE_THREAD_ROW }] },
+  "threads~35": { steps: [{ tap: /^Put the command center/ }, { wait: 4_000, optional: true }, { back: true }, { drag: CAPTURE_THREAD_ROW }] },
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "command-palette-end": { steps: [{ swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }] },

@@ -46,7 +46,7 @@ capture() { # one group of scenes; groups after the first start from the thread 
   # The fixture has no GitHub login; the job's token would load real pull requests.
   unset GH_TOKEN GITHUB_TOKEN
   local n=1 s list=() flags=() devices=$SHOWCASE_IOS_DEVICES look=$APPEARANCE
-  for s in $CAPTURE_SCENES; do if [ "$s" = PART ]; then n=$((n+1)); elif [ "$n" = "$1" ]; then case "$s" in *:*) devices="--device ${s%%:*}"; look=${s##*:} ;; *) list+=("$s") ;; esac; fi; done
+  for s in $CAPTURE_SCENES; do if [ "$s" = PART ]; then n=$((n+1)); elif [ "$n" = "$1" ]; then case "$s" in text:*) export CAPTURE_TEXT="${s#*:}" ;; long:*) export CAPTURE_LONG_TITLE=1 ;; *:*) devices="--device ${s%%:*}"; look=${s##*:} ;; *) list+=("$s") ;; esac; fi; done
   [ ${#list[@]} -gt 0 ] || { echo "PART $1 is empty"; return 0; }
   [[ "${list[0]}" =~ ^(threads|device-approval)$ ]] || list=("threads~9$1" "${list[@]}")
   for s in "${list[@]}"; do flags+=(--scene "$s"); done

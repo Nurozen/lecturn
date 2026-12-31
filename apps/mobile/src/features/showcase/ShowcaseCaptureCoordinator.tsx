@@ -9,6 +9,7 @@ import {
 import { runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { requireOptionalNativeModule } from "expo";
+import { File, Paths } from "expo-file-system";
 
 import { connectPairingUrl } from "../../connection/onboarding";
 import {
@@ -604,6 +605,15 @@ Object.assign(CAPTURE_FLOWS, {
   "composer-slash": homeAnd((c) => [threadRoute(c)]),
 } satisfies typeof CAPTURE_FLOWS);
 const ACCOUNT_SCENES: ReadonlySet<string> = new Set(["home-accounts", "accounts-working", "device-approval"]);
+let captureTextSize: number | null = null;
+const readCaptureTextSize = (): number => {
+  try {
+    const file = new File(Paths.cache, "CaptureTextSize");
+    return file.exists ? Number(file.textSync().trim()) || 0 : 0;
+  } catch {
+    return 0;
+  }
+};
 const pullRequestRoutes = (c: CaptureFlowContext) => [
     {
       name: "PullRequest",
@@ -940,6 +950,12 @@ export function installShowcaseCapture(
       appearanceFlipped = requestedScene === "nav-flip";
       const themeMode = appearanceFlipped ? (Appearance.getColorScheme() === "dark" ? "light" : "dark") : "system";
       void runAtomCommand(appAtomRegistry, saveMobilePreferences, { themeMode });
+    }
+    // Capture-only (final round): the app's own text size, for the swipes on low and high rows.
+    if (captureTextSize === null && storedPreferences && requestedScene !== null) {
+      captureTextSize = readCaptureTextSize();
+      console.warn(`[showcase] text size ${captureTextSize}`);
+      if (captureTextSize > 0) void runAtomCommand(appAtomRegistry, saveMobilePreferences, { baseFontSize: captureTextSize });
     }
     // Capture-only (batch-e41a7c): two synthetic accounts for the grouped Home list.
     if (requestedScene !== null && ACCOUNT_SCENES.has(requestedScene) !== captureAccounts) {

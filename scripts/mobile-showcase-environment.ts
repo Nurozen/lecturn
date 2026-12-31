@@ -410,7 +410,7 @@ export const SHOWCASE_THREADS = [
   {
     id: "pocket-command-center",
     projectId: "lecturn",
-    title: "Put the command center in your pocket",
+    title: process.env.CAPTURE_LONG_TITLE ? "Put the command center in your pocket, with every running thread, its approvals and the terminal in reach from the phone" : "Put the command center in your pocket",
     branch: "feat/pocket-command-center",
     minutesAgo: 21,
     state: "approval" as const,
