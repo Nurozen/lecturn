@@ -481,7 +481,7 @@ const ownLecturnHome = Effect.fn(function* () {
   const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
   // An empty home, so no boot service installed on this machine is read.
   const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
-  yield* ServerOwnership.acquireServerOwnership(serverRuntimeStatePath).pipe(
+  return yield* ServerOwnership.acquireServerOwnership(serverRuntimeStatePath).pipe(
     Effect.provide(ProcessRunner.layer),
     Effect.provideService(HostProcess.HomeDirectory, home),
     Effect.provideService(HostProcess.Environment, {}),
@@ -611,13 +611,129 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("newer data", (it
   );
 
   // An SSH launcher's older `auth pairing create` runs beside the newer server it connects to.
-  it.effect("lets a command run beside the server that owns the home", () =>
+  it.effect("lets a command run beside the running server that owns the home", () =>
     Effect.gen(function* () {
       yield* newerDatabase;
-      yield* ownLecturnHome();
+      const { publish } = yield* ownLecturnHome();
+      yield* publish({
+        version: 1,
+        pid: process.pid,
+        port: 3773,
+        origin: "http://127.0.0.1:3773",
+        startedAt: "2026-12-31T00:00:00.000Z",
+      });
 
       yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
     }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  it.effect("refuses a command while a server that is not running yet owns the home", () =>
+    Effect.gen(function* () {
+      yield* newerDatabase;
+      // An older server holds the lock too, until it has refused this data itself.
+      yield* ownLecturnHome();
+
+      const error = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+        Effect.flip,
+      );
+
+      assert.equal(error._tag, "NewerDatabaseError");
+    }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  // Runs `script` with `database` open in another process, up to its first output.
+  const inOtherProcess = Effect.fn(function* (dbPath: string, script: string) {
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        NodeChildProcess.spawn(
+          process.execPath,
+          [
+            "-e",
+            `const database = new (require("node:sqlite").DatabaseSync)(process.argv[1]); ${script}`,
+            dbPath,
+          ],
+          { stdio: ["ignore", "pipe", "inherit"] },
+        ),
+      ),
+      (child) => Effect.sync(() => child.kill("SIGKILL")),
+    );
+    yield* Effect.callback<void>((resume) => {
+      child.stdout.once("data", () => resume(Effect.void));
+    });
+  });
+  const lockDatabase = `database.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE"); console.log("locked");`;
+
+  // A newer version's space cleanup locks the database after its server has closed.
+  it.effect("waits for a locked database and then refuses it", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* newerDatabase;
+      yield* inOtherProcess(dbPath, `${lockDatabase} setTimeout(() => database.close(), 1_000);`);
+
+      const error = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerConfig),
+        Effect.flip,
+      );
+
+      assert.equal(error._tag, "NewerDatabaseError");
+    }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  it.effect("does not open a database that stays locked", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* newerDatabase;
+      yield* inOtherProcess(dbPath, `${lockDatabase} setInterval(() => {}, 1_000);`);
+      const startedBefore = workerData.length;
+
+      const error = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerConfig),
+        Effect.flip,
+      );
+
+      // The writable connection lives in a worker, so none has started.
+      assert.lengthOf(workerData.slice(startedBefore), 0);
+      assert.equal(error._tag, "SqlError");
+      assert.include(error.message, dbPath);
+    }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  // A read-only connection cannot roll back what a killed process left behind.
+  it.effect.each(["newer", "current"] as const)(
+    "handles an interrupted write to a %s database",
+    (data) =>
+      Effect.gen(function* () {
+        const { dbPath } = yield* ServerConfig.ServerConfig;
+        yield* data === "newer" ? newerDatabase : migrateTo();
+        yield* inOtherProcess(
+          dbPath,
+          `database.exec("PRAGMA journal_mode = DELETE; CREATE TABLE filler(x); INSERT INTO filler SELECT zeroblob(1000) FROM effect_sql_migrations; PRAGMA cache_size = 1; BEGIN; UPDATE filler SET x = randomblob(3000)"); require("node:fs").writeSync(1, "written"); process.kill(process.pid, "SIGKILL");`,
+        );
+        assert.isAbove(NodeFS.statSync(`${dbPath}-journal`).size, 0);
+
+        const opened = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerConfig),
+          Effect.result,
+        );
+
+        if (data === "current") assert.equal(opened._tag, "Success");
+        else if (opened._tag === "Failure") assert.equal(opened.failure._tag, "NewerDatabaseError");
+        else assert.fail("A newer database was opened.");
+      }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  it.effect.each(["no", "an empty"] as const)("starts with %s database file", (file) =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      if (file === "an empty") NodeFS.writeFileSync(dbPath, "");
+
+      yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerConfig));
+
+      assert.equal(yield* latestRecordedMigrationId, newerId - 1);
+    }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  const allowNewer = ConfigProvider.layer(
+    ConfigProvider.fromEnv({ env: { LECTURN_DEV_ALLOW_NEWER_DATABASE: "1" } }),
   );
 
   it.effect("opens when a contributor allows it", () =>
@@ -625,13 +741,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("newer data", (it
       yield* newerDatabase;
 
       yield* Effect.void.pipe(
-        Effect.provide(SqlitePersistence.layerConfig),
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({ env: { LECTURN_DEV_ALLOW_NEWER_DATABASE: "1" } }),
-          ),
-        ),
+        Effect.provide(SqlitePersistence.layerConfig.pipe(Layer.provide(allowNewer))),
       );
+    }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
+  );
+
+  it.effect("ignores the contributors' switch in a published build", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* newerDatabase;
+      vi.stubGlobal("__LECTURN_TELEMETRY_CHANNEL__", "stable");
+      vi.resetModules();
+      const published = yield* Effect.promise(() => import("./databaseMigrationHead.ts")).pipe(
+        Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())),
+      );
+
+      const error = yield* published
+        .refuseNewerDatabase(dbPath)
+        .pipe(Effect.provide(allowNewer), Effect.flip);
+
+      assert.equal(error._tag, "NewerDatabaseError");
     }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
   );
 });

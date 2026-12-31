@@ -426,8 +426,15 @@ export const listen: Effect.Effect<
           return;
         }
         if (startup._tag !== "Failing") return;
-        if (Option.isSome(yield* Ref.get(failureRef))) return;
         const { _tag, ...failure } = startup;
+        const shown = yield* Ref.get(failureRef);
+        if (Option.isSome(shown)) {
+          // Only this failure tells the person what to do, and a locked database can hide it at first.
+          if (!failure.newerData || shown.value.newerData) return;
+          yield* Ref.set(failureRef, Option.some(failure));
+          yield* render;
+          return;
+        }
         yield* Ref.set(failureRef, Option.some(failure));
         // The backend manager already logs each failure's reason.
         yield* logWarning("primary backend failing to start");

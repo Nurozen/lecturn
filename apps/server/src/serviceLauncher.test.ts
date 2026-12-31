@@ -1052,8 +1052,10 @@ process.exit(0);
         path,
         path.join(root, "runtime", "versions", "1.0.0"),
         [
+          // A server holds back its exit for a launcher that does not say it waits itself.
+          "const context = JSON.parse(process.env.LECTURN_SERVICE_LAUNCHER_CONTEXT);",
           `if (require("node:fs").existsSync(${JSON.stringify(newerDataPath)}))`,
-          `  process.exit(${SERVER_EXIT_CODE_NEWER_DATABASE});`,
+          `  process.exit(context.waitsOnNewerDatabase ? ${SERVER_EXIT_CODE_NEWER_DATABASE} : 1);`,
           'process.send("started");',
           "setInterval(() => {}, 1_000);",
         ].join("\n"),

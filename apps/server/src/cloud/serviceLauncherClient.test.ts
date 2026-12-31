@@ -8,7 +8,10 @@ import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 
+import { NewerDatabaseError } from "../persistence/databaseMigrationHead.ts";
+import { holdServerOwnershipLock, isServerOwnershipHeld } from "../serverOwnership.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
@@ -205,6 +208,107 @@ it.effect("stops the server when the launcher asks over IPC", () =>
     host.emit({ type: "stop" });
     yield* Fiber.join(stopped);
   }),
+);
+
+const refusedServer = (host: FakeLauncherProcess, statePath: string) =>
+  holdServerOwnershipLock(statePath).pipe(
+    Effect.andThen(
+      new NewerDatabaseError({
+        databasePath: "/tmp/statev2.sqlite",
+        migrations: ["138_FromNewer"],
+      }),
+    ),
+    Effect.scoped,
+    Effect.tapErrorTag("NewerDatabaseError", (error) =>
+      ServiceLauncherClient.delayExitForOlderLauncher(error.message, { currentVersion: "1.1.0" }),
+    ),
+    Effect.flip,
+    Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
+    Effect.provideService(HostProcess.Environment, host.env),
+  );
+
+const makeStatePath = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+  return path.join(directory, "server-runtime.json");
+});
+
+// 0.0.52 speaks protocol 3, later nightlies protocol 4; neither says that it waits itself.
+it.effect.each([3, SERVICE_LAUNCHER_PROTOCOL])(
+  "holds back a refused server's exit for an older protocol-%i launcher",
+  (protocol) =>
+    Effect.gen(function* () {
+      const statePath = yield* makeStatePath;
+      const host = new FakeLauncherProcess({ protocol, childVersion: "1.1.0" });
+      const server = yield* Effect.forkChild(refusedServer(host, statePath), {
+        startImmediately: true,
+      });
+
+      yield* TestClock.adjust("59 seconds");
+      expect(server.pollUnsafe()).toBeUndefined();
+      expect(isServerOwnershipHeld(statePath)).toBe(false);
+
+      yield* TestClock.adjust("1 second");
+      expect((yield* Fiber.join(server))._tag).toBe("NewerDatabaseError");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const pendingTrial = {
+  id: "update-1",
+  fromVersion: "1.0.0",
+  targetVersion: "1.1.0",
+  dbPath: "/tmp/statev2.sqlite",
+  status: "pending",
+};
+
+it.effect.each([
+  {
+    name: "a launcher that waits itself",
+    context: {
+      protocol: SERVICE_LAUNCHER_PROTOCOL,
+      childVersion: "1.1.0",
+      waitsOnNewerDatabase: true,
+    },
+    connected: true,
+  },
+  {
+    name: "an update's trial start",
+    context: { protocol: 3, childVersion: "1.1.0", update: pendingTrial },
+    connected: true,
+  },
+  {
+    name: "a server that no launcher started",
+    context: { protocol: 3, childVersion: "1.1.0" },
+    connected: false,
+  },
+])("does not hold back the exit for $name", ({ context, connected }) =>
+  Effect.gen(function* () {
+    const host = new FakeLauncherProcess(context, connected);
+    // The test clock stands still, so any wait would never end.
+    const error = yield* refusedServer(host, yield* makeStatePath);
+    expect(error._tag).toBe("NewerDatabaseError");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("ends the held back exit when the launcher or a signal stops the server", () =>
+  Effect.gen(function* () {
+    const host = new FakeLauncherProcess({ protocol: 3, childVersion: "1.1.0" });
+    const statePath = yield* makeStatePath;
+    const asked = yield* Effect.forkChild(refusedServer(host, statePath), {
+      startImmediately: true,
+    });
+    const signalled = yield* Effect.forkChild(refusedServer(host, statePath), {
+      startImmediately: true,
+    });
+    yield* TestClock.adjust("1 second");
+    expect(signalled.pollUnsafe()).toBeUndefined();
+    // The runtime answers SIGTERM and SIGINT with an interrupt.
+    yield* Fiber.interrupt(signalled);
+
+    expect(asked.pollUnsafe()).toBeUndefined();
+    host.emit({ type: "stop" });
+    expect((yield* Fiber.join(asked))._tag).toBe("NewerDatabaseError");
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("rejects contradictory trial context instead of leaving activation closed", () =>

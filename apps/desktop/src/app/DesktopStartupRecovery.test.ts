@@ -272,16 +272,26 @@ it.effect("shows a slow data update, and the failure when it does not start afte
       expect(updating).toContain("<h1>Updating your data</h1>");
       expect(updating).not.toContain("could not start");
 
-      yield* SubscriptionRef.set(state.primaryBackendStartup, {
-        _tag: "Failing",
-        reason: "The server could not start (code=76).",
-        managedPolicy: false,
-        newerData: true,
-        output: "Failure details",
-      });
+      const fail = (code: number, newerData: boolean) =>
+        SubscriptionRef.set(state.primaryBackendStartup, {
+          _tag: "Failing",
+          reason: `The server could not start (code=${code}).`,
+          managedPolicy: false,
+          newerData,
+          output: "Failure details",
+        });
+      yield* fail(1, false);
       const failed = yield* Queue.take(loads);
       expect(failed).toContain("<h1>Lecturn could not start</h1>");
-      expect(failed).toContain("A newer version of Lecturn updated your data");
+      expect(failed).not.toContain("A newer version of Lecturn updated your data");
+
+      // A database that was locked at first can turn out to be a newer one.
+      yield* fail(76, true);
+      yield* TestClock.adjust("1 second");
+      expect(Option.getOrThrow(yield* Queue.poll(loads))).toContain(
+        "A newer version of Lecturn updated your data",
+      );
+      yield* fail(1, false);
 
       // The next attempt starts the update again; the window keeps the failure and its focus.
       yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Updating" });

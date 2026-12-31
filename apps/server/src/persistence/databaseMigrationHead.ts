@@ -8,8 +8,10 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
+import * as SqlError from "effect/sql/SqlError";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { telemetryChannel } from "../config.ts";
 import { migrationManifest } from "./Migrations.ts";
 
 export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
@@ -25,16 +27,18 @@ export class NewerDatabaseError extends Schema.TaggedError<NewerDatabaseError>()
   }
 }
 
-/** Migrations the database records, read-only. A missing or new database records none; one that
- * exists but cannot be read is null, since its history is unknown. */
-export function recordedMigrations(
+/** Migrations the database records; none for a missing or new one. Throws when it cannot be read. */
+function readRecordedMigrations(
   databasePath: string,
-): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
+  options: NodeSqlite.DatabaseSyncOptions,
+): ReadonlyArray<{ readonly id: number; readonly name: string }> {
   let db: NodeSqlite.DatabaseSync;
   try {
-    db = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
-  } catch {
-    return NodeFS.existsSync(databasePath) ? null : [];
+    db = new NodeSqlite.DatabaseSync(databasePath, options);
+  } catch (cause) {
+    // Unlike existsSync, this throws for a folder that may not be searched.
+    if (NodeFS.statSync(databasePath, { throwIfNoEntry: false }) === undefined) return [];
+    throw cause;
   }
   try {
     const hasTable = db
@@ -47,14 +51,22 @@ export function recordedMigrations(
       .prepare("SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id")
       .all()
       .map((row) => ({ id: Number(row.migration_id), name: String(row.name) }));
-  } catch {
-    return null;
   } finally {
     try {
       db.close();
     } catch {
-      // A read-only handle has nothing to flush; the result above already stands.
+      // This handle has nothing to flush; the result above already stands.
     }
+  }
+}
+
+/** Migrations the database records, read-only. One that exists but cannot be read is null, since
+ * its history is unknown. */
+export function recordedMigrations(databasePath: string) {
+  try {
+    return readRecordedMigrations(databasePath, { readOnly: true });
+  } catch {
+    return null;
   }
 }
 
@@ -64,16 +76,48 @@ export const newerMigrations = (
   recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
 ) => recorded.filter(({ id }) => id > BUILD_MIGRATION_HEAD).map(({ id, name }) => `${id}_${name}`);
 
-/** Contributors switch branches on one development database. */
-const AllowNewerDatabase = Config.Boolean("LECTURN_DEV_ALLOW_NEWER_DATABASE").pipe(
-  Config.withDefault(false),
-);
+/** Contributors switch branches on one development database. Published builds have no such switch. */
+const AllowNewerDatabase =
+  telemetryChannel === "dev"
+    ? Config.Boolean("LECTURN_DEV_ALLOW_NEWER_DATABASE").pipe(Config.withDefault(false))
+    : Config.succeed(false);
 
-/** Fails before a writable connection opens; an unreadable database is left to that connection. */
+// As long as the writable connection waits. A space cleanup locks the database without a server.
+const LOCK_WAIT_MS = 5_000;
+const SQLITE_READONLY_ROLLBACK = 776;
+
+/** Fails before Lecturn's own connection opens. A database that cannot be read fails too: a newer
+ * one could open for writing a moment later. */
 export const refuseNewerDatabase = Effect.fn("refuseNewerDatabase")(function* (
   databasePath: string,
 ) {
-  const migrations = newerMigrations(recordedMigrations(databasePath) ?? []);
+  const recorded = yield* Effect.try({
+    try: () => {
+      try {
+        return readRecordedMigrations(databasePath, { readOnly: true, timeout: LOCK_WAIT_MS });
+      } catch (cause) {
+        // A killed process left a write half done, and only a writable handle can roll it back.
+        // SQLite does so on the first read, whatever the version; this handle writes nothing else.
+        if (
+          cause instanceof Error &&
+          "errcode" in cause &&
+          cause.errcode === SQLITE_READONLY_ROLLBACK
+        ) {
+          return readRecordedMigrations(databasePath, { timeout: LOCK_WAIT_MS });
+        }
+        throw cause;
+      }
+    },
+    catch: (cause) =>
+      new SqlError.SqlError({
+        reason: new SqlError.UnknownError({
+          cause,
+          operation: "open",
+          message: `Lecturn could not read its database at ${databasePath} to check which version last updated it, so it did not open it (${cause instanceof Error ? cause.message : String(cause)}). Another Lecturn process may be working on it, or this account may not have access to it.`,
+        }),
+      }),
+  });
+  const migrations = newerMigrations(recorded);
   if (migrations.length === 0 || (yield* AllowNewerDatabase)) return;
   return yield* new NewerDatabaseError({ databasePath, migrations });
 });
