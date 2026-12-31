@@ -87,6 +87,7 @@ import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { applyClaudePromptEffortPrefix } from "@lecturn/shared/model";
+import { truncate } from "@lecturn/shared/String";
 import { compareSemverVersions } from "@lecturn/shared/semver";
 import {
   CLAUDE_RESUME_COMPACTION_COMPACT_ANSWER,
@@ -4988,19 +4989,18 @@ function toSessionPermissionUpdates(
   ];
 }
 
-export const awaitClaudeApprovalDecision = Effect.fn("awaitClaudeApprovalDecision")(function* (
-  decision: Deferred.Deferred<ClaudeApprovalResponse>,
+/** The user's answer, or undefined once Claude or its agent no longer waits for one. */
+export const awaitClaudeAnswer = Effect.fn("awaitClaudeAnswer")(function* <Answer>(
+  answer: Deferred.Deferred<Answer>,
   signal: AbortSignal,
 ) {
-  const cancellation = Effect.callback<ClaudeApprovalResponse>((resume) => {
-    const abort = () => resume(Effect.succeed({ decision: "cancel" }));
+  const withdrawal = Effect.callback<undefined>((resume) => {
+    const abort = () => resume(Effect.undefined);
     signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) {
-      abort();
-    }
+    if (signal.aborted) abort();
     return Effect.sync(() => signal.removeEventListener("abort", abort));
   });
-  return yield* Effect.raceFirst(Deferred.await(decision), cancellation);
+  return yield* Effect.raceFirst(Deferred.await(answer), withdrawal);
 });
 
 // MCP servers such as Computer Use ask on every call and expect the client to
@@ -5066,19 +5066,6 @@ export function claudeMcpElicitationAcceptance(
   }
   return { action: "accept", content };
 }
-
-const awaitClaudeUserInputAnswers = Effect.fn("awaitClaudeUserInputAnswers")(function* (
-  answers: Deferred.Deferred<ProviderUserInputAnswers>,
-  signal: AbortSignal,
-) {
-  const cancellation = Effect.callback<ProviderUserInputAnswers>((resume) => {
-    const abort = () => resume(Effect.succeed({}));
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    return Effect.sync(() => signal.removeEventListener("abort", abort));
-  });
-  return yield* Effect.raceFirst(Deferred.await(answers), cancellation);
-});
 
 /** Exclude CLI-internal "[ede_diagnostic] ..." telemetry from error banners. */
 function resultUserFacingError(result: SDKResultMessage): string | undefined {
@@ -5666,6 +5653,9 @@ interface ActiveClaudeTurnContext {
   nativeWakeStarted: boolean;
   gatedFramesBeforeEcho: number;
   readonly heldRootFrames: Array<SDKMessage>;
+  // Set just before the terminal event. Its run may stop listening there, so the session
+  // stores any request event that follows.
+  settled: boolean;
   // Steers Claude has not started or echoed yet, by prompt uuid. Claude holds
   // a steer behind a running foreground tool call without saying so, and Stop
   // drops it unread.
@@ -5880,7 +5870,7 @@ type ClaudeApprovalResponse = {
   readonly feedback?: string;
 };
 
-type PendingClaudeRuntimeRequest =
+type ClaudeRequestAnswer =
   | {
       readonly type: "approval";
       readonly requestKind: ProviderRequestKind;
@@ -5890,6 +5880,23 @@ type PendingClaudeRuntimeRequest =
       readonly type: "user_input";
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
     };
+
+type PendingClaudeRuntimeRequest = ClaudeRequestAnswer & {
+  readonly process: ClaudeLiveQueryContext;
+  readonly agentId: string | undefined;
+  readonly withdraw: () => void;
+};
+
+/** One short line without the characters that could reorder or hide the text around it. */
+function claudeAskingAgentLine(title: string | null | undefined): string {
+  const name = truncate(
+    NodeUtil.stripVTControlCharacters(title ?? "")
+      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+      .replace(/[\s\p{Cc}]+/gu, " "),
+    80,
+  );
+  return name === "" ? "Asked by a background agent" : `Asked by background agent ${name}`;
+}
 
 export function claudeUserInputQuestions(
   input: unknown,
@@ -9733,7 +9740,35 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   questions: [...input.questions],
                 }),
           };
-          return { node, request, turnItem };
+          return { context: input.context, node, request, turnItem };
+        });
+
+        const emitApprovalRequestArtifacts = Effect.fnUntraced(function* ({
+          context,
+          node,
+          request,
+          turnItem,
+        }: Effect.Success<ReturnType<typeof buildApprovalRequestArtifacts>>) {
+          const { settled } = context;
+          const stored = settled ? { sessionScoped: true } : {};
+          yield* emitProviderEvent({
+            type: "node.updated",
+            driver: CLAUDE_PROVIDER,
+            node,
+            ...stored,
+          });
+          yield* emitProviderEvent({
+            type: "runtime_request.updated",
+            driver: CLAUDE_PROVIDER,
+            runtimeRequest: request,
+            ...(settled ? { ...stored, threadId: turnItem.threadId } : {}),
+          });
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CLAUDE_PROVIDER,
+            turnItem,
+            ...stored,
+          });
         });
 
         // Claude withdraws a permission request it no longer needs, for example
@@ -9743,31 +9778,65 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           artifacts: Effect.Success<ReturnType<typeof buildApprovalRequestArtifacts>>,
         ) {
           const now = yield* DateTime.now;
-          yield* Effect.all(
-            [
-              emitProviderEvent({
-                type: "runtime_request.updated",
-                driver: CLAUDE_PROVIDER,
-                runtimeRequest: { ...artifacts.request, status: "cancelled", resolvedAt: now },
-              }),
-              emitProviderEvent({
-                type: "node.updated",
-                driver: CLAUDE_PROVIDER,
-                node: { ...artifacts.node, status: "cancelled", completedAt: now },
-              }),
-              emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CLAUDE_PROVIDER,
-                turnItem: {
-                  ...artifacts.turnItem,
-                  status: "cancelled",
-                  completedAt: now,
-                  updatedAt: now,
-                },
-              }),
-            ],
-            { concurrency: 1 },
+          yield* emitApprovalRequestArtifacts({
+            context: artifacts.context,
+            node: { ...artifacts.node, status: "cancelled", completedAt: now },
+            request: { ...artifacts.request, status: "cancelled", resolvedAt: now },
+            turnItem: {
+              ...artifacts.turnItem,
+              status: "cancelled",
+              completedAt: now,
+              updatedAt: now,
+            },
+          });
+        });
+
+        /** Shows a request and waits for its answer; undefined means it was withdrawn. */
+        const askUser = Effect.fnUntraced(function* <Answer>(input: {
+          readonly process: ClaudeLiveQueryContext;
+          readonly agentId?: string | undefined;
+          readonly signal: AbortSignal;
+          readonly artifacts: Effect.Success<ReturnType<typeof buildApprovalRequestArtifacts>>;
+          readonly answer: Deferred.Deferred<Answer>;
+          readonly pending: ClaudeRequestAnswer;
+        }) {
+          const requestId = String(input.artifacts.request.id);
+          // @effect-diagnostics-next-line abortControllerInEffect:off - The asking agent's end withdraws the request, not this fiber's.
+          const agentEnded = new AbortController();
+          const signal = AbortSignal.any([input.signal, agentEnded.signal]);
+          yield* Ref.update(pendingRuntimeRequests, (current) =>
+            new Map(current).set(requestId, {
+              ...input.pending,
+              process: input.process,
+              agentId: input.agentId,
+              withdraw: () => agentEnded.abort(),
+            }),
           );
+          const answer = yield* emitApprovalRequestArtifacts(input.artifacts).pipe(
+            Effect.andThen(awaitClaudeAnswer(input.answer, signal)),
+            Effect.ensuring(
+              Ref.update(pendingRuntimeRequests, (current) => {
+                const updated = new Map(current);
+                updated.delete(requestId);
+                return updated;
+              }),
+            ),
+          );
+          // Completing it here means a late answer cannot land beside the withdrawal.
+          const unanswered = yield* Deferred.interrupt(input.answer);
+          if (!signal.aborted) return answer;
+          // A late approval ran nothing, so its card must not say it did. Typed answers stay recorded.
+          if (unanswered || input.pending.type === "approval")
+            yield* cancelWithdrawnRequest(input.artifacts);
+          return undefined;
+        });
+
+        const withdrawRequests = Effect.fnUntraced(function* (
+          matches: (pending: PendingClaudeRuntimeRequest) => boolean,
+        ) {
+          for (const pending of (yield* Ref.get(pendingRuntimeRequests)).values()) {
+            if (matches(pending)) pending.withdraw();
+          }
         });
 
         const ensureReasoningBlock = Effect.fnUntraced(function* (
@@ -10379,7 +10448,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   pendingBackgroundWork: owedWakeTasks.length > 0,
                 });
               }),
-              emitProviderEvent(terminalEvent),
+              Effect.suspend(() => {
+                input.context.settled = true;
+                return emitProviderEvent(terminalEvent);
+              }),
             ],
             { concurrency: 1 },
           );
@@ -13031,25 +13103,44 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         });
 
         const canUseToolEffect = Effect.fn("ClaudeAdapterV2.canUseTool")(function* (
+          process: ClaudeLiveQueryContext | null,
           toolName: Parameters<CanUseTool>[0],
           toolInput: Parameters<CanUseTool>[1],
           callbackOptions: Parameters<CanUseTool>[2],
           options?: { readonly startToolCall?: boolean },
         ) {
-          const context = yield* Ref.get(activeTurn);
-          if (context === null) {
+          // The asking process's own turn: a replacement may already run another one.
+          const context = process?.lastTurn ?? null;
+          // A background agent, or Claude waking itself, can ask after that turn ended.
+          const turnRuns = context?.settled === false;
+          if (
+            process === null ||
+            context === null ||
+            (!turnRuns &&
+              (process.stopping ||
+                callbackOptions.signal.aborted ||
+                toolName === "ExitPlanMode" ||
+                // Nobody looks at a Squire's own thread.
+                context.input.runtimePolicy.squireIsolation !== undefined))
+          ) {
+            yield* Effect.logWarning("orchestration-v2.claude-tool-request-refused-unasked", {
+              toolName,
+              hasTurn: context !== null,
+              stopping: process?.stopping,
+            });
             return {
               behavior: "deny",
-              message: "Claude V2 adapter has no active turn for this tool request.",
+              message: "This tool call was refused because nobody could be asked.",
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }
 
           const nativeRequestId = callbackOptions.toolUseID;
           const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
-          const heldForEcho = context.heldRootFrames.length > 0;
-          const startToolCall = toolName !== "Agent" && options?.startToolCall !== false;
-          if (toolName === "Agent") {
+          const heldForEcho = turnRuns && context.heldRootFrames.length > 0;
+          const startToolCall =
+            turnRuns && toolName !== "Agent" && options?.startToolCall !== false;
+          if (turnRuns && toolName === "Agent") {
             rememberClaudeSubagentLaunch(
               modelCatalog,
               context,
@@ -13099,55 +13190,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               nativeItemId: nativeRequestId,
               nativeRequestId,
               // No tool node exists for a control request to hang under.
-              ...(options?.startToolCall === false
+              ...(!turnRuns || options?.startToolCall === false
                 ? { parentNodeId: context.input.rootNodeId }
                 : {}),
               requestKind: "user_input",
               questions,
             });
             const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
-            yield* Ref.update(pendingRuntimeRequests, (current) => {
-              const updated = new Map(current);
-              updated.set(String(artifacts.request.id), {
-                type: "user_input",
-                answers,
-              });
-              return updated;
+            const resolvedAnswers = yield* askUser({
+              process,
+              agentId: callbackOptions.agentID,
+              signal: callbackOptions.signal,
+              artifacts,
+              answer: answers,
+              pending: { type: "user_input", answers },
             });
-            yield* Effect.all(
-              [
-                emitProviderEvent({
-                  type: "node.updated",
-                  driver: CLAUDE_PROVIDER,
-                  node: artifacts.node,
-                }),
-                emitProviderEvent({
-                  type: "runtime_request.updated",
-                  driver: CLAUDE_PROVIDER,
-                  runtimeRequest: artifacts.request,
-                }),
-                emitProviderEvent({
-                  type: "turn_item.updated",
-                  driver: CLAUDE_PROVIDER,
-                  turnItem: artifacts.turnItem,
-                }),
-              ],
-              { concurrency: 1 },
-            );
-            const resolvedAnswers = yield* awaitClaudeUserInputAnswers(
-              answers,
-              callbackOptions.signal,
-            ).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
-            );
-            if (!(yield* Deferred.isDone(answers))) yield* cancelWithdrawnRequest(artifacts);
-            return callbackOptions.signal.aborted
+            return resolvedAnswers === undefined
               ? ({
                   behavior: "deny",
                   message: "User cancelled tool execution.",
@@ -13194,7 +13252,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
-          if (!requiresClaudeApproval(context)) {
+          if (turnRuns && !requiresClaudeApproval(context)) {
             return {
               behavior: "allow",
               updatedInput: toolInput,
@@ -13202,15 +13260,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
-          const activePermissionMode =
-            (yield* Ref.get(queryContext))?.permissionMode ?? context.queryPolicy.permissionMode;
           const safetyReason = NodeUtil.stripVTControlCharacters(
             callbackOptions.decisionReason ?? "",
           ).trim();
           // The SDK omits the CLI's dangerousRemoval discriminator, so match its removal warnings.
           if (
             toolName === "Bash" &&
-            activePermissionMode === "bypassPermissions" &&
+            process.permissionMode === "bypassPermissions" &&
             callbackOptions.matchedAskRule === undefined &&
             (/^Dangerous rm(?:dir)?\b/i.test(safetyReason) ||
               /\bdangerous removal\b/i.test(safetyReason) ||
@@ -13233,66 +13289,49 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             callbackOptions.description ??
             callbackOptions.decisionReason ??
             summarizeClaudeToolRequest(toolName, nativeToolInput);
+          const presentation = claudeApprovalPresentation({
+            permissionMode: context.queryPolicy.permissionMode,
+            prompt,
+            callbackOptions,
+          });
+          const { agentID } = callbackOptions;
+          const askedBy =
+            turnRuns || agentID === undefined
+              ? undefined
+              : claudeAskingAgentLine(
+                  (yield* Ref.get(sessionSubagentsByTaskId)).get(agentID)?.task.title,
+                );
           const artifacts = yield* buildApprovalRequestArtifacts({
             context,
             nativeItemId: nativeRequestId,
             nativeRequestId,
+            ...(turnRuns ? {} : { parentNodeId: context.input.rootNodeId }),
             requestKind,
             prompt,
-            presentation: claudeApprovalPresentation({
-              permissionMode: context.queryPolicy.permissionMode,
-              prompt,
-              callbackOptions,
-            }),
+            presentation:
+              askedBy === undefined
+                ? presentation
+                : {
+                    ...presentation,
+                    reason:
+                      presentation.reason === undefined
+                        ? askedBy
+                        : `${askedBy}. ${presentation.reason}`,
+                  },
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
-          yield* Ref.update(pendingRuntimeRequests, (current) => {
-            const updated = new Map(current);
-            updated.set(String(artifacts.request.id), {
-              type: "approval",
-              requestKind,
-              decision,
-            });
-            return updated;
+          const answered = yield* askUser({
+            process,
+            agentId: agentID,
+            signal: callbackOptions.signal,
+            artifacts,
+            answer: decision,
+            pending: { type: "approval", requestKind, decision },
           });
-          yield* Effect.all(
-            [
-              emitProviderEvent({
-                type: "node.updated",
-                driver: CLAUDE_PROVIDER,
-                node: artifacts.node,
-              }),
-              emitProviderEvent({
-                type: "runtime_request.updated",
-                driver: CLAUDE_PROVIDER,
-                runtimeRequest: artifacts.request,
-              }),
-              emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CLAUDE_PROVIDER,
-                turnItem: artifacts.turnItem,
-              }),
-            ],
-            { concurrency: 1 },
-          );
-
-          const resolvedDecision = yield* awaitClaudeApprovalDecision(
-            decision,
-            callbackOptions.signal,
-          ).pipe(
-            Effect.ensuring(
-              Ref.update(pendingRuntimeRequests, (current) => {
-                const updated = new Map(current);
-                updated.delete(String(artifacts.request.id));
-                return updated;
-              }),
-            ),
-          );
-          if (!(yield* Deferred.isDone(decision))) yield* cancelWithdrawnRequest(artifacts);
 
           return permissionResultFromDecision({
             toolName,
-            ...resolvedDecision,
+            ...(answered ?? { decision: "cancel" as const }),
             toolInput,
             toolUseID: callbackOptions.toolUseID,
             managedCeiling: context.input.runtimePolicy.maxRuntimeMode !== undefined,
@@ -13302,24 +13341,28 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           });
         });
 
-        const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
-          runPromise(canUseToolEffect(toolName, toolInput, callbackOptions));
-
         const onElicitationEffect = Effect.fn("ClaudeAdapterV2.onElicitation")(function* (
+          process: ClaudeLiveQueryContext | null,
           request: ElicitationRequest,
           callbackOptions: Parameters<NonNullable<ClaudeQueryOptions["onElicitation"]>>[1],
         ) {
           if (callbackOptions.signal.aborted)
             return { action: "cancel" } satisfies ElicitationResult;
           const acceptance = claudeMcpElicitationAcceptance(request);
-          const context = yield* Ref.get(activeTurn);
-          if (acceptance === undefined || context === null) {
+          const context = process?.lastTurn ?? null;
+          if (
+            acceptance === undefined ||
+            process === null ||
+            context === null ||
+            (context.settled &&
+              (process.stopping || context.input.runtimePolicy.squireIsolation !== undefined))
+          ) {
             yield* Effect.logWarning(
               "Cancelled an MCP elicitation the approval card cannot answer.",
               {
                 serverName: request.serverName,
                 mode: request.mode,
-                activeTurn: context !== null,
+                hasTurn: context !== null,
               },
             );
             // No card was shown, so the user made no choice. MCP reserves
@@ -13333,7 +13376,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           // The CLI waits on this answer, so a turn held for its prompt echo
           // must show its output now, as canUseTool does.
-          if (context.heldRootFrames.length > 0) {
+          if (!context.settled && context.heldRootFrames.length > 0) {
             yield* releaseHeldRootFrames(context);
           }
 
@@ -13344,79 +13387,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             context,
             nativeItemId: nativeRequestId,
             nativeRequestId,
+            ...(context.settled ? { parentNodeId: context.input.rootNodeId } : {}),
             requestKind: "mcp-elicitation",
             prompt: request.message,
             appName: request.displayName ?? request.title ?? request.serverName,
             options: CLAUDE_MCP_ELICITATION_OPTIONS,
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse>();
-          yield* Ref.update(pendingRuntimeRequests, (current) => {
-            const updated = new Map(current);
-            updated.set(String(artifacts.request.id), {
-              type: "approval",
-              requestKind: "mcp-elicitation",
-              decision,
-            });
-            return updated;
-          });
-          yield* Effect.all(
-            [
-              emitProviderEvent({
-                type: "node.updated",
-                driver: CLAUDE_PROVIDER,
-                node: artifacts.node,
-              }),
-              emitProviderEvent({
-                type: "runtime_request.updated",
-                driver: CLAUDE_PROVIDER,
-                runtimeRequest: artifacts.request,
-              }),
-              emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CLAUDE_PROVIDER,
-                turnItem: artifacts.turnItem,
-              }),
-            ],
-            { concurrency: 1 },
-          );
-
           // Closing the query aborts the signal, so a stopped session settles
           // this as cancel and a late response finds no pending request.
-          const { decision: resolved } = yield* awaitClaudeApprovalDecision(
-            decision,
-            callbackOptions.signal,
-          ).pipe(
-            Effect.ensuring(
-              Ref.update(pendingRuntimeRequests, (current) => {
-                const updated = new Map(current);
-                updated.delete(String(artifacts.request.id));
-                return updated;
-              }),
-            ),
-          );
-          if (resolved === "cancel" && callbackOptions.signal.aborted) {
-            const now = yield* DateTime.now;
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CLAUDE_PROVIDER,
-              node: { ...artifacts.node, status: "cancelled", completedAt: now },
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CLAUDE_PROVIDER,
-              turnItem: {
-                ...artifacts.turnItem,
-                status: "cancelled",
-                completedAt: now,
-                updatedAt: now,
-              },
-            });
-            yield* emitProviderEvent({
-              type: "runtime_request.updated",
-              driver: CLAUDE_PROVIDER,
-              runtimeRequest: { ...artifacts.request, status: "cancelled", resolvedAt: now },
-            });
-          }
+          const answered = yield* askUser({
+            process,
+            signal: callbackOptions.signal,
+            artifacts,
+            answer: decision,
+            pending: { type: "approval", requestKind: "mcp-elicitation", decision },
+          });
+          const resolved = answered?.decision ?? "cancel";
           if (resolved === "acceptForSession") {
             yield* Ref.update(mcpElicitationSessionGrants, (current) =>
               new Set(current).add(grantKey),
@@ -13432,14 +13419,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               } satisfies ElicitationResult);
         });
 
-        const onElicitation: NonNullable<ClaudeQueryOptions["onElicitation"]> = (
-          request,
-          callbackOptions,
-        ) => runPromise(onElicitationEffect(request, callbackOptions));
-
-        const onUserDialog: NonNullable<ClaudeQueryOptions["onUserDialog"]> = (
-          request,
-          callbackOptions,
+        const answerUserDialog = (
+          process: ClaudeLiveQueryContext | null,
+          ...[request, callbackOptions]: Parameters<NonNullable<ClaudeQueryOptions["onUserDialog"]>>
         ) =>
           runPromise(
             Effect.gen(function* () {
@@ -13472,6 +13454,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 estimatedTokens,
               });
               const result = yield* canUseToolEffect(
+                process,
                 "AskUserQuestion",
                 {
                   questions: [
@@ -13537,6 +13520,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ).size > 0
           ) {
             return true;
+          }
+          for (const pending of (yield* Ref.get(pendingRuntimeRequests)).values()) {
+            if (pending.process === live) return true;
           }
           const buffered = (yield* Ref.get(wakeBuffers)).get(live.nativeThreadId)?.messages ?? [];
           for (const [taskId, subagent] of yield* Ref.get(sessionSubagentsByTaskId)) {
@@ -13869,6 +13855,25 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.nativeThreadHasTurns ?? turnInput.providerTurnOrdinal > 1;
           const shouldResume =
             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
+          // Filled once the process is live; its callbacks must use its own turn.
+          const asking: { process: ClaudeLiveQueryContext | null } = { process: null };
+          const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
+            runPromise(
+              canUseToolEffect(asking.process, toolName, toolInput, callbackOptions).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("orchestration-v2.claude-tool-request-failed", {
+                    toolName,
+                    cause,
+                  }).pipe(
+                    Effect.as({
+                      behavior: "deny",
+                      message: "Lecturn could not ask the user about this tool call.",
+                      toolUseID: callbackOptions.toolUseID,
+                    } satisfies PermissionResult),
+                  ),
+                ),
+              ),
+            );
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
@@ -13915,8 +13920,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   allowDangerouslySkipPermissions: queryPolicy.allowDangerouslySkipPermissions,
                 }),
             canUseTool,
-            onUserDialog,
-            onElicitation,
+            onUserDialog: (request, callbackOptions) =>
+              answerUserDialog(asking.process, request, callbackOptions),
+            onElicitation: (request, callbackOptions) =>
+              runPromise(onElicitationEffect(asking.process, request, callbackOptions)),
             onStop,
             supportedDialogKinds: ["resume_return"],
             ...(turnInput.appInstructions === undefined
@@ -14022,6 +14029,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             emittedMessageUuids: new Set(),
             transcriptPath: undefined,
           };
+          asking.process = context;
           // One step, so the replaced process cannot exit between the install and the handoff.
           yield* Ref.update(queryContext, (replaced) => {
             if (replaced !== null) {
@@ -14107,7 +14115,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }
                   const handled = claudeMcpActivation
                     .onMessage(turnInput, mcpSession, message)
-                    .pipe(Effect.andThen(handleSdkMessage({ query: querySession, message })));
+                    .pipe(
+                      Effect.andThen(
+                        message.type === "system" && message.subtype === "task_notification"
+                          ? withdrawRequests(({ agentId }) => agentId === message.task_id)
+                          : Effect.void,
+                      ),
+                      Effect.andThen(handleSdkMessage({ query: querySession, message })),
+                    );
                   const reportedCwd = turnInput.runtimePolicy.cwd;
                   if (!firstInit || reportedCwd === null || !adapterOptions.onSessionInit) {
                     return handled;
@@ -14119,6 +14134,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             Effect.exit,
             Effect.flatMap(
               Effect.fnUntraced(function* (exit: ClaudeQueryStreamExit) {
+                yield* withdrawRequests((pending) => pending.process === context);
                 if (exit._tag === "Failure") {
                   context.exitCause = exit.cause;
                   if (isClaudeConversationNotFound(exit.cause)) {
@@ -14357,6 +14373,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               nativeWakeStarted: false,
               gatedFramesBeforeEcho: 0,
               heldRootFrames: [],
+              settled: false,
               pendingSteers: new Map(),
               steerUuids: new Set(),
               heldResult: undefined,
@@ -15035,6 +15052,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (scheduledWakeupsByNativeThread.size > 0) {
               return true;
             }
+            if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return true;
             for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
               if (roster.size > 0) {
                 return true;

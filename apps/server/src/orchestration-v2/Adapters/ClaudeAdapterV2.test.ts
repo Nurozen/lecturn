@@ -53,6 +53,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@lecturn/contracts";
 import { mcpAppFromToolItem } from "@lecturn/shared/toolOutput";
@@ -2514,12 +2515,7 @@ describe("ClaudeAdapterV2 approval cancellation", () => {
         decision: ProviderApprovalDecision;
         feedback?: string;
       }>();
-      const result = yield* ClaudeAdapterV2.awaitClaudeApprovalDecision(
-        decision,
-        AbortSignal.abort(),
-      );
-
-      assert.deepEqual(result, { decision: "cancel" });
+      assert.isUndefined(yield* ClaudeAdapterV2.awaitClaudeAnswer(decision, AbortSignal.abort()));
     }),
   );
 });
@@ -9170,6 +9166,733 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
         yield* Scope.close(session, Exit.void);
         assert.deepEqual(yield* Fiber.join(answer), { action: "cancel" });
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+  });
+
+  describe("Requests without a running turn", () => {
+    const testLayer = Layer.mergeAll(
+      IdAllocator.layer,
+      McpProviderSessions.layer,
+      NodeServices.layer,
+      NodeCrypto.layer,
+    );
+    const AGENT_ID = "a680744cb8cba80ec";
+    const policy = (
+      runtimeMode: "approval-required" | "auto" | "full-access" = "approval-required",
+      extra?: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>,
+    ) =>
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode,
+        interactionMode: "default",
+        cwd: "/workspace",
+        ...extra,
+      });
+    const agentStarted = (title = "Touch one file") =>
+      claudeSdkFrame({
+        type: "system",
+        subtype: "task_started",
+        task_id: AGENT_ID,
+        tool_use_id: "toolu_background_agent",
+        description: title,
+        subagent_type: "general-purpose",
+        is_backgrounded: true,
+        task_type: "local_agent",
+        prompt: "SECRET PROMPT /private/path",
+        uuid: "00000000-0000-4000-8000-000000000a01",
+        session_id: WAKE_NATIVE_SESSION,
+      });
+    const agentEnded = claudeSdkFrame({
+      type: "system",
+      subtype: "task_notification",
+      task_id: AGENT_ID,
+      tool_use_id: "toolu_background_agent",
+      status: "stopped",
+      output_file: "/tmp/agent.output",
+      summary: "Stopped.",
+      uuid: "00000000-0000-4000-8000-000000000a02",
+      session_id: WAKE_NATIVE_SESSION,
+    });
+
+    const openHarness = Effect.fnUntraced(function* (
+      options?: Parameters<typeof makeWakeHarnessWithOptions>[0],
+    ) {
+      const harness = yield* makeWakeHarnessWithOptions(options);
+      let turns = 0;
+      const startTurn = Effect.fnUntraced(function* (input?: {
+        readonly policy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+        readonly providerThread?: OrchestrationV2ProviderThread;
+        readonly kind?: "message" | "continuation" | "resume";
+      }) {
+        turns += 1;
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: input?.providerThread ?? harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`attempt-turnless-${turns}`),
+          text: `Message ${turns}.`,
+          attachments: [],
+          providerTurnOrdinal: turns,
+          runtimePolicy: input?.policy ?? policy(),
+          ...(input?.kind === "continuation"
+            ? { messageCreatedBy: "agent" as const, messageCreationSource: "provider" as const }
+            : {}),
+        });
+        yield* harness.runtime.startTurn(
+          input?.kind === "resume" ? { ...turnInput, resume: true } : turnInput,
+        );
+        const index = harness.offeredMessages.length - 1;
+        const finish = Effect.fnUntraced(function* (
+          result?: Partial<Parameters<typeof makeResultFrame>[0]>,
+        ) {
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              ...makeResultFrame({ uuid: `turnless-result-${turns}`, result: "Done.", ...result }),
+              ...(input?.kind === "continuation"
+                ? { origin: { kind: "task-notification" } }
+                : { user_message_uuid: harness.promptUuid(index) }),
+            }),
+          );
+          return yield* Queue.take(harness.terminalReceipts);
+        });
+        return {
+          turnInput,
+          runId: turnInput.runId,
+          rootNodeId: turnInput.rootNodeId,
+          providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${turnInput.attemptId}`,
+          }),
+          finish: finish(),
+          finishWith: finish,
+        };
+      });
+      const ask = Effect.fnUntraced(function* (
+        command: string,
+        input?: {
+          readonly agentID?: string | null;
+          readonly signal?: AbortSignal;
+          readonly toolName?: string;
+          readonly toolInput?: Record<string, unknown>;
+          readonly options?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions;
+        },
+      ) {
+        const agentID = input?.agentID === undefined ? AGENT_ID : input.agentID;
+        return yield* Effect.promise(() =>
+          (input?.options ?? harness.getOpenedOptions())!.canUseTool!(
+            input?.toolName ?? "Bash",
+            input?.toolInput ?? { command },
+            {
+              signal: input?.signal ?? new AbortController().signal,
+              toolUseID: `toolu_${command}`,
+              requestId: `request_${command}`,
+              ...(agentID === null ? {} : { agentID }),
+            },
+          ),
+        ).pipe(Effect.forkScoped);
+      });
+      /** The next request event, or a failure if the callback answered by itself instead. */
+      const takeRequest = <A>(answer: Fiber.Fiber<A>) =>
+        Effect.raceFirst(
+          Queue.take(harness.runtimeRequestReceipts),
+          Fiber.join(answer).pipe(
+            Effect.flatMap((result) =>
+              Effect.die(new Error(`Answered without asking: ${JSON.stringify(result)}`)),
+            ),
+          ),
+        );
+      /** The callback's own result, or "asked" if it showed a card instead. */
+      const unasked = (answer: Fiber.Fiber<ClaudeSdk.PermissionResult | null>) =>
+        Effect.raceFirst(
+          Fiber.join(answer).pipe(Effect.map((result) => result?.behavior)),
+          Queue.take(harness.runtimeRequestReceipts).pipe(Effect.as("asked" as const)),
+        );
+      const respond = (
+        event: { readonly runtimeRequest: { readonly id: RuntimeRequestId } },
+        decision: "accept" | "decline" | "cancel" | "acceptForSession",
+      ) =>
+        harness.runtime.respondToRuntimeRequest({ requestId: event.runtimeRequest.id, decision });
+      const requestEvents = () =>
+        harness.events.filter(
+          (event) =>
+            event.type === "runtime_request.updated" ||
+            (event.type === "node.updated" && event.node.runtimeRequestId !== null) ||
+            (event.type === "turn_item.updated" &&
+              (event.turnItem.type === "approval_request" ||
+                event.turnItem.type === "user_input_request")),
+        );
+      const card = (requestId: RuntimeRequestId) => {
+        const event = harness.events.findLast(
+          (entry) =>
+            entry.type === "turn_item.updated" &&
+            (entry.turnItem.type === "approval_request" ||
+              entry.turnItem.type === "user_input_request") &&
+            entry.turnItem.requestId === requestId,
+        );
+        return event?.type === "turn_item.updated" ? event.turnItem : undefined;
+      };
+      return { harness, startTurn, ask, takeRequest, unasked, respond, requestEvents, card };
+    });
+    const settledWithAgent = Effect.fnUntraced(function* (
+      options?: Parameters<typeof makeWakeHarnessWithOptions>[0],
+      input?: { readonly policy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy; title?: string },
+    ) {
+      const opened = yield* openHarness(options);
+      const turn = yield* opened.startTurn(input);
+      yield* opened.harness.offerAndWait(agentStarted(input?.title));
+      yield* turn.finish;
+      return { ...opened, turn };
+    });
+
+    it.effect("asks the user when a background agent needs approval after the turn", () =>
+      Effect.gen(function* () {
+        const { harness, turn, ask, takeRequest, respond, requestEvents, card } =
+          yield* settledWithAgent();
+        const answer = yield* ask("touch one.txt");
+        const request = yield* takeRequest(answer);
+        assert.equal(request.runtimeRequest.status, "pending");
+        assert.equal(request.threadId, harness.threadId);
+        assert.deepInclude(card(request.runtimeRequest.id), {
+          threadId: harness.threadId,
+          runId: turn.runId,
+          status: "waiting",
+          prompt: "touch one.txt",
+          reason: "Asked by background agent Touch one file",
+        });
+        const node = harness.events.findLast((event) => event.type === "node.updated")?.node;
+        assert.deepInclude(node, { runId: turn.runId, parentNodeId: turn.rootNodeId });
+        assert.isTrue(
+          requestEvents().every((event) => Reflect.get(event, "sessionScoped") === true),
+        );
+        assert.lengthOf(requestEvents(), 3);
+        assert.isUndefined(answer.pollUnsafe());
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+
+        yield* respond(request, "accept");
+        assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+        assert.lengthOf(requestEvents(), 3);
+
+        const late = yield* Effect.flip(respond(request, "accept"));
+        assert.include(String(late.cause), "No pending Claude runtime request");
+        assert.lengthOf(requestEvents(), 3);
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect.each(["auto", "full-access"] as const)(
+      "never approves by itself after a turn in %s mode",
+      (runtimeMode) =>
+        Effect.gen(function* () {
+          const { ask, takeRequest, respond } = yield* settledWithAgent(undefined, {
+            policy: policy(runtimeMode),
+          });
+          const answer = yield* ask("touch auto.txt");
+          const request = yield* takeRequest(answer);
+          assert.isUndefined(answer.pollUnsafe());
+          yield* respond(request, "decline");
+          assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("keeps the rules that refuse before asking", () =>
+      Effect.gen(function* () {
+        const plan = yield* settledWithAgent(undefined, {
+          policy: policy("auto", { interactionMode: "plan", approvalPolicy: "never" }),
+        });
+        assert.equal((yield* Fiber.join(yield* plan.ask("touch plan.txt")))?.behavior, "deny");
+        assert.isEmpty(plan.requestEvents());
+        const exit = yield* plan.ask("exit", {
+          toolName: "ExitPlanMode",
+          toolInput: { plan: "Do it." },
+        });
+        assert.equal((yield* Fiber.join(exit))?.behavior, "deny");
+        assert.isEmpty(plan.requestEvents());
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    // Nobody looks at these threads: the Squire reactor declines their approvals.
+    it.effect.each(["home", "probe"] as const)(
+      "refuses every tool of a Squire %s after the turn",
+      (squireIsolation) =>
+        Effect.gen(function* () {
+          const { harness, startTurn, ask, unasked, requestEvents } = yield* openHarness();
+          const turn = yield* startTurn({ policy: policy("auto", { squireIsolation }) });
+          const lecturnTool = "mcp__lecturn__squire_send_steer";
+          const during = yield* ask("steer", { toolName: lecturnTool, agentID: null });
+          assert.equal(yield* unasked(during), "allow");
+          yield* turn.finish;
+          for (const toolName of [lecturnTool, "Bash", "AskUserQuestion"]) {
+            const answer = yield* ask(`after ${toolName}`, { toolName, agentID: null });
+            assert.equal(yield* unasked(answer), "deny");
+          }
+          const elicited = yield* Effect.promise(() =>
+            harness.getOpenedOptions()!.onElicitation!(
+              {
+                serverName: "lecturn",
+                message: "Send it?",
+                mode: "form",
+                requestedSchema: { type: "object", properties: {} },
+              },
+              { signal: new AbortController().signal, requestId: "sdk-squire" },
+            ),
+          );
+          assert.deepEqual(elicited, { action: "cancel" });
+          assert.isEmpty(requestEvents());
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    describe("tells a running turn from an ended one in Auto mode", () => {
+      const auto = { policy: policy("auto") };
+      type Opened = Effect.Success<ReturnType<typeof openHarness>>;
+      const runs = Effect.fnUntraced(function* (opened: Opened, name: string) {
+        const answer = yield* opened.ask(name);
+        assert.equal(yield* opened.unasked(answer), "allow", name);
+      });
+      const ended = Effect.fnUntraced(function* (opened: Opened, name: string) {
+        const answer = yield* opened.ask(name);
+        const request = yield* opened.takeRequest(answer);
+        yield* opened.respond(request, "decline");
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny", name);
+      });
+
+      it.effect("through a start, a steer and the next message", () =>
+        Effect.gen(function* () {
+          const opened = yield* openHarness();
+          const { harness } = opened;
+          const first = yield* opened.startTurn(auto);
+          yield* runs(opened, "started");
+          yield* harness.runtime.steerTurn({
+            threadId: harness.threadId,
+            runId: first.runId,
+            providerThread: harness.providerThread,
+            providerTurnId: first.providerTurnId,
+            message: { ...first.turnInput.message, messageId: MessageId.make("steer-turnless") },
+          });
+          yield* runs(opened, "steered");
+          // An unread steer holds the turn open.
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "command_lifecycle",
+              command_uuid: harness.promptUuid(1),
+              state: "cancelled",
+              uuid: "00000000-0000-4000-8000-000000000a03",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* first.finish;
+          yield* ended(opened, "after the first");
+          const second = yield* opened.startTurn(auto);
+          yield* runs(opened, "second");
+          yield* second.finish;
+          yield* ended(opened, "after the second");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      it.effect("through a wake turn", () =>
+        Effect.gen(function* () {
+          const opened = yield* settledWithAgent(undefined, auto);
+          yield* opened.harness.offerAndWait(agentEnded);
+          yield* ended(opened, "before the wake turn");
+          const wake = yield* opened.startTurn({ ...auto, kind: "continuation" });
+          yield* runs(opened, "wake turn");
+          yield* wake.finish;
+          yield* ended(opened, "after the wake turn");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      it.effect("through a resumed turn", () =>
+        Effect.gen(function* () {
+          const opened = yield* openHarness();
+          const resumed = yield* opened.startTurn({ ...auto, kind: "resume" });
+          yield* runs(opened, "resumed");
+          yield* resumed.finish;
+          yield* ended(opened, "after the resumed turn");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      it.effect("through a failed turn on a live process", () =>
+        Effect.gen(function* () {
+          const opened = yield* openHarness();
+          const failed = yield* opened.startTurn(auto);
+          const terminal = yield* failed.finishWith({
+            subtype: "error_during_execution",
+            isError: true,
+            errors: ["Boom."],
+          });
+          assert.equal(terminal.status, "failed");
+          yield* ended(opened, "after the failed turn");
+          const next = yield* opened.startTurn(auto);
+          yield* runs(opened, "after a failure");
+          yield* next.finish;
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      it.effect("through an interrupted turn and the process that replaces it", () =>
+        Effect.gen(function* () {
+          const opened = yield* openHarness({ freshQueueOnReopen: true, close: Queue.shutdown });
+          const { harness } = opened;
+          const stopped = yield* opened.startTurn(auto);
+          const oldOptions = harness.getOpenedOptions()!;
+          yield* harness.runtime.interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: stopped.providerTurnId,
+          });
+          assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+          // The SDK aborts every callback of a process that has exited.
+          const late = yield* opened.ask("late", {
+            options: oldOptions,
+            signal: AbortSignal.abort(),
+          });
+          assert.equal((yield* Fiber.join(late))?.behavior, "deny");
+          assert.isEmpty(opened.requestEvents());
+          const next = yield* opened.startTurn(auto);
+          assert.notStrictEqual(harness.getOpenedOptions(), oldOptions);
+          yield* runs(opened, "replacement");
+          yield* next.finish;
+          yield* ended(opened, "after the replacement's turn");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      it.effect("through a start that fails before the first message", () =>
+        Effect.gen(function* () {
+          const opened = yield* openHarness();
+          const first = yield* opened.startTurn(auto);
+          yield* first.finish;
+          const failed = yield* Effect.exit(
+            opened.startTurn({
+              ...auto,
+              providerThread: { ...opened.harness.providerThread, nativeThreadRef: null },
+            }),
+          );
+          assert.isTrue(Exit.isFailure(failed));
+          yield* ended(opened, "after the failed start");
+          const next = yield* opened.startTurn(auto);
+          yield* runs(opened, "after a failed start");
+          yield* next.finish;
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+    });
+
+    it.effect("shows only a cleaned, short agent title", () =>
+      Effect.gen(function* () {
+        const { ask, takeRequest, card } = yield* settledWithAgent(undefined, {
+          title: `\u001b[31mFix\u001b[0m\n\u202Ethe\u200B  build\u2066 ${"x".repeat(200)}`,
+        });
+        const request = yield* takeRequest(yield* ask("touch title.txt"));
+        const item = card(request.runtimeRequest.id);
+        const reason = item?.type === "approval_request" ? (item.reason ?? "") : "";
+        assert.match(reason, /^Asked by background agent Fix the build x+\.\.\.$/);
+        assert.isAtMost(reason.length, 120);
+        const unknown = yield* takeRequest(yield* ask("touch unknown.txt", { agentID: "gone" }));
+        assert.deepInclude(card(unknown.runtimeRequest.id), {
+          reason: "Asked by a background agent",
+        });
+        const main = yield* takeRequest(yield* ask("touch main.txt", { agentID: null }));
+        assert.notProperty(card(main.runtimeRequest.id), "reason");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("closes the card and refuses when the asking agent ends", () =>
+      Effect.gen(function* () {
+        const { harness, ask, takeRequest, respond, requestEvents, card } =
+          yield* settledWithAgent();
+        const answer = yield* ask("touch ended.txt");
+        const other = yield* ask("touch other.txt", { agentID: "another-agent" });
+        const request = yield* takeRequest(answer);
+        const otherRequest = yield* takeRequest(other);
+        yield* harness.offerAndWait(agentEnded);
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+        yield* harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled");
+        assert.isTrue(
+          requestEvents().every((event) => Reflect.get(event, "sessionScoped") === true),
+        );
+        yield* Effect.flip(respond(request, "accept"));
+        assert.isUndefined(other.pollUnsafe());
+        yield* respond(otherRequest, "accept");
+        assert.equal((yield* Fiber.join(other))?.behavior, "allow");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("closes the card when the thread is stopped after the turn", () =>
+      Effect.gen(function* () {
+        const inFlight = yield* Effect.sync(() => new AbortController());
+        const { harness, ask, takeRequest, card } = yield* settledWithAgent({
+          close: (messages) =>
+            Effect.sync(() => inFlight.abort()).pipe(Effect.andThen(Queue.shutdown(messages))),
+        });
+        const answer = yield* ask("touch stopped.txt", { signal: inFlight.signal });
+        const request = yield* takeRequest(answer);
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId: request.runtimeRequest.providerTurnId!,
+          requestRuntimeRestart: true,
+        });
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+        yield* harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled");
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("closes the card when the process exits without withdrawing", () =>
+      Effect.gen(function* () {
+        const { harness, ask, takeRequest, card } = yield* settledWithAgent();
+        const answer = yield* ask("touch crash.txt");
+        const request = yield* takeRequest(answer);
+        yield* Queue.shutdown(harness.sdkMessages);
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+        yield* harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("keeps two questions apart when they are answered in reverse order", () =>
+      Effect.gen(function* () {
+        const { ask, takeRequest, respond } = yield* settledWithAgent();
+        const first = yield* ask("touch first.txt");
+        const firstRequest = yield* takeRequest(first);
+        const second = yield* ask("touch second.txt");
+        const secondRequest = yield* takeRequest(second);
+        yield* respond(secondRequest, "accept");
+        const allowed = yield* Fiber.join(second);
+        assert.deepInclude(allowed, {
+          behavior: "allow",
+          updatedInput: { command: "touch second.txt" },
+        });
+        assert.isUndefined(first.pollUnsafe());
+        yield* respond(firstRequest, "decline");
+        assert.equal((yield* Fiber.join(first))?.behavior, "deny");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("leaves an old question open while a new turn starts, asks and ends", () =>
+      Effect.gen(function* () {
+        const { harness, turn, startTurn, ask, takeRequest, respond, card } =
+          yield* settledWithAgent();
+        const old = yield* ask("touch old.txt");
+        const oldRequest = yield* takeRequest(old);
+        const next = yield* startTurn();
+        const current = yield* ask("touch new.txt", { agentID: null });
+        const currentRequest = yield* takeRequest(current);
+        assert.equal(card(oldRequest.runtimeRequest.id)?.runId, turn.runId);
+        assert.equal(card(currentRequest.runtimeRequest.id)?.runId, next.runId);
+        yield* respond(currentRequest, "accept");
+        assert.equal((yield* Fiber.join(current))?.behavior, "allow");
+        yield* next.finish;
+        assert.isUndefined(old.pollUnsafe());
+        assert.equal(card(oldRequest.runtimeRequest.id)?.status, "waiting");
+        yield* respond(oldRequest, "accept");
+        assert.equal((yield* Fiber.join(old))?.behavior, "allow");
+        assert.lengthOf(harness.processQueues, 1);
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("a message that arrives behind a woken agent's question waits for its answer", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, takeRequest, respond, card } = yield* settledWithAgent();
+        const woken = yield* ask("touch woken.txt", { agentID: null });
+        const request = yield* takeRequest(woken);
+        const next = yield* startTurn();
+        assert.isUndefined(woken.pollUnsafe());
+        assert.equal(card(request.runtimeRequest.id)?.status, "waiting");
+        assert.lengthOf(harness.terminalEvents(), 1);
+        yield* respond(request, "accept");
+        assert.equal((yield* Fiber.join(woken))?.behavior, "allow");
+        yield* next.finish;
+        assert.equal(harness.terminalEvents().at(-1)?.status, "completed");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("Stop ends a woken agent's question and the message waiting behind it", () =>
+      Effect.gen(function* () {
+        const inFlight = yield* Effect.sync(() => new AbortController());
+        const { harness, startTurn, ask, takeRequest, card } = yield* settledWithAgent({
+          close: (messages) =>
+            Effect.sync(() => inFlight.abort()).pipe(Effect.andThen(Queue.shutdown(messages))),
+        });
+        const woken = yield* ask("touch woken-stop.txt", {
+          agentID: null,
+          signal: inFlight.signal,
+        });
+        const request = yield* takeRequest(woken);
+        const waiting = yield* startTurn();
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId: waiting.providerTurnId,
+        });
+        assert.equal((yield* Fiber.join(woken))?.behavior, "deny");
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+        yield* harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("stores the withdrawal of a question asked during a turn that has ended", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, takeRequest, requestEvents, card } = yield* openHarness();
+        const turn = yield* startTurn();
+        yield* harness.offerAndWait(agentStarted());
+        const withdrawal = yield* Effect.sync(() => new AbortController());
+        const answer = yield* ask("touch during.txt", { signal: withdrawal.signal });
+        const request = yield* takeRequest(answer);
+        assert.isTrue(
+          requestEvents().every((event) => Reflect.get(event, "sessionScoped") === undefined),
+        );
+        yield* turn.finish;
+        withdrawal.abort();
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+        yield* harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled");
+        const closing = requestEvents().slice(3);
+        assert.lengthOf(closing, 3);
+        assert.isTrue(closing.every((event) => Reflect.get(event, "sessionScoped") === true));
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("never puts an old process's question on a new process's turn", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, requestEvents } = yield* openHarness({
+          freshQueueOnReopen: true,
+        });
+        const first = yield* startTurn();
+        const oldOptions = harness.getOpenedOptions()!;
+        yield* first.finish;
+        // A changed policy replaces the process.
+        const second = yield* startTurn({ policy: policy("auto") });
+        assert.notStrictEqual(harness.getOpenedOptions(), oldOptions);
+        const stray = yield* ask("touch stray.txt", { options: oldOptions });
+        const settled = yield* Effect.raceFirst(
+          Fiber.join(stray).pipe(Effect.map((result) => result?.behavior)),
+          Queue.take(harness.runtimeRequestReceipts).pipe(Effect.as("asked" as const)),
+        );
+        assert.equal(settled, "deny");
+        assert.isEmpty(requestEvents());
+        assert.isFalse(
+          harness.events.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.runId === second.runId &&
+              event.turnItem.nativeItemRef?.nativeId === "toolu_touch stray.txt",
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect.each(["withdrawal", "answer"] as const)(
+      "gives one result when an approval and a withdrawal meet and the %s is first",
+      (first) =>
+        Effect.gen(function* () {
+          const { harness, ask, takeRequest, respond, requestEvents } = yield* settledWithAgent();
+          const withdrawal = yield* Effect.sync(() => new AbortController());
+          const answer = yield* ask("touch together.txt", { signal: withdrawal.signal });
+          const request = yield* takeRequest(answer);
+          const withdraw = Effect.sync(() => withdrawal.abort());
+          if (first === "withdrawal") {
+            yield* withdraw;
+            const refused = yield* Effect.exit(respond(request, "accept"));
+            assert.isTrue(Exit.isFailure(refused));
+            assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+            yield* harness.until(() => requestEvents().length === 6);
+          } else {
+            yield* respond(request, "accept");
+            yield* withdraw;
+            assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+            // The answer is already stored; a cancellation must not follow it.
+            assert.lengthOf(requestEvents(), 3);
+          }
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("closes the card when a withdrawal crosses the approval being handed over", () =>
+      Effect.gen(function* () {
+        const { harness, ask, takeRequest, card } = yield* settledWithAgent();
+        const withdrawal = yield* Effect.sync(() => new AbortController());
+        const answer = yield* ask("touch late.txt", { signal: withdrawal.signal });
+        const request = yield* takeRequest(answer);
+        const requestId = request.runtimeRequest.id;
+        yield* harness.runtime
+          .respondToRuntimeRequest({
+            requestId,
+            get decision() {
+              withdrawal.abort();
+              return "accept" as const;
+            },
+          })
+          .pipe(Effect.ignore);
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+        yield* harness.until(() => card(requestId)?.status === "cancelled");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("uses only the first of two answers", () =>
+      Effect.gen(function* () {
+        const { ask, takeRequest, respond } = yield* settledWithAgent();
+        const answer = yield* ask("touch twice.txt");
+        const request = yield* takeRequest(answer);
+        yield* respond(request, "decline");
+        yield* respond(request, "accept").pipe(Effect.ignore);
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("refuses when the card cannot be made", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, requestEvents } = yield* openHarness();
+        const turn = yield* startTurn({
+          providerThread: { ...harness.providerThread, providerSessionId: null },
+        });
+        yield* turn.finish;
+        const answer = yield* ask("touch broken.txt");
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+        assert.isEmpty(requestEvents());
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("waits with a user question and an MCP question after the turn", () =>
+      Effect.gen(function* () {
+        const { harness, turn, ask, takeRequest, card } = yield* settledWithAgent();
+        const question = "Where should this deploy?";
+        const answer = yield* ask("question", {
+          agentID: null,
+          toolName: "AskUserQuestion",
+          toolInput: {
+            questions: [
+              {
+                header: "Target",
+                question,
+                options: [
+                  { label: "Production", description: "Deploy to production." },
+                  { label: "Staging", description: "Deploy to staging." },
+                ],
+                multiSelect: false,
+              },
+            ],
+          },
+        });
+        const request = yield* takeRequest(answer);
+        const item = card(request.runtimeRequest.id);
+        assert.equal(item?.runId, turn.runId);
+        if (item?.type !== "user_input_request") throw new Error("Expected a question card.");
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: request.runtimeRequest.id,
+          answers: { [item.questions[0]!.id]: "Staging" },
+        });
+        assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+
+        const elicited = yield* Effect.promise(() =>
+          harness.getOpenedOptions()!.onElicitation!(
+            {
+              serverName: "deploys",
+              message: "Deploy web to production?",
+              mode: "form",
+              requestedSchema: { type: "object", properties: {} },
+              title: "Deploy",
+            },
+            { signal: new AbortController().signal, requestId: "sdk-turnless" },
+          ),
+        ).pipe(Effect.forkScoped);
+        const mcpRequest = yield* takeRequest(elicited);
+        assert.equal(card(mcpRequest.runtimeRequest.id)?.runId, turn.runId);
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: mcpRequest.runtimeRequest.id,
+          decision: "accept",
+        });
+        assert.deepEqual(yield* Fiber.join(elicited), { action: "accept", content: {} });
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
   });

@@ -23,6 +23,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderSessionId,
+  ProviderTurnId,
   SquireId,
   type SquireThreadMarker,
   RunId,
@@ -109,6 +110,26 @@ const layerFailingReleaseEventSink = Layer.effect(
     });
   }),
 ).pipe(Layer.provide(layerTestEventSink));
+
+const layerFailingPendingRequestEventSink = (
+  failing: "runtime-request.updated" | "turn-item.updated",
+) =>
+  Layer.effect(
+    EventSink.EventSinkV2,
+    Effect.gen(function* () {
+      const delegate = yield* EventSink.EventSinkV2;
+      return EventSink.EventSinkV2.of({
+        ...delegate,
+        write: (input) =>
+          input.events.some(
+            (event) =>
+              event.type === failing && ["pending", "waiting"].includes(event.payload.status),
+          )
+            ? Effect.fail(new EventSink.EventSinkWriteError({ eventCount: input.events.length }))
+            : delegate.write(input),
+      });
+    }),
+  ).pipe(Layer.provide(layerTestEventSink));
 
 interface FlakyReleaseWrites {
   readonly failing: Ref.Ref<"none" | "session" | "session-and-requests">;
@@ -842,6 +863,7 @@ function layerTest(input: {
     input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
   ) => Effect.Effect<void>;
   readonly failReleaseEventWrites?: boolean;
+  readonly failPendingRequestWrites?: "runtime-request.updated" | "turn-item.updated";
   readonly flakyReleaseWrites?: FlakyReleaseWrites;
   readonly pauseAttachWrite?: Parameters<typeof layerPausingAttachEventSink>[0];
   readonly beforeUnchangedWrite?: Ref.Ref<Effect.Effect<void>>;
@@ -884,9 +906,11 @@ function layerTest(input: {
             )
           : input.failReleaseEventWrites
             ? layerFailingReleaseEventSink
-            : input.releaseRecorded !== undefined
-              ? layerReleaseRecordedEventSink(input.releaseRecorded)
-              : layerTestEventSink;
+            : input.failPendingRequestWrites
+              ? layerFailingPendingRequestEventSink(input.failPendingRequestWrites)
+              : input.releaseRecorded !== undefined
+                ? layerReleaseRecordedEventSink(input.releaseRecorded)
+                : layerTestEventSink;
   const layerBaseRegistry = Layer.unwrap(
     (
       input.adapter ??
@@ -5028,6 +5052,231 @@ it.effect(
       yield* effect.pipe(
         Effect.provide(
           layerTest({ state, idleTimeoutMs: 60_000, capabilities: ExclusiveCapabilities }),
+        ),
+      );
+    }),
+);
+
+const openSettledRunWithRequest = Effect.fn("openSettledRunWithRequest")(function* (
+  state: Ref.Ref<TestProviderRuntimeState>,
+) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  const projectId = yield* idAllocator.allocate.project({ fixtureName: "settled-run-request" });
+  const threadId = yield* idAllocator.allocate.thread({
+    fixtureName: "settled-run-request",
+    projectId,
+  });
+  const providerSessionId = yield* idAllocator.allocate.providerSession({
+    providerInstanceId: modelSelection.instanceId,
+    threadId,
+  });
+  const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+  const runEvent = Effect.fnUntraced(function* (ordinal: number, status: "completed" | "running") {
+    const runId = idAllocator.derive.run({ threadId, ordinal });
+    const rootNodeId = idAllocator.derive.rootNode({ runId });
+    return {
+      id: yield* idAllocator.allocate.event({ threadId }),
+      type: "run.created" as const,
+      threadId,
+      runId,
+      nodeId: rootNodeId,
+      driver: CODEX_DRIVER,
+      occurredAt: now,
+      payload: {
+        id: runId,
+        threadId,
+        ordinal,
+        providerInstanceId: modelSelection.instanceId,
+        modelSelection,
+        providerThreadId: providerThread.id,
+        userMessageId: MessageId.make(`message:settled-run-request:${ordinal}`),
+        rootNodeId,
+        activeAttemptId: null,
+        status,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: status === "completed" ? now : null,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    };
+  });
+  yield* eventSink.write({
+    events: [
+      yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+      yield* runEvent(1, "completed"),
+    ],
+  });
+  yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+  const pending = yield* makePendingRuntimeRequestEvents({
+    idAllocator,
+    threadId,
+    providerSessionId,
+    providerThread,
+    now,
+  });
+  const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+  const providerTurnId = ProviderTurnId.make("provider-turn:settled-run-request");
+  const requestEvents = (closed: boolean, sessionScoped: boolean) =>
+    pending.providerEvents.map((event): ProviderAdapter.ProviderAdapterV2Event => {
+      const flag = sessionScoped ? { sessionScoped: true } : {};
+      switch (event.type) {
+        case "runtime_request.updated":
+          return {
+            ...event,
+            ...flag,
+            runtimeRequest: {
+              ...event.runtimeRequest,
+              providerTurnId,
+              ...(closed ? { status: "cancelled" as const, resolvedAt: now } : {}),
+            },
+          };
+        case "node.updated":
+          return {
+            ...event,
+            ...flag,
+            node: {
+              ...event.node,
+              runId,
+              providerTurnId,
+              ...(closed ? { status: "cancelled" as const, completedAt: now } : {}),
+            },
+          };
+        case "turn_item.updated":
+          return {
+            ...event,
+            ...flag,
+            turnItem: {
+              ...event.turnItem,
+              runId,
+              providerTurnId,
+              ...(closed ? { status: "cancelled" as const, completedAt: now } : {}),
+            },
+          };
+      }
+    });
+  const adapterEvents = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+  const isRequestEvent = ({ event }: { readonly event: OrchestrationV2DomainEvent }) =>
+    event.type === "runtime-request.updated" ||
+    event.type === "node.updated" ||
+    event.type === "turn-item.updated";
+  /** Everything stored for the request up to a marker the adapter sends last. */
+  const storedAfter = Effect.fnUntraced(function* (
+    events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+  ) {
+    const marker = {
+      ...providerThread,
+      nativeMetadata: { title: `marker-${events.length}-${yield* Queue.size(adapterEvents)}` },
+    };
+    const from = yield* eventSink.latestSequence({ threadId });
+    yield* Queue.offerAll(adapterEvents, [
+      ...events,
+      {
+        type: "provider_thread.updated",
+        driver: CODEX_DRIVER,
+        providerThread: marker,
+        sessionScoped: true,
+      },
+    ]);
+    return yield* eventSink.stream({ threadId, afterSequence: from }).pipe(
+      Stream.takeUntil(({ event }) => event.type === "provider-thread.updated"),
+      Stream.filter(isRequestEvent),
+      Stream.map(({ event }) => event.type),
+      Stream.runCollect,
+      Effect.map((types) => Array.from(types).toSorted()),
+    );
+  });
+  return {
+    eventSink,
+    projectionStore,
+    threadId,
+    runId,
+    requestId: pending.requestId,
+    adapterEvents,
+    requestEvents,
+    runEvent,
+    runIdOf: (ordinal: number) => idAllocator.derive.run({ threadId, ordinal }),
+    storedAfter,
+  };
+});
+
+it.effect("ProviderSessionManagerV2 stores a settled run's request and its withdrawal once", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const effect = Effect.gen(function* () {
+      const settled = yield* openSettledRunWithRequest(state);
+      const { projectionStore, threadId, runId, requestEvents, storedAfter } = settled;
+      const once = ["node.updated", "runtime-request.updated", "turn-item.updated"];
+
+      // Without the flag the event needs a listening run, and this run has ended.
+      assert.isEmpty(yield* storedAfter(requestEvents(false, false)));
+
+      assert.deepEqual(yield* storedAfter(requestEvents(false, true)), once);
+      const shell = yield* projectionStore.getThreadShell(threadId);
+      assert.equal(shell?.pendingRuntimeRequest?.id, settled.requestId);
+      assert.equal(shell?.pendingRuntimeRequest?.blocking, true);
+      const waiting = yield* projectionStore.getThreadProjection(threadId);
+      assert.deepInclude(
+        waiting.turnItems.find((item) => item.type === "approval_request"),
+        { runId, status: "waiting" },
+      );
+      assert.equal(waiting.runs.find((run) => run.id === runId)?.status, "completed");
+
+      // A later message starts a run while the question waits: the list still shows the question.
+      yield* settled.eventSink.write({ events: [yield* settled.runEvent(2, "running")] });
+      const busy = yield* projectionStore.getThreadShell(threadId);
+      assert.equal(busy?.activeRunId, settled.runIdOf(2));
+      assert.equal(busy?.pendingRuntimeRequest?.id, settled.requestId);
+
+      assert.deepEqual(yield* storedAfter(requestEvents(true, true)), once);
+      const closed = yield* projectionStore.getThreadProjection(threadId);
+      assert.equal(
+        closed.runtimeRequests.find((request) => request.id === settled.requestId)?.status,
+        "cancelled",
+      );
+      assert.isNull((yield* projectionStore.getThreadShell(threadId))?.pendingRuntimeRequest);
+    });
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({ state, idleTimeoutMs: 60_000, capabilities: ExclusiveCapabilities }),
+      ),
+    );
+  }),
+);
+
+it.effect.each(["runtime-request.updated", "turn-item.updated"] as const)(
+  "ProviderSessionManagerV2 closes the runtime and leaves no open card when %s cannot be stored",
+  (failPendingRequestWrites) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const unloads = yield* Queue.unbounded<string>();
+      const effect = Effect.gen(function* () {
+        const settled = yield* openSettledRunWithRequest(state);
+        yield* Queue.offerAll(settled.adapterEvents, settled.requestEvents(false, true));
+        // Closing the runtime aborts the provider's callback, which refuses the tool.
+        yield* Stream.fromQueue(unloads).pipe(
+          Stream.takeUntil((step) => step === "close"),
+          Stream.runDrain,
+        );
+        const projection = yield* settled.projectionStore.getThreadProjection(settled.threadId);
+        assert.isFalse(projection.turnItems.some((item) => item.type === "approval_request"));
+        assert.isFalse(projection.runtimeRequests.some((request) => request.status === "pending"));
+        const shell = yield* settled.projectionStore.getThreadShell(settled.threadId);
+        assert.isNull(shell?.pendingRuntimeRequest);
+      });
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capabilities: ExclusiveCapabilities,
+            failPendingRequestWrites,
+            unloads,
+          }),
         ),
       );
     }),
