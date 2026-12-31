@@ -2513,7 +2513,10 @@ async function captureIos(
           const pane = (scene as string) === "files-scroll" && screen.width > 700;
           const [x1, x2] = pane ? [0.85, 0.85] : [px1, px2];
           await runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(screen.width * x1)), "--start-y", String(Math.round(screen.height * y1)), "--end-x", String(Math.round(screen.width * x2)), "--end-y", String(Math.round(screen.height * y2)), "--duration", "0.5"]).catch(() => undefined);
-        } else if (step.back) await iosSwipeBack();
+        } else if (step.back) {
+          // The iPad's list stays beside the thread, there is no way back to take.
+          if (screen.width <= 700) await iosSwipeBack();
+        }
         else if (step.tapAt) await runAxe(simulator.udid, ["tap", "-x", String(Math.round(screen.width * step.tapAt[0])), "-y", String(Math.round(screen.height * step.tapAt[1]))]).catch(() => undefined);
         else if (step.pressAt) await iosTouch(screen.width * step.pressAt[0], screen.height * step.pressAt[1]);
         else if (step.field) {
@@ -2529,16 +2532,52 @@ async function captureIos(
           await runAxe(simulator.udid, ["swipe", "--start-x", x, "--start-y", String(y), "--end-x", x, "--end-y", String(pinnedY), "--duration", "2"]).catch(() => undefined);
         } else if (hit && step.drag) {
           // Far enough to open both buttons (116 points), too short for the full swipe.
-          const f = hit.frame as IosFrame;
-          const y = String(Math.round(f.y + f.height / 2));
-          const from = Math.round(f.x + f.width - 24);
-          // A slow simulator can miss a swipe of few moves: look whether the row moved, then try finer and slower ones.
-          for (const [length, duration, delta] of [[135, "1.2", ""], [150, "1.6", "6"], [150, "3", "4"]] as const) {
-            await runAxe(simulator.udid, ["swipe", "--start-x", String(from), "--start-y", y, "--end-x", String(from - length), "--end-y", y, "--duration", duration, ...(delta ? ["--delta", delta] : [])]).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} drag failed: ${String(error)}\n`));
+          let f = hit.frame as IosFrame;
+          const swipe = async (startX: number, endX: number, atY: number, duration: string, delta: string) =>
+            runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(startX)), "--start-y", String(Math.round(atY)), "--end-x", String(Math.round(endX)), "--end-y", String(Math.round(atY)), "--duration", duration, ...(delta ? ["--delta", delta] : [])]).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} drag failed: ${String(error)}\n`));
+          const find = (all: Array<Record<string, unknown>>) => iosPick(all.filter((n) => step.drag!.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.height ?? 999) < 260))?.frame as IosFrame | undefined;
+          const names = (all: Array<Record<string, unknown>>) => all.map((n) => String(n.AXLabel ?? ""));
+          // A row left open by the picture before this one is closed first, so every try meets closed rows.
+          const open = nodes.find((n) => {
+            const title = /^(?:Settle|Un-?settle) (.+)$/i.exec(String(n.AXLabel ?? ""))?.[1];
+            const button = n.frame as IosFrame | undefined;
+            // The buttons may be listed while they lie under the closed row, so the row must end left of them.
+            return title !== undefined && button !== undefined && nodes.some((m) => String(m.AXLabel ?? "").startsWith(title) && ((m.frame as IosFrame | undefined)?.height ?? 999) < 260 && (m.frame as IosFrame).x + (m.frame as IosFrame).width < button.x + 12);
+          })?.frame as IosFrame | undefined;
+          if (open) {
+            await swipe(open.x - 30, open.x + 110, open.y + open.height / 2, "0.4", "8");
+            await delay(2_000);
+            f = find(await iosNodes()) ?? f;
+            NodeProcess.stdout.write(`DRAG-CLOSE ios ${iosShot} button=${JSON.stringify(open)} row now=${JSON.stringify(f)}\n`);
+          }
+          // First quick, as a finger does it; then slower ones. After a miss the menu is closed and the list asked for anew.
+          for (const [index, [length, duration, delta]] of ([[150, "0.3", "8"], [135, "1.2", ""], [150, "1.6", "6"], [150, "3", "4"]] as const).entries()) {
+            const from = f.x + f.width - 24;
+            const began = Date.now();
+            await swipe(from, from - length, f.y + f.height / 2, duration, delta);
+            const ended = Date.now();
             await delay(2_500);
-            const now = iosPick((await iosNodes()).filter((n) => step.drag!.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.height ?? 999) < 260))?.frame as IosFrame | undefined;
-            NodeProcess.stdout.write(`DRAG ios ${iosShot} length=${length} s=${duration} delta=${delta || "50"} x before=${f.x} after=${now?.x ?? "gone"}\n`);
-            if (!now || now.x < f.x - 40) break;
+            const after = await iosNodes();
+            const now = find(after);
+            const labels = names(after);
+            const menu = labels.some((label) => label === "Copy thread ID");
+            const result = now && now.x < f.x - 40 ? "OPENED" : menu ? "MENU" : now ? "MISS" : "GONE";
+            NodeProcess.stdout.write(`DRAG ios ${capture.device.id} ${iosShot} try=${index + 1} length=${length} s=${duration} delta=${delta || "50"} x before=${f.x} after=${now?.x ?? "gone"} ${result} axe from=${began} to=${ended} select-a-thread=${labels.includes("Select a thread")}\n`);
+            if (result === "OPENED") break;
+            await runCommand("xcrun", ["simctl", "io", simulator.udid, "screenshot", "--type=jpeg", NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), `miss-text${NodeProcess.env.CAPTURE_TEXT ?? "16"}-${iosShot.replace("~", "-r")}-${index + 1}.jpg`)]).catch(() => undefined);
+            if (menu) await runAxe(simulator.udid, ["tap", "-x", String(Math.round(screen.width * (screen.width > 700 ? 0.9 : 0.03))), "-y", String(Math.round(screen.height * 0.25))]).catch(() => undefined);
+            await delay(1_500);
+            for (const next of ["environments", scene as string] as const) {
+              await NodeFSP.rm(readyPath, { force: true });
+              await NodeFSP.writeFile(scenePath, next);
+              await waitForIosShowcaseScene(simulator.udid, next as typeof scene, 60_000).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} reset to ${next}: ${String(error)}\n`));
+            }
+            await delay(2_000);
+            const again = await iosNodes();
+            const row = find(again);
+            NodeProcess.stdout.write(`DRAG-RESET ios ${iosShot} row=${JSON.stringify(row ?? null)} menu=${names(again).includes("Copy thread ID")} select-a-thread=${names(again).includes("Select a thread")}\n`);
+            if (!row) break;
+            f = row;
           }
         } else if (hit && step.press) {
           const f = hit.frame as IosFrame;
