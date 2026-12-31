@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- A deterministic digest names the link, not random bytes.
+import * as NodeCrypto from "node:crypto";
+
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import { deviceRelayPublicationBlocked } from "../cloud/DeviceRelayReservation.ts";
 import { ThreadId as ThreadIdSchema, type PullRequestWatch } from "@lecturn/contracts";
@@ -42,6 +45,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -52,6 +56,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
 import {
+  CLOUD_LINKED_USER_ID,
   isAgentActivityPublishingEnabledValue,
   PUBLISH_AGENT_ACTIVITY_SECRET,
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
@@ -531,6 +536,20 @@ const REDELIVER_PUBLISH_IDENTITY = "redeliver";
 // A Squire row the relay may still hold from before this process: its next
 // publish goes out even when it is the tombstone.
 const UNKNOWN_SQUIRE_PUBLISH_IDENTITY = "unknown";
+// A waiting row from before this process. Its question may have ended with that process.
+const EARLIER_WAIT_PUBLISH_IDENTITY = "earlier-wait";
+
+/** Threads whose waiting row the relay may hold, with the time each row was noted. */
+const WAITING_ROWS_NOTE = "agent-activity-waiting-rows";
+const WAITING_ROW_MAX_AGE_MS = 24 * 60 * 60_000;
+const WaitingRowsNote = Schema.fromJsonString(
+  Schema.Struct({
+    link: Schema.String,
+    rows: Schema.Array(Schema.Tuple([ThreadIdSchema, Schema.Number])),
+  }),
+);
+const decodeWaitingRowsNote = Schema.decodeUnknownOption(WaitingRowsNote);
+const encodeWaitingRowsNote = Schema.encodeSync(WaitingRowsNote);
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -681,7 +700,44 @@ export const make = Effect.gen(function* () {
     });
   });
   let enqueueTopLevelPublish: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
+
+  // Changed by the publish worker alone, which handles one thread at a time.
+  let waitingRows: typeof WaitingRowsNote.Type | undefined;
+  /** The note of this account's link. One that cannot be read counts as empty. */
+  const readWaitingRows = Effect.fnUntraced(function* (relayConfig: { readonly url: string }) {
+    const userId = yield* readSecretString(CLOUD_LINKED_USER_ID);
+    const digest = NodeCrypto.createHash("sha256").update(`${relayConfig.url}\n${userId}`);
+    const link = digest.digest("hex").slice(0, 16);
+    const note = yield* readSecretString(WAITING_ROWS_NOTE).pipe(
+      Effect.map((bytes) => Option.getOrUndefined(decodeWaitingRowsNote(bytes))),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const nowMs = (yield* DateTime.now).epochMilliseconds;
+    const rows = note?.link === link ? note.rows : [];
+    return { link, rows: rows.filter(([, at]) => Math.abs(nowMs - at) < WAITING_ROW_MAX_AGE_MS) };
+  });
+  /** A failed write leaves memory as it was, so the thread's next publish tries again. */
+  const noteWaitingRow = Effect.fnUntraced(
+    function* (threadId: ThreadId, waiting: boolean) {
+      if (waitingRows === undefined) return;
+      const others = waitingRows.rows.filter(([id]) => id !== threadId);
+      if (waiting === others.length < waitingRows.rows.length) return;
+      const nowMs = (yield* DateTime.now).epochMilliseconds;
+      const note = {
+        ...waitingRows,
+        rows: waiting ? [...others, [threadId, nowMs] as const] : others,
+      };
+      yield* note.rows.length === 0
+        ? secrets.remove(WAITING_ROWS_NOTE)
+        : secrets.set(WAITING_ROWS_NOTE, new TextEncoder().encode(encodeWaitingRowsNote(note)));
+      waitingRows = note;
+    },
+    Effect.catch((cause) =>
+      Effect.logWarning("agent activity could not note a waiting row", { cause }),
+    ),
+  );
   const resetPublishedConnection = Effect.gen(function* () {
+    waitingRows = undefined;
     publishedRelayConfig = undefined;
     cachedRelayClient = undefined;
     publishConfirmDeadlines.clear();
@@ -877,6 +933,11 @@ export const make = Effect.gen(function* () {
       );
       return;
     }
+    if (waitingRows === undefined) {
+      waitingRows = yield* readWaitingRows(relayConfig);
+      const earlier = waitingRows.rows.map(([id]) => [id, EARLIER_WAIT_PUBLISH_IDENTITY] as const);
+      yield* Ref.update(publishedStateByThreadRef, (entries) => new Map([...earlier, ...entries]));
+    }
     // Read only this thread; full shell reads would make each activity event scale with all threads.
     const threadShell = yield* readAwarenessThread(threadId);
     yield* trackSubagentRequest(threadId, threadShell);
@@ -897,20 +958,23 @@ export const make = Effect.gen(function* () {
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId).pipe(Effect.flatMap(withAppTitle))
       : Option.none<Project>();
-    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
+    let snapshot = resolveAgentAwarenessRelayPublishSnapshot({
       environmentId,
       thread,
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
-    const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
-      !hasLivePublishedState(publishedStateByThread, threadId)
+      (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt))
     ) {
-      if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return;
+      if (!hasLivePublishedState(publishedStateByThread, threadId)) return;
+      // The relay rings on every move into completed or failed, and this outcome is old.
+      if (publishedStateByThread.get(threadId) === EARLIER_WAIT_PUBLISH_IDENTITY)
+        snapshot = { ...snapshot, state: null, subagentWait: null };
     }
+    const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     if (
       publishedStateByThread.get(threadId) === publishIdentity &&
       // A held completion settled after an earlier clear still has to alert.
@@ -1012,11 +1076,16 @@ export const make = Effect.gen(function* () {
       childAlert?.requestId === childRequestId
         ? { ...snapshot.state, updatedAt: childAlert.updatedAt }
         : snapshot.state;
+    const waits = state?.phase === "waiting_for_approval" || state?.phase === "waiting_for_input";
+    // Noted before the relay has the row and forgotten after it took another state: a process
+    // that dies in between leaves a note too many, never a row that nothing clears.
+    if (waits) yield* noteWaitingRow(threadId, true);
     yield* publishState({
       projectId: snapshot.projectId,
       state,
       reason: snapshot.reason,
     });
+    if (!waits) yield* noteWaitingRow(threadId, false);
     if (state !== null && childRequestId !== undefined) {
       childAlertByThread.set(threadId, { requestId: childRequestId, updatedAt: state.updatedAt });
     }
@@ -1192,6 +1261,8 @@ export const make = Effect.gen(function* () {
       projects: projectSnapshot.projects,
       threads: [...activitySnapshot.threads, ...liveChildren.filter((thread) => thread !== null)],
     });
+    const { rows: earlierWaits } = yield* readWaitingRows(relayConfig);
+    yield* Effect.forEach(earlierWaits, ([id]) => enqueueThreadPublish(id), { discard: true });
     yield* enqueueSquireRows;
     if (activeThreadIds.length === 0) {
       yield* Effect.logDebug("agent activity snapshot has no publishable threads");
