@@ -11,7 +11,7 @@ on:
         description: "Which platforms to build and check"
         type: choice
         default: win-linux
-        options: [win-linux, linux, windows, windows-click, mac-arm64, mac-x64]
+        options: [win-linux, linux, windows, windows-natives, mac-arm64, mac-x64]
 
 permissions:
   contents: read
@@ -53,7 +53,7 @@ jobs:
   linux_cli:
     name: Command line archive (linux-x64)
     needs: plan
-    if: inputs.leg == 'win-linux' || inputs.leg == 'windows' || inputs.leg == 'windows-click'
+    if: inputs.leg == 'win-linux' || inputs.leg == 'windows' || inputs.leg == 'windows-natives'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -122,7 +122,7 @@ jobs:
             inputs.leg == 'mac-arm64' && '[{"label":"macOS arm64","runner":"macos-26","platform":"mac","target":"dmg","arch":"arm64","rust_target":"aarch64-apple-darwin","resource_key":"darwin-arm64","cli_archive":true}]' ||
             inputs.leg == 'mac-x64' && '[{"label":"macOS x64","runner":"macos-26-intel","platform":"mac","target":"dmg","arch":"x64","rust_target":"x86_64-apple-darwin","resource_key":"darwin-x64","cli_archive":false}]' ||
             inputs.leg == 'linux' && '[{"label":"Linux x64","runner":"ubuntu-24.04","platform":"linux","target":"AppImage","arch":"x64","rust_target":"x86_64-unknown-linux-gnu","resource_key":"linux-x64","cli_archive":false}]' ||
-            (inputs.leg == 'windows' || inputs.leg == 'windows-click') && '[{"label":"Windows x64","runner":"windows-2025","platform":"win","target":"nsis","arch":"x64","rust_target":"x86_64-pc-windows-msvc","resource_key":"win32-x64","cli_archive":true}]' ||
+            (inputs.leg == 'windows' || inputs.leg == 'windows-natives') && '[{"label":"Windows x64","runner":"windows-2025","platform":"win","target":"nsis","arch":"x64","rust_target":"x86_64-pc-windows-msvc","resource_key":"win32-x64","cli_archive":true}]' ||
             '[{"label":"Linux x64","runner":"ubuntu-24.04","platform":"linux","target":"AppImage","arch":"x64","rust_target":"x86_64-unknown-linux-gnu","resource_key":"linux-x64","cli_archive":false},{"label":"Windows x64","runner":"windows-2025","platform":"win","target":"nsis","arch":"x64","rust_target":"x86_64-pc-windows-msvc","resource_key":"win32-x64","cli_archive":true}]'
           ) }}
     steps:
@@ -318,42 +318,37 @@ jobs:
           "STAGE=$stage" >> $env:GITHUB_ENV
           Get-AuthenticodeSignature "release\*.exe", "$stage\Lecturn.exe", "$env:GATE_WORK\old\*.exe" | Format-Table Status, @{n="Signer";e={$_.SignerCertificate.Subject}}, Path -AutoSize -Wrap | Out-String -Width 220
           (Get-ChildItem $stage -Recurse -File | Measure-Object -Property Length -Sum) | Format-List Count, Sum
-      - name: "Windows: does one click open a thread? This build"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.leg == 'windows-click' }}
+      - name: "Windows: the native parts many times, this build"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.leg == 'windows-natives' }}
         shell: bash
-        run: node scripts/gatepack/click.mjs --exe "$STAGE\\Lecturn.exe" --resources "$STAGE\\resources" --home clicknew
-      - name: "Windows: install 0.0.52 and the published nightly"
-        id: click_old
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.leg == 'windows-click' }}
+        run: node scripts/gatepack/repeat.mjs --exe "$STAGE\\Lecturn.exe" --resources "$STAGE\\resources" --label "this build"
+      - name: "Windows: install the published nightly"
+        id: nightly
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.leg == 'windows-natives' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "v$env:NIGHTLY_VERSION" -R $env:GITHUB_REPOSITORY -p "Lecturn-$env:NIGHTLY_VERSION-x64.exe" -D "$env:GATE_WORK\nightly"
-          foreach ($pair in @(@("OLD", "$env:GATE_WORK\old\*.exe", $env:OLD_VERSION), @("NIGHTLY", "$env:GATE_WORK\nightly\*.exe", $env:NIGHTLY_VERSION))) {
-            $proc = Start-Process (Get-ChildItem $pair[1]).FullName -ArgumentList "/S" -Wait -PassThru
-            $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "Lecturn*" -and $_.DisplayVersion -eq $pair[2] }
-            $app = ($entry.DisplayIcon -split ",")[0]
-            "$($pair[0]) installer ended $($proc.ExitCode), $($entry.DisplayName), $app"
-            "$($pair[0])_APP=$app" >> $env:GITHUB_ENV
-            "$($pair[0])_RES=$(Join-Path (Split-Path $app) 'resources')" >> $env:GITHUB_ENV
-          }
-      - name: "Windows: does one click open a thread? 0.0.52"
-        if: ${{ !cancelled() && steps.click_old.outcome == 'success' }}
+          $proc = Start-Process (Get-ChildItem "$env:GATE_WORK\nightly\*.exe").FullName -ArgumentList "/S" -Wait -PassThru
+          $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "Lecturn*" -and $_.DisplayVersion -eq $env:NIGHTLY_VERSION }
+          $app = ($entry.DisplayIcon -split ",")[0]
+          "installer ended $($proc.ExitCode), $($entry.DisplayName), $app"
+          "NIGHTLY_APP=$app" >> $env:GITHUB_ENV
+          "NIGHTLY_RES=$(Join-Path (Split-Path $app) 'resources')" >> $env:GITHUB_ENV
+          if (-not (Test-Path $app)) { exit 1 }
+      - name: "Windows: the native parts many times, the published nightly"
+        if: ${{ !cancelled() && steps.nightly.outcome == 'success' }}
         shell: bash
-        run: node scripts/gatepack/click.mjs --exe "$OLD_APP" --resources "$OLD_RES" --home clickold
-      - name: "Windows: does one click open a thread? The nightly"
-        if: ${{ !cancelled() && steps.click_old.outcome == 'success' }}
-        shell: bash
-        run: node scripts/gatepack/click.mjs --exe "$NIGHTLY_APP" --resources "$NIGHTLY_RES" --home clicknightly
+        run: node scripts/gatepack/repeat.mjs --exe "$NIGHTLY_APP" --resources "$NIGHTLY_RES" --label "nightly 190"
       - name: "Windows without an installer: the program folder"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'win' && inputs.leg != 'windows-click' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'win' && inputs.leg != 'windows-natives' }}
         shell: bash
         run: |
           node scripts/gatepack/app.mjs use --exe "$STAGE\\Lecturn.exe" --resources "$STAGE\\resources" --home folder --expect "$BUILD_VERSION"
       - name: "Windows installer: install this build"
         id: win_install
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'win' && inputs.leg != 'windows-click' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.platform == 'win' && inputs.leg != 'windows-natives' }}
         shell: pwsh
         run: |
           $exe = (Get-ChildItem "$env:GATE_WORK\feed\*.exe").FullName
@@ -491,7 +486,7 @@ jobs:
 
       # ------------------------------------------------------ command line archive
       - name: Build and start the command line archive
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.cli_archive && inputs.leg != 'windows-click' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.cli_archive && inputs.leg != 'windows-natives' }}
         shell: bash
         run: |
           set -euo pipefail

@@ -1,8 +1,14 @@
 const { createRequire } = require("node:module");
-const { existsSync, mkdirSync, mkdtempSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, writeFileSync, writeSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { format } = require("node:util");
+// natives.cjs <resources> [<which parts, a pattern>] [<ms to stay after a terminal ended>]
 const resources = process.argv[2];
+const only = new RegExp(process.argv[3] ?? ".");
+const stay = Number(process.argv[4] ?? 500);
+// Written at once: with console.log a crash on Windows can lose the last lines.
+const tell = (...parts) => writeSync(1, `${format(...parts)}\n`);
 const win = process.platform === "win32";
 const app = createRequire(join(resources, "app.asar", "package.json"));
 const sidecar = existsSync(join(resources, "server.asar"));
@@ -13,7 +19,7 @@ const pty = (useConptyDll) => new Promise((resolve, reject) => {
   const [file, args] = win ? ["cmd.exe", ["/c", "echo pty-ok"]] : ["/bin/sh", ["-c", "echo pty-ok"]];
   const child = server("node-pty").spawn(file, args, win ? { useConptyDll } : {});
   child.onData((data) => { out += data; });
-  child.onExit(() => setTimeout(() => out.includes("pty-ok") ? resolve("ok") : reject(new Error(out)), 500));
+  child.onExit(() => setTimeout(() => out.includes("pty-ok") ? resolve("ok") : reject(new Error(out)), stay));
   setTimeout(() => reject(new Error("timeout: " + out)), 20000);
 });
 const fn = (value) => { if (typeof value !== "function") throw new Error("not a function"); return "ok"; };
@@ -57,10 +63,13 @@ if (win) {
 (async () => {
   let failed = 0;
   for (const [name, check] of Object.entries(checks)) {
-    try { console.log("PROBE", name, await check()); }
-    catch (error) { failed += 1; console.log("PROBE FAILED", name, error); }
+    if (!only.test(name)) continue;
+    try { tell("PROBE", name, await check()); }
+    catch (error) { failed += 1; tell("PROBE FAILED", name, error); }
   }
+  tell("reading the loaded files");
   for (const file of process.report.getReport().sharedObjects)
-    if (/asar\.unpacked/.test(file)) console.log("loaded", file.replace(resources, ""));
+    if (/asar\.unpacked/.test(file)) tell("loaded", file.replace(resources, ""));
+  tell("ending");
   process.exit(failed ? 1 : 0);
 })();
