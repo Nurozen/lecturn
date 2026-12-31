@@ -2513,6 +2513,20 @@ preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream'
 - **Notices and task results.** One attempt in the running turn, then the next turn
   (`EffectWorker.ts`). Do not bring back upstream's repeats.
 
+**The process launcher and spawn workers are merged but the server does not use them.** `server.ts`
+provides `NonBlockingSpawner.layer` in its three places; upstream has `ProcessLauncher.layerServer`
+there (#31488, Linux) over `SpawnWorker.layerServer` (#32260, Windows). Both hand stdin over late, so
+a command that ends without reading it fails as a whole with `ProcessStdinError`: Stave reported no
+features on Linux. `processRunner.ts` also opens no pipe for `stdin: ""`; keep that with any spawner.
+`server.lecturn.test.ts` fails when `server.ts` reads a layer of either module. Only Claude on
+Windows still starts through `SpawnWorker.spawnPiped`, which also ends the shells it started
+(#41857). The helper files, the hidden subcommand and the pack entry stay as upstream has them. The
+cost: git and other short commands fork the server on Linux and start on its main thread on Windows.
+When #44095 arrives, it replaces the launcher with Effect's own proxy process. Before taking it, run
+24 commands at once on Linux that end without reading stdin, with no, empty and short text input. If
+all return their own exit code and output, take upstream's wiring and drop this entry and the test;
+otherwise keep ours.
+
 **Workflows are merged but cannot be switched on (D164, D178).** `WORKFLOWS_AVAILABLE` in
 `packages/contracts/src/settings.ts` is false, so `ServerSettingsService` reads `workflowsEnabled` as
 off whatever is stored, sent or locked, also when upstream changes the default. It also hides the

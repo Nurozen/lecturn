@@ -1,8 +1,8 @@
 #!/bin/sh
 # Stand-in for the `stave` binary in StaveCli's real-process test.
 #
-# Reads stdin first: the server always writes "" and ends the pipe, so any
-# byte on stdin means the spawn discipline broke (exit 99). Then records argv
+# Reads stdin first: the server always gives it an empty stdin, so any byte on
+# stdin means the spawn discipline broke (exit 99). Then records argv
 # (one per line) to $FAKE_STAVE_ARGV_FILE when set, and answers according to
 # $FAKE_STAVE_MODE:
 #   json  - print $FAKE_STAVE_STDOUT, exit 0
