@@ -59,10 +59,15 @@ capture() { # one group of scenes; groups after the first start from the thread 
   # A running job has no readable log; the check lines go up with the frames.
   local shots=artifacts/app-store/screenshots/apple log f9 code=0; log=$shots/log-part$1.txt; f9=$shots/f9-part$1; mkdir -p "$f9"
   node scripts/capture-f9-beat.mjs "$f9" > "$f9/stdout.txt" 2>&1 &
-  WATCHER=$!; trap 'kill "$WATCHER" 2>/dev/null || true' EXIT
+  WATCHER=$!
+  # The time once a second from this shell and from each server: a gap in all of them is the Mac, not the app.
+  while :; do date -u +%H:%M:%S; sleep 1; done > "$f9/host-seconds.txt" &
+  CLOCK=$!; trap 'kill "$WATCHER" "$CLOCK" 2>/dev/null || true' EXIT
+  export F9_DIR="$PWD/$f9" NODE_OPTIONS="${NODE_OPTIONS:-} --import=$PWD/scripts/capture-tick.mjs"
   # shellcheck disable=SC2086
   LECTURN_SHOWCASE_KEEP_OUTPUT=1 pnpm screenshots:mobile $devices --skip-build "${flags[@]}" --appearance "$look" --theme "$THEME" 2>&1 | tee "$log" |
     perl -MPOSIX -ne 'BEGIN { $| = 1 } print strftime("%H:%M:%S ", gmtime), $_' | tee "$f9/output.txt" || code=$?
+  node scripts/capture-openings.mjs "$F9_DIR" || true # after the run, so that comparing pictures costs the app nothing
   # The next part of the same device writes over the pictures.
   mkdir -p "$f9/pictures"; cp -R "$shots/$(sed 's/.*--device //' <<< "$devices")" "$f9/pictures/" || true
   return "$code"
