@@ -57,12 +57,19 @@ async function startSide(s) {
   say(`${s.side} servers ${s.servers.map((x) => `${x.label}:${x.port}`).join(", ")}`);
 }
 
+/** A second simulator took more than two minutes to boot in run 52903707421; bootstatus -b boots one that is not up yet. */
+async function boot(s) {
+  const r = await simctl(["boot", s.udid], 600_000);
+  if (!r.ok) say(`${s.side} boot said: ${r.why}`);
+  await must(simctl(["bootstatus", s.udid, "-b"], 900_000), "bootstatus");
+}
+
 async function startSimulator(s, like) {
-  s.udid = await must(simctl(["create", `starts-${s.side}`, like.type, like.runtime]), "create");
-  await must(simctl(["boot", s.udid]), "boot"); await must(simctl(["bootstatus", s.udid, "-b"], 900_000), "bootstatus");
+  s.udid = await must(simctl(["create", `starts-${s.side}`, like.type, like.runtime], 600_000), "create");
+  await boot(s);
   for (const key of ["SBChamoisWindowingEnabled", "SBMedusaMultitaskingEnabled", "SBFlexibleWindowingPreviouslyEnabledAutomaticStageCreation"]) await simctl(["spawn", s.udid, "defaults", "write", "com.apple.springboard", key, "-bool", "false"]);
   for (const domain of ["com.apple.keyboard.preferences", "com.apple.Preferences"]) await simctl(["spawn", s.udid, "defaults", "write", domain, "AutomaticMinimizationEnabled", "-bool", "NO"]);
-  await simctl(["shutdown", s.udid]); await must(simctl(["boot", s.udid]), "boot"); await must(simctl(["bootstatus", s.udid, "-b"], 900_000), "bootstatus");
+  await simctl(["shutdown", s.udid], 600_000); await boot(s);
   await simctl(["ui", s.udid, "appearance", "light"]);
   await install(s);
   const log = openSync(join(s.dir, "app-active.txt"), "a");
