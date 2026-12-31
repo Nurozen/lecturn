@@ -42,7 +42,10 @@ import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderS
 import * as TestProviderHost from "@lecturn/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@lecturn/provider-acp/server/AcpSessionRuntime";
 import { makeAcpAdapterV2 } from "@lecturn/provider-acp/server/adapter";
-import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
+import {
+  antigravitySessionMode,
+  makeAntigravityAcpRuntime,
+} from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
@@ -1318,6 +1321,122 @@ describe("AntigravityAdapterV2 html_render pages", () => {
           `${threadId}-rec-1`,
         );
       }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapterV2 calls to Lecturn's own tools", () => {
+  it.live.each(
+    (["auto-accept-edits", "auto"] as const).flatMap((runtimeMode) => [
+      { runtimeMode, decision: "accept" as const, optionId: "allow-once" },
+      { runtimeMode, decision: "decline" as const, optionId: "reject-once" },
+    ]),
+  )(
+    "in $runtimeMode asks before one that writes or runs a page, and sends the answer $decision",
+    (testCase) =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const logs = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "lecturn-antigravity-own-tools-",
+        });
+        const received = path.join(logs, "received.ndjson");
+        const instanceId = ProviderInstanceId.make("antigravity-own-tools-test");
+        const threadId = ThreadId.make("thread-antigravity-own-tools");
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: {
+                  LECTURN_ACP_ANTIGRAVITY: "1",
+                  LECTURN_ACP_REQUEST_LOG_PATH: received,
+                  LECTURN_ACP_EMIT_TOOL_CALLS: "1",
+                  LECTURN_ACP_PERMISSION_TOOL_CALLS: [
+                    "execute|Run mcp_lecturn_lecturn_thread_list?",
+                    "execute|Run mcp_lecturn_delegate_task?",
+                    "execute|Run mcp_lecturn_html_preview?",
+                  ].join(","),
+                },
+              },
+            }).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, crypto),
+              // As the driver does: the mock agent, like an older agy, has no Auto of its own.
+              Effect.map((runtime) => ({
+                ...runtime,
+                setMode: (modeId: string) =>
+                  runtime.getModeState.pipe(
+                    Effect.flatMap((state) =>
+                      runtime.setMode(antigravitySessionMode(modeId, state)),
+                    ),
+                  ),
+              })),
+            ),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: testCase.runtimeMode,
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-own-tools"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* session.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        let asked = 0;
+        const turn = yield* session.events.pipe(
+          Stream.tap((event) => {
+            if (event.type !== "runtime_request.updated") return Effect.void;
+            if (event.runtimeRequest.status !== "pending") return Effect.void;
+            asked += 1;
+            return session
+              .respondToRuntimeRequest({
+                requestId: event.runtimeRequest.id,
+                decision: testCase.decision,
+              })
+              .pipe(Effect.forkScoped);
+          }),
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* session.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+            modelSelection,
+          }),
+        );
+        yield* Fiber.join(turn);
+
+        assert.equal(asked, 2);
+        const answers = [
+          ...(yield* fileSystem.readFileString(received)).matchAll(/"optionId":"([^"]+)"/g),
+        ].map(([, optionId]) => optionId);
+        assert.deepEqual(answers, ["allow-once", testCase.optionId, testCase.optionId]);
+      }).pipe(Effect.scoped, Effect.provide(layerSession)),
   );
 });
 

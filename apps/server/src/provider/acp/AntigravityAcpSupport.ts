@@ -30,7 +30,6 @@ import {
   type AcpRuntimePolicy,
 } from "@lecturn/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@lecturn/provider-acp/server/runtimeModel";
-import { LECTURN_MCP_TOOL_NAMES } from "@lecturn/shared/lecturnMcpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
@@ -193,9 +192,43 @@ const ANTIGRAVITY_LECTURN_MCP_TITLE = /^Run mcp_lecturn_(?<tool>[A-Za-z0-9_]+)\?
 // rawInput is the tool's own arguments.
 const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
 
-function isAntigravityLecturnMcpRequest(
-  request: EffectAcpSchema.RequestPermissionRequest,
-): boolean {
+/**
+ * Lecturn's tools marked `Tool.Readonly`, without `html_preview` and `html_render`, which run a
+ * page's own scripts. `AgentContextBudget.test.ts` compares the list with the marks.
+ */
+export const LECTURN_MCP_READING_TOOLS: ReadonlySet<string> = new Set([
+  "ci_logs",
+  "device_list",
+  "device_screenshot",
+  "lecturn_apps_list",
+  "lecturn_background_wait",
+  "lecturn_environment_links",
+  "lecturn_environment_read",
+  "lecturn_preview_list",
+  "lecturn_project_list",
+  "lecturn_project_read",
+  "lecturn_submit_output",
+  "lecturn_theme_read",
+  "lecturn_thread_list",
+  "lecturn_thread_search",
+  "lecturn_thread_wait",
+  "lecturn_worktree_list",
+  "lecturn_worktree_status",
+  "list_issues",
+  "list_scheduled_tasks",
+  "list_thread_issues",
+  "list_thread_pull_requests",
+  "orchestrator_capabilities",
+  "preview_status",
+  "preview_wait_for",
+  "pull_request_list",
+  "pull_request_read",
+  "read_issue",
+  "read_pull_request_guide",
+  "send_to_user",
+]);
+
+function isLecturnReadingRequest(request: EffectAcpSchema.RequestPermissionRequest): boolean {
   const title = request.toolCall.title?.trim() ?? "";
   const rawInput = unknownRecord(request.toolCall.rawInput);
   const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
@@ -203,12 +236,12 @@ function isAntigravityLecturnMcpRequest(
     return (
       rawInput?.ServerName === "lecturn" &&
       rawInput.ToolName === proxiedTool &&
-      LECTURN_MCP_TOOL_NAMES.has(proxiedTool)
+      LECTURN_MCP_READING_TOOLS.has(proxiedTool)
     );
   }
   if (typeof rawInput?.CommandLine === "string") return false;
   const tool = ANTIGRAVITY_LECTURN_MCP_TITLE.exec(title)?.groups?.tool;
-  return tool !== undefined && LECTURN_MCP_TOOL_NAMES.has(tool);
+  return tool !== undefined && LECTURN_MCP_READING_TOOLS.has(tool);
 }
 
 export function antigravityPermissionDisposition(
@@ -217,11 +250,11 @@ export function antigravityPermissionDisposition(
 ) {
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";
-  // Lecturn authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.
+  // Auto and Auto-accept edits read through Lecturn's tools unasked. The others ask.
   if (
     (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&
     (policy.approvalPolicy === undefined || policy.approvalPolicy === "never") &&
-    isAntigravityLecturnMcpRequest(request)
+    isLecturnReadingRequest(request)
   ) {
     return "allow";
   }
