@@ -89,6 +89,7 @@ capture() { # one group of scenes; groups after the first start from the thread 
       run:*) variant=${s#*:} ;;             # M main, N both changes, O the branch as it is, T the tab change only
       main:*) main=${s#*:} ;;               # main:<commit>:<run>, once in the first part of a job with M parts
       text:*) text=" text=${s#*:}" ;;       # the app's own text size
+      look:*) export CAPTURE_LOOK=${s#*:} ;; # video or stream: pictures of the timed steps
       long:*) export CAPTURE_LONG_TITLE=1 ;;
       *:*) devices="--device ${s%%:*}"; look=${s##*:} ;;
       *) list+=("$s") ;;
