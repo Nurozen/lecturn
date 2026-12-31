@@ -1,5 +1,6 @@
 // usage: node shots.mjs <out folder> <lang> <light|dark> <wide|phone> [scene names, comma separated]
 // Walks the running server's app. Writes one picture per scene, facts.json, errors.json and outside.json.
+import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PORT, HOME, browser, cli, connect, readState, tools, uid } from "./lib.mjs";
@@ -480,6 +481,41 @@ const scenes = {
       await shot("delete-2", { question: await page.locator("[role=alertdialog], [role=dialog]").last().innerText().catch(() => "") });
     }
     await closeAll(3);
+  },
+  // Last, because the rows change once this browser knows a second computer.
+  async computers() {
+    const own = { ...process.env, SHOTS_WORK: path.join(process.env.SHOTS_WORK, `second-${path.basename(out)}-${uid().slice(0, 6)}`), SHOTS_PORT: String(PORT + 20) };
+    const run = (...a) => cp.execFileSync(process.execPath, [path.join(import.meta.dirname, a[0]), ...a.slice(1)], { env: own, encoding: "utf8", timeout: 240000 });
+    fs.mkdirSync(own.SHOTS_WORK, { recursive: true });
+    try {
+      const { label, link } = JSON.parse(run("second.mjs", S.tree).trim().split("\n").at(-1));
+      await go("/settings/connections", 2500);
+      await press(btn("Add environment"), "Add environment");
+      await wait(900);
+      await page.getByPlaceholder("backend.example.com").fill(link);
+      await wait(400);
+      await press(page.locator("[role=dialog]").last().getByRole("button", { name: tr("Add environment") }).last(), "Add environment in the dialog");
+      await wait(6000);
+      await shot("computers-settings", { secondComputer: label });
+      await page.goto(base);
+      await wait(6000);
+      await thread(T.report);
+      await openSidebar();
+      await shot("sidebar-computers", { secondComputer: label });
+      for (const [name, title] of [["second", "Repair the antenna"], ["second-plain", "Read the ridge thermometer"], ["own", "Count the west shelf"]]) {
+        const l = vis(page.getByText(title, { exact: true }));
+        if (!(await has(l))) {
+          (facts["computers-missing"] ??= []).push(`row of ${title}`);
+          continue;
+        }
+        await l.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+        await wait(500);
+        await shot(`sidebar-computers-${name}`);
+      }
+      await closeSidebar();
+    } finally {
+      console.log(run("stop.mjs").trim());
+    }
   },
 };
 
