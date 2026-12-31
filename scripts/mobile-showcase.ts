@@ -540,7 +540,7 @@ export async function stopProcess(child: NodeChildProcess.ChildProcess): Promise
 export async function waitForPort(
   port: number,
   label = "Process",
-  timeoutMs = 60_000,
+  timeoutMs = 240_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -2469,7 +2469,7 @@ async function captureIos(
         if (step.type !== undefined && /~4\d$/.test(iosShot)) continue;
         const nodes = await iosNodes();
         const screen = nodes.map((n) => n.frame as IosFrame | undefined).find((f) => f !== undefined && f.width > 300) ?? { x: 0, y: 0, width: 440, height: 956 };
-        const pattern = step.tap ?? step.press ?? step.reorder;
+        const pattern = step.tap ?? step.press ?? step.reorder ?? step.drag;
         const found = pattern
           ? nodes.filter((n) => pattern.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.width ?? 0) > 0 && ((n.frame as IosFrame).height < 260))
           : [];
@@ -2519,6 +2519,19 @@ async function captureIos(
           const pinned = iosPick(await iosLabelled(/^Pinned/), false)?.frame as IosFrame | undefined;
           const pinnedY = pinned ? Math.round(pinned.y + pinned.height / 2 + 8) : y;
           await runAxe(simulator.udid, ["swipe", "--start-x", x, "--start-y", String(y), "--end-x", x, "--end-y", String(pinnedY), "--duration", "2"]).catch(() => undefined);
+        } else if (hit && step.drag) {
+          // Far enough to open both buttons (116 points), too short for the full swipe.
+          const f = hit.frame as IosFrame;
+          const y = String(Math.round(f.y + f.height / 2));
+          const from = Math.round(f.x + f.width - 24);
+          // A slow simulator can miss a swipe of few moves: look whether the row moved, then try finer and slower ones.
+          for (const [length, duration, delta] of [[135, "1.2", ""], [150, "1.6", "6"], [150, "3", "4"]] as const) {
+            await runAxe(simulator.udid, ["swipe", "--start-x", String(from), "--start-y", y, "--end-x", String(from - length), "--end-y", y, "--duration", duration, ...(delta ? ["--delta", delta] : [])]).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} drag failed: ${String(error)}\n`));
+            await delay(2_500);
+            const now = iosPick((await iosNodes()).filter((n) => step.drag!.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.height ?? 999) < 260))?.frame as IosFrame | undefined;
+            NodeProcess.stdout.write(`DRAG ios ${iosShot} length=${length} s=${duration} delta=${delta || "50"} x before=${f.x} after=${now?.x ?? "gone"}\n`);
+            if (!now || now.x < f.x - 40) break;
+          }
         } else if (hit && step.press) {
           const f = hit.frame as IosFrame;
           await iosTouch(f.x + f.width / 2, f.y + f.height / 2);
@@ -2538,7 +2551,7 @@ async function captureIos(
       if ((scene as string).startsWith("terminal-")) await delay(8_000);
       await runIosSteps();
       // One retry when the frame still shows the previous scene; feed-collapse would toggle again.
-      if ((scene as string) !== "feed-collapse") iosRetap = runIosSteps;
+      if ((scene as string) !== "feed-collapse" && !/~3\d$/.test(iosShot)) iosRetap = runIosSteps;
     }
     await delay(
       scene === "review" || (scene as string) === "composer-long" || /^(?:code|md|feed|image|svg|terminal|pdf|files|tool|stave|question|compact)/.test(scene as string)
@@ -3590,6 +3603,8 @@ Object.assign(CAPTURE_STEPS, {
   "question-preview-end": { steps: [{ swipe: [0.3, 0.6, 0.3, 0.3], only: "ios" }, { swipe: [0.3, 0.6, 0.3, 0.3], only: "ios" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.55, 0.6, 0.32], only: "android" }, { swipe: [0.6, 0.72, 0.6, 0.42] }, { swipe: [0.6, 0.72, 0.6, 0.42] }] },
   "terminal-long-up": { steps: Array.from({ length: 10 }, () => ({ swipe: [0.6, 0.3, 0.6, 0.75] as const })) },
   "search-empty": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
+  "threads~31": { steps: [{ drag: CAPTURE_THREAD_ROW }] },
+  "threads~32": { steps: [{ drag: /^Put the command center/ }] },
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "command-palette-end": { steps: [{ swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }] },
