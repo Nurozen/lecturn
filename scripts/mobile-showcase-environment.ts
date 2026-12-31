@@ -74,7 +74,7 @@ export function showcaseZipArchive(): Buffer {
 
 export const SHOWCASE_SCENES = [
   // Capture-only (batch-d4000a).
-  "issues", "issues-menu", "issues-views", "issues-leave", "pulls-views", "issue", "pr-diff", "pr-large", "pr-large-open", "source-control-github", "issue-tracker", "approval", "squire-home", "squire-slash", "composer-slash", "status-rows",
+  "issues", "issues-menu", "issues-views", "pulls-views", "issue", "pr-diff", "pr-large", "pr-large-open", "source-control-github", "issue-tracker", "approval", "squire-home", "squire-slash", "composer-slash", "status-rows",
   // Capture-only (batch-b2da7f).
   "git-overview-end", "git-commit", "git-commit-kb", "git-commit-end", "git-branches-list", "git-branches-kb", "git-branches-end", "thread-prs", "thread-prs-end", "thread-prs-link", "queue-sheet", "queue-sheet-end", "agents-sheet", "agents-sheet-end", "work-sheet", "comment-kb", "pr-edit", "pr-edit-kb", "pr-inline-kb", "pr-review-kb", "pr-reviewers-kb", "pr-labels-kb", "pr-filter-kb", "pr-files-end", "thread-settings-end", "thread-settings-kb", "add-environment-kb", "code-tall", "code-tall-mid", "quote-press", "quote-after", "ref-links", "steer-fold", "steer-open", "mcp-card", "secret-card", "secret-typed", "secret-shown", "question-tall", "question-tall-end", "terminal-font", "filter-project", "filter-new", "filter-clear", "review-refresh", "pr-back", "back-pulls", "back-usage", "link-settings", "cold-start", "device-approval", "apps-search", "apps-open", "apps-back",
   "threads",
@@ -410,7 +410,7 @@ export const SHOWCASE_THREADS = [
   {
     id: "pocket-command-center",
     projectId: "lecturn",
-    title: "Put the command center in your pocket",
+    title: process.env.CAPTURE_LONG_TITLE ? "Put the command center in your pocket, with every running thread, its approvals and the terminal in reach from the phone" : "Put the command center in your pocket",
     branch: "feat/pocket-command-center",
     minutesAgo: 21,
     state: "approval" as const,
