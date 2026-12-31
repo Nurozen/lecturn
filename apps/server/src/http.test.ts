@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -11,11 +12,15 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
+import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
+import { ASSET_ROUTE_PREFIX } from "./assets/AssetAccess.ts";
+import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "./assets/AttachmentUpload.ts";
 import { openMediaFile } from "./assets/MediaFile.ts";
 
 import {
@@ -25,16 +30,24 @@ import {
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@lecturn/shared/mcpApp";
-import { type AppStatus, ORCHESTRATION_PROTOCOL_HEADER } from "@lecturn/contracts";
+import {
+  type AppStatus,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  SPEECH_STREAM_PATH,
+} from "@lecturn/contracts";
 import {
   DESKTOP_READINESS_PROOF_PATH,
   isValidDesktopReadinessProof,
 } from "@lecturn/shared/desktopReadinessProof";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@lecturn/shared/htmlRender";
+import * as HttpObservability from "@lecturn/shared/httpObservability";
+import { makeLocalFileTracer } from "@lecturn/shared/observability";
 
 import * as ServerConfig from "./config.ts";
 import { AppRegistryService } from "./apps/services.ts";
 import { makeAppStatus } from "./apps/testing/appStatusFixture.ts";
+import { DEVICE_HUB_ROUTE_PREFIX } from "./device/DeviceService.ts";
+import { WEBHOOK_ROUTE_PREFIX } from "./scheduledTasks/ScheduledTaskService.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -344,6 +357,131 @@ describe("untraced requests", () => {
       expect(requestSpans.map((span) => span.parent._tag)).toEqual(["None", "None"]);
       expect(new Set(requestSpans.map((span) => span.traceId)).size).toBe(2);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  const SECRET = "secret-of-this-address";
+  /** Every address of this server that carries a secret in its path or query. */
+  const secretAddresses = [
+    { name: "file", method: "GET", path: `${ASSET_ROUTE_PREFIX}/${SECRET}`, rest: "/a.png?v=1" },
+    { name: "upload", method: "POST", path: `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/${SECRET}` },
+    { name: "webhook", method: "POST", path: `${WEBHOOK_ROUTE_PREFIX}/task-1/${SECRET}` },
+    // A sender may put its own secret in the query of the webhook address.
+    {
+      name: "webhook",
+      method: "PUT",
+      path: `${WEBHOOK_ROUTE_PREFIX}/task-1/${SECRET}?key=${SECRET}`,
+    },
+    { name: "socket", method: "GET", path: `/ws?wsTicket=${SECRET}&dpop=${SECRET}` },
+    { name: "speech", method: "GET", path: `${SPEECH_STREAM_PATH}?wsTicket=${SECRET}` },
+    { name: "device", method: "GET", path: `${DEVICE_HUB_ROUTE_PREFIX}/ws?wsTicket=${SECRET}` },
+    { name: "browser", method: "GET", path: `/api/preview-stream/ws?wsTicket=${SECRET}` },
+    { name: "tunnel", method: "GET", path: `/api/preview/tunnel?port=1&wsTicket=${SECRET}` },
+    { name: "pairing", method: "GET", path: `/pair?token=${SECRET}` },
+    { name: "hosted pairing", method: "GET", path: `/pair?pairingUrl=${SECRET}` },
+    { name: "agent sign-in", method: "GET", path: `/oauth/mcp/authorize?state=${SECRET}` },
+    { name: "agent approval", method: "GET", path: `/connect-agent?state=${SECRET}` },
+    { name: "callback", method: "GET", path: `/callback?code=${SECRET}&state=${SECRET}` },
+    {
+      name: "readiness",
+      method: "GET",
+      path: `${DESKTOP_READINESS_PROOF_PATH}?challenge=${SECRET}`,
+    },
+  ] as const;
+
+  it.effect.each(
+    secretAddresses.flatMap(({ name, method, path, ...address }) => {
+      const url = `${path}${"rest" in address ? address.rest : ""}`;
+      const malformed = path.includes("?") ? `/%zz${path}` : `${path}%zz`;
+      return [
+        { name, call: "on its route", method, url, status: 204 },
+        { name, call: "preflight", method: "OPTIONS" as const, url, status: 204 },
+        { name, call: "wrong method", method: "DELETE" as const, url, status: 404 },
+        { name, call: "malformed", method, url: malformed, status: undefined },
+      ];
+    }),
+  )("keeps the secret of a $name address out of traces and logs: $call", (request) =>
+    Effect.gen(function* () {
+      const recorded: Array<unknown> = [];
+      const tracer = yield* makeLocalFileTracer({
+        filePath: "",
+        maxBytes: 1,
+        maxFiles: 1,
+        batchWindowMs: 1,
+        sink: {
+          filePath: "",
+          push: (record) => recorded.push(record),
+          flush: Effect.void,
+          flushSync: () => {},
+          close: () => Effect.void,
+        },
+        // What an exporter is given: the same spans, before they become records.
+        delegate: Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            recorded.push({
+              get attributes() {
+                return [...span.attributes];
+              },
+            });
+            return span;
+          },
+        }),
+      });
+      const logger = Logger.make(({ message, cause, fiber }) => {
+        recorded.push({
+          message: String(message),
+          cause: Cause.pretty(cause),
+          annotations: fiber.getRef(References.CurrentLogAnnotations),
+        });
+      });
+      const routes = Layer.effectDiscard(
+        Effect.gen(function* () {
+          const router = yield* HttpRouter.HttpRouter;
+          const pages = secretAddresses
+            .filter(({ name }) => name !== "webhook")
+            .flatMap(({ path }) => (path.includes("?") ? [path.split("?")[0]!] : []));
+          for (const page of new Set(pages)) {
+            yield* router.add("GET", page as `/${string}`, HttpServerResponse.empty());
+          }
+          yield* router.add("GET", `${ASSET_ROUTE_PREFIX}/*`, HttpServerResponse.empty());
+          yield* router.add(
+            "POST",
+            `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/*`,
+            HttpServerResponse.empty(),
+          );
+          for (const method of ["POST", "PUT"] as const) {
+            yield* router.add(
+              method,
+              `${WEBHOOK_ROUTE_PREFIX}/:hookId/:token`,
+              HttpServerResponse.empty(),
+            );
+          }
+        }),
+      );
+      const services = yield* Layer.build(
+        HttpRouter.serve(routes.pipe(Layer.provide(ServerHttp.layerBrowserApiCors)), {
+          disableListenLog: true,
+          middleware: ServerHttp.withoutPathTokenLogs,
+        }).pipe(
+          ServerHttp.withUntracedRequests,
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provide(HttpObservability.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-secret-url-" })),
+          Layer.provide(Layer.succeed(Tracer.Tracer, tracer)),
+          Layer.provide(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      );
+      // Building the server is recorded too; only what the server records of the request counts.
+      recorded.length = 0;
+      const response = yield* Context.get(services, HttpClient.HttpClient)
+        .execute(HttpClientRequest.make(request.method)(request.url))
+        .pipe(Effect.withTracerEnabled(false));
+
+      if (request.status !== undefined) expect(response.status).toBe(request.status);
+      expect(JSON.stringify(recorded)).not.toContain(SECRET);
+      const inPath = request.url.split("?")[0]!.includes(SECRET);
+      expect(recorded.length > 0, "other addresses are still recorded").toBe(!inPath);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
 

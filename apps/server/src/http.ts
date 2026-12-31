@@ -76,6 +76,7 @@ import {
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { requestUrl } from "./requestUrl.ts";
+import { WEBHOOK_ROUTE_PREFIX } from "./scheduledTasks/ScheduledTaskService.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -538,15 +539,32 @@ const UNTRACED_REQUEST_PATHS: ReadonlySet<string> = new Set([OTLP_TRACES_PROXY_P
 // HttpRouter.serve builds routes privately; provide the server-wide TracerDisabledWhen to the served layer.
 const layerUntracedRequests = Layer.succeed(HttpMiddleware.TracerDisabledWhen)((request) => {
   const queryIndex = request.url.indexOf("?");
-  return UNTRACED_REQUEST_PATHS.has(
-    queryIndex === -1 ? request.url : request.url.slice(0, queryIndex),
+  return (
+    UNTRACED_REQUEST_PATHS.has(
+      queryIndex === -1 ? request.url : request.url.slice(0, queryIndex),
+    ) || carriesPathToken(request.url)
   );
 });
 
 // Signed URLs carry their bearer token in the path; spans and request logs record it as REDACTED.
 const SIGNED_URL_ROUTE_OPTIONS = { redactedParams: ["*"] };
 
+// Lecturn: these paths hold a token, so they are neither traced nor logged, whatever the method and
+// also where no route matches. `redactedParams` covers only a request that its route answers.
+const carriesPathToken = (url: string) =>
+  [ASSET_ROUTE_PREFIX, ATTACHMENT_UPLOAD_ROUTE_PREFIX, WEBHOOK_ROUTE_PREFIX].some((prefix) =>
+    url.includes(`${prefix}/`),
+  );
+
 export const withUntracedRequests = Layer.provide(layerUntracedRequests);
+
+/** For `HttpRouter.serve`: a request log has no line for the addresses above. */
+export const withoutPathTokenLogs = <E, R>(
+  app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+) =>
+  Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
+    carriesPathToken(request.url) ? HttpMiddleware.withLoggerDisabled(app) : app,
+  );
 
 // Request spans otherwise parent to the server's lifetime span, so every request shares one trace id.
 export const withRootRequestSpans = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
