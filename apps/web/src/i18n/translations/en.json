@@ -9513,18 +9513,19 @@
   "ad25ae072f65b934": "No archived threads",
   "4e690f420bcbdb5d": "Checking connected environments.",
   "89d08a5be3347890": "Archived threads will appear here.",
-  "5d3ed45f43611ff4": [
-    "Archived ",
+  "981275a711677086": [
+    "Archived",
+    " ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     },
     " · Created ",
     {
       "i": 2,
-      "k": "_gt_time_2",
-      "v": "rt"
+      "k": "_gt_value_2",
+      "v": "v"
     }
   ],
   "ae85d885630b0e51": "{count, plural, one {{count} scope} other {{count} scopes}}",
@@ -11973,6 +11974,7 @@
   "5cc9980a293fe634": "Loading deliveries…",
   "a2caf8e617dec086": "No requests yet.",
   "97528ac911519be9": "The URL appears after you save.",
+  "43f01a3e608c5027": "Rotate",
   "9e8809b74341a143": "Change in Relay settings",
   "e5ba045957d50f0e": "No threads found.",
   "3099b310230e538b": "Deleting the thread also deletes this task.",
@@ -13942,6 +13944,7 @@
   "79b768229c9ef672": "Maintenance",
   "54b188d65247e42f": "Labs",
   "af4b7734da1d5ce7": "Voice",
+  "9ccae4cb1d9ce5a8": "Archive",
   "4ec62c39ca3192bf": "Source control & issues",
   "f2bf529f85e05494": "Sharing & access",
   "7cf24feddad00a5e": "Preferences",
@@ -15960,7 +15963,6 @@
     },
     " HMAC."
   ],
-  "43f01a3e608c5027": "Rotate",
   "dc6a8cb585b90645": "Copy it now. It is shown once and cannot be read again; rotate it if you lose it.",
   "b721bd58f0342841": "Add trigger",
   "7b01e0030d03c786": "Let another service wake this Squire with a signed HTTP request.",

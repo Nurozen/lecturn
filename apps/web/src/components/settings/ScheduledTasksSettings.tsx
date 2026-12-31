@@ -1224,7 +1224,7 @@ function WebhookEndpointField({
           disabled={rotating || !canRotate}
           onClick={() => void rotateUrl()}
         >
-          <T>Rotate</T>
+          <T context="verb, replaces the webhook secret">Rotate</T>
         </Button>
       </div>
       {note !== null ? <p className="text-xs text-muted-foreground">{note}</p> : null}
@@ -1996,6 +1996,7 @@ function ScheduledTaskEditorForm({
                 <T>Schedule</T>
               </Label>
               <ToggleGroup
+                className="max-w-full flex-wrap"
                 aria-label={gt("Schedule type")}
                 value={[draft.scheduleMode]}
                 onValueChange={(values) => {

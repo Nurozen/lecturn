@@ -9505,18 +9505,18 @@
   "ad25ae072f65b934": "Keine archivierten Threads",
   "4e690f420bcbdb5d": "Verbundene Umgebungen werden geprüft.",
   "89d08a5be3347890": "Archivierte Threads erscheinen hier.",
-  "5d3ed45f43611ff4": [
+  "981275a711677086": [
     "Archiviert ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     },
     " · Erstellt ",
     {
       "i": 2,
-      "k": "_gt_time_2",
-      "v": "rt"
+      "k": "_gt_value_2",
+      "v": "v"
     }
   ],
   "ae85d885630b0e51": "{count, plural, one {{count} Berechtigung} other {{count} Berechtigungen}}",
@@ -9563,7 +9563,7 @@
   "8da0cf9e4d783da6": "Nur Code kopieren",
   "ee9a4237b04b3cf5": "Kein QR-Code für diesen Endpunkt. Ein anderes Gerät, das einen Loopback-Link scannt, würde sich selbst anwählen; kopiere stattdessen die URL zur Verwendung auf diesem Rechner.",
   "415be9664d98e332": "Dieses Gerät",
-  "ee9249732796c1e0": "In einer anderen App verwenden (MCP)",
+  "ee9249732796c1e0": "In anderer App nutzen (MCP)",
   "fd10d26cf062a1f3": "Link erstellen",
   "1565dfce5dec4b82": "Kopplungslink erstellen",
   "b40e476b23c85e10": "Einen Einmal-Link erzeugen, mit dem sich ein anderes Gerät als autorisierter Client mit diesem Backend koppeln kann.",
@@ -11438,7 +11438,7 @@
   "49c4b1953878f177": "{name} zu Favoriten hinzufügen",
   "21ff4f720dc0ef4c": "benutzerdefiniert",
   "d55104ad9bc4be14": "{name} in der Modellauswahl anzeigen",
-  "1f52ac7bf9eba697": "Benutzerdefiniertes Modell hinzufügen",
+  "1f52ac7bf9eba697": "Eigenes Modell hinzufügen",
   "05766f1d708a32a9": "Nach oben",
   "f3208165e06efd92": "Nach unten",
   "b6ad307ba765d6f4": "Name und Optionen bearbeiten",
@@ -11965,6 +11965,7 @@
   "5cc9980a293fe634": "Zustellungen werden geladen…",
   "a2caf8e617dec086": "Noch keine Anfragen.",
   "97528ac911519be9": "Die URL erscheint nach dem Speichern.",
+  "43f01a3e608c5027": "Rotieren",
   "9e8809b74341a143": "In den Relay-Einstellungen ändern",
   "e5ba045957d50f0e": "Keine Threads gefunden.",
   "3099b310230e538b": "Beim Löschen des Threads wird auch diese Aufgabe gelöscht.",
@@ -13934,6 +13935,7 @@
   "79b768229c9ef672": "Wartung",
   "54b188d65247e42f": "Labs",
   "af4b7734da1d5ce7": "Spracheingabe",
+  "9ccae4cb1d9ce5a8": "Archiv",
   "4ec62c39ca3192bf": "Versionskontrolle & Issues",
   "f2bf529f85e05494": "Freigabe & Zugriff",
   "7cf24feddad00a5e": "Präferenzen",
@@ -15951,7 +15953,6 @@
     },
     "-HMAC."
   ],
-  "43f01a3e608c5027": "Rotieren",
   "dc6a8cb585b90645": "Kopiere es jetzt. Es wird einmal angezeigt und kann nicht erneut gelesen werden; rotiere es, falls du es verlierst.",
   "b721bd58f0342841": "Trigger hinzufügen",
   "7b01e0030d03c786": "Lass einen anderen Dienst diesen Squire mit einer signierten HTTP-Anfrage wecken.",
