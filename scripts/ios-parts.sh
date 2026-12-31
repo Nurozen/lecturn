@@ -45,14 +45,20 @@ app_pack() {
 capture() { # one group of scenes; groups after the first start from the thread list
   # The fixture has no GitHub login; the job's token would load real pull requests.
   unset GH_TOKEN GITHUB_TOKEN
-  local n=1 s list=() flags=() devices=$SHOWCASE_IOS_DEVICES look=$APPEARANCE profile=0 code=0
-  for s in $CAPTURE_SCENES; do if [ "$s" = PART ]; then n=$((n+1)); elif [ "$n" = "$1" ]; then case "$s" in profile:page) profile=page ;; *:*) devices="--device ${s%%:*}"; look=${s##*:} ;; *) list+=("$s") ;; esac; fi; done
+  local n=1 s list=() flags=() devices=$SHOWCASE_IOS_DEVICES look=$APPEARANCE profile=0 code=0 prewarm=on
+  for s in $CAPTURE_SCENES; do if [ "$s" = PART ]; then n=$((n+1)); elif [ "$n" = "$1" ]; then case "$s" in profile:page) profile=page ;; rest:1) export F9_REST=1 ;; prewarm:off) prewarm=off ;; *:*) devices="--device ${s%%:*}"; look=${s##*:} ;; *) list+=("$s") ;; esac; fi; done
   [ ${#list[@]} -gt 0 ] || { echo "PART $1 is empty"; return 0; }
   [[ "${list[0]}" =~ ^(threads|device-approval)$ ]] || list=("threads~9$1" "${list[@]}")
   for s in "${list[@]}"; do flags+=(--scene "$s"); done
   # Fixtures are seeded for every scene named in CAPTURE_SCENES; the approval prompt would cover all other parts.
   case " ${list[*]} " in *" device-approval "*) ;; *) export CAPTURE_SCENES="${CAPTURE_SCENES//device-approval/}" ;; esac
   echo "PART $1 ($devices, $look): ${list[*]}"; echo "ran=1" >> "$GITHUB_OUTPUT"; date -u
+  # Memory question (F9): the same Mac with and without the tabs that are built ahead. Metro reads this checkout, so the
+  # file with one other line is enough; every part puts the branch's own file back first.
+  local tabs=apps/mobile/src/features/layout/workspace/WorkspaceNativeTabs.ios.tsx
+  git checkout -q "$GITHUB_SHA" -- "$tabs"
+  [ "$prewarm" = on ] || cp scripts/f9/tabs-without-prewarm.txt "$tabs"
+  echo "PREWARM $prewarm: $(grep 'const prewarmReady' "$tabs")"
   # A running job has no readable log; the check lines go up with the frames.
   local log=artifacts/app-store/screenshots/apple/log-part$1.txt; mkdir -p "$(dirname "$log")"
   # F9: a watcher beside the capture records why the app stands still. A CPU profile costs time itself, so only a part

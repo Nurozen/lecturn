@@ -2014,8 +2014,8 @@ async function captureIos(
       NodeProcess.stdout.write(`RELAUNCH ios old pid ${before} is gone\n`);
       await NodeFSP.rm(readyPath, { force: true });
     }
-    // Capture-only (F9): "pr-diff~2NN" is a timed opening; it is left 30 s after the app calls it ready.
-    const opening = /^pr-diff~2\d\d$/.test(iosShot) ? watchOpening(simulator.udid, iosShot) : null;
+    // Capture-only (F9): "pr-diff~2NN" is a timed opening; it is left 30 s after the app calls it ready. Tabs likewise.
+    const opening = /^(?:pr-diff|pulls|issues)~2\d\d$/.test(iosShot) ? watchOpening(simulator.udid, iosShot) : null;
     await NodeFSP.writeFile(scenePath, scene);
     if (iosFresh) await launchShowcaseApp(true, scene);
     if ((scene as string) === "cold-start") {
@@ -2632,6 +2632,10 @@ async function captureIos(
     }
     await finalizeCapture(destination, capture.device);
     await noteMemory(simulator.udid, iosShot);
+    if (sceneIndex === 0 && NodeProcess.env.F9_REST === "1") {
+      await delay(60_000); // the start screen at rest
+      await noteKinds("start");
+    }
    } catch (error) {
     if (sceneIndex === 0) throw error;
     NodeProcess.stdout.write(
