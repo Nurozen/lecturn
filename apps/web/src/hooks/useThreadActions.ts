@@ -31,6 +31,7 @@ import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "../state/server";
 import { isScratchProject } from "@lecturn/client-runtime/state/projects";
+import { filesystemEnvironment } from "../state/filesystem";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
@@ -57,7 +58,12 @@ import { clearThreadPreviewState } from "../previewStateStore";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
-import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
+import {
+  checkoutsRemovedWithWorktree,
+  formatWorktreePathForDisplay,
+  getOrphanedWorktreePathForThread,
+  worktreeDeleteQuestion,
+} from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
 import * as ThreadUndo from "@lecturn/client-runtime/state/thread-undo";
@@ -368,6 +374,13 @@ export function useThreadActions() {
   const refreshVcsStatus = useAtomCommand(vcsEnvironment.refreshStatus, {
     reportFailure: false,
   });
+  const readLocalVcsStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, {
+    reportFailure: false,
+  });
+  const loadTaskFolder = useAtomQueryRunner(filesystemEnvironment.taskFolder, {
+    reportFailure: false,
+    refresh: true,
+  });
   const sidebarThreadSortOrder = useClientSettings((settings) => settings.sidebarThreadSortOrder);
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
   const confirmThreadUnpin = useClientSettings((settings) => settings.confirmThreadUnpin);
@@ -594,16 +607,39 @@ export function useThreadActions() {
     const automaticWorktreeCleanup = environmentSettings
       ? resolveWorktreeCleanup(environmentSettings, thread.projectId).worktreeOnDelete
       : false;
-    if (canDeleteWorktree && localApi && !automaticWorktreeCleanup) {
+    if (
+      canDeleteWorktree &&
+      orphanedWorktreePath !== null &&
+      localApi &&
+      !automaticWorktreeCleanup
+    ) {
+      const { environmentId } = threadRef;
+      const found = await loadTaskFolder({
+        environmentId,
+        input: { worktreePath: orphanedWorktreePath },
+      });
+      const checkouts = await Promise.all(
+        checkoutsRemovedWithWorktree(
+          orphanedWorktreePath,
+          found._tag === "Success" ? found.value.taskFolder : null,
+        ).map(async (checkout) => {
+          const status = await readLocalVcsStatus({ environmentId, input: { cwd: checkout.path } });
+          return {
+            ...checkout,
+            uncommitted:
+              status._tag === "Success" && status.value.isRepo
+                ? status.value.hasWorkingTreeChanges
+                : null,
+          };
+        }),
+      );
       const confirmationResult = await settlePromise(() =>
         localApi.dialogs.confirm(
-          [
-            m(msg("This thread is the only one linked to this worktree:")),
-            displayWorktreePath ?? orphanedWorktreePath,
-            "",
-            m(msg("Files in it that are not committed are deleted with it.")),
-            m(msg("Delete the worktree too?")),
-          ].join("\n"),
+          worktreeDeleteQuestion({
+            worktreePath: orphanedWorktreePath,
+            checkouts,
+            checkoutsKnown: found._tag === "Success",
+          }),
           { variant: "destructive" },
         ),
       );

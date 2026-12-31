@@ -1,8 +1,11 @@
+import "../../index.css";
+
 import { createRef } from "react";
 import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { requestConfirmDialog, resetConfirmDialogForTests } from "~/confirmDialog";
+import { worktreeDeleteQuestion } from "~/worktreeCleanup";
 import { act, render } from "../../../test/render";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { Button } from "./button";
@@ -105,4 +108,42 @@ describe("dialog initial focus", () => {
 
     await expect.element(page.getByRole("dialog")).toHaveFocus();
   });
+});
+
+it("shows uncommitted work and both buttons of a long worktree question without scrolling", async () => {
+  resetConfirmDialogForTests();
+  await page.viewport(390, 480);
+  await using _screen = await render(<ConfirmDialogHost />);
+  await act(() => {
+    void requestConfirmDialog(
+      worktreeDeleteQuestion({
+        worktreePath: "/worktrees/thread",
+        checkouts: Array.from({ length: 24 }, (_, index) => ({
+          repository: `service-${index + 1}`,
+          path: `/worktrees/thread/service-${index + 1}`,
+          uncommitted: index === 23,
+        })),
+        checkoutsKnown: true,
+      }),
+      { variant: "destructive" },
+    );
+  });
+
+  await expect
+    .element(page.getByRole("heading", { name: "Delete all 24 worktrees too?" }))
+    .toBeInViewport({ ratio: 1 });
+  for (const name of ["Cancel", "Confirm"]) {
+    await expect
+      .element(page.getByRole("button", { name, exact: true }))
+      .toBeInViewport({ ratio: 1 });
+  }
+  const atRisk = "service-24 (uncommitted changes)";
+  const question = page.getByText(/service-24 \(uncommitted changes\)/).element();
+  const text = question.firstChild!;
+  const line = document.createRange();
+  line.setStart(text, text.textContent!.indexOf(atRisk));
+  line.setEnd(text, text.textContent!.indexOf(atRisk) + atRisk.length);
+  expect(line.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    question.getBoundingClientRect().bottom,
+  );
 });

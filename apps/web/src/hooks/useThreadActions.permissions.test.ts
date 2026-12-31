@@ -3,6 +3,7 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
+  type TaskFolder,
   ThreadId,
   type ScopedThreadRef,
 } from "@lecturn/contracts";
@@ -29,6 +30,10 @@ const state = vi.hoisted(() => ({
   worktreeThreadIds: [] as string[],
   worktreeLookupFails: false,
   heldByWorkspace: false,
+  taskFolder: null as TaskFolder | null | "unreadable",
+  /** Checkouts with uncommitted changes, and those whose Git status cannot be read. */
+  uncommitted: [] as string[],
+  unreadable: [] as string[],
   scopes: new Map<string, Set<string>>(),
   threads: [] as {
     environmentId: EnvironmentId;
@@ -79,7 +84,16 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand:
     (action: string) =>
-    async (request: { environmentId: string; input: { threadId?: string } }) => {
+    async (request: { environmentId: string; input: { threadId?: string; cwd?: string } }) => {
+      if (action === "refreshLocalStatusForPicker") {
+        const cwd = request.input.cwd!;
+        return state.unreadable.includes(cwd)
+          ? AsyncResult.failure(Cause.fail(new Error("Git status failed")))
+          : AsyncResult.success({
+              isRepo: !cwd.endsWith("/not-a-repository"),
+              hasWorkingTreeChanges: state.uncommitted.includes(cwd),
+            });
+      }
       state.requests.push({ action, ...request });
       const scope =
         action === "removeWorktree" ? AuthSourceControlWriteScope : AuthOrchestrationOperateScope;
@@ -103,13 +117,17 @@ vi.mock("../state/use-atom-query-runner", () => ({
               threadIds: state.worktreeThreadIds,
               ...(state.heldByWorkspace ? { heldByWorkspace: true } : {}),
             })
-        : state.sessionLookupFails
-          ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
-          : AsyncResult.success({
-              authenticated: true,
-              scopes: [...(state.scopes.get(environmentId) ?? [])],
-              auth: { serverUpdateScope: "environment:maintain" },
-            }),
+        : family === "taskFolder"
+          ? state.taskFolder === "unreadable"
+            ? AsyncResult.failure(Cause.fail(new Error("Task folder lookup failed")))
+            : AsyncResult.success({ taskFolder: state.taskFolder })
+          : state.sessionLookupFails
+            ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
+            : AsyncResult.success({
+                authenticated: true,
+                scopes: [...(state.scopes.get(environmentId) ?? [])],
+                auth: { serverUpdateScope: "environment:maintain" },
+              }),
 }));
 vi.mock("../state/orchestration", () => ({
   orchestrationEnvironment: {
@@ -143,8 +161,13 @@ vi.mock("../state/threads", () => ({
   ),
 }));
 vi.mock("../state/vcs", () => ({
-  vcsEnvironment: { removeWorktree: "removeWorktree", refreshStatus: "refreshStatus" },
+  vcsEnvironment: {
+    removeWorktree: "removeWorktree",
+    refreshStatus: "refreshStatus",
+    refreshLocalStatusForPicker: "refreshLocalStatusForPicker",
+  },
 }));
+vi.mock("../state/filesystem", () => ({ filesystemEnvironment: { taskFolder: "taskFolder" } }));
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readThreadShell: (ref: ScopedThreadRef) =>
@@ -282,6 +305,9 @@ beforeEach(() => {
   state.worktreeThreadIds = [];
   state.worktreeLookupFails = false;
   state.heldByWorkspace = false;
+  state.taskFolder = null;
+  state.uncommitted = [];
+  state.unreadable = [];
   state.scopes = new Map([
     [primary, new Set([AuthOrchestrationOperateScope])],
     [secondary, new Set<string>()],
@@ -474,6 +500,136 @@ describe("thread action permissions", () => {
       "removeWorktree",
       "refreshStatus",
     ]);
+  });
+
+  const taskFolder: TaskFolder = {
+    root: "/worktrees/thread",
+    projectId: ProjectId.make("project"),
+    projectRoot: "/work/shop",
+    anchor: "/work",
+    projectPath: "/worktrees/thread/shop",
+    projectIsWorktree: true,
+    repositories: ["api", "docs", "web"].map((name) => ({
+      name,
+      repositoryPath: `/work/${name}`,
+      worktreePath: `/worktrees/thread/${name}`,
+    })),
+  };
+  const single = ["This thread is the only one linked to this worktree:"];
+  const ending = (question: string) => [
+    "",
+    "Files in it that are not committed are deleted with it.",
+    question,
+  ];
+  it.each([
+    {
+      name: "a clean single worktree by its folder",
+      worktreePath: "/worktrees/thread",
+      lines: [...single, "thread", ...ending("Delete the worktree too?")],
+    },
+    {
+      name: "uncommitted changes in a single worktree",
+      worktreePath: "/worktrees/thread",
+      uncommitted: ["/worktrees/thread"],
+      lines: [
+        ...single,
+        "thread",
+        "",
+        "It has uncommitted changes.",
+        ...ending("Delete the worktree too?"),
+      ],
+    },
+    {
+      name: "a single worktree whose status fails",
+      worktreePath: "/worktrees/thread",
+      unreadable: ["/worktrees/thread"],
+      lines: [
+        ...single,
+        "thread",
+        "",
+        "Lecturn could not check it for uncommitted changes.",
+        ...ending("Delete the worktree too?"),
+      ],
+    },
+    {
+      name: "a folder that is no longer a repository",
+      worktreePath: "/worktrees/not-a-repository",
+      lines: [
+        ...single,
+        "not-a-repository",
+        "",
+        "Lecturn could not check it for uncommitted changes.",
+        ...ending("Delete the worktree too?"),
+      ],
+    },
+    {
+      name: "every repository of a task folder with its state, those at risk first",
+      worktreePath: "/worktrees/thread/shop/",
+      taskFolder,
+      uncommitted: ["/worktrees/thread/api"],
+      unreadable: ["/worktrees/thread/docs"],
+      lines: [
+        ...single,
+        "shop",
+        "",
+        "It holds worktrees of these 4 repositories:",
+        "• api (uncommitted changes)",
+        "• docs (could not check for uncommitted changes)",
+        "• shop",
+        "• web",
+        ...ending("Delete all 4 worktrees too?"),
+      ],
+    },
+    {
+      name: "the only repository of a project folder that has no Git",
+      worktreePath: "/worktrees/thread/shop",
+      taskFolder: {
+        ...taskFolder,
+        projectIsWorktree: false,
+        repositories: taskFolder.repositories.slice(0, 1),
+      },
+      lines: [
+        ...single,
+        "shop",
+        "",
+        "It holds a worktree of this repository:",
+        "• api",
+        ...ending("Delete the worktree too?"),
+      ],
+    },
+    {
+      name: "one repository inside a task folder, whose removal leaves the others",
+      worktreePath: "/worktrees/thread/api",
+      taskFolder,
+      lines: [...single, "api", ...ending("Delete the worktree too?")],
+    },
+    {
+      name: "that the repositories could not be read",
+      worktreePath: "/worktrees/thread",
+      taskFolder: "unreadable" as const,
+      lines: [
+        ...single,
+        "thread",
+        "",
+        "Lecturn could not check whether it holds more repositories.",
+        ...ending("Delete the worktree too?"),
+      ],
+    },
+  ])("the worktree question names $name", async (scenario) => {
+    state.scopes
+      .get(secondary)!
+      .add(AuthOrchestrationOperateScope)
+      .add(AuthSourceControlWriteScope);
+    state.threads[0]!.worktreePath = scenario.worktreePath;
+    state.taskFolder = scenario.taskFolder ?? null;
+    state.uncommitted = scenario.uncommitted ?? [];
+    state.unreadable = scenario.unreadable ?? [];
+    state.confirm.mockResolvedValue(false);
+    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+    expect(state.confirm).toHaveBeenCalledExactlyOnceWith(scenario.lines.join("\n"), {
+      variant: "destructive",
+    });
+    expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
   });
 
   it("clears the drafts of the side chats deleted with it", async () => {
