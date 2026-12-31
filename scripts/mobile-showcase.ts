@@ -2495,6 +2495,26 @@ async function captureIos(
         const hit = iosPick(beside.length > 0 ? beside : found, step.last);
         NodeProcess.stdout.write(`STEP ios ${iosShot} ${JSON.stringify({ ...step, pattern: String(pattern ?? step.field ?? "") })} hit=${JSON.stringify(hit?.frame ?? null)}\n`);
         if (step.film === "start") { iosFilm = await watchOpening(simulator.udid, iosShot.replace("~", "-film"), true); iosFilm?.request(); continue; }
+        if (step.timedTap) {
+          // The target is read before the clock starts. AXe waits about 3 s before it taps, so the page's own time runs
+          // from the first moved picture, not from this request.
+          const find = async () => iosPick((await iosNodes()).filter((n) => step.timedTap!.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.height ?? 999) < 260));
+          let target = await find();
+          for (let round = 0; round < 6; round += 1) {
+            const f = target?.frame as IosFrame | undefined;
+            const middle = f ? (f.y + f.height / 2) / screen.height : 1;
+            if (f && middle > 0.15 && middle < 0.85) break;
+            await runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(screen.width * 0.65)), "--start-y", String(Math.round(screen.height * 0.7)), "--end-x", String(Math.round(screen.width * 0.65)), "--end-y", String(Math.round(screen.height * 0.4)), "--duration", "1"]).catch(() => undefined);
+            await delay(4_000);
+            target = await find();
+          }
+          const timed = await watchOpening(simulator.udid, iosShot.replace(/^.*~/, "pr-tap~"));
+          timed?.request();
+          if (!(await iosTapNode(target, "timed-tap"))) NodeProcess.stdout.write(`ios ${iosShot} no target labels=${JSON.stringify(nodes.map((n) => String(n.AXLabel ?? "")).filter(Boolean).slice(0, 80))}\n`);
+          timed?.ready();
+          await timed?.finish();
+          continue;
+        }
         if (step.keep) {
           await runCommand("xcrun", ["simctl", "io", simulator.udid, "screenshot", NodePath.join(NodeProcess.env.F9_DIR ?? outputDirectory, `${iosShot}-${new Date().toISOString().slice(11, 19).replaceAll(":", "")}-${step.keep}.png`)]).catch(() => undefined);
           continue;
@@ -2556,7 +2576,14 @@ async function captureIos(
           const f = hit.frame as IosFrame;
           const y = String(Math.round(f.y + f.height / 2));
           const from = Math.round(f.x + f.width - 24);
-          await runAxe(simulator.udid, ["swipe", "--start-x", String(from), "--start-y", y, "--end-x", String(from - 135), "--end-y", y, "--duration", "1.2"]).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} drag failed: ${String(error)}\n`));
+          // A slow simulator can miss a swipe of few moves: look whether the row moved, then try finer and slower ones.
+          for (const [length, duration, delta] of [[135, "1.2", ""], [150, "1.6", "6"], [150, "3", "4"]] as const) {
+            await runAxe(simulator.udid, ["swipe", "--start-x", String(from), "--start-y", y, "--end-x", String(from - length), "--end-y", y, "--duration", duration, ...(delta ? ["--delta", delta] : [])]).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} drag failed: ${String(error)}\n`));
+            await delay(2_500);
+            const now = iosPick((await iosNodes()).filter((n) => step.drag!.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.height ?? 999) < 260))?.frame as IosFrame | undefined;
+            NodeProcess.stdout.write(`DRAG ios ${iosShot} length=${length} s=${duration} delta=${delta || "50"} x before=${f.x} after=${now?.x ?? "gone"}\n`);
+            if (!now || now.x < f.x - 40) break;
+          }
         } else if (hit && step.press) {
           const f = hit.frame as IosFrame;
           await iosTouch(f.x + f.width / 2, f.y + f.height / 2);
@@ -3500,6 +3527,8 @@ type CaptureStep = {
   readonly drag?: RegExp;
   /** iOS: a video of the steps between start and stop. */
   readonly film?: "start" | "stop";
+  /** iOS: a real tap on the match, timed like the other steps (F9). */
+  readonly timedTap?: RegExp;
   /** iOS: keeps a picture under this name in the part's folder. */
   readonly keep?: string;
   /** iOS: taps a tab at the bottom and keeps a picture of the page 10 s later. */
@@ -3637,9 +3666,12 @@ Object.assign(CAPTURE_STEPS, {
   "terminal-long-up": { steps: Array.from({ length: 10 }, () => ({ swipe: [0.6, 0.3, 0.6, 0.75] as const })) },
   "search-empty": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
   "thread-swipe": { steps: [{ drag: CAPTURE_THREAD_ROW, only: "android" }] },
+  // A user's way to the changes: the pull request rests, then a real tap on a file. Nothing but the page is built (F9).
+  "pull-request~33": { steps: [{ wait: 20_000 }, { keep: "before" }, { timedTap: /^View diff for .*handoff\.ts/ }, { keep: "after" }] },
+  "pull-request~34": { steps: [{ wait: 20_000 }, { keep: "before" }, { timedTap: /^View diff for .*handoff\.ts/ }, { keep: "after" }] },
   "threads~31": { steps: [{ drag: CAPTURE_THREAD_ROW }] },
   "threads~32": { steps: [{ drag: /^Put the command center/ }] },
-  "threads~33": { steps: [{ tap: /^Settled\b/, optional: true }, { drag: /^Tune the handoff haptics/ }] },
+  "threads~33": { steps: [{ tap: /^Settled\b|^\d+ settled threads?$/, optional: true }, { drag: /^Tune the handoff haptics/ }] },
   "swipe-large~31": { steps: [{ drag: CAPTURE_THREAD_ROW }] },
   "threads~34": { steps: [{ film: "start" }, { tab: /^(?:PRs?|Issues?)$/ }, { tab: /^Apps$/ }, { tab: /^Usage$/ }, { tab: /^Settings$/ }, { tab: /^Chats$/ }, { tab: /^(?:PRs?|Issues?)$/ }, { film: "stop" }] },
   // Issues shares the tab with pull requests; the app remembers the choice, so after a new start (~502) the first visit builds it.
