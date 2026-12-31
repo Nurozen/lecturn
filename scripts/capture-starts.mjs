@@ -52,7 +52,7 @@ async function startSide(s) {
     cwd: s.tree, stdio: ["ignore", log, log],
     env: { ...process.env, F9_DIR: s.dir, NODE_OPTIONS: `--import=${join(s.tree, "scripts/capture-tick.mjs")}` },
   }));
-  for (let i = 0; !existsSync(join(s.work, "servers.json")); i += 1) { if (i > 600) throw new Error(`${s.side}: the servers did not come up`); await wait(1_000); }
+  for (let i = 0; !existsSync(join(s.work, "servers.json")); i += 1) { if (i > 1_200) throw new Error(`${s.side}: the servers did not come up`); await wait(1_000); }
   s.servers = JSON.parse(readFileSync(join(s.work, "servers.json"), "utf8"));
   say(`${s.side} servers ${s.servers.map((x) => `${x.label}:${x.port}`).join(", ")}`);
 }
@@ -178,7 +178,7 @@ try {
   const devices = JSON.parse(await must(simctl(["list", "devices", "available", "-j"]), "list")).devices;
   const [runtime, like] = Object.entries(devices).filter(([key]) => key.includes("iOS")).flatMap(([key, list]) => list.map((d) => [key, d])).filter(([, d]) => d.name === "iPad Pro 13-inch (M5)").at(-1);
   say(`simulators like ${like.name}, ${runtime}`);
-  await Promise.all(sides.map(startSide));
+  for (const s of sides) await startSide(s); // one after the other: six at once are too much for four processors
   for (const s of sides) await startSimulator(s, { type: like.deviceTypeIdentifier, runtime });
   for (const s of sides) for (let i = 0; !s.paired && i < 3; i += 1) await oneStart(s, "first", false);
   if (sides.some((s) => !s.paired)) throw new Error("a side could not be paired");

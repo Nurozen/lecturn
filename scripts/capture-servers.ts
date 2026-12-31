@@ -18,7 +18,17 @@ const servers: NodeChildProcess.ChildProcess[] = [];
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main(): Promise<void> {
-  const environments = await startShowcaseEnvironments(NodePath.join(folder, "root"), (server) => servers.push(server));
+  // A slow hosted Mac can miss the minute that each server has to come up; then all three start anew.
+  let environments: Awaited<ReturnType<typeof startShowcaseEnvironments>> = [];
+  for (let attempt = 1; environments.length === 0; attempt += 1) {
+    try {
+      environments = await startShowcaseEnvironments(NodePath.join(folder, `root-${attempt}`), (server) => servers.push(server));
+    } catch (error) {
+      NodeProcess.stdout.write(`SERVERS attempt ${attempt}: ${String(error)}\n`);
+      await Promise.all(servers.splice(0).map((server) => stopProcess(server)));
+      if (attempt === 4) throw error;
+    }
+  }
   const list = environments.map(({ label, port, baseDir, environmentId }) => ({ label, port, baseDir, environmentId }));
   await NodeFSP.writeFile(NodePath.join(folder, "servers.json"), JSON.stringify(list, null, 1));
   NodeProcess.stdout.write(`SERVERS up ${list.map((item) => `${item.label}:${item.port}`).join(", ")}\n`);
