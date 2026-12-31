@@ -75,19 +75,64 @@ describe("projects and threads the lists hide", () => {
     expect(handed).toMatchObject({ draft: { projectId: "plain" } });
   });
 
-  it("are not offered as a Settings scope, unless one is already selected", () => {
+  it("are not offered as a Settings scope, unless one is selected or the Projects page asks", () => {
     const groups = buildProjectGroups({
       projects,
       settings: { sidebarProjectGroupingMode: "separate", sidebarProjectGroupingOverrides: {} },
     });
-    const offered = (selectedProjectKey: string | null) =>
-      settingsScopeProjectGroups(groups, [{ environmentId }], selectedProjectKey).map(
+    const offered = (selectedProjectKey: string | null, withHidden?: boolean) =>
+      settingsScopeProjectGroups(groups, [{ environmentId }], selectedProjectKey, withHidden).map(
         (group) => group.representative.id,
       );
     expect(offered(null)).toEqual(["plain"]);
     const selected = groups.find((group) => group.representative.id === space.id)!;
     expect(offered(selected.key)).toEqual(expect.arrayContaining(["space", "plain"]));
     expect(offered(selected.key)).toHaveLength(2);
+    expect(offered(null, true)).toEqual(expect.arrayContaining(["rocket", "space", "plain"]));
+    expect(offered(null, true)).toHaveLength(3);
+  });
+
+  it("can be chosen on the Projects page, which then hands them to its name and removal form", () => {
+    const groups = buildProjectGroups({
+      projects,
+      settings: { sidebarProjectGroupingMode: "separate", sidebarProjectGroupingOverrides: {} },
+    });
+    const hidden = groups.find((group) => group.representative.id === app.id)!;
+    const target = stubbed({ environmentId, label: "Mac" });
+    const targets = [target];
+    let managed: unknown = null;
+    const { SettingsProjectOverviewRouteScreen } = loadStubbedModule({
+      file: "src/features/settings/SettingsProjectOverviewRouteScreen.tsx",
+      modules: {
+        "./settings-environment-filter": {
+          useSettingsEnvironmentFilter: () => ({
+            availableTargets: targets,
+            selectedTargets: targets,
+            projectGroups: groups,
+            selectedProjectKey: hidden.key,
+          }),
+        },
+        "./components/SettingsEnvironmentFilterHeader": {
+          useSettingsEnvironmentMenu: (withHidden?: boolean) => {
+            handed = withHidden;
+            return { title: "Filter", items: [] };
+          },
+        },
+        "@lecturn/client-runtime/state/project-grouping": stubbed({
+          deriveProjectGroupLabel: (input: { readonly members: unknown }) => {
+            managed = input.members;
+            return "Rocket";
+          },
+        }),
+      },
+    });
+    try {
+      renderStubbed(SettingsProjectOverviewRouteScreen);
+    } catch {
+      // The rest of the form needs a whole host; the project to manage is chosen before it.
+    }
+    expect(handed).toBe(true);
+    expect(managed).toEqual([app]);
   });
 
   it("are never the thread a pull request link opens", () => {

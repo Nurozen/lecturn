@@ -121,7 +121,8 @@ export function SettingsEnvironmentFilterProvider(props: {
   );
 }
 
-export function useSettingsEnvironmentFilter() {
+/** `withHidden` also offers app projects and archived Stave spaces. */
+export function useSettingsEnvironmentFilter(withHidden = false) {
   const selection = useContext(SettingsEnvironmentSelectionContext);
   if (selection === null) throw new Error("Settings environment filter provider is missing.");
   const { selectedIds, selectedProjectKey, setSelectedIds, selectProject, getSelectedProjectKey } =
@@ -142,8 +143,9 @@ export function useSettingsEnvironmentFilter() {
     [availableTargets, selectedIds],
   );
   const selectableProjectGroups = useMemo(
-    () => settingsScopeProjectGroups(projectGroups, selectedTargets, selectedProjectKey),
-    [projectGroups, selectedTargets, selectedProjectKey],
+    () =>
+      settingsScopeProjectGroups(projectGroups, selectedTargets, selectedProjectKey, withHidden),
+    [projectGroups, selectedTargets, selectedProjectKey, withHidden],
   );
   return useMemo(
     () => ({

@@ -2424,6 +2424,9 @@ preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream'
   calling thread, a named project and the project a URL resolves to. A new issue tool does both.
   Clients list `useListedProjects()`; a server list that reads each repository once drops hidden
   projects on the server, because it names the first project only.
+- **Settings > Projects lists every project.** Pickers and filters leave out app projects and archived
+  Stave spaces, but this page lists them, because nothing else renames or removes them:
+  `projectScopeGroups` on web, `useSettingsEnvironmentMenu(true)` on the phone.
 - **What outside readers get.** `apps/outsideFields.ts` decides each field for guests, apps and
   embeds; typecheck and `outsideFields.test.ts` fail until a new one is listed. Keep it inside unless
   an embed needs it. A new server capability for the owner goes into `OWNER_CAPABILITIES`

@@ -4,6 +4,7 @@ import type {
   UpdateProjectInput,
 } from "@lecturn/client-runtime/state/projects";
 import {
+  AppId,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
@@ -714,6 +715,32 @@ describe("project settings scope", () => {
         machine: primaryId,
       }),
     );
+  });
+
+  it("lists an app project and an archived Stave space, and opens the app project", async () => {
+    setup();
+    const [project] = state.projects;
+    state.projects = [
+      {
+        ...project!,
+        title: "Rocket",
+        appBinding: { appId: AppId.make("com.example.rocket"), workspaceRoot: "/work/rocket" },
+      },
+      {
+        ...project!,
+        id: ProjectId.make("project-space"),
+        title: "Old space",
+        workspaceRoot: "/work/space",
+        repositoryIdentity: null,
+        stave: { spaceId: "space", isSaga: false, state: "archived", repos: [], memories: [] },
+      },
+    ];
+    await using _screen = await mountSettings({});
+
+    await expect.element(page.getByRole("button", { name: /^Old space/ })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: /^Rocket/ }));
+    await expect.element(page.getByRole("textbox", { name: "Project name" })).toHaveValue("Rocket");
+    await expect.element(page.getByRole("button", { name: /^Remove project/ })).toBeEnabled();
   });
 
   it("offers only the selected project's checkout environments", async () => {
