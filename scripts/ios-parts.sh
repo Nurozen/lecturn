@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Capture-only (not for merge): iOS jobs that keep what they made. This variant builds and watches a RELEASE app (F9).
+# starts:<minutes> in a group runs the start job (F9) with both sides' apps instead of pictures.
 # select-xcode | app-get <run id> | app-pack | capture <part>. CAPTURE_SCENES may hold the word PART between groups.
 # A group may name its own device and appearance with a word such as ipad-13:dark; the word file-error:1 makes the
 # made-up GitHub fail each time the app asks for a full file.
@@ -45,7 +46,30 @@ app_pack() {
   cat "$t/APP" "$t/app.sha256"; ls -la "$t"
 }
 
+starts() { # F9 start job. Words: starts:<minutes>, main:<commit>:<run with main's app>
+  local w minutes=60 sha="" from="" t="$RUNNER_TEMP/main-app" tree="$RUNNER_TEMP/main-tree" out shots=artifacts/app-store/screenshots/apple
+  for w in "$@"; do case "$w" in starts:*) minutes=${w#*:} ;; main:*) sha=$(cut -d: -f2 <<< "$w"); from=$(cut -d: -f3 <<< "$w") ;; esac; done
+  echo "ran=1" >> "$GITHUB_OUTPUT"; date -u; echo "STARTS $minutes min, main $sha, its app from run $from"
+  if [ ! -e "$tree/ready" ]; then # main's sources for main's servers, and main's finished app
+    rm -rf "$t"; mkdir -p "$t"; gh run download "$from" -R "$GITHUB_REPOSITORY" -n ios-showcase-app -D "$t"
+    (cd "$t" && shasum -a 256 -c app.sha256 && tar -xzf app.tgz); cat "$t/APP"; grep -qx "release $(uname -m)" "$t/APP"
+    git fetch --depth 1 origin "$sha"
+    git worktree add --detach --no-checkout "$tree" "$sha"
+    (cd "$tree" && git checkout "$sha" -- . ':(exclude).repos' && vp install --filter=@lecturn/scripts... --filter=lecturn...)
+    cp scripts/capture-servers.ts "$tree/scripts/"; cmp scripts/capture-tick.mjs "$tree/scripts/capture-tick.mjs"
+    touch "$tree/ready"
+  fi
+  unset GH_TOKEN GITHUB_TOKEN
+  out=$PWD/$shots/starts-$PART_NUMBER; mkdir -p "$out"
+  { sw_vers -productVersion; xcodebuild -version; echo "${ImageOS:-} ${ImageVersion:-}"; date -u; git rev-parse HEAD; echo "$sha"; cat "$RUNNER_TEMP/showcase-app/APP" "$t/APP"; } > "$out/versions.txt"
+  export SIDES="[{\"side\":\"branch\",\"tree\":\"$PWD\",\"source\":\"$PWD/$DIR/Lecturn.app\"},{\"side\":\"main\",\"tree\":\"$tree\",\"source\":\"$t/Lecturn.app\"}]"
+  node scripts/capture-starts.mjs "$out" "$minutes" 2>&1 | tee "$out/output.txt"
+}
+
 capture() { # one group of scenes; groups after the first start from the thread list
+  local words; words=$(awk -v n="$1" 'BEGIN { RS = "PART" } NR == n' <<< "$CAPTURE_SCENES" | tr '\n' ' ')
+  # shellcheck disable=SC2086
+  case "$words" in *starts:*) CAPTURE_SCENES=threads PART_NUMBER=$1 starts $words; return ;; esac
   # The fixture has no GitHub login; the job's token would load real pull requests.
   unset GH_TOKEN GITHUB_TOKEN
   local n=1 s list=() flags=() devices=$SHOWCASE_IOS_DEVICES look=$APPEARANCE
