@@ -20,10 +20,19 @@ select_xcode() {
     if (!all.some((r) => r.isAvailable && (!r.supportedArchitectures || r.supportedArchitectures.includes(mine)))) { console.log("G1 no iOS simulator for", mine); process.exit(1); }'
 }
 
+fetch_app() { # <run> <folder>: the app of an earlier run; the network of a runner can fail for a while
+  local i
+  for i in 1 2 3 4; do
+    rm -rf "$2"; mkdir -p "$2"
+    gh run download "$1" -R "$GITHUB_REPOSITORY" -n ios-showcase-app -D "$2" && return 0
+    echo "APP download $i of run $1 failed"; sleep 20
+  done
+  return 1
+}
+
 app_get() { # reuse the app of an earlier run. Its JavaScript is inside, so everything but the scripts must be equal.
   local t="$RUNNER_TEMP/showcase-app" from changed
-  rm -rf "$t"; mkdir -p "$t"
-  gh run download "$1" -R "$GITHUB_REPOSITORY" -n ios-showcase-app -D "$t" || { echo "APP no artifact in run $1"; return 1; }
+  fetch_app "$1" "$t" || { echo "APP no artifact in run $1"; return 1; }
   (cd "$t" && shasum -a 256 -c app.sha256) || return 1
   cat "$t/APP"; grep -qx "release $(uname -m)" "$t/APP" || { echo "APP is not a release app for $(uname -m)"; return 1; }
   from=$(sed -n 's/^commit //p' "$t/APP")
@@ -48,7 +57,7 @@ app_pack() {
 main_tree() { # <commit> <run with main's app>: main's sources, servers and finished app beside this checkout
   local sha=$1 from=$2 t="$RUNNER_TEMP/main-app" tree="$RUNNER_TEMP/main-tree" i built changed f
   [ ! -e "$tree/ready" ] || return 0
-  rm -rf "$t"; mkdir -p "$t"; gh run download "$from" -R "$GITHUB_REPOSITORY" -n ios-showcase-app -D "$t"
+  fetch_app "$from" "$t"
   (cd "$t" && shasum -a 256 -c app.sha256); cat "$t/APP"; grep -qx "release $(uname -m)" "$t/APP"
   for i in 1 2 3; do
     rm -rf "$tree"; git worktree prune
@@ -80,6 +89,7 @@ capture() { # one group of scenes; groups after the first start from the thread 
       run:*) variant=${s#*:} ;;             # M main, N both changes, O the branch as it is, T the tab change only
       main:*) main=${s#*:} ;;               # main:<commit>:<run>, once in the first part of a job with M parts
       text:*) text=" text=${s#*:}" ;;       # the app's own text size
+      look:*) export CAPTURE_LOOK=${s#*:} ;; # video or stream: pictures of the timed steps
       long:*) export CAPTURE_LONG_TITLE=1 ;;
       *:*) devices="--device ${s%%:*}"; look=${s##*:} ;;
       *) list+=("$s") ;;

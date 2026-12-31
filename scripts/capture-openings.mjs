@@ -107,9 +107,12 @@ export async function watchOpening(udid, shot, film = false) {
   mkdirSync(join(out(), "video"), { recursive: true });
   const file = join(out(), "video", `${shot}.mp4`);
   const folder = join(out(), "frames", shot);
-  const video = film ? await record(udid, file, shot) : null;
+  // Timed parts take no pictures at all; a part with the word look:video or look:stream is there for the first readable text.
+  const look = film ? "video" : shot === "start" ? "" : (process.env.CAPTURE_LOOK ?? "");
+  const video = look === "video" ? await record(udid, file, shot) : null;
   if (video) { await mark(udid, shot, "9:42"); await mark(udid, shot, "9:43"); }
-  const pictures = video ? null : await stream(udid, folder, shot, shot === "start" ? 1 : 2);
+  if (look && !video) mkdirSync(folder, { recursive: true });
+  const pictures = look === "stream" ? await stream(udid, folder, shot, 2) : null;
   let from = 0; let readyAt = 0; let loop = Promise.resolve();
   return {
     request() {
@@ -121,7 +124,7 @@ export async function watchOpening(udid, shot, film = false) {
         for (let k = 0; Date.now() - from < (shot === "start" ? 900_000 : LONGEST_MS) &&!(readyAt && Date.now() - readyAt > AFTER_READY_MS); k += 1) {
           const at = Date.now();
           const used = await app();
-          if (!video && !pictures) await run("xcrun", ["simctl", "io", udid, "screenshot", "--type=jpeg", join(folder, `${String(k).padStart(3, "0")}.jpg`)]);
+          if (look && !video && !pictures) await run("xcrun", ["simctl", "io", udid, "screenshot", "--type=jpeg", join(folder, `${String(k).padStart(3, "0")}.jpg`)]);
           note(`OPEN ${shot} frame ${k} at ${at - from} took ${Date.now() - at} pid ${used.pid} cpu ${used.cpu.toFixed(2)} rss ${used.rss}`);
           await sleep(Math.max(100, EVERY_MS - (Date.now() - at)));
         }
