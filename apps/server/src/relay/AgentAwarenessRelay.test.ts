@@ -612,6 +612,64 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect.each(["child", "child of a child"] as const)(
+    "publishes the parent once for an approval of a %s whose run has ended",
+    (asker) =>
+      Effect.gen(function* () {
+        const middle = waitingChild({
+          id: ThreadId.make("relay-middle-thread"),
+          pendingRuntimeRequest: null,
+          activityRunStatus: null,
+          status: "completed",
+        });
+        const ask = waitingChild(
+          asker === "child"
+            ? {}
+            : {
+                lineage: {
+                  rootThreadId: THREAD_ID,
+                  parentThreadId: middle.id,
+                  relationshipToParent: "subagent",
+                },
+              },
+        );
+        const parent = shell({ status: "completed" });
+        let child: OrchestrationV2ThreadShell = {
+          ...ask,
+          status: "completed",
+          activityRunStatus: null,
+        };
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (id) =>
+            Effect.sync(() => (id === child.id ? child : id === middle.id ? middle : parent)),
+        });
+        const phases = () => publications.map(({ state }) => state?.phase);
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        assert.deepStrictEqual(phases(), ["waiting_for_approval"]);
+        assert.isTrue(publications[0]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
+
+        // Later events of the child, its run starting and ending included, ring nobody again.
+        child = { ...child, status: "running", activityRunStatus: "running" };
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        child = {
+          ...child,
+          status: "completed",
+          activityRunStatus: null,
+          updatedAt: DateTime.makeUnsafe("2026-09-04T12:03:00.000Z"),
+        };
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepStrictEqual(phases(), ["waiting_for_approval"]);
+
+        child = { ...child, pendingRuntimeRequest: null };
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepStrictEqual(phases(), ["waiting_for_approval", "completed"]);
+      }),
+  );
+
   it.effect("keeps a Squire's thread quiet while a subagent below it waits", () =>
     Effect.gen(function* () {
       for (const role of ["home", "probe"] as const) {

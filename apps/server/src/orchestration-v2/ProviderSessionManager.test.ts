@@ -2,11 +2,13 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { subagentAwaitsUser } from "@lecturn/shared/agentAwareness";
 import { AgentScope } from "@lecturn/shared/AgentScope";
 import {
   CodexSettings,
   DeviceHostUnavailableError,
   EnvironmentId,
+  isLiveSubagentShell,
   MessageId,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -65,6 +67,8 @@ import {
   normalizeCodexThreadLoadModelSelection,
 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { makeReplayServerConfig } from "./testkit/ProviderReplayHarness.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -5059,6 +5063,7 @@ it.effect(
 
 const openSettledRunWithRequest = Effect.fn("openSettledRunWithRequest")(function* (
   state: Ref.Ref<TestProviderRuntimeState>,
+  options?: { readonly delegatedBy?: ThreadId },
 ) {
   const eventSink = yield* EventSink.EventSinkV2;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -5107,7 +5112,7 @@ const openSettledRunWithRequest = Effect.fn("openSettledRunWithRequest")(functio
   });
   yield* eventSink.write({
     events: [
-      yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+      yield* makeThreadCreatedEvent({ idAllocator, threadId, now, ...options }),
       yield* runEvent(1, "completed"),
     ],
   });
@@ -5192,8 +5197,10 @@ const openSettledRunWithRequest = Effect.fn("openSettledRunWithRequest")(functio
   });
   return {
     eventSink,
+    manager,
     projectionStore,
     threadId,
+    providerSessionId,
     runId,
     requestId: pending.requestId,
     adapterEvents,
@@ -5246,6 +5253,87 @@ it.effect("ProviderSessionManagerV2 stores a settled run's request and its withd
       ),
     );
   }),
+);
+
+it.effect.each(["withdrawal", "Stop", "idle limit", "restart"] as const)(
+  "ProviderSessionManagerV2 shows a delegated child's approval after its run until the %s ends it",
+  (end) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const releaseRecorded = yield* Deferred.make<void>();
+      const effect = Effect.gen(function* () {
+        const settled = yield* openSettledRunWithRequest(state, {
+          delegatedBy: ThreadId.make("thread:delegating-parent"),
+        });
+        const { manager, projectionStore, providerSessionId, threadId } = settled;
+        // What the parent's flag, the client's shell list and the relay's first snapshot read.
+        const shown = Effect.gen(function* () {
+          const shell = yield* projectionStore.getThreadShell(threadId);
+          assert.isNotNull(shell);
+          assert.isNull(shell!.activityRunStatus);
+          const { threads } = yield* projectionStore.getAgentAwarenessSnapshot(threadId);
+          const index = yield* projectionStore.listActiveShellIndex();
+          return {
+            request: shell!.pendingRuntimeRequest?.id ?? null,
+            sentToClients: isLiveSubagentShell(shell!),
+            asksUser: subagentAwaitsUser(threads[0]!),
+            inFirstSnapshot: index.find((entry) => entry.id === threadId)?.mayBeLive,
+          };
+        });
+        const quiet = {
+          request: null,
+          sentToClients: false,
+          asksUser: false,
+          inFirstSnapshot: false,
+        };
+        assert.deepEqual(yield* shown, quiet);
+        yield* settled.storedAfter(settled.requestEvents(false, true));
+        assert.deepEqual(yield* shown, {
+          request: settled.requestId,
+          sentToClients: true,
+          asksUser: true,
+          inFirstSnapshot: true,
+        });
+        switch (end) {
+          case "withdrawal":
+            yield* settled.storedAfter(settled.requestEvents(true, true));
+            break;
+          case "Stop":
+            yield* manager.detach({ providerSessionId, threadId, detail: "Stopped." });
+            break;
+          case "idle limit":
+            yield* TestClock.adjust("10 seconds");
+            yield* Deferred.await(releaseRecorded);
+            break;
+          case "restart":
+            yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+            break;
+        }
+        assert.deepEqual(yield* shown, quiet);
+      });
+      yield* effect.pipe(
+        Effect.provide(
+          ProviderRuntimeRecovery.layer.pipe(
+            Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(
+              Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+                runRecoveryOnce: Effect.succeed(false),
+              }),
+            ),
+            Layer.provideMerge(
+              layerTest({
+                state,
+                idleTimeoutMs: end === "idle limit" ? 1_000 : 60_000,
+                maxIdlePinMs: 5_000,
+                capabilities: ExclusiveCapabilities,
+                hasPendingBackgroundWork: Effect.succeed(true),
+                releaseRecorded,
+              }),
+            ),
+          ),
+        ),
+      );
+    }),
 );
 
 it.effect.each(["runtime-request.updated", "turn-item.updated"] as const)(

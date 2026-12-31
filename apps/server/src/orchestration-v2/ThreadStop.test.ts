@@ -45,6 +45,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { subagentAwaitsUser } from "@lecturn/shared/agentAwareness";
 import { checkpointWorkspace } from "@lecturn/provider-testing/replayWorkspace";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 
@@ -270,6 +271,80 @@ it.effect.each(["web", "phone", "queue", "scheduled task", "other thread", "gues
         yield* sql`SELECT command_id FROM orchestration_v2_effect_outbox
           WHERE effect_type = 'runtime-request.respond'`,
       );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["accept", "decline"] as const)(
+  "a delegated child stops asking for its parent when the user answers %s after its run",
+  (decision) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const parentThreadId = ThreadId.make(`thread:answered-parent:${decision}`);
+      const requestId = RuntimeRequestId.make(`request:answered-child:${decision}`);
+      const providerSessionId = ProviderSessionId.make(`session:answered-child:${decision}`);
+      yield* createWatchingThread(parentThreadId, 1);
+      yield* send(parentThreadId, "parent", "start_immediately");
+      const threadId = yield* delegate(parentThreadId, "ask later");
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const apply = (event: Omit<OrchestrationV2DomainEvent, "id">) =>
+        projections.apply({
+          ...event,
+          id: EventId.make(`event:answered-child:${decision}:${event.type}`),
+        } as OrchestrationV2DomainEvent);
+      const asksUser = projections
+        .getAgentAwarenessSnapshot(threadId)
+        .pipe(Effect.map(({ threads }) => subagentAwaitsUser(threads[0]!)));
+      yield* apply({
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...run, status: "completed", completedAt: now },
+      });
+      yield* apply({
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: providerSessionId,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/workspace",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      yield* apply({
+        type: "runtime-request.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: requestId,
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      assert.isTrue(yield* asksUser);
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make(`answered-child:${decision}`),
+        threadId,
+        requestId,
+        decision,
+      });
+      assert.isFalse(yield* asksUser);
+      assert.isNull((yield* orchestrator.getThreadShell(threadId))?.pendingRuntimeRequest);
     }).pipe(Effect.provide(layerTest)),
 );
 

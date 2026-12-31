@@ -228,6 +228,84 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  // A background agent of an ended run can still ask, and nobody but the user can approve.
+  it.each(["child", "grandchild", "linked task"] as const)(
+    "flags the parent for an approval of a %s whose run has ended, until it is gone",
+    (asker) => {
+      const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+      const root = v2ThreadShell;
+      const ended = {
+        ...root,
+        creationSource: "mcp" as const,
+        status: "completed" as const,
+        activityRunStatus: null,
+      };
+      const child = {
+        ...ended,
+        id: ThreadId.make("child"),
+        lineage: {
+          ...root.lineage,
+          parentThreadId: root.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const asking: OrchestrationV2ThreadShell =
+        asker === "child"
+          ? child
+          : asker === "grandchild"
+            ? {
+                ...child,
+                id: ThreadId.make("grandchild"),
+                lineage: { ...child.lineage, parentThreadId: child.id },
+              }
+            : {
+                ...ended,
+                id: ThreadId.make("remote-task"),
+                delegatedFrom: { environmentId, threadId: root.id, title: root.title },
+              };
+      const rootRef = { environmentId, threadId: root.id };
+      const parent = threads.threadShellAtom(rootRef);
+      const inputs = threads.childThreadInputsAtom(rootRef);
+      const disposeParent = registry.mount(parent);
+      const disposeInputs = registry.mount(inputs);
+      const show = (shell: OrchestrationV2ThreadShell) => {
+        const local = asker === "grandchild" ? [root, child] : [root];
+        const remote = asker === "linked task";
+        registry.set(snapshotAtom(environmentId), {
+          ...v2ShellSnapshot,
+          threads: remote ? local : [...local, shell],
+        });
+        registry.set(snapshotAtom(remoteEnvironmentId), {
+          ...v2ShellSnapshot,
+          threads: remote ? [shell] : [],
+        });
+        return {
+          flag: registry.get(parent)?.pendingSubagentRequest,
+          listed: registry.get(inputs).map((thread) => thread.id),
+        };
+      };
+      const request = { id: RuntimeRequestId.make("ask"), createdAt: v2Now };
+      const quiet = { flag: null, listed: [] };
+      for (const kind of ["command", "permission", "mcp-elicitation"] as const) {
+        expect(show({ ...asking, pendingRuntimeRequest: { ...request, kind } })).toEqual({
+          flag: "approval",
+          listed: [asking.id],
+        });
+        expect(show(asking)).toEqual(quiet);
+      }
+      const { activityRunStatus: _omitted, ...legacy } = asking;
+      expect(
+        show({ ...legacy, pendingRuntimeRequest: { ...request, kind: "command" } }),
+      ).toMatchObject({ flag: "approval" });
+      for (const kind of ["user_input", "auth_refresh"] as const) {
+        expect(show({ ...asking, pendingRuntimeRequest: { ...request, kind } })).toEqual(quiet);
+      }
+      disposeInputs();
+      disposeParent();
+      registry.dispose();
+    },
+  );
+
   it("flags the parent while a live subagent waits on a secret card", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;

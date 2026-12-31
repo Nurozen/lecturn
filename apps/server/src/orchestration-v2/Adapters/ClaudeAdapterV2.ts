@@ -905,9 +905,11 @@ class ClaudeMcpRegistrationTimeoutError extends Schema.TaggedError<ClaudeMcpRegi
 
 export class ClaudeBackgroundWorkBlocksQueryReplacementError extends Schema.TaggedError<ClaudeBackgroundWorkBlocksQueryReplacementError>()(
   "ClaudeBackgroundWorkBlocksQueryReplacementError",
-  {},
+  { onlyQuestionOpen: Schema.optional(Schema.Boolean) },
 ) {
   override get message(): string {
+    if (this.onlyQuestionOpen === true)
+      return "Claude is waiting for your answer to an open question, and this model or setting change would end it. Answer the question, or press Stop, then send the message again.";
     return "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
   }
 }
@@ -5882,20 +5884,30 @@ type ClaudeRequestAnswer =
     };
 
 type PendingClaudeRuntimeRequest = ClaudeRequestAnswer & {
+  readonly requestId: OrchestrationV2RuntimeRequest["id"];
   readonly process: ClaudeLiveQueryContext;
   readonly agentId: string | undefined;
+  readonly signal: AbortSignal;
   readonly withdraw: () => void;
 };
 
-/** One short line without the characters that could reorder or hide the text around it. */
+/**
+ * One short line. The agent chose this title, so it keeps no character that could reorder or
+ * hide the text around it, or end the quotes that set it apart from Lecturn's own words.
+ */
 function claudeAskingAgentLine(title: string | null | undefined): string {
   const name = truncate(
     NodeUtil.stripVTControlCharacters(title ?? "")
-      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Quotation_Mark}]/gu, "")
+      // Backtick, accents, primes and ornaments that read as quotes without being classed as such.
+      .replace(
+        /[`\u00B4\u02B9-\u02BD\u02DD\u02EE\u2032-\u2037\u2057\u275B-\u2760\u276E\u276F]/g,
+        "",
+      )
       .replace(/[\s\p{Cc}]+/gu, " "),
     80,
   );
-  return name === "" ? "Asked by a background agent" : `Asked by background agent ${name}`;
+  return name === "" ? "Asked by a background agent" : `Asked by background agent "${name}"`;
 }
 
 export function claudeUserInputQuestions(
@@ -9800,19 +9812,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly answer: Deferred.Deferred<Answer>;
           readonly pending: ClaudeRequestAnswer;
         }) {
-          const requestId = String(input.artifacts.request.id);
+          const { context, request } = input.artifacts;
+          const requestId = String(request.id);
           // @effect-diagnostics-next-line abortControllerInEffect:off - The asking agent's end withdraws the request, not this fiber's.
           const agentEnded = new AbortController();
           const signal = AbortSignal.any([input.signal, agentEnded.signal]);
-          yield* Ref.update(pendingRuntimeRequests, (current) =>
+          // One step with registering: the turn's end either names this request or left it no turn,
+          // so storing that end late cannot dismiss it.
+          const artifacts = yield* Ref.modify(pendingRuntimeRequests, (current) => [
+            context.settled
+              ? { ...input.artifacts, request: { ...request, providerTurnId: null } }
+              : input.artifacts,
             new Map(current).set(requestId, {
               ...input.pending,
+              requestId: request.id,
               process: input.process,
               agentId: input.agentId,
+              signal,
               withdraw: () => agentEnded.abort(),
             }),
-          );
-          const answer = yield* emitApprovalRequestArtifacts(input.artifacts).pipe(
+          ]);
+          const answer = yield* emitApprovalRequestArtifacts(artifacts).pipe(
             Effect.andThen(awaitClaudeAnswer(input.answer, signal)),
             Effect.ensuring(
               Ref.update(pendingRuntimeRequests, (current) => {
@@ -9827,9 +9847,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (!signal.aborted) return answer;
           // A late approval ran nothing, so its card must not say it did. Typed answers stay recorded.
           if (unanswered || input.pending.type === "approval")
-            yield* cancelWithdrawnRequest(input.artifacts);
+            yield* cancelWithdrawnRequest(artifacts);
           return undefined;
         });
+
+        /** Questions a turn's end must leave open. Read it in the step that sends that end. */
+        const retainedRequests = () => {
+          const ids = [...Ref.getUnsafe(pendingRuntimeRequests).values()].flatMap((pending) =>
+            pending.signal.aborted || pending.process.stopping ? [] : [pending.requestId],
+          );
+          return ids.length === 0 ? {} : { retainedRuntimeRequestIds: ids };
+        };
 
         const withdrawRequests = Effect.fnUntraced(function* (
           matches: (pending: PendingClaudeRuntimeRequest) => boolean,
@@ -10320,35 +10348,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 };
           yield* Effect.all(
             [
-              emitProviderEvent({
-                type: "provider_turn.updated",
-                driver: CLAUDE_PROVIDER,
-                providerTurn: {
-                  ...providerTurnPayload({
-                    context: input.context,
-                    status: input.status,
-                    completedAt: input.completedAt,
-                  }),
-                  turnTokenUsage: normalizeClaudeTurnTokenUsage(
-                    input.result,
-                    input.context.subagentsByTaskId.size > 0 ||
-                      input.context.subagentsByToolUseId.size > 0,
-                    input.status,
-                    input.context.steeredSegmentUsage,
-                    {
-                      rootModels: input.context.rootModels,
-                      ...(input.result === undefined
-                        ? {}
-                        : {
-                            ledger: addClaudeLedgerUsage(
-                              input.context.steeredLedgerUsage,
-                              resultLedgerUsage.get(input.result),
-                            ),
-                          }),
-                    },
-                  ),
-                },
-              }),
+              Effect.suspend(() =>
+                emitProviderEvent({
+                  type: "provider_turn.updated",
+                  driver: CLAUDE_PROVIDER,
+                  providerTurn: {
+                    ...providerTurnPayload({
+                      context: input.context,
+                      status: input.status,
+                      completedAt: input.completedAt,
+                    }),
+                    turnTokenUsage: normalizeClaudeTurnTokenUsage(
+                      input.result,
+                      input.context.subagentsByTaskId.size > 0 ||
+                        input.context.subagentsByToolUseId.size > 0,
+                      input.status,
+                      input.context.steeredSegmentUsage,
+                      {
+                        rootModels: input.context.rootModels,
+                        ...(input.result === undefined
+                          ? {}
+                          : {
+                              ledger: addClaudeLedgerUsage(
+                                input.context.steeredLedgerUsage,
+                                resultLedgerUsage.get(input.result),
+                              ),
+                            }),
+                      },
+                    ),
+                  },
+                  ...retainedRequests(),
+                }),
+              ),
               // Emit the roster before root settlement so writeFinalRunEvents preserves it.
               Effect.gen(function* () {
                 const nativeThreadId =
@@ -10450,7 +10481,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }),
               Effect.suspend(() => {
                 input.context.settled = true;
-                return emitProviderEvent(terminalEvent);
+                return emitProviderEvent({ ...terminalEvent, ...retainedRequests() });
               }),
             ],
             { concurrency: 1 },
@@ -13511,7 +13542,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const liveProcessRunsBackgroundWork = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
-          options?: { readonly forGoalCheck?: boolean },
+          options?: { readonly forGoalCheck?: boolean; readonly besidesQuestions?: boolean },
         ) {
           if (
             rosterForNativeThread(
@@ -13522,7 +13553,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return true;
           }
           for (const pending of (yield* Ref.get(pendingRuntimeRequests)).values()) {
-            if (pending.process === live) return true;
+            if (pending.process === live && options?.besidesQuestions !== true) return true;
           }
           const buffered = (yield* Ref.get(wakeBuffers)).get(live.nativeThreadId)?.messages ?? [];
           for (const [taskId, subagent] of yield* Ref.get(sessionSubagentsByTaskId)) {
@@ -13809,7 +13840,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             !existing.stopping &&
             (yield* liveProcessRunsBackgroundWork(existing))
           ) {
-            return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
+            return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError({
+              onlyQuestionOpen: !(yield* liveProcessRunsBackgroundWork(existing, {
+                besidesQuestions: true,
+              })),
+            });
           }
 
           if (reuseLaunchSettings) {

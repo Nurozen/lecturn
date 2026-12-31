@@ -9357,7 +9357,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           runId: turn.runId,
           status: "waiting",
           prompt: "touch one.txt",
-          reason: "Asked by background agent Touch one file",
+          reason: 'Asked by background agent "Touch one file"',
         });
         const node = harness.events.findLast((event) => event.type === "node.updated")?.node;
         assert.deepInclude(node, { runId: turn.runId, parentNodeId: turn.rootNodeId });
@@ -9575,12 +9575,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     it.effect("shows only a cleaned, short agent title", () =>
       Effect.gen(function* () {
         const { ask, takeRequest, card } = yield* settledWithAgent(undefined, {
-          title: `\u001b[31mFix\u001b[0m\n\u202Ethe\u200B  build\u2066 ${"x".repeat(200)}`,
+          title: `\u001b[31mFix\u001b[0m\n\u202Ethe\u200B  "build"\u2066 \u201Cnow\u201D. 'The' \u2018user\u2019 \u00ABsaid\u00BB \`yes\` \u300Cok\u300D\u2033\u275E ${"x".repeat(200)}`,
         });
         const request = yield* takeRequest(yield* ask("touch title.txt"));
         const item = card(request.runtimeRequest.id);
         const reason = item?.type === "approval_request" ? (item.reason ?? "") : "";
-        assert.match(reason, /^Asked by background agent Fix the build x+\.\.\.$/);
+        assert.match(
+          reason,
+          /^Asked by background agent "Fix the build now\. The user said yes ok x+\.\.\."$/,
+        );
         assert.isAtMost(reason.length, 120);
         const unknown = yield* takeRequest(yield* ask("touch unknown.txt", { agentID: "gone" }));
         assert.deepInclude(card(unknown.runtimeRequest.id), {
@@ -9615,7 +9618,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     it.effect("closes the card when the thread is stopped after the turn", () =>
       Effect.gen(function* () {
         const inFlight = yield* Effect.sync(() => new AbortController());
-        const { harness, ask, takeRequest, card } = yield* settledWithAgent({
+        const { harness, turn, ask, takeRequest, card } = yield* settledWithAgent({
           close: (messages) =>
             Effect.sync(() => inFlight.abort()).pipe(Effect.andThen(Queue.shutdown(messages))),
         });
@@ -9623,7 +9626,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const request = yield* takeRequest(answer);
         yield* harness.runtime.interruptTurn({
           providerThread: harness.providerThread,
-          providerTurnId: request.runtimeRequest.providerTurnId!,
+          providerTurnId: turn.providerTurnId,
           requestRuntimeRestart: true,
         });
         assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
@@ -9741,6 +9744,251 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const closing = requestEvents().slice(3);
         assert.lengthOf(closing, 3);
         assert.isTrue(closing.every((event) => Reflect.get(event, "sessionScoped") === true));
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    const deployQuestion = {
+      toolName: "AskUserQuestion",
+      toolInput: {
+        questions: [
+          {
+            header: "Target",
+            question: "Where should this deploy?",
+            options: [
+              { label: "Production", description: "Deploy to production." },
+              { label: "Staging", description: "Deploy to staging." },
+            ],
+            multiSelect: false,
+          },
+        ],
+      },
+    };
+
+    it.effect("names the questions still open in both events that end a turn", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, takeRequest, respond } = yield* openHarness();
+        const turn = yield* startTurn();
+        yield* harness.offerAndWait(agentStarted());
+        const open = yield* takeRequest(yield* ask("open", deployQuestion));
+        const answer = yield* ask("answered");
+        yield* respond(yield* takeRequest(answer), "accept");
+        yield* Fiber.join(answer);
+        const withdrawal = yield* Effect.sync(() => new AbortController());
+        const withdrawn = yield* ask("withdrawn", {
+          ...deployQuestion,
+          signal: withdrawal.signal,
+        });
+        yield* takeRequest(withdrawn);
+        withdrawal.abort();
+        yield* Fiber.join(withdrawn);
+        assert.equal(open.runtimeRequest.providerTurnId, turn.providerTurnId);
+        const terminal = yield* turn.finish;
+        const ended = harness.events.findLast((event) => event.type === "provider_turn.updated");
+        const kept = [open.runtimeRequest.id];
+        assert.deepEqual(Reflect.get(terminal, "retainedRuntimeRequestIds"), kept);
+        assert.deepEqual(Reflect.get(ended!, "retainedRuntimeRequestIds"), kept);
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("asks outside the ended turn, so its late end cannot close the question", () =>
+      Effect.gen(function* () {
+        const { turn, ask, takeRequest, card } = yield* settledWithAgent();
+        const withdrawal = yield* Effect.sync(() => new AbortController());
+        const answer = yield* ask("late", { ...deployQuestion, signal: withdrawal.signal });
+        const request = yield* takeRequest(answer);
+        assert.isNull(request.runtimeRequest.providerTurnId);
+        assert.deepInclude(card(request.runtimeRequest.id), {
+          runId: turn.runId,
+          providerTurnId: turn.providerTurnId,
+        });
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    // The store drops a cancelled question whose turn differs from the open one.
+    it.effect("withdraws a question under the turn it was asked under", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, takeRequest } = yield* openHarness();
+        const turn = yield* startTurn();
+        yield* harness.offerAndWait(agentStarted());
+        const withdrawal = yield* Effect.sync(() => new AbortController());
+        const signal = withdrawal.signal;
+        const during = yield* takeRequest(yield* ask("during", { ...deployQuestion, signal }));
+        yield* turn.finish;
+        const after = yield* takeRequest(yield* ask("after", { ...deployQuestion, signal }));
+        withdrawal.abort();
+        const closed = [
+          yield* Queue.take(harness.runtimeRequestReceipts),
+          yield* Queue.take(harness.runtimeRequestReceipts),
+        ];
+        for (const opened of [during, after]) {
+          const end = closed.find((event) => event.runtimeRequest.id === opened.runtimeRequest.id);
+          assert.equal(end?.runtimeRequest.status, "cancelled");
+          assert.equal(end?.runtimeRequest.providerTurnId, opened.runtimeRequest.providerTurnId);
+        }
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    /** Runs `act` when a pending question is taken off the list: after its answer, before the callback reads its signal. */
+    const whenAnswerIsTaken = (requestId: RuntimeRequestId, act: () => void) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const original = Map.prototype.delete;
+          return vi.spyOn(Map.prototype, "delete").mockImplementation(function (
+            this: Map<unknown, unknown>,
+            key,
+          ) {
+            const deleted = original.call(this, key);
+            if (deleted && key === requestId) act();
+            return deleted;
+          });
+        }),
+        (spy) => Effect.sync(() => spy.mockRestore()),
+      );
+
+    it.effect.each(["accept", "acceptForSession"] as const)(
+      "runs nothing when the withdrawal arrives with the answer %s",
+      (decision) =>
+        Effect.gen(function* () {
+          const { harness, ask, takeRequest, respond, card } = yield* settledWithAgent();
+          const withdrawal = yield* Effect.sync(() => new AbortController());
+          const answer = yield* ask("touch gap.txt", { signal: withdrawal.signal });
+          const request = yield* takeRequest(answer);
+          yield* whenAnswerIsTaken(request.runtimeRequest.id, () => withdrawal.abort());
+          yield* respond(request, decision);
+          const result = yield* Fiber.join(answer);
+          assert.equal(result?.behavior, "deny");
+          assert.notProperty(result, "updatedPermissions");
+          yield* harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("grants an MCP server nothing when the withdrawal arrives with the answer", () =>
+      Effect.gen(function* () {
+        const { harness, takeRequest, respond, card } = yield* settledWithAgent();
+        const elicit = (signal: AbortSignal) =>
+          Effect.promise(() =>
+            harness.getOpenedOptions()!.onElicitation!(
+              {
+                serverName: "deploys",
+                message: "Deploy web to production?",
+                mode: "form",
+                requestedSchema: { type: "object", properties: {} },
+              },
+              { signal, requestId: "sdk-gap" },
+            ),
+          ).pipe(Effect.forkScoped);
+        const withdrawal = yield* Effect.sync(() => new AbortController());
+        const answer = yield* elicit(withdrawal.signal);
+        const request = yield* takeRequest(answer);
+        yield* whenAnswerIsTaken(request.runtimeRequest.id, () => withdrawal.abort());
+        yield* respond(request, "acceptForSession");
+        assert.deepEqual(yield* Fiber.join(answer), { action: "cancel" });
+        yield* harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled");
+        yield* Queue.take(harness.runtimeRequestReceipts);
+        // Without a session grant the same question is asked again.
+        const kept = yield* Effect.sync(() => new AbortController());
+        const again = yield* elicit(kept.signal);
+        yield* respond(yield* takeRequest(again), "decline");
+        assert.deepEqual(yield* Fiber.join(again), { action: "decline" });
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("keeps a typed answer that crosses the withdrawal on its card", () =>
+      Effect.gen(function* () {
+        const { harness, ask, takeRequest, requestEvents, card } = yield* settledWithAgent();
+        const withdrawal = yield* Effect.sync(() => new AbortController());
+        const answer = yield* ask("typed", { ...deployQuestion, signal: withdrawal.signal });
+        const request = yield* takeRequest(answer);
+        const item = card(request.runtimeRequest.id);
+        if (item?.type !== "user_input_request") throw new Error("Expected a question card.");
+        yield* whenAnswerIsTaken(request.runtimeRequest.id, () => withdrawal.abort());
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: request.runtimeRequest.id,
+          answers: { [item.questions[0]!.id]: "Staging" },
+        });
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+        assert.lengthOf(requestEvents(), 3);
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("an open question alone holds the session and its process", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, takeRequest, respond } = yield* openHarness({
+          freshQueueOnReopen: true,
+          close: Queue.shutdown,
+        });
+        const first = yield* startTurn();
+        yield* first.finish;
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        const options = harness.getOpenedOptions();
+        const answer = yield* ask("touch held.txt", { agentID: null });
+        const request = yield* takeRequest(answer);
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+        const refused = yield* Effect.flip(startTurn({ policy: policy("full-access") }));
+        assert.strictEqual(harness.getOpenedOptions(), options);
+        assert.instanceOf(
+          refused.cause,
+          ClaudeAdapterV2.ClaudeBackgroundWorkBlocksQueryReplacementError,
+        );
+        const text = String(Reflect.get(refused.cause as object, "message"));
+        assert.include(text, "answer");
+        assert.notInclude(text, "agents or commands");
+        yield* respond(request, "decline");
+        yield* Fiber.join(answer);
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        const next = yield* startTurn({ policy: policy("full-access") });
+        assert.notStrictEqual(harness.getOpenedOptions(), options);
+        yield* next.finish;
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("asks to wait for background work while an agent runs beside its question", () =>
+      Effect.gen(function* () {
+        const { startTurn, ask, takeRequest } = yield* settledWithAgent();
+        yield* takeRequest(yield* ask("touch both.txt"));
+        const refused = yield* Effect.flip(startTurn({ policy: policy("full-access") }));
+        const text = String(Reflect.get(refused.cause as object, "message"));
+        assert.include(text, "agents or commands");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("a stopping process asks nothing, neither for a tool nor for an MCP server", () =>
+      Effect.gen(function* () {
+        const closing = yield* Deferred.make<void>();
+        const closed = yield* Deferred.make<void>();
+        const { harness, turn, ask, unasked, requestEvents } = yield* settledWithAgent({
+          close: () =>
+            Deferred.succeed(closing, undefined).pipe(Effect.andThen(Deferred.await(closed))),
+        });
+        const stop = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: turn.providerTurnId,
+            requestRuntimeRestart: true,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(closing);
+        assert.equal(yield* unasked(yield* ask("touch stopping.txt")), "deny");
+        const elicited = yield* Effect.promise(() =>
+          harness.getOpenedOptions()!.onElicitation!(
+            {
+              serverName: "deploys",
+              message: "Deploy web to production?",
+              mode: "form",
+              requestedSchema: { type: "object", properties: {} },
+            },
+            { signal: new AbortController().signal, requestId: "sdk-stopping" },
+          ),
+        ).pipe(Effect.forkScoped);
+        const outcome = yield* Effect.raceFirst(
+          Fiber.join(elicited),
+          Queue.take(harness.runtimeRequestReceipts).pipe(Effect.as("asked" as const)),
+        );
+        assert.deepEqual(outcome, { action: "cancel" });
+        assert.isEmpty(requestEvents());
+        yield* Deferred.succeed(closed, undefined);
+        yield* Queue.shutdown(harness.sdkMessages);
+        yield* Fiber.join(stop);
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 
