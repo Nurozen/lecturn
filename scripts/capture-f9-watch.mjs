@@ -4,12 +4,14 @@
 // stall: per-thread CPU, the busiest processes and native samples are taken while it lasts, the system log and
 // (profile 1) a Hermes CPU profile at 100 Hz when it ends. The app itself is not changed.
 import { execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 
 const [out, port, profile] = [resolve(process.argv[2]), Number(process.argv[3]), process.argv[4] === "1"];
+// "page": no running profile, but one of the first 35 s of each timed opening (capture-openings.mjs names it in a file).
+const PAGE_PROFILE = process.argv[4] === "page";
 const TEST = process.env.F9_TEST === "1";
 const STALL_MS = 3_000;
 const MAX_STALLS = 14;
@@ -147,9 +149,27 @@ async function stopProfile(name) {
   }
 }
 
-// Native stacks of the app. Never tried on a developer's Mac: there it waits for a permission.
+let openingSeen = "";
+async function pageProfile(shot) {
+  const from = Date.now();
+  await send("Profiler.start", {});
+  log(`page profile of ${shot} started after ${Date.now() - from} ms`);
+  await sleep(35_000);
+  const result = await send("Profiler.stop", {});
+  writeFileSync(join(out, `page-${shot}.cpuprofile`), JSON.stringify(result.profile ?? result));
+  log(`page profile of ${shot}: ${((Date.now() - from) / 1000).toFixed(1)} s saved`);
+}
+
+// JavaScript's own memory, read without a collection. Every minute is enough to see whether it grows.
+async function heap() {
+  const use = await send("Runtime.getHeapUsage", {}, 60_000);
+  log(`heap used ${Math.round(use.usedSize / 1_048_576)} MB of ${Math.round(use.totalSize / 1_048_576)} MB`);
+}
+
+// Native stacks of the app. Off: "sample" stops the app while it works, on a full Mac for many seconds, and so makes
+// the very stall that this script looks for.
 async function sample(pid, file) {
-  if (TEST) return "[left out in the test]";
+  if (process.env.F9_SAMPLE !== "1") return "[off: it stops the app]";
   const said = await run("sudo", ["-n", "/usr/bin/sample", String(pid), "2", "10", "-file", file], 40_000);
   return existsSync(file) ? "saved" : said.trim().slice(0, 300);
 }
@@ -191,6 +211,7 @@ async function stall(pid) {
 
 log(`start, profile ${profile}, out ${out}, processors and memory ${(await run("sysctl", ["-n", "hw.ncpu", "hw.memsize"])).trim().replace("\n", " ")}`);
 let lastMachine = 0;
+let lastHeap = 0;
 let asked = false;
 let busy = null;
 let proved = false;
@@ -209,6 +230,12 @@ for (;;) {
     } else await sleep(2_000);
     continue;
   }
+  if (PAGE_PROFILE) {
+    let shot = "";
+    try { shot = readFileSync(join(out, "opening-now"), "utf8"); } catch { /* no opening yet */ }
+    if (shot && shot !== openingSeen) { openingSeen = shot; void pageProfile(shot).catch((error) => log(`page profile of ${shot} failed: ${error.message}`)); }
+  }
+  if (now - lastHeap > 60_000) { lastHeap = now; void heap().catch((error) => log(`heap: ${error.message}`)); }
   if (!asked) {
     asked = true;
     evaluate(ASK).then(async (value) => {
