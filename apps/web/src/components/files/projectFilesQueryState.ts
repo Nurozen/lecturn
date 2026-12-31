@@ -1,5 +1,7 @@
 import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
-import type { AtomCommandResult } from "@lecturn/client-runtime/state/runtime";
+import { isRpcClientError } from "@lecturn/client-runtime/rpc";
+import type { OptimisticProjectFile } from "@lecturn/client-runtime/state/projects";
+import { type AtomCommandResult, executeAtomQuery } from "@lecturn/client-runtime/state/runtime";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react";
 import {
@@ -59,7 +61,7 @@ interface ProjectFileQueryState extends ProjectQueryState<ProjectReadFileResult>
   readonly isNotFile: boolean;
   readonly isFile: boolean;
   /** The file changed on disk under an unsaved draft, which waits for the user's choice. */
-  readonly isConflicted: boolean;
+  readonly conflict: { readonly currentVersion: string | undefined } | null;
 }
 
 function getProjectEntriesQueryAtom(
@@ -111,6 +113,7 @@ export function setProjectFileQueryData(
   appAtomRegistry.set(atom, {
     saved: false,
     conflict: current?.saved === false ? current.conflict : undefined,
+    unanswered: current?.saved === false ? current.unanswered : undefined,
     data: {
       relativePath,
       contents,
@@ -173,11 +176,61 @@ export function confirmProjectFileQueryData(
 
 const isProjectWriteFileError = Schema.is(ProjectWriteFileError);
 
-/** Bases the draft on what its write left on disk, or marks it when the file had changed. */
+function fileChangedError(
+  result: AtomCommandResult<ProjectWriteFileResult, unknown>,
+): ProjectWriteFileError | null {
+  const error = failureCause(result);
+  return isProjectWriteFileError(error) && error.failure === "file_changed" ? error : null;
+}
+
+/** What the next write of the draft may replace. Only a server without versions leaves it open. */
+export function getProjectFileWriteBase(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+): { readonly version: string | undefined; readonly overwriting: boolean } {
+  const draft = appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath));
+  if (draft?.saved !== false) return { version: undefined, overwriting: false };
+  // Without a current version the old one stands, so an overwrite is refused and not unchecked.
+  return draft.conflict?.overwriting
+    ? { version: draft.conflict.currentVersion ?? draft.data.version, overwriting: true }
+    : { version: draft.data.version, overwriting: false };
+}
+
+/**
+ * When the answer to an earlier write was lost, the "change" on disk can be the user's own text.
+ * Then bases the draft on it and returns true, and the refused write can be sent again.
+ */
+export async function adoptUnansweredProjectFileWrite(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+  result: AtomCommandResult<ProjectWriteFileResult, unknown>,
+): Promise<boolean> {
+  if (fileChangedError(result) === null) return false;
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const refused = appAtomRegistry.get(atom);
+  if (refused?.saved !== false || refused.unanswered === undefined) return false;
+  const read = await executeAtomQuery(
+    appAtomRegistry,
+    getProjectFileQueryAtom(environmentId, cwd, relativePath),
+    { refresh: true, reportFailure: false },
+  );
+  // Typing may have moved on during the read.
+  const draft = appAtomRegistry.get(atom);
+  if (draft?.saved !== false || read._tag !== "Success") return false;
+  const { contents, version } = read.value;
+  if (version === undefined || contents !== refused.unanswered) return false;
+  appAtomRegistry.set(atom, { saved: false, data: { ...draft.data, version } });
+  return true;
+}
+
+/** Bases the draft on what its write left on disk, or asks the user when the file had changed. */
 export function settleProjectFileWrite(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  contents: string,
   result: AtomCommandResult<ProjectWriteFileResult, unknown>,
 ): void {
   const atom = optimisticFileAtom(environmentId, cwd, relativePath);
@@ -185,26 +238,43 @@ export function settleProjectFileWrite(
   if (draft?.saved !== false) return;
   if (result._tag === "Success") {
     // Typing may have moved on during the write; the next save is still based on this one.
-    appAtomRegistry.set(atom, { ...draft, data: { ...draft.data, version: result.value.version } });
+    const { version } = result.value;
+    appAtomRegistry.set(atom, { saved: false, data: { ...draft.data, version } });
     return;
   }
-  const error = Cause.squash(result.cause);
-  if (!isProjectWriteFileError(error) || error.failure !== "file_changed") return;
-  appAtomRegistry.set(atom, { ...draft, conflict: { currentVersion: error.currentVersion } });
-  appAtomRegistry.refresh(getProjectFileQueryAtom(environmentId, cwd, relativePath));
+  const changed = fileChangedError(result);
+  if (changed) {
+    const { currentVersion } = changed;
+    appAtomRegistry.set(atom, { ...draft, conflict: { currentVersion } });
+    appAtomRegistry.refresh(getProjectFileQueryAtom(environmentId, cwd, relativePath));
+    return;
+  }
+  const { conflict } = draft;
+  appAtomRegistry.set(atom, {
+    ...draft,
+    conflict: conflict && { currentVersion: conflict.currentVersion },
+    // Other failures were answered, or never left this device.
+    unanswered: isRpcClientError(failureCause(result)) ? contents : draft.unanswered,
+  });
 }
 
+function openConflict(file: OptimisticProjectFile | null) {
+  const conflict = file?.saved === false ? file.conflict : undefined;
+  return conflict && !conflict.overwriting ? conflict : null;
+}
+
+/** Whether a draft waits for the user to choose between it and the changed file. */
 export function hasProjectFileConflict(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
 ): boolean {
   const file = appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath));
-  return file?.saved === false && file.conflict !== undefined;
+  return openConflict(file) !== null;
 }
 
-/** Lets the draft replace the changed file the user was told about, and only that one. */
-export function rebaseConflictedProjectFile(
+/** Lets the draft replace the file as the user was told about it, and nothing newer. */
+export function overwriteConflictedProjectFile(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
@@ -212,8 +282,7 @@ export function rebaseConflictedProjectFile(
   const atom = optimisticFileAtom(environmentId, cwd, relativePath);
   const draft = appAtomRegistry.get(atom);
   if (draft?.saved !== false || !draft.conflict) return;
-  const version = draft.conflict.currentVersion;
-  appAtomRegistry.set(atom, { saved: false, data: { ...draft.data, version } });
+  appAtomRegistry.set(atom, { ...draft, conflict: { ...draft.conflict, overwriting: true } });
 }
 
 export function resolveProjectFileQueryData(
@@ -351,7 +420,7 @@ export function useProjectFileQuery(
     isNotFile,
     // A folder error overrides cached contents retained across failed refreshes.
     isFile: !isNotFile && (data !== null || readError?.failure === "binary_file"),
-    isConflicted: optimisticFile?.saved === false && optimisticFile.conflict !== undefined,
+    conflict: openConflict(optimisticFile),
     refresh,
   };
 }

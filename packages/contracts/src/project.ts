@@ -562,6 +562,9 @@ export class ProjectReadFileError extends Schema.TaggedError<ProjectReadFileErro
   }
 }
 
+/** In place of a version: there is no file. A write that expects this only ever creates one. */
+export const PROJECT_FILE_ABSENT_VERSION = "absent";
+
 export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
@@ -617,7 +620,8 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
     resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
     operation: Schema.optional(ProjectFileOperation),
     operationPath: Schema.optional(Schema.NonEmptyString),
-    // With `file_changed`: what the file has now. Absent when it is gone.
+    // With `file_changed`: what the file has now, or `PROJECT_FILE_ABSENT_VERSION`. Omitted when that
+    // is unknown, as for a folder or an unreadable file. That never means "write without a check".
     currentVersion: Schema.optional(TrimmedNonEmptyString),
     message: TrimmedNonEmptyString,
     cause: Schema.optional(Schema.Defect()),

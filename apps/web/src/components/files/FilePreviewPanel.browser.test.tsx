@@ -2,7 +2,7 @@ import "~/index.css";
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@lecturn/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
@@ -17,6 +17,7 @@ import {
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
   optimistic: null as ProjectReadFileResult | null,
+  onEdit: new Set<() => void>(),
   writeFile: vi.fn(),
   assetUrl: { _tag: "Loading" } as import("~/assets/assetUrls").AssetUrlState,
   assetResources: [] as Array<import("@lecturn/contracts").AssetResource>,
@@ -24,6 +25,10 @@ const state = vi.hoisted(() => ({
   browserAssetMints: 0,
   openedBrowserUrls: [] as string[],
 }));
+function subscribeToEdits(notify: () => void) {
+  state.onEdit.add(notify);
+  return () => state.onEdit.delete(notify);
+}
 
 vi.mock(import("@lecturn/client-runtime/state/runtime"), async (original) => ({
   ...(await original()),
@@ -163,13 +168,13 @@ vi.mock(import("../DiffWorkerPoolProvider"), () => ({
 vi.mock(import("./projectFilesQueryState"), async (original) => ({
   ...(await original()),
   useProjectFileQuery: () => ({
-    data: state.file,
+    data: useSyncExternalStore(subscribeToEdits, () => state.optimistic) ?? state.file,
     error: null,
     isPending: false,
     readError: null,
     isNotFile: false,
     isFile: true,
-    isConflicted: false,
+    conflict: null,
     refresh: vi.fn(),
   }),
   getOptimisticProjectFileQueryData: () => state.optimistic,
@@ -181,6 +186,7 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
     contents: string,
   ) => {
     state.optimistic = { relativePath, contents, truncated: false, byteLength: contents.length };
+    for (const notify of state.onEdit) notify();
   },
   confirmProjectFileQueryData: () => true,
 }));

@@ -11,12 +11,14 @@ import { environmentSession, readEnvironmentScope, sessionHasScope } from "~/sta
 
 import { FileSaveCoordinator } from "./fileSaveCoordinator";
 import {
+  adoptUnansweredProjectFileWrite,
   clearProjectFileQueryData,
   confirmProjectFileQueryData,
   getProjectFileQueryAtom,
+  getProjectFileWriteBase,
   getUnsavedProjectFileQueryData,
   hasProjectFileConflict,
-  rebaseConflictedProjectFile,
+  overwriteConflictedProjectFile,
   settleProjectFileWrite,
 } from "./projectFilesQueryState";
 
@@ -175,22 +177,31 @@ const fileSaveSessions = createFileSaveSessions({
     );
   },
   persist: async ({ environmentId, cwd, relativePath }, contents) => {
-    const expectedVersion = getUnsavedProjectFileQueryData(
-      environmentId,
-      cwd,
-      relativePath,
-    )?.version;
-    const result = await runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
-      environmentId,
-      input: {
-        cwd,
-        relativePath,
-        contents,
-        ...(expectedVersion === undefined ? {} : { expectedVersion }),
-      },
-    });
-    settleProjectFileWrite(environmentId, cwd, relativePath, result);
-    if (
+    const { overwriting } = getProjectFileWriteBase(environmentId, cwd, relativePath);
+    const write = () => {
+      const { version } = getProjectFileWriteBase(environmentId, cwd, relativePath);
+      return runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
+        environmentId,
+        input: {
+          cwd,
+          relativePath,
+          contents,
+          ...(version === undefined ? {} : { expectedVersion: version }),
+        },
+      });
+    };
+    let result = await write();
+    if (await adoptUnansweredProjectFileWrite(environmentId, cwd, relativePath, result)) {
+      result = await write();
+    }
+    settleProjectFileWrite(environmentId, cwd, relativePath, contents, result);
+    if (overwriting && result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not save file")),
+        description: relativePath,
+      });
+    } else if (
       hasProjectFileConflict(environmentId, cwd, relativePath) &&
       !fileSaveSessions.isOpen({ environmentId, cwd, relativePath })
     ) {
@@ -230,7 +241,7 @@ export function changeFileSaveSession(target: FileSaveTarget, contents: string):
 
 /** Writes the draft over the file that changed on disk. */
 export function overwriteChangedFile(target: FileSaveTarget, listener: FilePendingListener): void {
-  rebaseConflictedProjectFile(target.environmentId, target.cwd, target.relativePath);
+  overwriteConflictedProjectFile(target.environmentId, target.cwd, target.relativePath);
   fileSaveSessions.settle(target, "save", listener);
 }
 

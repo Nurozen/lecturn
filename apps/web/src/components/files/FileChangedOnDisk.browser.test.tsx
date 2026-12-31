@@ -1,6 +1,7 @@
 import "~/index.css";
 import {
   EnvironmentId,
+  PROJECT_FILE_ABSENT_VERSION,
   ProjectReadFileError,
   ProjectWriteFileError,
   ThreadId,
@@ -10,9 +11,11 @@ import {
   type ProjectReadFileResult,
   type ProjectWriteFileInput,
 } from "@lecturn/contracts";
+import { EnvironmentRpcUnavailableError } from "@lecturn/client-runtime/rpc";
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+import * as RpcClientError from "effect/rpc/RpcClientError";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -21,18 +24,30 @@ import { render, type Screen } from "../../../test/render";
 /** The server's side: one file on disk, and answers that a test can hold back. */
 const server = vi.hoisted(() => ({
   disk: null as string | null,
+  /** A folder took the place of the file. */
+  folder: false,
   knowsVersions: true,
   readsFail: false,
+  /** `failed` and `offline` write nothing; `lost` writes, but the answer never arrives. */
+  writeOutcome: "answered" as "answered" | "failed" | "lost" | "offline",
   readsHeld: null as Promise<void> | null,
   writesHeld: null as Promise<void> | null,
   writes: [] as Array<ProjectWriteFileInput>,
 }));
 const versionOf = (contents: string | null) =>
-  contents === null || !server.knowsVersions ? undefined : `version of ${contents}`;
+  !server.knowsVersions || server.folder
+    ? undefined
+    : contents === null
+      ? PROJECT_FILE_ABSENT_VERSION
+      : `version of ${contents}`;
 
 async function readFile(input: ProjectReadFileInput): Promise<ProjectReadFileResult> {
   const contents = server.disk;
   await server.readsHeld;
+  if (server.folder) {
+    const { cwd, relativePath } = input;
+    throw new ProjectReadFileError({ cwd, relativePath, failure: "path_not_file" });
+  }
   if (server.readsFail || (contents === null && input.allowMissing !== true)) {
     throw new ProjectReadFileError({
       cwd: input.cwd,
@@ -57,24 +72,38 @@ async function readFile(input: ProjectReadFileInput): Promise<ProjectReadFileRes
 async function writeFile({ input }: { readonly input: ProjectWriteFileInput }) {
   server.writes.push(input);
   await server.writesHeld;
+  const { cwd, relativePath } = input;
+  const refuse = (error: unknown) => AsyncResult.failure(Cause.fail(error));
+  if (server.writeOutcome === "offline") {
+    return refuse(
+      new EnvironmentRpcUnavailableError({
+        environmentId: "file-changed-on-disk",
+        message: "not connected",
+      }),
+    );
+  }
+  const currentVersion = versionOf(server.disk);
   if (
     server.knowsVersions &&
     input.expectedVersion !== undefined &&
-    input.expectedVersion !== versionOf(server.disk) &&
-    input.contents !== server.disk
+    (currentVersion === undefined || input.expectedVersion !== currentVersion) &&
+    (server.folder || input.contents !== server.disk)
   ) {
-    return AsyncResult.failure(
-      Cause.fail(
-        new ProjectWriteFileError({
-          cwd: input.cwd,
-          relativePath: input.relativePath,
-          failure: "file_changed",
-          currentVersion: versionOf(server.disk),
-        }),
-      ),
+    return refuse(
+      new ProjectWriteFileError({ cwd, relativePath, failure: "file_changed", currentVersion }),
     );
   }
+  if (server.folder || server.writeOutcome === "failed") {
+    return refuse(new ProjectWriteFileError({ cwd, relativePath, failure: "operation_failed" }));
+  }
   server.disk = input.contents;
+  if (server.writeOutcome === "lost") {
+    return refuse(
+      new RpcClientError.RpcClientError({
+        reason: new RpcClientError.RpcClientDefect({ message: "socket closed", cause: null }),
+      }),
+    );
+  }
   return AsyncResult.success({
     relativePath: input.relativePath,
     version: versionOf(input.contents),
@@ -196,24 +225,30 @@ const environmentId = EnvironmentId.make("file-changed-on-disk");
 const threadRef = { environmentId, threadId: ThreadId.make("thread") };
 const wait = { timeout: 5_000 };
 const CHANGED = "The file changed on disk while you were editing. Your changes are not saved.";
+const DELETED = "The file was deleted while you were editing. Your changes are not saved.";
 const LOAD = "Load the file and drop my changes";
 const OVERWRITE = "Overwrite the file";
 const MISSING = "The file could not be accessed or read. It may be missing or inaccessible.";
 
 let files = 0;
+let otherFile = "";
 async function setup(
   options: { readonly knowsVersions?: boolean; readonly relativePath?: string } = {},
 ) {
   localStorage.setItem("lecturn.fileExplorerOpen", "false");
   await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
   server.disk = "old";
+  server.folder = false;
   server.knowsVersions = options.knowsVersions ?? true;
   server.readsFail = false;
+  server.writeOutcome = "answered";
   server.readsHeld = null;
   server.writesHeld = null;
   server.writes = [];
   // Drafts and cached reads outlive a test, so each one edits its own file.
-  const relativePath = options.relativePath ?? `file-${++files}.ts`;
+  files += 1;
+  otherFile = `other-${files}.ts`;
+  const relativePath = options.relativePath ?? `file-${files}.ts`;
   const panel = (workspaceMutationId: string | null = null, path = relativePath) => (
     <div style={{ width: 700, height: 200, display: "flex", flexDirection: "column" }}>
       <FilePreviewPanel
@@ -259,7 +294,7 @@ async function type(screen: Screen, text: string, index = 0) {
 async function saveOtherFile(screen: Screen, index = 0) {
   await type(screen, "other ", index);
   await vi.waitFor(
-    () => expect(server.writes.map((write) => write.relativePath)).toContain("other.ts"),
+    () => expect(server.writes.map((write) => write.relativePath)).toContain(otherFile),
     wait,
   );
 }
@@ -270,6 +305,24 @@ function hold() {
     release = resolve;
   });
   return { held, release };
+}
+
+const question = (screen: Screen) => screen.getByRole("button", { name: OVERWRITE });
+const writesTo = (relativePath: string) =>
+  server.writes.filter((write) => write.relativePath === relativePath);
+
+/** The user typed "mine" into a file that was deleted. The other file is open below it. */
+async function openDeletedConflict() {
+  const h = await setup();
+  const panels = (file: ReactNode) =>
+    h.ui([<div key={0}>{file}</div>, <div key={1}>{h.panel(null, otherFile)}</div>]);
+  const screen = await render(panels(h.panel()));
+  await editorShows(screen, "old", 0);
+  await editorShows(screen, "old", 1);
+  server.disk = null;
+  await type(screen, "mine ");
+  await expect.element(question(screen), wait).toBeVisible();
+  return { ...h, panels, screen };
 }
 
 /** The user typed "mine" into a file that someone else had changed to "theirs". */
@@ -310,7 +363,7 @@ describe("a file that changed on disk while it was edited", () => {
     const h = await openConflict();
     await using screen = h.screen;
     await screen.rerender(
-      h.ui([<div key={0}>{h.panel()}</div>, <div key={1}>{h.panel(null, "other.ts")}</div>]),
+      h.ui([<div key={0}>{h.panel()}</div>, <div key={1}>{h.panel(null, otherFile)}</div>]),
     );
     await type(screen, "more ");
     await saveOtherFile(screen, 1);
@@ -349,6 +402,17 @@ describe("a file that changed on disk while it was edited", () => {
     expect(server.writes).toHaveLength(2);
   });
 
+  it.each([LOAD, OVERWRITE])("goes back to the editor after '%s' by keyboard", async (name) => {
+    const h = await openConflict();
+    await using screen = h.screen;
+    screen.getByRole("button", { name }).element().focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(
+      () => expect(document.activeElement).toBe(screen.container.querySelector("diffs-container")),
+      wait,
+    );
+  });
+
   it("does not go on showing the dropped draft when the file cannot be read", async () => {
     const h = await setup();
     await using screen = await render(h.ui(h.panel()));
@@ -363,7 +427,7 @@ describe("a file that changed on disk while it was edited", () => {
   it("keeps the draft and the question when the file is closed and opened again", async () => {
     const h = await openConflict();
     await using screen = h.screen;
-    await screen.rerender(h.ui(h.panel(null, "other.ts")));
+    await screen.rerender(h.ui(h.panel(null, otherFile)));
     await saveOtherFile(screen);
     expect(server.writes.filter((write) => write.relativePath === h.relativePath)).toHaveLength(1);
 
@@ -401,23 +465,213 @@ describe("a file that changed on disk while it was edited", () => {
     await editorShows(screen, "theirs", 1);
     expect(screen.getByText(CHANGED).elements()).toHaveLength(0);
     // The dropped text must not come back when the panels close.
-    await screen.rerender(h.ui(h.panel(null, "other.ts")));
+    await screen.rerender(h.ui(h.panel(null, otherFile)));
     await saveOtherFile(screen);
     expect(server.writes.filter((write) => write.relativePath === h.relativePath)).toHaveLength(1);
   });
 });
 
+describe("a failed overwrite", () => {
+  it("is reported, and the question comes back", async () => {
+    using toast = vi.spyOn(toastManager, "add");
+    const h = await openConflict();
+    await using screen = h.screen;
+    server.writeOutcome = "failed";
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(server.writes).toHaveLength(2), wait);
+    await expect.element(question(screen), wait).toBeVisible();
+    expect(toast.mock.lastCall?.[0]).toMatchObject({ type: "error", description: h.relativePath });
+    await editorShows(screen, "mine old");
+
+    server.writeOutcome = "answered";
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
+    await expect.element(question(screen)).not.toBeInTheDocument();
+  });
+});
+
+describe("the text that a save is based on", () => {
+  it("is what the editor shows, also when the file goes back to an earlier text", async () => {
+    const h = await setup();
+    await using screen = await render(h.ui(h.panel("mutation-0")));
+    await editorShows(screen, "old");
+    for (const round of [1, 2]) {
+      await type(screen, "mine ");
+      await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
+      server.disk = "old";
+      await screen.rerender(h.ui(h.panel(`mutation-${round}`)));
+      await vi.waitFor(() => expect(editors(screen)[0]?.textContent).toBe("old"), wait);
+    }
+    await type(screen, "after ");
+    await vi.waitFor(() => expect(server.disk).toBe("after old"), wait);
+    expect(server.writes.at(-1)?.expectedVersion).toBe("version of old");
+  });
+
+  it("is the file when the draft on screen is dropped for an earlier draft on disk", async () => {
+    const h = await openConflict();
+    await using screen = h.screen;
+    await screen.rerender(h.ui(null));
+    await screen.rerender(h.ui(h.panel()));
+    await editorShows(screen, "mine old");
+    await type(screen, "more ");
+    server.disk = "mine old";
+    await userEvent.click(screen.getByRole("button", { name: LOAD }));
+    await vi.waitFor(() => expect(editors(screen)[0]?.textContent).toBe("mine old"), wait);
+    await type(screen, "after ");
+    await vi.waitFor(() => expect(server.disk).toBe("after mine old"), wait);
+  });
+
+  it("is the file after an undo that brings a dropped draft back", async () => {
+    const h = await openConflict();
+    await using screen = h.screen;
+    await userEvent.click(screen.getByRole("button", { name: LOAD }));
+    await editorShows(screen, "theirs");
+    await type(screen, "after ");
+    await vi.waitFor(() => expect(server.disk).toBe("after theirs"), wait);
+    await userEvent.keyboard("{ControlOrMeta>}z{/ControlOrMeta}");
+    await vi.waitFor(() => expect(server.disk).not.toBe("after theirs"), wait);
+    expect(server.writes.at(-1)?.expectedVersion).toBe("version of after theirs");
+    await expect.element(question(screen)).not.toBeInTheDocument();
+  });
+
+  it("is the shown page when a task is ticked in rendered markdown", async () => {
+    localStorage.setItem("lecturn.renderMarkdown", "true");
+    using _setting = {
+      [Symbol.dispose]: () => localStorage.removeItem("lecturn.renderMarkdown"),
+    };
+    const h = await setup({ relativePath: "tasks.md" });
+    server.disk = "- [ ] one\n";
+    await using screen = await render(h.ui(h.panel()));
+    await vi.waitFor(() => expect(screen.getByRole("checkbox").elements()).toHaveLength(1), wait);
+    server.disk = "- [ ] zero\n- [ ] one\n";
+    await userEvent.click(screen.getByRole("checkbox").first());
+    await expect.element(question(screen), wait).toBeVisible();
+    expect(server.disk).toBe("- [ ] zero\n- [ ] one\n");
+
+    await userEvent.click(screen.getByRole("button", { name: LOAD }));
+    await vi.waitFor(() => expect(screen.getByRole("checkbox").elements()).toHaveLength(2), wait);
+    await userEvent.click(screen.getByRole("checkbox").first());
+    await vi.waitFor(() => expect(server.disk).toBe("- [x] zero\n- [ ] one\n"), wait);
+  });
+});
+
+describe("a save whose answer was lost", () => {
+  /** "one old" reached the disk, but the editor never heard so. */
+  async function loseAnswer() {
+    const h = await setup();
+    const screen = await render(h.ui(h.panel()));
+    await editorShows(screen, "old");
+    server.writeOutcome = "lost";
+    await type(screen, "one ");
+    await vi.waitFor(() => expect(server.disk).toBe("one old"), wait);
+    server.writeOutcome = "answered";
+    return { ...h, screen };
+  }
+
+  it("does not make the user's own text look like someone else's", async () => {
+    const h = await loseAnswer();
+    await using screen = h.screen;
+    await type(screen, "two ");
+    await vi.waitFor(() => expect(server.disk).toBe("two one old"), wait);
+    expect(server.writes.at(-1)?.expectedVersion).toBe("version of one old");
+    await expect.element(question(screen)).not.toBeInTheDocument();
+  });
+
+  it("is still recognized after a save that never left this device", async () => {
+    const h = await loseAnswer();
+    await using screen = h.screen;
+    server.writeOutcome = "offline";
+    await type(screen, "two ");
+    await vi.waitFor(() => expect(server.writes).toHaveLength(2), wait);
+    server.writeOutcome = "answered";
+    await type(screen, "three ");
+    await vi.waitFor(() => expect(server.disk).toBe("three two one old"), wait);
+    await expect.element(question(screen)).not.toBeInTheDocument();
+  });
+
+  it("does not hide a change that someone else made after it", async () => {
+    const h = await loseAnswer();
+    await using screen = h.screen;
+    server.disk = "theirs";
+    await type(screen, "two ");
+    await expect.element(question(screen), wait).toBeVisible();
+    expect(server.disk).toBe("theirs");
+  });
+});
+
 describe("a file that was deleted while it was edited", () => {
+  it("is not overwritten when it came back with other text", async () => {
+    const h = await openDeletedConflict();
+    await using screen = h.screen;
+    server.disk = "theirs";
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(writesTo(h.relativePath)).toHaveLength(2), wait);
+    expect(server.disk).toBe("theirs");
+    await expect.element(screen.getByText(CHANGED), wait).toBeVisible();
+
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
+  });
+
+  it("is not overwritten by later typing when bringing it back failed", async () => {
+    const h = await openDeletedConflict();
+    await using screen = h.screen;
+    server.writeOutcome = "failed";
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(writesTo(h.relativePath)).toHaveLength(2), wait);
+    server.writeOutcome = "answered";
+    server.disk = "theirs";
+    await type(screen, "more ");
+    await saveOtherFile(screen, 1);
+    expect(writesTo(h.relativePath)).toHaveLength(2);
+
+    server.disk = "theirs";
+    await userEvent.click(question(screen).first());
+    await vi.waitFor(() => expect(writesTo(h.relativePath)).toHaveLength(3), wait);
+    expect(server.disk).toBe("theirs");
+  });
+
+  it("is not overwritten by showing it again when a folder was in its place", async () => {
+    const h = await openDeletedConflict();
+    await using screen = h.screen;
+    server.folder = true;
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(writesTo(h.relativePath)).toHaveLength(2), wait);
+
+    await screen.rerender(h.panels(null));
+    await screen.rerender(h.panels(h.panel("mutation-1")));
+    server.folder = false;
+    server.disk = "theirs";
+    await screen.rerender(h.panels(h.panel("mutation-2")));
+    await editorShows(screen, "mine old");
+    await saveOtherFile(screen, 1);
+    expect(writesTo(h.relativePath)).toHaveLength(2);
+    for (const write of writesTo(h.relativePath)) expect(write).toHaveProperty("expectedVersion");
+    await expect.element(question(screen).first(), wait).toBeVisible();
+  });
+
+  it("comes back and goes on saving on a server that knows no versions", async () => {
+    const h = await openDeletedConflict();
+    await using screen = h.screen;
+    server.knowsVersions = false;
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
+    await expect.element(question(screen)).not.toBeInTheDocument();
+    await type(screen, "more ");
+    await vi.waitFor(() => expect(server.disk).toBe("more mine old"), wait);
+  });
+
   it("comes back only when the user overwrites it", async () => {
     const h = await setup();
     await using screen = await render(h.ui(h.panel()));
     await editorShows(screen, "old");
     server.disk = null;
     await type(screen, "mine ");
-    await expect.element(screen.getByText(CHANGED), wait).toBeVisible();
+    await expect.element(screen.getByText(DELETED), wait).toBeVisible();
     expect(server.disk).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: OVERWRITE }));
     await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
+    expect(server.writes.at(-1)?.expectedVersion).toBe(PROJECT_FILE_ABSENT_VERSION);
   });
 
   it("is shown as missing, not with its old text, when it is loaded instead", async () => {

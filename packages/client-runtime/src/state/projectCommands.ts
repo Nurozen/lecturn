@@ -45,8 +45,15 @@ export type OptimisticProjectFile = {
 } & (
   | {
       readonly saved: false;
-      /** The file changed under the draft, so nothing is written until the user chooses. */
-      readonly conflict?: { readonly currentVersion: string | undefined } | undefined;
+      /**
+       * The file changed under the draft, so nothing is written until the user chooses.
+       * `overwriting` is that choice, kept until its write is answered.
+       */
+      readonly conflict?:
+        | { readonly currentVersion: string | undefined; readonly overwriting?: true }
+        | undefined;
+      /** The text of the last write whose answer was lost, so it may be what the file has. */
+      readonly unanswered?: string | undefined;
     }
   | {
       readonly saved: true;

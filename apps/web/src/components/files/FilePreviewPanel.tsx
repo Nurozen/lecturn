@@ -19,6 +19,7 @@ import {
   AuthPreviewOperateScope,
   type EditorId,
   type EnvironmentId,
+  PROJECT_FILE_ABSENT_VERSION,
   type ProjectId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
@@ -852,11 +853,14 @@ function editableFileContents(
   cwd: string,
   relativePath: string,
   contents: string,
+  replacements: number,
 ): FileContents {
   return {
     name: relativePath,
     contents,
-    cacheKey: `editor:${environmentId}:${projectFileCacheKey(cwd, relativePath, contents)}`,
+    // Under a key it already has, the editor goes on showing its own edited text, while the next
+    // save would carry the version of `contents`. So each replacement counts, also by an old text.
+    cacheKey: `editor:${environmentId}:${projectFileCacheKey(cwd, relativePath, contents)}:${replacements}`,
   };
 }
 
@@ -869,7 +873,6 @@ interface EditableFileSurfaceProps {
   contents: string;
   /** The version of `contents`, for the save of an edit made in them. */
   version: string | undefined;
-  isConflicted: boolean;
   resolvedTheme: "light" | "dark";
   revealRequestId: number;
   wordWrap: boolean;
@@ -891,7 +894,6 @@ function EditableFileSurface({
   composerDraftTarget,
   contents,
   version,
-  isConflicted,
   resolvedTheme,
   revealRequestId,
   wordWrap,
@@ -920,20 +922,17 @@ function EditableFileSurface({
   const saveTarget = { environmentId, cwd, relativePath };
   useFileSaveSession(saveTarget, onPendingChange);
   // Retain file identity for echoed editor changes; only external changes replace the editor's draft.
-  const [externalFile, setExternalFile] = useState(() =>
-    editableFileContents(environmentId, cwd, relativePath, contents),
-  );
+  const [{ externalFile, replacements }, setExternal] = useState(() => ({
+    externalFile: editableFileContents(environmentId, cwd, relativePath, contents, 0),
+    replacements: 0,
+  }));
   const [editedContents, setEditedContents] = useState<string | null>(null);
-  const [conflict, setConflict] = useState({ open: isConflicted, count: 0 });
-  if (conflict.open !== isConflicted) {
-    setConflict({ open: isConflicted, count: conflict.count + (isConflicted ? 1 : 0) });
-  }
   if (contents !== (editedContents ?? externalFile.contents)) {
-    const file = editableFileContents(environmentId, cwd, relativePath, contents);
-    // The editor keeps an edited text under a key it knows, and a dropped draft must go.
-    setExternalFile(
-      conflict.count === 0 ? file : { ...file, cacheKey: `${file.cacheKey}:${conflict.count}` },
-    );
+    const next = replacements + 1;
+    setExternal({
+      externalFile: editableFileContents(environmentId, cwd, relativePath, contents, next),
+      replacements: next,
+    });
     setEditedContents(null);
   }
   const { ready: editable, onPostRender: onEditablePostRender } =
@@ -1200,7 +1199,6 @@ function RenderedMarkdownSurface({
   onPendingChange,
 }: Omit<
   EditableFileSurfaceProps,
-  | "isConflicted"
   | "resolvedTheme"
   | "composerDraftTarget"
   | "revealLine"
@@ -1736,27 +1734,35 @@ export default function FilePreviewPanel({
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
         </div>
       ) : null}
-      {file.isConflicted && relativePath !== null && canWriteFiles ? (
+      {file.conflict && relativePath !== null && canWriteFiles ? (
         <div
           role="alert"
           className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs"
         >
           <p className="basis-full text-muted-foreground">
-            <T>The file changed on disk while you were editing. Your changes are not saved.</T>
+            {file.conflict.currentVersion === PROJECT_FILE_ABSENT_VERSION ? (
+              <T>The file was deleted while you were editing. Your changes are not saved.</T>
+            ) : (
+              <T>The file changed on disk while you were editing. Your changes are not saved.</T>
+            )}
           </p>
           <Button
             size="xs"
             variant="outline"
-            onClick={() => loadChangedFile({ environmentId, cwd, relativePath }, onPendingChange)}
+            onClick={() => {
+              loadChangedFile({ environmentId, cwd, relativePath }, onPendingChange);
+              contentFocusRef.current?.focus();
+            }}
           >
             <T>Load the file and drop my changes</T>
           </Button>
           <Button
             size="xs"
             variant="outline"
-            onClick={() =>
-              overwriteChangedFile({ environmentId, cwd, relativePath }, onPendingChange)
-            }
+            onClick={() => {
+              overwriteChangedFile({ environmentId, cwd, relativePath }, onPendingChange);
+              contentFocusRef.current?.focus();
+            }}
           >
             <T>Overwrite the file</T>
           </Button>
@@ -1961,7 +1967,6 @@ export default function FilePreviewPanel({
                   composerDraftTarget={composerDraftTarget}
                   contents={file.data.contents}
                   version={file.data.version}
-                  isConflicted={file.isConflicted}
                   resolvedTheme={resolvedTheme}
                   revealRequestId={revealRequestId}
                   wordWrap={wordWrap}
