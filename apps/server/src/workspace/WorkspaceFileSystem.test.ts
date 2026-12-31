@@ -846,6 +846,22 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           }),
       );
 
+      it.effect("goes on checking a draft that grew past the read limit", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("\uFEFFold\n");
+          const large = "x".repeat(1024 * 1024 + 1);
+          const first = yield* file.save(large, file.version);
+          const second = yield* file.save(`${large}y`, first.version);
+          expect(yield* file.onDisk).toBe(`\uFEFF${large}y`);
+
+          yield* file.changeOnDisk(`${large}theirs`);
+          const error = yield* file.save(`${large}yz`, second.version).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(error).toMatchObject({ currentVersion: expect.any(String) });
+          expect(yield* file.onDisk).toBe(`${large}theirs`);
+        }),
+      );
+
       it.effect.skipIf(!symlinksSupported)("checks the file that a symlink writes to", () =>
         Effect.gen(function* () {
           const file = yield* setup("old\n");

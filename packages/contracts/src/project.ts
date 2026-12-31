@@ -617,7 +617,7 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
     resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
     operation: Schema.optional(ProjectFileOperation),
     operationPath: Schema.optional(Schema.NonEmptyString),
-    // With `file_changed`: what the file has now. Absent when it is gone or too large to edit.
+    // With `file_changed`: what the file has now. Absent when it is gone.
     currentVersion: Schema.optional(TrimmedNonEmptyString),
     message: TrimmedNonEmptyString,
     cause: Schema.optional(Schema.Defect()),

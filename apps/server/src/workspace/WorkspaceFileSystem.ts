@@ -162,22 +162,28 @@ const openWriteTargetForRead = (filePath: string) =>
       (NodeFS.constants.O_NONBLOCK ?? 0),
   ).catch(() => null);
 
-/** Files past the read limit have none. A BOM is left out, since reads drop it and writes keep it. */
-function textVersion(bytes: Buffer): string | undefined {
-  if (bytes.length > PROJECT_READ_FILE_MAX_BYTES) return undefined;
+/** A BOM is left out, since reads drop it and writes keep it. */
+function withoutUtf8Bom(bytes: Buffer): Buffer {
   const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
-  return NodeCrypto.createHash("sha256")
-    .update(hasBom ? bytes.subarray(3) : bytes)
-    .digest("hex");
+  return hasBom ? bytes.subarray(3) : bytes;
 }
+
+const textVersion = (bytes: Buffer): string =>
+  NodeCrypto.createHash("sha256").update(withoutUtf8Bom(bytes)).digest("hex");
 
 async function currentTextVersion(filePath: string): Promise<string | undefined> {
   const handle = await openWriteTargetForRead(filePath);
   if (!handle) return undefined;
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > PROJECT_READ_FILE_MAX_BYTES) return undefined;
-    return textVersion(await handle.readFile());
+    if (!(await handle.stat()).isFile()) return undefined;
+    // In chunks, since the file on disk can be of any size.
+    const hash = NodeCrypto.createHash("sha256");
+    let isStart = true;
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      hash.update(isStart ? withoutUtf8Bom(chunk) : chunk);
+      isStart = false;
+    }
+    return hash.digest("hex");
   } catch {
     return undefined;
   } finally {
@@ -707,10 +713,7 @@ export const make = Effect.gen(function* () {
     if (!replacesFile) {
       yield* workspaceEntries.refresh(input.cwd);
     }
-    return {
-      relativePath: target.relativePath,
-      ...(version === undefined ? {} : { version }),
-    };
+    return { relativePath: target.relativePath, version };
   });
 
   return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });

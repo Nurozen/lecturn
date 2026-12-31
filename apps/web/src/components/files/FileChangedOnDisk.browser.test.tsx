@@ -1,6 +1,7 @@
 import "~/index.css";
 import {
   EnvironmentId,
+  ProjectReadFileError,
   ProjectWriteFileError,
   ThreadId,
   WS_METHODS,
@@ -21,6 +22,7 @@ import { render, type Screen } from "../../../test/render";
 const server = vi.hoisted(() => ({
   disk: null as string | null,
   knowsVersions: true,
+  readsFail: false,
   readsHeld: null as Promise<void> | null,
   writesHeld: null as Promise<void> | null,
   writes: [] as Array<ProjectWriteFileInput>,
@@ -31,7 +33,14 @@ const versionOf = (contents: string | null) =>
 async function readFile(input: ProjectReadFileInput): Promise<ProjectReadFileResult> {
   const contents = server.disk;
   await server.readsHeld;
-  if (contents === null && input.allowMissing !== true) throw new Error("missing");
+  if (server.readsFail || (contents === null && input.allowMissing !== true)) {
+    throw new ProjectReadFileError({
+      cwd: input.cwd,
+      relativePath: input.relativePath,
+      failure: "operation_failed",
+      operation: contents === null ? "realpath-target" : "read",
+    });
+  }
   if (contents === null) {
     const { relativePath } = input;
     return { relativePath, contents: "", byteLength: 0, truncated: false, exists: false };
@@ -96,7 +105,10 @@ vi.mock(import("~/state/projects"), async (original) => {
         Option.some({
           client: {
             [WS_METHODS.projectsReadFile]: (input: ProjectReadFileInput) =>
-              Effect.promise(() => readFile(input)),
+              Effect.tryPromise({
+                try: () => readFile(input),
+                catch: (error) => error as ProjectReadFileError,
+              }),
           },
         }),
       ),
@@ -186,6 +198,7 @@ const wait = { timeout: 5_000 };
 const CHANGED = "The file changed on disk while you were editing. Your changes are not saved.";
 const LOAD = "Load the file and drop my changes";
 const OVERWRITE = "Overwrite the file";
+const MISSING = "The file could not be accessed or read. It may be missing or inaccessible.";
 
 let files = 0;
 async function setup(
@@ -195,6 +208,7 @@ async function setup(
   await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
   server.disk = "old";
   server.knowsVersions = options.knowsVersions ?? true;
+  server.readsFail = false;
   server.readsHeld = null;
   server.writesHeld = null;
   server.writes = [];
@@ -335,6 +349,17 @@ describe("a file that changed on disk while it was edited", () => {
     expect(server.writes).toHaveLength(2);
   });
 
+  it("does not go on showing the dropped draft when the file cannot be read", async () => {
+    const h = await setup();
+    await using screen = await render(h.ui(h.panel()));
+    await editorShows(screen, "old");
+    server.disk = "theirs";
+    server.readsFail = true;
+    await type(screen, "mine ");
+    await userEvent.click(screen.getByRole("button", { name: LOAD }), wait);
+    await vi.waitFor(() => expect(editors(screen)[0]?.textContent).toBe("old"), wait);
+  });
+
   it("keeps the draft and the question when the file is closed and opened again", async () => {
     const h = await openConflict();
     await using screen = h.screen;
@@ -395,14 +420,16 @@ describe("a file that was deleted while it was edited", () => {
     await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
   });
 
-  it("does not go on showing the dropped draft when it cannot be loaded", async () => {
+  it("is shown as missing, not with its old text, when it is loaded instead", async () => {
     const h = await setup();
     await using screen = await render(h.ui(h.panel()));
     await editorShows(screen, "old");
     server.disk = null;
     await type(screen, "mine ");
     await userEvent.click(screen.getByRole("button", { name: LOAD }), wait);
-    await vi.waitFor(() => expect(editors(screen)[0]?.textContent).toBe("old"), wait);
+    await expect.element(screen.getByText(MISSING), wait).toBeVisible();
+    expect(editors(screen)).toHaveLength(0);
+    expect(server.disk).toBeNull();
   });
 
   it("is shown as missing when a lecturn.json is loaded instead", async () => {
