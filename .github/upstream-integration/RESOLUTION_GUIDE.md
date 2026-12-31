@@ -2424,6 +2424,9 @@ preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream'
   calling thread, a named project and the project a URL resolves to. A new issue tool does both.
   Clients list `useListedProjects()`; a server list that reads each repository once drops hidden
   projects on the server, because it names the first project only.
+- **Settings > Projects lists every project.** Pickers and filters leave out app projects and archived
+  Stave spaces, but this page lists them, because nothing else renames or removes them:
+  `projectScopeGroups` on web, `useSettingsEnvironmentMenu(true)` on the phone.
 - **What outside readers get.** `apps/outsideFields.ts` decides each field for guests, apps and
   embeds; typecheck and `outsideFields.test.ts` fail until a new one is listed. Keep it inside unless
   an embed needs it. A new server capability for the owner goes into `OWNER_CAPABILITIES`
@@ -2472,9 +2475,15 @@ preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream'
 - **Preview tunnel (D168).** Upstream's default for the owner's own app. The managed gateway answers
   403 for it (`billing/ManagedGateway.ts`), and `PreviewTunnel.test.ts` pins that no app, embed,
   guest, agent or Squire opens it.
-- **Sidebar row (D169).** The row shows the environment and the hover card the branch, as upstream.
-  In a Stave space our label stands in the environment's place (`SidebarThreadRow.tsx`); saga, Squire,
-  app and account marks stay on the row.
+- **Sidebar row (D169, #40736).** Upstream put the environment in the branch's place, which says
+  nothing with one computer. Keep our row (`SidebarThreadRow.tsx`): the branch always, and with
+  several computers (`severalEnvironments`) the computer as an icon that carries its name; a thread
+  without a branch then shows the name. In a Stave space our label stands in the branch's place;
+  saga, Squire, app and account marks stay. The phone's rows needed no change.
+- **Answered approval row (#41769).** Upstream split the agent's reason from the prompt. The closed
+  row shows the reason, else the prompt, only in the person's own view (`showsApprovalReason`, set in
+  `ChatView.tsx`); embeds, guest pages and read-only views show the prompt. Same rule as
+  `V2ItemInspector.tsx`. The phone uses the reason in `threadActivity.ts`.
 - **Changed files (D170).** The card left the timeline, as upstream. An embed has no right panel, so
   `embed/EmbedChangedFiles.tsx` keeps a small list there.
 - **Apple Speech helper (D171).** `stageAppleSpeech` skips it with a warning when the macOS SDK is
@@ -2506,6 +2515,22 @@ preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream'
   turn's end.
 - **Notices and task results.** One attempt in the running turn, then the next turn
   (`EffectWorker.ts`). Do not bring back upstream's repeats.
+
+**The process launcher and spawn workers are merged but the server does not use them.** `server.ts`
+provides `NonBlockingSpawner.layer` in its three places; upstream has `ProcessLauncher.layerServer`
+there (#31488, Linux) over `SpawnWorker.layerServer` (#32260, Windows). Both hand stdin over late, so
+a command that ends without reading it fails as a whole with `ProcessStdinError`: Stave reported no
+features on Linux. `processRunner.ts` also opens no pipe for `stdin: ""`; keep that with any spawner.
+`server.lecturn.test.ts` fails when `server.ts` reads a layer of either module. Claude on Windows
+starts through `SpawnWorker.spawnPiped`, which here starts it on the calling thread too: a start on
+another thread at the same moment can inherit a command's pipe, and that command then runs into its
+time limit. Its `kill` still ends the shells Claude started (#41857), with `taskkill /T`. The worker
+classes, the helper files, the hidden subcommand and the pack entry stay, unused. The cost: git and
+other short commands fork the server on Linux and start on its main thread on Windows.
+When #44095 arrives, it replaces the launcher with Effect's own proxy process. Before taking it, run
+24 commands at once on Linux that end without reading stdin, with no, empty and short text input. If
+all return their own exit code and output, take upstream's wiring, `spawnPiped` included, and drop
+this entry and the test; otherwise keep ours. Never take one of the two alone.
 
 **Workflows are merged but cannot be switched on (D164, D178).** `WORKFLOWS_AVAILABLE` in
 `packages/contracts/src/settings.ts` is false, so `ServerSettingsService` reads `workflowsEnabled` as

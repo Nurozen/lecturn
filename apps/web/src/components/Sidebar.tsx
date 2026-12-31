@@ -3378,6 +3378,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             jumpLabel={
                               showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null
                             }
+                            severalEnvironments={environments.length > 1}
                             environmentLabel={
                               environmentLabelById.get(thread.environmentId) ?? null
                             }

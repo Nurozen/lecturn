@@ -33,9 +33,9 @@ export interface ProcessRunInput {
    */
   readonly unsetEnv?: ReadonlyArray<string> | undefined;
   /**
-   * Text written to the child's stdin. Any string, including `""`, is written
-   * and then ENDS the pipe so the child sees EOF; `undefined` never runs the
-   * stdin sink and leaves the pipe open.
+   * Text written to the child's stdin, which then ENDS so the child sees EOF.
+   * `""` gives it an empty stdin without a pipe, so a child that ends at once
+   * cannot fail the write; `undefined` leaves the pipe open.
    */
   readonly stdin?: string | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
@@ -400,6 +400,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
         ...envOptions,
         shell: spawnCommand.shell,
         forceKillAfter: FORCE_KILL_AFTER,
+        ...(input.stdin === "" ? { stdin: "ignore" as const } : {}),
       }),
     )
     .pipe(
@@ -417,7 +418,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   const stdin = input.stdin;
   const onStdoutChunk = input.onStdoutChunk;
   const writeStdin =
-    stdin === undefined
+    stdin === undefined || stdin === ""
       ? Effect.void
       : Stream.run(Stream.encodeText(Stream.make(stdin)), child.stdin).pipe(
           Effect.mapError(

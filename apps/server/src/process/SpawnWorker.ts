@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - worker threads and Node streams implement the platform spawner boundary.
 import * as NodeEvents from "node:events";
-import type * as NodeChildProcess from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
@@ -182,7 +182,6 @@ class WorkerChild
   killed = false;
   spawned = false;
   exited = false;
-  killsTree = false;
   readonly #writes = new Map<number, Array<(error?: Error | null) => void>>();
   readonly #finals = new Map<number, (error?: Error | null) => void>();
   readonly #paused = new Set<number>();
@@ -270,8 +269,7 @@ class WorkerChild
   kill(signal: NodeJS.Signals | number = "SIGTERM"): boolean {
     if (this.exited) return false;
     this.killed = true;
-    if (this.killsTree && this.pid !== undefined) this.worker.pool.killTree(this.pid, () => {});
-    else this.worker.post({ type: "kill", id: this.id, signal });
+    this.worker.post({ type: "kill", id: this.id, signal });
     return true;
   }
 
@@ -537,25 +535,40 @@ class SpawnWorkerPool {
   }
 }
 
-let sharedPool: SpawnWorkerPool | undefined;
-
-/** A piped `child_process.spawn` for Windows launches outside Effect's spawner. */
+/**
+ * A piped `child_process.spawn` for Windows launches outside Effect's spawner. It stays on the
+ * calling thread, where the server's other commands start: on a second thread this child could
+ * inherit another command's pipe and keep it open.
+ */
 export const spawnPiped = (
   command: string,
   args: ReadonlyArray<string>,
   options: Omit<NodeChildProcess.SpawnOptions, "stdio">,
 ) => {
-  const child = (sharedPool ??= new SpawnWorkerPool("win32")).spawn(command, args, {
+  const child = NodeChildProcess.spawn(command, args, {
     ...options,
     stdio: ["pipe", "pipe", "pipe"],
   });
+  const killChild = child.kill.bind(child);
   // Windows has no process groups: ending only the CLI leaves its background shells running.
-  child.killsTree = true;
-  return child as WorkerChild & {
-    readonly stdin: NodeStream.Writable;
-    readonly stdout: NodeStream.Readable;
-    readonly stderr: NodeStream.Readable;
+  const kill = (signal?: NodeJS.Signals | number) => {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+      return killChild(signal);
+    }
+    // Node sets this in its own kill only, and the SDK reads it before it writes.
+    Object.assign(child, { killed: true });
+    NodeChildProcess.spawn(
+      windowsSystem32Path(process.env, "taskkill.exe"),
+      ["/pid", String(child.pid), "/T", "/F"],
+      { stdio: "ignore", windowsHide: true },
+    )
+      .on("error", () => void killChild("SIGKILL"))
+      .on("exit", (code) => {
+        if (code !== 0) killChild("SIGKILL");
+      });
+    return true;
   };
+  return Object.assign(child, { kill });
 };
 
 export const layer = Layer.unwrap(

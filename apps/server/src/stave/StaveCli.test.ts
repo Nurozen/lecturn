@@ -46,6 +46,7 @@ type ChildProcessCommand = {
     readonly shell?: boolean | string;
     readonly env?: NodeJS.ProcessEnv;
     readonly extendEnv?: boolean;
+    readonly stdin?: unknown;
   };
 };
 
@@ -53,10 +54,6 @@ type ChildProcessCommand = {
 function asChildProcessCommand(command: unknown): ChildProcessCommand {
   return command as ChildProcessCommand;
 }
-
-// Completes `ended` only when the sink is run and its upstream finishes (EOF).
-const eofTrackingStdin = (ended: Deferred.Deferred<void>) =>
-  Sink.drain.pipe(Sink.mapEffect(() => Deferred.succeed(ended, undefined).pipe(Effect.asVoid)));
 
 function makeHandle(input: {
   readonly stdout?: string | Stream.Stream<Uint8Array>;
@@ -504,12 +501,13 @@ describe("StaveCli argv", () => {
 describe("StaveCli spawn discipline", () => {
   it.effect("closes stdin, drops STAVE_CD_FD, forwards MARMOT_HOME, resolves env fully", () =>
     Effect.gen(function* () {
-      const ended = yield* Deferred.make<void>();
+      let stdin: unknown;
       const { spawns } = yield* withCli(
-        () =>
-          Effect.succeed(
-            makeHandle({ stdout: SAMPLE_SPACE_STATUS, stdin: eofTrackingStdin(ended) }),
-          ),
+        (command) =>
+          Effect.sync(() => {
+            stdin = command.options.stdin;
+            return makeHandle({ stdout: SAMPLE_SPACE_STATUS });
+          }),
         (cli) => cli.spaceStatus("s-1"),
       ).pipe(
         Effect.provideService(HostProcess.Environment, {
@@ -519,7 +517,7 @@ describe("StaveCli spawn discipline", () => {
         }),
       );
 
-      expect(yield* Deferred.isDone(ended)).toBe(true);
+      expect(stdin).toBe("ignore");
       expect(spawns[0]?.extendEnv).toBe(false);
       expect(spawns[0]?.env).toEqual({ PATH: "/usr/bin", MARMOT_HOME: "/m" });
     }),

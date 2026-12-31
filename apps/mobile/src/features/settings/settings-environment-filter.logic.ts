@@ -20,11 +20,15 @@ export function toggleSettingsEnvironment(
   return ids.every((id) => next.has(id)) ? null : next;
 }
 
-/** The projects the Settings scope menu offers: those on the selected environments that lists show. */
+/**
+ * The projects the Settings scope menu offers: those on the selected environments that lists show.
+ * The Projects page also offers the hidden ones: nowhere else can they be renamed or removed.
+ */
 export function settingsScopeProjectGroups(
   groups: readonly ProjectGroup[],
   targets: readonly { readonly environmentId: EnvironmentId }[],
   selectedProjectKey: string | null,
+  withHidden = false,
 ): readonly ProjectGroup[] {
   return groups.filter(
     (group) =>
@@ -32,7 +36,8 @@ export function settingsScopeProjectGroups(
         targets.some((target) => target.environmentId === member.project.environmentId),
       ) &&
       // A hidden project that is already selected stays, so the menu keeps naming it.
-      (group.key === selectedProjectKey ||
+      (withHidden ||
+        group.key === selectedProjectKey ||
         !group.members.every((member) => isHiddenInProjectsMode(member.project))),
   );
 }

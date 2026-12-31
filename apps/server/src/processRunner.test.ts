@@ -21,6 +21,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { SpawnExecutableResolution } from "@lecturn/shared/shell";
 
+import * as NonBlockingSpawner from "./process/NonBlockingSpawner.ts";
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as ProcessRunner from "./processRunner.ts";
 
@@ -29,6 +30,7 @@ type ChildProcessCommand = {
   readonly args: ReadonlyArray<string>;
   readonly options: {
     readonly shell?: boolean | string;
+    readonly stdin?: unknown;
     readonly env?: NodeJS.ProcessEnv;
     readonly extendEnv?: boolean;
   };
@@ -306,11 +308,14 @@ describe("runProcess", () => {
     }),
   );
 
-  it.effect("ends the stdin pipe for an empty string", () =>
+  // A pipe would break when the child ends before the server gets to close it.
+  it.effect("opens no stdin pipe for an empty string", () =>
     Effect.gen(function* () {
-      const ended = yield* Deferred.make<void>();
-      const spawner = makeSpawner(() =>
-        Effect.succeed(makeHandle({ stdout: "ok", stdin: eofTrackingStdin(ended) })),
+      const spawner = makeSpawner((command) =>
+        Effect.sync(() => {
+          expect(command.options.stdin).toBe("ignore");
+          return makeHandle({ stdout: "ok" });
+        }),
       );
 
       const result = yield* runWith(spawner)({
@@ -320,7 +325,6 @@ describe("runProcess", () => {
       });
 
       expect(result.stdout).toBe("ok");
-      expect(yield* Deferred.isDone(ended)).toBe(true);
     }),
   );
 
@@ -498,7 +502,7 @@ describe("runProcess unsetEnv", () => {
   );
 });
 
-// The server's spawner stack, as server.ts builds it.
+// The process launcher, which server.ts does not use.
 const layerLaunched = ProcessRunner.layer.pipe(Layer.provide(ProcessLauncher.layerServer));
 
 // A command's $PPID, required to be the helper: signalling a fallback's parent would hit the test runner.
@@ -510,6 +514,63 @@ const expectHelperPid = (stdout: string) => {
 };
 
 describe("ProcessRunner.layer", () => {
+  it.live("keeps git's own exit code and output through the server's spawner", () =>
+    Effect.gen(function* () {
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const git = (args: ReadonlyArray<string>, stdin: string) =>
+        runner.run({ command: "git", args, stdin });
+
+      expect(yield* git(["hash-object", "--stdin"], "text")).toMatchObject({
+        code: 0,
+        stdout: "f3a34851d44d6b97c90fbb99dd3d18c261b9a237\n",
+      });
+      expect(yield* git(["hash-object", "--stdin"], "")).toMatchObject({
+        code: 0,
+        stdout: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n",
+      });
+
+      const unknownOption = yield* git(["hash-object", "--lecturn-unknown"], "");
+      expect(unknownOption.code).toBe(129);
+      expect(unknownOption.stderr).toContain("lecturn-unknown");
+
+      const brokenPatch = yield* git(["apply", "--check", "-"], "diff --git a/x b/x\n@@ broken\n");
+      expect(brokenPatch.code).toBe(128);
+      expect(brokenPatch.stderr).not.toBe("");
+    }).pipe(
+      Effect.provide(
+        ProcessRunner.layer.pipe(
+          Layer.provide(NonBlockingSpawner.layer),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "returns the result of 24 commands at once that end without reading an empty stdin",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const results = yield* Effect.all(
+          Array.from({ length: 24 }, () =>
+            runner.run({ command: "/bin/sh", args: ["-c", "echo $PPID; exit 3"], stdin: "" }),
+          ),
+          { concurrency: "unbounded" },
+        );
+
+        expect(results.map(({ stdout, code }) => ({ stdout, code }))).toEqual(
+          Array.from({ length: 24 }, () => ({ stdout: `${process.pid}\n`, code: 3 })),
+        );
+      }).pipe(
+        Effect.provide(
+          ProcessRunner.layer.pipe(
+            Layer.provide(NonBlockingSpawner.layer),
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      ),
+  );
+
   // Forking the server for every git call stalls its event loop in proportion to its RSS.
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     "launches commands from a helper process instead of forking the server",

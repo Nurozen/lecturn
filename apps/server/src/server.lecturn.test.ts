@@ -19,13 +19,38 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { vi } from "vite-plus/test";
 
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import { requiredScopeForRpcMethod } from "./auth/RpcAuthorization.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import "./server.ts";
 import * as SquireSwitch from "./squire/SquireSwitch.ts";
 import { forkKillSwitchRejection, WS_RPC_HANDLER_GROUPS } from "./ws.ts";
+
+const { spawnerLayersRead, recordLayerReads } = vi.hoisted(() => {
+  const spawnerLayersRead: string[] = [];
+  /** The module, with every read of its spawner layers recorded. */
+  const recordLayerReads = (name: string, actual: object) =>
+    new Proxy(
+      { ...actual },
+      {
+        get: (target, key, receiver) => {
+          if (key === "layer" || key === "layerServer") spawnerLayersRead.push(`${name}.${key}`);
+          return Reflect.get(target, key, receiver);
+        },
+      },
+    );
+  return { spawnerLayersRead, recordLayerReads };
+});
+
+vi.mock("./process/ProcessLauncher.ts", async (original) =>
+  recordLayerReads("ProcessLauncher", await original<object>()),
+);
+vi.mock("./process/SpawnWorker.ts", async (original) =>
+  recordLayerReads("SpawnWorker", await original<object>()),
+);
 
 const read = AuthOrchestrationReadScope;
 const operate = AuthOrchestrationOperateScope;
@@ -105,6 +130,13 @@ describe("Lecturn WS RPC wiring", () => {
     for (const [method, scope] of Object.entries(CONTEXTUAL_RPC_SCOPES)) {
       expect(requiredScopeForRpcMethod(method), method).toBe(scope);
     }
+  });
+});
+
+describe("server process spawner", () => {
+  // The upstream launcher and its Windows workers fail commands that end without reading stdin.
+  it("uses neither the process launcher's layers nor the spawn worker's", () => {
+    expect(spawnerLayersRead).toEqual([]);
   });
 });
 

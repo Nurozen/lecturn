@@ -1,4 +1,6 @@
+import * as ProjectGrouping from "@lecturn/client-runtime/state/project-grouping";
 import { buildProjectGroups } from "@lecturn/client-runtime/state/project-grouping";
+import { planProjectRemoval } from "@lecturn/client-runtime/state/projects";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -75,19 +77,143 @@ describe("projects and threads the lists hide", () => {
     expect(handed).toMatchObject({ draft: { projectId: "plain" } });
   });
 
-  it("are not offered as a Settings scope, unless one is already selected", () => {
+  it("are not offered as a Settings scope, unless one is selected or the Projects page asks", () => {
     const groups = buildProjectGroups({
       projects,
       settings: { sidebarProjectGroupingMode: "separate", sidebarProjectGroupingOverrides: {} },
     });
-    const offered = (selectedProjectKey: string | null) =>
-      settingsScopeProjectGroups(groups, [{ environmentId }], selectedProjectKey).map(
+    const offered = (selectedProjectKey: string | null, withHidden?: boolean) =>
+      settingsScopeProjectGroups(groups, [{ environmentId }], selectedProjectKey, withHidden).map(
         (group) => group.representative.id,
       );
     expect(offered(null)).toEqual(["plain"]);
     const selected = groups.find((group) => group.representative.id === space.id)!;
     expect(offered(selected.key)).toEqual(expect.arrayContaining(["space", "plain"]));
     expect(offered(selected.key)).toHaveLength(2);
+    expect(offered(null, true)).toEqual(expect.arrayContaining(["rocket", "space", "plain"]));
+    expect(offered(null, true)).toHaveLength(3);
+  });
+
+  it("can be chosen on the Projects page, which then hands them to its name and removal form", () => {
+    const groups = buildProjectGroups({
+      projects,
+      settings: { sidebarProjectGroupingMode: "separate", sidebarProjectGroupingOverrides: {} },
+    });
+    const hidden = groups.find((group) => group.representative.id === app.id)!;
+    const target = stubbed({ environmentId, label: "Mac" });
+    const targets = [target];
+    let managed: unknown = null;
+    const { SettingsProjectOverviewRouteScreen } = loadStubbedModule({
+      file: "src/features/settings/SettingsProjectOverviewRouteScreen.tsx",
+      modules: {
+        "./settings-environment-filter": {
+          useSettingsEnvironmentFilter: () => ({
+            availableTargets: targets,
+            selectedTargets: targets,
+            projectGroups: groups,
+            selectedProjectKey: hidden.key,
+          }),
+        },
+        "./components/SettingsEnvironmentFilterHeader": {
+          useSettingsEnvironmentMenu: (withHidden?: boolean) => {
+            handed = withHidden;
+            return { title: "Filter", items: [] };
+          },
+        },
+        "@lecturn/client-runtime/state/project-grouping": stubbed({
+          deriveProjectGroupLabel: (input: { readonly members: unknown }) => {
+            managed = input.members;
+            return "Rocket";
+          },
+        }),
+      },
+    });
+    try {
+      renderStubbed(SettingsProjectOverviewRouteScreen);
+    } catch {
+      // The rest of the form needs a whole host; the project to manage is chosen before it.
+    }
+    expect(handed).toBe(true);
+    expect(managed).toEqual([app]);
+  });
+
+  it.each([
+    { kind: "an app project", removed: app, left: ["space", "plain"] },
+    { kind: "an archived Stave space", removed: space, left: ["rocket", "plain"] },
+    { kind: "an ordinary project", removed: plain, left: ["rocket", "space"] },
+  ])("$kind can be removed on the Projects page and leaves its list", async ({ removed, left }) => {
+    let remaining = projects;
+    const groups = () =>
+      buildProjectGroups({
+        projects: remaining,
+        settings: { sidebarProjectGroupingMode: "separate", sidebarProjectGroupingOverrides: {} },
+      });
+    const targets = [stubbed({ environmentId, label: "Mac" })];
+    const requests: unknown[] = [];
+    const confirm = vi.fn((dialog: { readonly onConfirm: () => void }) => dialog.onConfirm());
+    let selectedKey = groups().find((group) => group.representative.id === removed.id)?.key ?? null;
+    let pressRemove: (() => void) | undefined;
+    const { SettingsProjectOverviewRouteScreen } = loadStubbedModule({
+      file: "src/features/settings/SettingsProjectOverviewRouteScreen.tsx",
+      modules: {
+        "@lecturn/client-runtime/state/project-grouping": ProjectGrouping,
+        "@lecturn/client-runtime/state/projects": { planProjectRemoval },
+        "./settings-environment-filter": {
+          useSettingsEnvironmentFilter: () => ({
+            availableTargets: targets,
+            selectedTargets: targets,
+            projectGroups: groups(),
+            selectedProjectKey: selectedKey,
+            getSelectedProjectKey: () => selectedKey,
+            selectProject: (key: string | null) => {
+              selectedKey = key;
+            },
+          }),
+        },
+        "../../state/entities": { useThreadShells: () => threads },
+        "../../state/olderSettledShelf": { readUnloadedThreadCount: () => 0 },
+        "../../state/projectRepositories": { offersProjectRepositories: () => false },
+        "../../state/projects": { projectEnvironment: { delete: "delete", update: "update" } },
+        "../../state/session": {
+          readEnvironmentScope: () => true,
+          useEnvironmentsWithScope: () => new Set([environmentId]),
+        },
+        "../../state/use-atom-command": {
+          useAtomCommand:
+            (command: string) =>
+            async (request: { readonly input: { readonly projectId: ProjectId } }) => {
+              requests.push([command, request]);
+              remaining = remaining.filter((entry) => entry.id !== request.input.projectId);
+              return { _tag: "Success" };
+            },
+        },
+        "../../state/use-composer-drafts": stubbed({
+          findNewTaskDraftKeys: () => [],
+          waitForComposerDraftsLoaded: async () => {},
+        }),
+        "../../components/ui/Dialog": { confirm },
+        "../../components/ui/ListActionRow": {
+          ListActionRow: (row: {
+            readonly label: string;
+            readonly disabled: boolean;
+            readonly onPress: () => void;
+          }) => {
+            if (row.label === "Remove project" && !row.disabled) pressRemove = row.onPress;
+            return null;
+          },
+        },
+      },
+    });
+    renderStubbed(SettingsProjectOverviewRouteScreen);
+    pressRemove?.();
+
+    await vi.waitFor(() => expect(selectedKey).toBeNull());
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(requests).toEqual([
+      ["delete", { environmentId, input: { projectId: removed.id, force: true } }],
+    ]);
+    const listed = settingsScopeProjectGroups(groups(), [{ environmentId }], selectedKey, true);
+    expect(listed.map((group) => group.representative.id).toSorted()).toEqual(left.toSorted());
   });
 
   it("are never the thread a pull request link opens", () => {

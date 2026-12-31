@@ -28,7 +28,11 @@ import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSett
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { I18nProvider } from "../i18n/I18nProvider";
 import { useProjects, useServerConfigs, useQuietThreadShells } from "../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentIdentities,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -100,6 +104,10 @@ function project(id: string): Project {
     scripts: [],
   };
 }
+
+/** Drafts live in the browser's storage, so another test file's drafts can still be there. */
+const clearDrafts = () =>
+  useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
 
 describe("sidebar header new thread", () => {
   it.each([
@@ -218,9 +226,10 @@ describe("sidebar project folder new thread", () => {
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
   it("numbers the unsent draft at the top before the threads below it", async () => {
+    clearDrafts();
     const initial = useComposerDraftStore.getState();
     using stack = new DisposableStack();
-    stack.defer(() => useComposerDraftStore.setState(initial, true));
+    stack.defer(clearDrafts);
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -289,6 +298,7 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {
+    clearDrafts();
     using stack = new DisposableStack();
     const activeProject = project("active");
     const threads = Array.from({ length: 5 }, (_, index) => threadShell(activeProject.id, index));
@@ -360,6 +370,69 @@ describe("sidebar render isolation", () => {
     expect(rowRenders()).toBeGreaterThan(beforeRelease);
     expect(jumpLabelsSince(beforeRelease)).toEqual([]);
   });
+});
+
+// regression: #40736 the row named the computer in the branch's place
+it("shows a row's branch, and the computer beside it only with several", async () => {
+  const LONG_NAME = "Studio Mac in the back office on the second floor";
+  const BRANCH = "feature/keep-the-branch-on-the-row";
+  const owner = project("active");
+  const branched = makeThreadFixture({
+    environmentId: owner.environmentId,
+    id: ThreadId.make("branched"),
+    projectId: owner.id,
+    title: "Branched",
+    branch: BRANCH,
+    worktreePath: "/projects/active-worktree",
+  });
+  const plain = { ...threadShell(owner.id, 1), title: "Plain" };
+  vi.mocked(useProjects).mockReturnValue([owner]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([branched, plain]);
+  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+  const computer = (id: string, label: string) =>
+    ({ environmentId: EnvironmentId.make(id), label }) as ReturnType<
+      typeof useEnvironmentIdentities
+    >[number];
+  const one = [computer("local", LONG_NAME)];
+  const several = [...one, computer("laptop", "Laptop")];
+  using stack = new DisposableStack();
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockReset());
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  for (const environments of [one, several]) {
+    vi.mocked(useEnvironmentIdentities).mockReturnValue(environments);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await vi.waitFor(() => {
+      const rowWith = (title: string) =>
+        [...screen.container.querySelectorAll<HTMLElement>("[data-thread-item]")].find((element) =>
+          element.textContent.includes(title),
+        )!;
+      const row = rowWith("Branched");
+      expect(row.textContent).toContain(BRANCH);
+      expect(row.textContent).not.toContain(LONG_NAME);
+      const icon = row.querySelector('[data-testid="thread-machine-branched"]');
+      if (environments === one) {
+        expect(icon).toBeNull();
+        expect(rowWith("Plain").textContent).not.toContain(LONG_NAME);
+        return;
+      }
+      expect(icon).toHaveAccessibleName(LONG_NAME);
+      expect(rowWith("Plain").textContent).toContain(LONG_NAME);
+      const line = row
+        .querySelector('[data-testid="thread-worktree-branched"]')!
+        .getBoundingClientRect();
+      const { top, bottom } = icon!.getBoundingClientRect();
+      const middle = (top + bottom) / 2;
+      expect(middle, "the computer wrapped to another line").toBeGreaterThan(line.top);
+      expect(middle, "the computer wrapped to another line").toBeLessThan(line.bottom);
+    });
+  }
 });
 
 describe("sidebar thread rename", () => {

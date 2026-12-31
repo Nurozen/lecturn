@@ -4,6 +4,7 @@ import type {
   UpdateProjectInput,
 } from "@lecturn/client-runtime/state/projects";
 import {
+  AppId,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
@@ -714,6 +715,65 @@ describe("project settings scope", () => {
         machine: primaryId,
       }),
     );
+  });
+
+  const setupHiddenProjects = () => {
+    setup();
+    const [project] = state.projects;
+    state.projects = [
+      {
+        ...project!,
+        title: "Rocket",
+        appBinding: { appId: AppId.make("com.example.rocket"), workspaceRoot: "/work/rocket" },
+      },
+      {
+        ...project!,
+        id: ProjectId.make("project-space"),
+        title: "Old space",
+        workspaceRoot: "/work/space",
+        repositoryIdentity: null,
+        stave: { spaceId: "space", isSaga: false, state: "archived", repos: [], memories: [] },
+      },
+    ];
+  };
+
+  it.each([
+    { kind: "an app project", name: /^Rocket/, id: "project-primary", other: /^Old space/ },
+    { kind: "an archived Stave space", name: /^Old space/, id: "project-space", other: /^Rocket/ },
+  ])("removes $kind, which then leaves the list", async ({ name, id, other }) => {
+    setupHiddenProjects();
+    state.delete.mockImplementation(async ({ environmentId, input }) => {
+      state.projects = state.projects.filter(
+        (project) => project.environmentId !== environmentId || project.id !== input.projectId,
+      );
+      return AsyncResult.success(undefined);
+    });
+    await using _screen = await mountSettings({});
+
+    await userEvent.click(page.getByRole("button", { name }));
+    await userEvent.click(page.getByRole("button", { name: "Remove project", exact: true }));
+
+    await expect.element(page.getByRole("button", { name: other })).toBeVisible();
+    await expect.element(page.getByRole("button", { name })).not.toBeInTheDocument();
+    expect(state.confirm).toHaveBeenCalledOnce();
+    expect(state.delete.mock.calls).toEqual([
+      [
+        {
+          environmentId: primaryId,
+          input: { projectId: id, force: true, staveSagaRemoveConfirmed: false },
+        },
+      ],
+    ]);
+  });
+
+  it("lists an app project and an archived Stave space, and opens the app project", async () => {
+    setupHiddenProjects();
+    await using _screen = await mountSettings({});
+
+    await expect.element(page.getByRole("button", { name: /^Old space/ })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: /^Rocket/ }));
+    await expect.element(page.getByRole("textbox", { name: "Project name" })).toHaveValue("Rocket");
+    await expect.element(page.getByRole("button", { name: /^Remove project/ })).toBeEnabled();
   });
 
   it("offers only the selected project's checkout environments", async () => {

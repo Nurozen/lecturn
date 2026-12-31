@@ -73,17 +73,26 @@ export function projectAxisValue(search: SettingsScopeSearch): string {
   return search.project ?? ALL_PROJECTS_VALUE;
 }
 
+/** Every project on the chosen machine, for the Projects page: nowhere else manages a hidden one. */
+export function projectScopeGroups(
+  groups: readonly SidebarProjectSnapshot[],
+  { machine }: Pick<SettingsScopeSearch, "machine">,
+) {
+  return groups.filter(
+    (group) =>
+      machine === undefined ||
+      group.memberProjects.some((member) => member.environmentId === machine),
+  );
+}
+
 export function projectScopeMenuGroups(
   groups: readonly SidebarProjectSnapshot[],
   search: Pick<SettingsScopeSearch, "machine" | "project">,
 ) {
-  const { machine, project } = search;
-  return groups.filter(
+  return projectScopeGroups(groups, search).filter(
     (group) =>
-      (machine === undefined ||
-        group.memberProjects.some((member) => member.environmentId === machine)) &&
-      // A link can still select a hidden project, and the menu then keeps naming it.
-      (group.projectKey === project || !group.memberProjects.every(isHiddenInProjectsMode)),
+      // The Projects page or a link can select a hidden project, and the menu then keeps naming it.
+      group.projectKey === search.project || !group.memberProjects.every(isHiddenInProjectsMode),
   );
 }
 

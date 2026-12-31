@@ -323,7 +323,11 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt("Maintenance")),
         page("SettingsLabs", "flask", gt("Labs")),
         page("SettingsAbout", "info.circle", gt("About")),
-        page("SettingsArchive", "archivebox", gt("Archive")),
+        page(
+          "SettingsArchive",
+          "archivebox",
+          gt("Archive", { $context: "noun, settings page of archived threads" }),
+        ),
       ],
     },
   ];

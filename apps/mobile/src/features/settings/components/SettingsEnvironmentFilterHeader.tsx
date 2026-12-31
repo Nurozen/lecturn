@@ -5,8 +5,8 @@ import type { AppBarMenu } from "../../../components/ui/AppBar.types";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMachineSymbol";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
 
-/** The settings scope filter, as an `AppBar` menu. */
-export function useSettingsEnvironmentMenu(): AppBarMenu {
+/** The settings scope filter, as an `AppBar` menu. `withHidden` is for the Projects page. */
+export function useSettingsEnvironmentMenu(withHidden = false): AppBarMenu {
   const gt = useGT();
   const {
     availableTargets,
@@ -17,7 +17,7 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
     selectableProjectGroups,
     selectedProjectKey,
     selectProject,
-  } = useSettingsEnvironmentFilter();
+  } = useSettingsEnvironmentFilter(withHidden);
   return {
     title: gt("Filter settings environments and projects"),
     icon:

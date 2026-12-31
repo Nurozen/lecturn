@@ -200,7 +200,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         GitVcsDriver.layer.pipe(
           Layer.provide(layerServerConfig),
           Layer.provideMerge(VcsProcess.layer),
-          // The server's spawner stack, as server.ts builds it.
+          // Not what server.ts uses: it keeps NonBlockingSpawner.
           Layer.provide(ProcessLauncher.layerServer),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),

@@ -264,8 +264,8 @@ export function spawnClaudeProbeThroughEnv({
   });
 }
 
-/** Windows runs CreateProcess on the calling thread, so the probe launches from a launcher thread. */
-function spawnClaudeProbeOffThread({ command, args, cwd, env, signal }: ClaudeSpawnOptions) {
+/** On Windows, ending the probe also ends what the CLI started. */
+function spawnClaudeProbeOnWindows({ command, args, cwd, env, signal }: ClaudeSpawnOptions) {
   const child = SpawnWorker.spawnPiped(command, args, { cwd, env, signal, windowsHide: true });
   // The probe ignores stderr; drain it so a full pipe cannot stall the CLI.
   child.stderr.resume();
@@ -278,13 +278,11 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly environment: NodeJS.ProcessEnv;
   readonly cwd: string | undefined;
   readonly managedMcpConfig: boolean;
-  readonly spawnVia: "env" | "launcher-thread" | undefined;
+  readonly spawnVia: "env" | "windows" | undefined;
 }): ClaudeQueryOptions {
   return {
     ...(input.spawnVia === "env" ? { spawnClaudeCodeProcess: spawnClaudeProbeThroughEnv } : {}),
-    ...(input.spawnVia === "launcher-thread"
-      ? { spawnClaudeCodeProcess: spawnClaudeProbeOffThread }
-      : {}),
+    ...(input.spawnVia === "windows" ? { spawnClaudeCodeProcess: spawnClaudeProbeOnWindows } : {}),
     persistSession: false,
     pathToClaudeCodeExecutable: input.executablePath,
     abortController: input.abortController,
@@ -519,7 +517,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeClaudeCapabilitie
       const platform = yield* HostProcess.Platform;
       const spawnVia =
         platform === "win32"
-          ? "launcher-thread"
+          ? "windows"
           : platform === "linux" && (yield* Effect.promise(supportsEnvChdir))
             ? "env"
             : undefined;

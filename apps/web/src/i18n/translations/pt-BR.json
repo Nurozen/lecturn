@@ -9506,18 +9506,18 @@
   "ad25ae072f65b934": "Nenhuma thread arquivada",
   "4e690f420bcbdb5d": "Verificando os ambientes conectados.",
   "89d08a5be3347890": "As threads arquivadas aparecerão aqui.",
-  "5d3ed45f43611ff4": [
+  "981275a711677086": [
     "Arquivada ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     },
     " · Criada ",
     {
       "i": 2,
-      "k": "_gt_time_2",
-      "v": "rt"
+      "k": "_gt_value_2",
+      "v": "v"
     }
   ],
   "ae85d885630b0e51": "{count, plural, one {{count} escopo} other {{count} escopos}}",
@@ -11963,6 +11963,7 @@
   "5cc9980a293fe634": "Carregando entregas…",
   "a2caf8e617dec086": "Nenhuma requisição ainda.",
   "97528ac911519be9": "A URL aparece depois que você salvar.",
+  "43f01a3e608c5027": "Trocar",
   "9e8809b74341a143": "Alterar nas configurações de Relay",
   "e5ba045957d50f0e": "Nenhuma thread encontrada.",
   "3099b310230e538b": "Excluir a thread também exclui esta tarefa.",
@@ -13932,6 +13933,7 @@
   "79b768229c9ef672": "Manutenção",
   "54b188d65247e42f": "Labs",
   "af4b7734da1d5ce7": "Voz",
+  "9ccae4cb1d9ce5a8": "Arquivados",
   "4ec62c39ca3192bf": "Versões e issues",
   "f2bf529f85e05494": "Compartilhamento",
   "7cf24feddad00a5e": "Preferências",
@@ -15951,7 +15953,6 @@
     },
     "."
   ],
-  "43f01a3e608c5027": "Trocar",
   "dc6a8cb585b90645": "Copie agora. Ele é mostrado uma vez e não pode ser lido de novo; troque-o se o perder.",
   "b721bd58f0342841": "Adicionar gatilho",
   "7b01e0030d03c786": "Permita que outro serviço desperte este Squire com uma solicitação HTTP assinada.",

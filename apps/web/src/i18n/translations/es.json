@@ -9506,18 +9506,18 @@
   "ad25ae072f65b934": "No hay hilos archivados",
   "4e690f420bcbdb5d": "Comprobando los entornos conectados.",
   "89d08a5be3347890": "Los hilos archivados aparecerán aquí.",
-  "5d3ed45f43611ff4": [
+  "981275a711677086": [
     "Archivado ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     },
     " · Creado ",
     {
       "i": 2,
-      "k": "_gt_time_2",
-      "v": "rt"
+      "k": "_gt_value_2",
+      "v": "v"
     }
   ],
   "ae85d885630b0e51": "{count, plural, one {{count} ámbito} other {{count} ámbitos}}",
@@ -11961,6 +11961,7 @@
   "5cc9980a293fe634": "Cargando entregas…",
   "a2caf8e617dec086": "Aún no hay solicitudes.",
   "97528ac911519be9": "La URL aparece después de guardar.",
+  "43f01a3e608c5027": "Rotar",
   "9e8809b74341a143": "Cambiar en los ajustes de Relay",
   "e5ba045957d50f0e": "No se encontraron hilos.",
   "3099b310230e538b": "Al eliminar el hilo también se elimina esta tarea.",
@@ -13927,6 +13928,7 @@
   "79b768229c9ef672": "Mantenimiento",
   "54b188d65247e42f": "Experimentos",
   "af4b7734da1d5ce7": "Voz",
+  "9ccae4cb1d9ce5a8": "Archivados",
   "4ec62c39ca3192bf": "Versiones e issues",
   "f2bf529f85e05494": "Compartir y acceso",
   "7cf24feddad00a5e": "Preferencias",
@@ -15946,7 +15948,6 @@
     },
     "."
   ],
-  "43f01a3e608c5027": "Rotar",
   "dc6a8cb585b90645": "Cópialo ahora. Se muestra una sola vez y no se puede volver a leer; rótalo si lo pierdes.",
   "b721bd58f0342841": "Añadir activador",
   "7b01e0030d03c786": "Permite que otro servicio despierte a este Squire con una solicitud HTTP firmada.",

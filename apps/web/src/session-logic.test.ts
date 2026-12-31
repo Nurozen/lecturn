@@ -2049,6 +2049,65 @@ describe("image asset requests", () => {
   });
 });
 
+it("gives an approval's reason only to the person's own view", () => {
+  const now = DateTime.makeUnsafe("2026-09-09T00:00:00Z");
+  const item = {
+    id: TurnItemId.make("approval-item"),
+    threadId: ThreadId.make("thread-1"),
+    runId: RunId.make("run-1"),
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "completed" as const,
+    title: null,
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+    type: "approval_request" as const,
+    requestId: RuntimeRequestId.make("request-1"),
+    requestKind: "command" as const,
+    prompt: "npm publish",
+    reason: "Publishing needs the registry.",
+  };
+  const input = (approval: OrchestrationV2TurnItem, showsApprovalReason?: boolean) => ({
+    optimisticMessages: [],
+    visibleTurnItems: [
+      {
+        item: approval,
+        position: 0,
+        visibility: "local" as const,
+        sourceThreadId: approval.threadId,
+        sourceItemId: approval.id,
+      },
+    ],
+    ...(showsApprovalReason === undefined ? {} : { showsApprovalReason }),
+  });
+  const detail = (entries: ReadonlyArray<TimelineEntry>) =>
+    entries[0]?.kind === "work" ? entries[0].entry.detail : null;
+  const own = input(item, true);
+  expect(detail(deriveTimelineEntriesFromVisibleTurnItems(own))).toBe(item.reason);
+  expect(detail(deriveTimelineEntriesFromVisibleTurnItems(input(item, false)))).toBe("npm publish");
+  expect(detail(deriveTimelineEntriesFromVisibleTurnItems(input(item)))).toBe("npm publish");
+
+  // A retained projection follows the view.
+  const retained = deriveTimelineEntriesFromVisibleTurnItemsWithState(own);
+  expect(
+    detail(
+      deriveTimelineEntriesFromVisibleTurnItemsWithState(
+        { ...own, showsApprovalReason: false },
+        retained,
+      ).entries,
+    ),
+  ).toBe("npm publish");
+
+  // Older servers send no reason.
+  const { reason: _reason, ...older } = item;
+  expect(detail(deriveTimelineEntriesFromVisibleTurnItems(input(older, true)))).toBe("npm publish");
+});
+
 it("renders automatic completion as a work entry instead of a user bubble", () => {
   const now = DateTime.makeUnsafe("2026-09-09T00:00:00Z");
   const item = {

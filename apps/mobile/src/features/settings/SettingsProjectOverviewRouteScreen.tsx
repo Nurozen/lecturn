@@ -52,7 +52,7 @@ import { m } from "../../i18n/messages";
 
 export function SettingsProjectOverviewRouteScreen() {
   const gt = useGT();
-  const environmentMenu = useSettingsEnvironmentMenu();
+  const environmentMenu = useSettingsEnvironmentMenu(true);
   const insets = useSafeAreaInsets();
   const [isRemoving, setIsRemoving] = useState(false);
   const removalPending = useRef(false);

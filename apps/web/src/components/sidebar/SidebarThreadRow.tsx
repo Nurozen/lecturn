@@ -27,6 +27,7 @@ import {
   useLinkedThreadPullRequest,
   ThreadSearchPullRequestNumber,
   ThreadLinkBadge,
+  ThreadWorktreeIndicator,
 } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
@@ -631,6 +632,8 @@ type SidebarThreadRowProps = {
   // Read at click time; a prop would re-render every row on entering or leaving a thread route.
   readOpensPullRequestsInRightPanel: () => boolean;
   jumpLabel: string | null;
+  // With one computer the row does not name it.
+  severalEnvironments: boolean;
   environmentLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
   project: EnvironmentProject | null;
@@ -1424,10 +1427,35 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : null;
 
   const diff = latestRunDiff(thread);
-  // The card and the two-line folder row share this environment, PR and agent line.
+  const machineLabel = props.severalEnvironments ? props.environmentLabel : null;
+  // The line's text is the branch, so the computer stands beside it as an icon.
+  const machineIcon =
+    machineLabel !== null && (staveWorkspace || checkoutThread.branch) ? (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span
+              role="img"
+              aria-label={machineLabel}
+              data-testid={`thread-machine-${thread.id}`}
+              className="inline-flex shrink-0 items-center text-sidebar-muted-foreground/70"
+            />
+          }
+        >
+          <EnvironmentMachineIcon
+            aria-hidden
+            kind={props.environmentMachine}
+            className="size-3.5"
+          />
+        </TooltipTrigger>
+        <TooltipPopup side="top">{machineLabel}</TooltipPopup>
+      </Tooltip>
+    ) : null;
+  // The card and the two-line folder row share this branch, PR and agent line.
   const metaLineBody = (
     <>
-      {/* Stave threads span the space, so its label stands where the environment would. */}
+      {/* Stave threads span the space; their primary Git branch is only
+        one repo inside that workspace. */}
       {staveWorkspace && props.nested ? (
         <span className="flex-1" />
       ) : staveWorkspace ? (
@@ -1435,7 +1463,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           <StaveIcon aria-hidden className="size-3 shrink-0 text-primary" />
           <span className="min-w-0 flex-1 truncate whitespace-nowrap">{staveWorkspace.label}</span>
         </>
-      ) : props.environmentLabel !== null ? (
+      ) : checkoutThread.branch ? (
+        <>
+          <ThreadWorktreeIndicator thread={checkoutThread} />
+          <span className="flex min-w-0 flex-1 text-muted-foreground/40 redesign:text-inherit">
+            <MiddleTruncate value={checkoutThread.branch} showTitle={false} />
+          </span>
+        </>
+      ) : machineLabel !== null ? (
         <>
           <EnvironmentMachineIcon
             aria-hidden
@@ -1443,7 +1478,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             className="size-3 shrink-0 text-muted-foreground/40 redesign:size-3.5 redesign:text-icon-muted"
           />
           <span className="min-w-0 flex-1 truncate text-muted-foreground/40 redesign:text-inherit">
-            {props.environmentLabel}
+            {machineLabel}
           </span>
         </>
       ) : (
@@ -1458,6 +1493,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           <span className="text-diff-deletion-foreground">−{formatDiffCount(diff.deletions)}</span>
         </span>
       ) : null}
+      {machineIcon}
       <span
         aria-hidden
         className="pointer-events-none ml-auto inline-flex shrink-0 items-center gap-1"
@@ -1472,7 +1508,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // Only the trailing icons would remain, so a two-line folder row moves them to the title line.
   const metaLineEmpty =
     !staveWorkspace &&
-    props.environmentLabel === null &&
+    !checkoutThread.branch &&
+    machineLabel === null &&
     prBadge === null &&
     issueBadge === null &&
     diff === null &&
